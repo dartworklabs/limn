@@ -48,7 +48,7 @@ HEAD_TABLES = (
     "EQUATION_REFERENCE",
     "CITATION_COMMAND",
     "DROPPED_COMMANDS",
-    "ADDRESS_COMMANDS",
+    "SECOND_KEPT_COMMANDS",
     "OPTION_COMMANDS",
     "PRINTED_COMMANDS",
     "ESCAPED_SYMBOLS",
@@ -377,6 +377,10 @@ READABLE_HEADS = [
     ("A\\\\[2pt][0,1) is half-open", "A [0,1) is half-open"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
+    # The words of a colour stay and its name goes, as an argument or as a declaration, with its model.
+    ("the \\textcolor{red}{revised words} and \\textcolor[rgb]{1,0,0}{more} here", "the revised words and more here"),
+    ("{\\color{blue}New text} on \\colorbox {yellow} {marked words}", "New text on marked words"),
+    ("\\textcolor{red}{cut sho", "cut sho"),
     # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
     # space after a command with no argument stays.
     ("by \\citep [see] {a,b} next", "by [a, b] next"),
@@ -603,7 +607,7 @@ class PairState(unittest.TestCase):
             "console.log(JSON.stringify(calls));})();"
         )
         names = ["withDocQuery", "askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"]
-        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body)
         assert calls == [
             ["GET /api/pair-place", "?page=2&x=0.25&y=0.5&pdf_build=pages-1&doc=ms", None],
             ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
@@ -646,7 +650,9 @@ class PairState(unittest.TestCase):
             "return {status:403,data:{error:'x'}};}"
             "(async()=>{const data=await setLink('ms',true);console.log(JSON.stringify([seen,data]));})();"
         )
-        (expect, source), data = self.served(["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        (expect, source), data = self.served(
+            ["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body
+        )
         assert sorted(expect) == [403, 500, 503]
         assert source == "pair-link"
         assert data == {"error": "x"}

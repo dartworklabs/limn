@@ -617,8 +617,8 @@ class Finger:
     fling is no click - the next tap on a field took no focus and its keys were lost (#401). up() returns once the
     lift's time has passed, so whatever input follows is stamped after it.
 
-    pace is the wall time after each move: the drag's speed in real time, which the viewer's own gestures measure
-    (performance.now() in layout/input.ts). 0 sends the moves at once, as such a runner did; the stamps keep their spacing."""
+    pace is the wall time after each move: the drag's speed in real time. 0 sends the moves at once, as such a runner
+    did; the stamps keep their spacing, and the viewer's own gestures take their speed from them (layout/rules-release.ts)."""
 
     def __init__(self, cdp, pace=TOUCH_STEP):
         """A finger on cdp's page, not yet down."""

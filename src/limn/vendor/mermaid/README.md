@@ -29,18 +29,19 @@ build:check scripts also run these steps. [SHA256SUMS](SHA256SUMS) records the h
 
 | File | Bytes |
 | --- | ---: |
-| worker.mjs | 785,750 |
+| worker.mjs | 785,837 |
 | LICENSE | 1,089 |
 | THIRD_PARTY_NOTICES | 2,994 |
 | esbuild.LICENSE | 1,069 |
 
 ## Message contract
 
-The first message must contain only `{code: string}`. The worker replies once with `{svg: string}` or `{error: string}`
-and closes. The error values are `invalid`, `unsupported` and `limit`. The input limit is 16 KiB of UTF-8.
+A worker created with the name `ready` first says `{ready: true}`: its code has arrived, and the time a drawing may take
+counts from there. Under any other name it says nothing, since a page opened before an update takes its first reply for
+the drawing's. The first message to it must contain only `{code: string}`. It replies once with `{svg: string}` or `{error: string}` and closes. The error values are `invalid`, `unsupported` and `limit`. The input limit is 16 KiB of UTF-8.
 Mermaid also limits nodes and edges to 256 each, nesting to 32 and serialized SVG to 1,048,576 UTF-16 units.
 
 Mermaid uses its built-in deterministic font metrics, SVG text and fixed paint values. HTML, image and interaction
 plugins are absent. Configuration directives and front matter, custom styles, menu actions, embedded diagrams,
-metadata blocks, links and HTML labels are outside the accepted subset. The worker checks parsed statements
-before layout. The output remains untrusted.
+metadata blocks, links and HTML other than a plain `<br/>` in a label are outside the accepted subset. The worker checks
+parsed statements before layout. The output remains untrusted.

@@ -4,21 +4,48 @@ import { isMe, who } from '../app/state-people.ts';
 import { DOC, META, findAnyPin, OPEN_ALL } from '../app/state.ts';
 import { verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { dropPin, restorePin } from '../pins/flow-actions.ts';
+import { PINS_APPLIED_SEQ } from '../pins/flow-list.ts';
 import { claimActive } from '../pins/view-card-parts.ts';
 import { api } from '../platform/api.ts';
 import { findMaybe, $, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, TIP_TEXT, translate } from '../platform/i18n.ts';
-import { lineNote, NOTICE_ACT_WAIT, NOTICES, noticeAct, NOTICE_MS, NOTICE_HOLD_MAX } from '../platform/notices.ts';
+import { lineNote, NOTICE_ACT_WAIT, NOTICES, noticeAct } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_HOST } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { drawPageVerdicts } from './flow-line.ts';
 import { placeFailedCancelDraft, reviveReason, bringBackReason } from './flow-reason-transfer.ts';
 import { putDraft, getDraft } from './state-drafts.ts';
 import { LINE_UNDO_OFFERS, pageLineSlot, CANCEL_HOLD, CANCEL_OUT } from './state-lines.ts';
-import { REASON_SESSION, hasUnsavedReason, WITHDRAWN_PINS, setReasonSession } from './state-reason.ts';
+import {
+  REASON_SESSION,
+  hasUnsavedReason,
+  UNHEARD_WITHDRAWALS,
+  WITHDRAWN_PINS,
+  setReasonSession,
+} from './state-reason.ts';
 import { pageTargetOf, pageTargetShort, pageVerdictPins, canCancelVerdict } from './view-pins.ts';
 import { isReasonField } from './view-reason-field.ts';
 import { focusLine } from './view-reason.ts';
+
+// This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
+// elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
+// when the verdict is as it was. When its answer is lost and the list cannot be read either, the next list tells which it
+// was (UNHEARD_WITHDRAWALS). A [다시 시도] without its own `again` comes the same way.
+async function withdrawPin(
+  id: number,
+  undoSave: boolean,
+  again: () => unknown = () => withdrawPin(id, undoSave),
+  options?: Parameters<typeof dropPin>[3],
+): Promise<boolean> {
+  const applied = PINS_APPLIED_SEQ;
+  WITHDRAWN_PINS.set(id, false);
+  const ok = await dropPin(id, undoSave, again, options);
+  if (!ok) {
+    WITHDRAWN_PINS.delete(id);
+    if (PINS_APPLIED_SEQ === applied) UNHEARD_WITHDRAWALS.set(id, applied);
+  }
+  return ok;
+}
 
 // The undo of a verdict pin's save (D10): the pin goes again - a withdrawn request - and the composer does not come
 // back. When an agent claimed or closed it meanwhile it still goes, and the status line says its run may have started -
@@ -39,9 +66,7 @@ function verdictUndo(id: number): () => Promise<boolean> {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.add(id);
-    const ok = await dropPin(id, true, undo);
-    if (!ok) WITHDRAWN_PINS.delete(id);
+    const ok = await withdrawPin(id, true, undo);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
       setReasonSession(null);
       drawPageVerdicts();
@@ -62,7 +87,6 @@ function verdictUndo(id: number): () => Promise<boolean> {
           tip: TIP_TEXT.undo,
           wait: true,
           fn: async () => {
-            WITHDRAWN_PINS.delete(id);
             const back = await restorePin(id);
             if (back) afterVerdictRestore(id);
             return back;
@@ -98,6 +122,7 @@ function holdCancel(slot: string, ms: number) {
 // opens over that line - its kept draft, which no line would mark on a verdict that is not current, becomes the page's
 // draft, said with [보기] (placeFailedCancelDraft).
 function afterVerdictRestore(id: number) {
+  WITHDRAWN_PINS.delete(id); // also when no list was read without it (forgetRestoredPins)
   const pin = findAnyPin(id),
     target = pin ? pageTargetOf(pin, META ? META.kind : undefined) : null,
     cur = target ? (pageVerdictPins().get(target.page) || [])[0] : null;
@@ -134,6 +159,17 @@ function undoFromLine(control: HTMLElement) {
   if (NOTICES.has(offer.n)) noticeAct(offer.n);
   drawPageVerdicts();
   if (!focusLine(page)) searchToPage();
+}
+
+// The status line's [되돌리기] of a take-back has gone: page `page`'s line lets its own go with it, and [이유 추가] comes
+// back in its place (components.css). A focus that was on it goes to the line's way to the reason, or to the PDF area
+// where there is none - never to a verdict's word, on which a late Enter would save a verdict instead of undoing.
+function endLineUndo(page: number) {
+  const focused = document.activeElement,
+    had = !!focused && !!focused.closest('.pv[data-page="' + page + '"] [data-act="pv-undo"]');
+  drawPageVerdicts();
+  const now = document.activeElement;
+  if (had && now && now.closest('[data-act="pv-save"]')) searchToPage();
 }
 
 // [판정 취소] on page `page`'s line - or its pressed word pressed again (pressPageVerdict): verdict pin id goes to the
@@ -180,7 +216,6 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.add(id);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -199,14 +234,13 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
         wait: true,
         fn: async () => {
           holdCancel(slot, CANCEL_ANSWER_WAIT);
-          WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
           holdCancel(slot, CANCEL_HOLD_MS);
           if (ok) afterVerdictRestore(id);
           return ok;
         },
       },
-      { life: NOTICE_LIFE.TIMER, undo: true, literal: true },
+      { life: NOTICE_LIFE.TIMER, undo: true, literal: true, onEnd: () => endLineUndo(page) },
     );
     // [이유 추가] steps out while the line offers the undo (components.css): a focus on it goes to the [되돌리기]
     // beside it.
@@ -215,7 +249,6 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     if (notice) {
       LINE_UNDO_OFFERS.set(slot, { id, n: notice.n, until: byKey ? 0 : Date.now() + CANCEL_HOLD_MS });
       drawPageVerdicts();
-      setTimeout(() => drawPageVerdicts(), NOTICE_MS + NOTICE_HOLD_MAX + 50);
       const active = document.activeElement,
         undoButton = findMaybe(document, '#doc .pv[data-page="' + page + '"] [data-act="pv-undo"]', HTMLElement);
       if (onAdd && undoButton && (active === focused || active === document.body || !active))
@@ -240,15 +273,12 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     });
   }, CANCEL_ANSWER_WAIT);
   try {
-    ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
+    ok = await withdrawPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
     if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
   }
-  if (!ok) {
-    WITHDRAWN_PINS.delete(id);
-    bringBackReason(id, page, kept ? kept.doc : doc, kept);
-  }
+  if (!ok) bringBackReason(id, page, kept ? kept.doc : doc, kept);
   // A keyboard press stays on its own page: the line's [되돌리기], else its line (never the PDF area, from which Tab
   // would go to the first page's line). A digit key's take-back takes the focus there from wherever it was - the
   // outline, a card - as a key save does, unless the person moved it meanwhile: left in the outline, Enter would press
@@ -272,4 +302,4 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
   if (ok && claimed) lineNote('처리 중이던 판정이라 이미 실행됐을 수 있습니다', NOTICE_KIND.WARN);
 }
 
-export { CANCEL_HOLD_MS, cancelLineVerdict, cancelVerdictPin, undoFromLine, verdictUndo };
+export { CANCEL_HOLD_MS, cancelLineVerdict, cancelVerdictPin, undoFromLine, verdictUndo, withdrawPin };

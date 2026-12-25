@@ -32,8 +32,9 @@ const NOTICE_HOST = Object.freeze({
 const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
 // the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
 const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
+// what a message is about, so that it goes with it (endTopic): what a first-visit hint asks for - a selection, the panel
+// opened, a pin kept while cut off - and the restored draft on screen
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline', DRAFT: 'draft' });
 // the pin list's order (orderPins); index.html data-order
 const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
 // The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a

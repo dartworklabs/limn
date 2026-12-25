@@ -9,9 +9,13 @@
 //                          child reaches level max-1 (markdown-it drops what lies deeper without a word, so reaching it
 //                          counts as over), 'blocks' or 'inlines' when there are more tokens than max;
 //   {id, ok:false, limit:'error'}  when parsing throws.
+// Before any answer it says {ready:true}, once: its own code and the parser's have arrived. The page counts the time
+// limit of a parse from there, not the download.
 // Rules of Limn's own are added (mdParser, ADR-0032): YAML front matter (mdFrontMatter) and TeX math kept as written
 // (mdMathBlock, mdMathInline).
 import markdownit from '/vendor/markdown-it/markdown-it.esm.min.mjs?v=__MARKDOWN_IT_VERSION__';
+
+postMessage({ ready: true }); // the import above has been loaded by the time this runs
 
 // The parser as the viewer configures it: raw HTML as tokens, no linkify, no typographer, nesting cut at `nesting`, the
 // front matter rule before every other block rule (it answers on the first line only), the display math rule where a
@@ -301,6 +305,24 @@ function mdFrontMatter(state, start, end, silent) {
 
 let md = null,
   nesting = 0;
+// The tokens of text. A byte-order mark before its first character belongs to the file and not to its Markdown: line 1
+// is read without it, or no rule would know a heading, a list or a fence there. The front matter rule allows for the mark
+// itself, and a paragraph on line 1 gets it back as the first character of its text, which is shown as the source has it.
+function parseMarked(text) {
+  const mark = '\ufeff';
+  if (!text.startsWith(mark)) return md.parse(text, {});
+  const tokens = md.parse(text.slice(1), {}),
+    inline = tokens[0]?.type === 'paragraph_open' && tokens[0].map[0] === 0 && tokens[1];
+  if (!inline) return tokens;
+  inline.content = mark + inline.content;
+  if (inline.children[0].type === 'text') inline.children[0].content = mark + inline.children[0].content;
+  else {
+    const first = new inline.constructor('text', '', 0);
+    first.content = mark;
+    inline.children.unshift(first);
+  }
+  return tokens;
+}
 function plain(t) {
   return {
     type: t.type,
@@ -323,7 +345,7 @@ self.onmessage = (e) => {
       md = mdParser(limits.nesting);
       nesting = limits.nesting;
     }
-    const tokens = md.parse(text, {});
+    const tokens = parseMarked(text);
     let inlines = 0,
       deepest = 0;
     for (const t of tokens) {

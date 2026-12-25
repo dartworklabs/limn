@@ -1,5 +1,6 @@
 """Comparison snapshot, sandbox, and PDF execution for one revision spec."""
 
+import filecmp
 import os
 import re
 import shutil
@@ -26,12 +27,20 @@ from limn.revisions.core import (
 from limn.revisions.macros import PREAMBLE_MAX, text_macros
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
 
+SNAPSHOT_READ_MAX = 16 * 1024 * 1024  # bytes of files one git process reads for a snapshot; a larger file is read alone
 TEXT_COMMANDS_FILE = "textcmd.txt"  # in a job's work folder, beside the old/ and new/ snapshots
 # A word of a source file that can be a file's name: \includegraphics[width=2cm]{images/fig1.pdf} has images and fig1.pdf.
 NAME_EDGES = rb"\s{}\[\]()<>,;:=%\"'`|\\/"
 NAME_WORD = re.compile(rb"[^" + NAME_EDGES + rb"]+")
 NAME_EDGE = re.compile(rb"[" + NAME_EDGES + rb"]")
-COMPARISON_NOTE = "수식 내부와 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. 그림·서지·스타일 변경은 소스 변경사항도 확인하세요."
+COMPARISON_NOTE = (
+    "수식과 표 안, 프리앰블의 매크로, 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. "
+    "그림·서지·스타일 변경은 소스 변경사항도 확인하세요."
+)
+NO_MARKS_NOTE = "본문에 강조할 문장 차이가 없습니다. 프리앰블·서지·스타일 또는 주석만 바뀌었을 수 있습니다."
+UNMARKED_FILES_NOTE = "이 파일의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: %s"
+UNMARKED_FILES_SHOWN = 10  # names in the note; a longer list ends in an ellipsis
+NOTED_FILES = REVISION_NAMED_FILES | {".bbl", ".bib", ".bst", ".cls", ".sty"}  # COMPARISON_NOTE speaks of these
 # Issue #162: the run with the document's text commands did not build, so the comparison shown is plain latexdiff's.
 TEXT_COMMANDS_FALLBACK_NOTE = (
     "원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다."
@@ -39,6 +48,29 @@ TEXT_COMMANDS_FALLBACK_NOTE = (
 TEXT_COMMANDS_FALLBACK_LOG = (
     "limn: the run with the document's text commands (--append-textcmd) did not build; this is plain latexdiff's.\n"
 )
+
+# The ways to write an \input that latexdiff --flatten reads over: a quoted name, a name without braces, a space before the
+# brace. It also expands no more than the last one of a line.
+INPUT_QUOTED = re.compile(rb'\\input[ \t]*(?:\{[ \t]*"([^"{}\\\n]+)"[ \t]*\}|"([^"{}\\\n]+)")')
+INPUT_BARE = re.compile(rb"\\input[ \t]+(?:([\w./:+@\x80-\xff-]+)|(?=\{))")
+IMPORTS = rb"(?:import|inputfrom|includefrom)"
+INPUT_BEFORE_INPUT = re.compile(
+    rb"(\\(?:in(?:put|clude)\{[^{}\n]*\}|(?:sub)?" + IMPORTS + rb"\{[^{}\n]*\}[ \t]*\{[^{}\n]*\}))"
+    rb"(?=[^%\n]*?\\(?:in(?:put|clude)|(?:sub)?" + IMPORTS + rb")\{)"
+)
+# The folder of an \import, which stands below the main file's. latexdiff looks for it below the folder it runs in, which
+# is the new side's for both sides. Older versions (1.3.1) know \import but not its other name \inputfrom.
+IMPORT_ALIAS = re.compile(rb"\\(sub)?inputfrom(?=[ \t]*\{)")
+IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
+# The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
+# while latexdiff reads.
+LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
+LINK_PERCENT = b"LimnLinkPercent"
+# What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
+INPUT_LEFT = re.compile(
+    r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
+)
+TEX_LACKS_FILE = "LaTeX Error: File `"
 
 
 @dataclass(frozen=True)
@@ -137,25 +169,52 @@ def scope_sources(spec: RevisionSpec) -> list[bytes]:
     return [w.data for w in writes if w.data is not None] if isinstance(writes, list) else []
 
 
-def write_tree_file(spec: RevisionSpec, entry: TreeFile, dest: Path, deadline: float) -> bytes | StepFailed:
-    """Writes one file of a snapshot under dest from git objects, within deadline: its bytes, or the step failure."""
-    if time.monotonic() >= deadline:
-        return StepFailed("snapshot_timeout")
-    ran = core.git_exec(
-        ["cat-file", "blob", entry.oid],
-        spec.repo,
-        min(15, max(0.01, deadline - time.monotonic())),
-        entry.size + 4096,
-    )
-    if isinstance(ran, StepFailed):
-        return ran
-    rc, data, _ = ran
-    if rc != 0 or len(data) != entry.size:
-        return StepFailed("snapshot_blob")
-    target = dest / entry.path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
-    return data
+def read_groups(entries: list[TreeFile]) -> Iterator[list[TreeFile]]:
+    """entries in their order, in groups of at most SNAPSHOT_READ_MAX bytes; a file past that is a group of its own."""
+    group: list[TreeFile] = []
+    size = 0
+    for entry in entries:
+        if group and size + entry.size > SNAPSHOT_READ_MAX:
+            yield group
+            group, size = [], 0
+        group.append(entry)
+        size += entry.size
+    if group:
+        yield group
+
+
+def write_tree_files(
+    spec: RevisionSpec, entries: list[TreeFile], dest: Path, deadline: float
+) -> Iterator[bytes | StepFailed]:
+    """Writes files of a snapshot under dest from git objects, within deadline, and yields the bytes of each in turn, or
+    the step failure, which is the last thing it yields. One git process reads a group of files: `git show` of blobs
+    prints them one after another as they are, and each one's size is known."""
+    for group in read_groups(entries):
+        if time.monotonic() >= deadline:
+            yield StepFailed("snapshot_timeout")
+            return
+        size = sum(entry.size for entry in group)
+        ran = core.git_exec(
+            ["show", "--no-textconv", *(entry.oid for entry in group)],
+            spec.repo,
+            max(0.01, deadline - time.monotonic()),
+            size + 4096,
+        )
+        if isinstance(ran, StepFailed):
+            yield StepFailed("snapshot_timeout") if ran.kind == "timeout" else ran
+            return
+        rc, data, _ = ran
+        if rc != 0 or len(data) != size:
+            yield StepFailed("snapshot_blob")
+            return
+        start = 0
+        for entry in group:
+            own = data[start : start + entry.size]
+            start += entry.size
+            target = dest / entry.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(own)
+            yield own
 
 
 def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterable[bytes] = ()) -> None | StepFailed:
@@ -206,8 +265,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     found: set[bytes] = set()
     dest.mkdir(parents=True)
     deadline = time.monotonic() + 60
-    for entry in entries:
-        data = write_tree_file(spec, entry, dest, deadline)
+    for data in write_tree_files(spec, entries, dest, deadline):
         if isinstance(data, StepFailed):
             return data
         names = names_found(data, wanted, deadline) if held else found
@@ -226,8 +284,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     ]
     if snapshot_over_limits(entries + needed):
         return StepFailed("snapshot_size")
-    for entry in needed:
-        data = write_tree_file(spec, entry, dest, deadline)
+    for data in write_tree_files(spec, needed, dest, deadline):
         if isinstance(data, StepFailed):
             return data
     for entry in held:
@@ -348,11 +405,13 @@ def revision_compile(
     spec: RevisionSpec, jobdir: Path, timeout: int, text_commands_of: Callable[[str], tuple[str, ...]] = text_macros
 ) -> ComparisonBuilt | BuildFailure:
     """Builds the comparison PDF of spec into jobdir/revision.pdf (and jobdir/build.log) inside the bwrap sandbox:
-    snapshots of both sides - for a pin scope, old + only its blocks (revision_apply_scope) - then latexdiff, told the
-    commands text_commands_of finds in the new side's main file (revision_text_commands; the parameter is the seam
-    tests use to force a list), then latexmk with timeout seconds (_diff_and_build). When a run with a list ends in
+    snapshots of both sides - for a pin scope, old + only its blocks (revision_apply_scope) - with every \\input written
+    as latexdiff expands it (spell_inputs), then latexdiff, told the commands text_commands_of finds in the new side's
+    main file (revision_text_commands; the parameter is the seam tests use to force a list), then latexmk with timeout
+    seconds (_diff_and_build). When a run with a list ends in
     diff_failed or compile_failed, it is built once more with plain latexdiff, and a success says so in its warnings
-    (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Returns ComparisonBuilt with the warnings
+    (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Changed files whose text latexdiff did not
+    compare are named in a warning (unmarked_changes). Returns ComparisonBuilt with the warnings
     to show, or the first step that failed (a StepFailed as before 0.3 - after a fallback, the plain run's - or a
     ScopeRefusal from the scope step); the worker records either."""
     with tempfile.TemporaryDirectory(prefix="work-", dir=jobdir) as tmp:
@@ -368,6 +427,9 @@ def revision_compile(
                 failed = revision_snapshot(spec, spec.head, work / "new", old)
         if failed is not None:
             return failed
+        for side in ("old", "new"):
+            spell_snapshot_inputs(work / side)
+        written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
         if text_commands and isinstance(built, StepFailed) and built.kind in ("diff_failed", "compile_failed"):
@@ -380,7 +442,122 @@ def revision_compile(
             built = _diff_and_build(spec, work, jobdir, timeout, [], TEXT_COMMANDS_FALLBACK_LOG)
             if not isinstance(built, StepFailed):
                 built.insert(0, TEXT_COMMANDS_FALLBACK_NOTE)
-    return built if isinstance(built, StepFailed) else ComparisonBuilt([COMPARISON_NOTE] + built)
+        if isinstance(built, StepFailed):
+            return built
+        unmarked = unmarked_changes(work, spec.main.parent, written)
+    if unmarked:
+        more = ", …" if len(unmarked) > UNMARKED_FILES_SHOWN else ""
+        shown = ", ".join(unmarked[:UNMARKED_FILES_SHOWN]).encode("utf-8", "replace").decode("utf-8") + more
+        built = [UNMARKED_FILES_NOTE % shown, *(note for note in built if note != NO_MARKS_NOTE)]
+    return ComparisonBuilt([COMPARISON_NOTE, *built])
+
+
+def snapshot_names(side: Path) -> set[str]:
+    """The files of a written snapshot, relative to it."""
+    return {path.relative_to(side).as_posix() for path in side.rglob("*") if path.is_file()}
+
+
+def unmarked_changes(work: Path, folder: Path, written: set[str]) -> list[str]:
+    """The files among written (snapshot_names of work/new) that TeX itself read in the finished build in folder and that
+    are not the same on the old side: latexdiff did not put their text into what it compared, so the PDF has the new
+    text without a mark. TeX's own record of its files (latexmk's -recorder) names them; without one, none. Pictures,
+    styles and bibliographies (NOTED_FILES) are left out."""
+    record = work / "new" / folder / "pin_revision.fls"
+    if not record.is_file() or record.stat().st_size > 8 * 1024 * 1024:
+        return []
+    lines = record.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    read = {line.removeprefix("INPUT ") for line in lines if line.startswith("INPUT ")}
+    names = {os.path.relpath(os.path.join("/work/new", folder, name), "/work/new") for name in read} & written
+    return sorted(
+        name
+        for name in names
+        if Path(name).suffix.lower() not in NOTED_FILES
+        and not ((work / "old" / name).is_file() and filecmp.cmp(work / "old" / name, work / "new" / name, False))
+    )
+
+
+def spell_inputs(data: bytes) -> bytes:
+    """A TeX source whose \\input commands latexdiff --flatten can expand: a name without braces or in quotes stands in
+    braces, and each command that reads a file ends its line when another one follows. TeX reads the same files either
+    way; the words of a listing that shows such a command change their look."""
+    data = INPUT_QUOTED.sub(lambda m: b"\\input{%b}" % (m[1] or m[2]), data)
+    data = INPUT_BARE.sub(lambda m: b"\\input{%b}" % m[1] if m[1] else b"\\input", data)
+    return INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
+
+
+def spell_snapshot_inputs(side: Path) -> None:
+    """Write spell_inputs of every .tex file of a written snapshot over the file."""
+    for path in side.rglob("*"):
+        if path.suffix.lower() == ".tex" and path.is_file():
+            data = path.read_bytes()
+            spelled = spell_inputs(data)
+            if spelled != data:
+                path.write_bytes(spelled)
+
+
+def spell_for_latexdiff(data: bytes, folder: bytes) -> bytes:
+    """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
+    side, and LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is
+    compared. TeX would not open that folder (openin_any=p) and would print that word: see spelled_back."""
+    data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
+    return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
+
+
+def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
+    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX."""
+    for folder in folders:
+        diff = diff.replace(b"{" + folder, b"{")
+    return diff.replace(LINK_PERCENT, b"%")
+
+
+def spell_snapshot_for_latexdiff(side: Path, folder: bytes) -> dict[Path, bytes]:
+    """Write spell_for_latexdiff of every source of a written snapshot over the file. Returns the files it changed with
+    their bytes from before, for the caller to write back: TeX reads some of them itself."""
+    before: dict[Path, bytes] = {}
+    for path in side.rglob("*"):
+        if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
+            data = path.read_bytes()
+            spelled = spell_for_latexdiff(data, folder)
+            if spelled != data:
+                before[path] = data
+                path.write_bytes(spelled)
+    return before
+
+
+def source_encoding(work: Path) -> str:
+    """What to tell latexdiff the two snapshots are written in: utf8, or latin1 when they hold letters outside ASCII and
+    none of them as UTF-8. Every byte is a letter in Latin-1 and is written back as it was, so this serves any 8-bit
+    encoding (cp1252, latin9); TeX reads the one the preamble declares. Files of both kinds stay utf8, as latin1 could
+    set a mark inside a UTF-8 letter."""
+    found = "utf8"
+    for path in work.rglob("*"):
+        if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
+            data = path.read_bytes()
+            if data.isascii():
+                continue
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                found = "latin1"
+            else:
+                return "utf8"
+    return found
+
+
+def text_lost(log: str) -> bool:
+    """Whether latexdiff --flatten, which goes on without a file it does not find, may have left out text that TeX will not
+    miss. Not for an \\input of the new side: the comparison still has the command, and TeX either finds the file in its
+    own tree (glyphtounicode), never runs the command (\\iffalse, verbatim) or stops the build. So for any other include
+    (TeX only warns of an \\include it has no file for) and for an \\input only the old side lacks, whose text would all
+    be marked as new."""
+    left: dict[str, set[str]] = {"old": set(), "new": set()}
+    for line in log.splitlines():
+        if "Could not find" in line:
+            found = INPUT_LEFT.search(line)
+            if found is None:
+                return True
+            left[found[1]].add(found[2])
+    return not left["old"] <= left["new"]
 
 
 def _diff_and_build(
@@ -388,13 +565,14 @@ def _diff_and_build(
 ) -> list[str] | StepFailed:
     """One latexdiff + latexmk run over the snapshots in work, with the extra latexdiff arguments text_commands. On
     success the PDF is moved to jobdir/revision.pdf and the notes to show after COMPARISON_NOTE are returned (no
-    marked difference, then up to 12 warning lines of the final engine log); otherwise the step that failed. Either
-    way a run that got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous
-    run's pin_revision.* files first, so a second run starts clean."""
+    marked difference, then up to 12 warning lines of the final engine log); otherwise the step that failed, which is
+    diff_failed (its text names a missing file) also when TeX lacks a file after latexdiff did. Either way a run that
+    got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous run's
+    pin_revision.* files first, so a second run starts clean."""
     main = spec.main.as_posix()
     head_label = spec.head[:8] + ("+scoped" if spec.scope else "")
     args = [
-        "--encoding=utf8",
+        "--encoding=" + source_encoding(work),
         "--flatten",
         "--math-markup=off",
         "--add-to-config",
@@ -410,18 +588,25 @@ def _diff_and_build(
     cmd = revision_sandbox(work, spec.main.parent, "latexdiff", args)
     if isinstance(cmd, StepFailed):
         return cmd
+    folders = [os.fsencode("/work/%s/%s/" % (side, spec.main.parent.as_posix())) for side in ("old", "new")]
+    before = spell_snapshot_for_latexdiff(work / "old", folders[0])
+    before |= spell_snapshot_for_latexdiff(work / "new", folders[1])
     ran = core.revision_exec(cmd, work, 60)
+    for path, data in before.items():
+        path.write_bytes(data)
     if isinstance(ran, StepFailed):
         return ran
     rc, diff, err = ran
+    diff = spelled_back(diff, folders)
     log = err.decode("utf-8", errors="replace")
     keep = 8000 - len(log_note)
-    if rc != 0 or b"\\begin{document}" not in diff or "Could not find" in log:
+    if rc != 0 or b"\\begin{document}" not in diff or text_lost(log):
         atomic_write(jobdir / "build.log", log_note + log[-keep:])
         return StepFailed("diff_failed")
     notes = []
-    if not re.search(rb"\\DIF(?:add|del)(?:begin|\{)", diff.split(b"\\begin{document}", 1)[1]):
-        notes.append("본문에 강조할 문장 차이가 없습니다. 서지·스타일 또는 주석만 바뀌었을 수 있습니다.")
+    # \DIFmodbegin stands before a listing with marked lines.
+    if not re.search(rb"\\DIF(?:(?:add|del)(?:begin|\{)|modbegin)", diff.split(b"\\begin{document}", 1)[1]):
+        notes.append(NO_MARKS_NOTE)
     out = work / "new" / spec.main.parent
     # Tracked artifacts (and a previous run's) must never satisfy the fresh-PDF check or influence latexmk.
     for stale in out.glob("pin_revision.*"):
@@ -436,11 +621,13 @@ def _diff_and_build(
     if isinstance(ran, StepFailed):
         return ran
     rc, stdout, stderr = ran
-    log += (stdout + stderr).decode("utf-8", errors="replace")
+    left_to_tex = "Could not find" in log
+    tex_log = (stdout + stderr).decode("utf-8", errors="replace")
+    log += tex_log
     atomic_write(jobdir / "build.log", log_note + log[-keep:])
     pdf = out / "pin_revision.pdf"
     if rc != 0 or not pdf.is_file() or pdf.stat().st_size > REVISION_PDF_MAX:
-        return StepFailed("compile_failed")
+        return StepFailed("diff_failed" if left_to_tex and TEX_LACKS_FILE in tex_log else "compile_failed")
     if not pdf.read_bytes().startswith(b"%PDF-"):
         return StepFailed("invalid_pdf")
     # Earlier latexmk passes normally contain unresolved citations. Report the final

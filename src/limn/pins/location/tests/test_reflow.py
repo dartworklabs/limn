@@ -48,17 +48,26 @@ def test_reflow_keeps_the_whole_passage_and_refreshes_both_ends(old, new, live):
     "new",
     [
         [*WRAPPED, "Gap.", *WRAPPED],
-        [WRAPPED[0], "", WRAPPED[1]],
         [],
         ["Unrelated."],
-        ["처리군의 온도가", "대조군보다 낮았다."],
     ],
 )
-def test_reflow_never_guesses_between_copies_or_across_a_paragraph_break(new, live):
+def test_reflow_never_guesses_between_copies(new, live):
     """Two complete matches or no full passage leave this pin lost even when the quote would match."""
     result = synced(
         ["Opening.", SENTENCE, "End."], ["Opening.", *new, "End."], 2, 2, live, via="synctex", quote="온도가"
     )
+    assert result["stale"] and result["sync"] == "lost"
+
+
+@pytest.mark.parametrize("new", [[WRAPPED[0], "", WRAPPED[1]], ["처리군의 실내 온도가", WRAPPED[1]]])
+def test_a_passage_parted_or_reworded_as_it_is_wrapped_is_followed_only_from_the_version_before(new):
+    """A paragraph break put into the passage, or a word of it changed, makes it no rewrap. The version before the save
+    shows that these lines replaced it and nothing else; without it, the passage is not put together from parts."""
+    previous, current = ["Opening.", SENTENCE, "End."], ["Opening.", *new, "End."]
+    result = synced(previous, current, 2, 2, True, via="synctex", quote="온도가")
+    assert (result["lo"], result["hi"], result.get("stale", False)) == (2, len(new) + 1, False)
+    result = synced(previous, current, 2, 2, False, via="synctex", quote="온도가")
     assert result["stale"] and result["sync"] == "lost"
 
 

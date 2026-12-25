@@ -27,23 +27,25 @@ from limn.pins.location.mapping import (
     built_ranges,
     calling_lines,
     carry_range,
-    ends_body,
     held_share,
     input_names,
     input_spans,
+    last_words_above,
+    leaves_paragraph,
+    line_map_mark,
     macro_calls,
     norm,
     other_file,
     printed_words,
     prints_no_word,
     prints_nothing,
+    reaching,
     reads_files,
     snippet,
     stands_beside,
     synctex_range,
     trace_range,
     truncate_quote,
-    typst_mark,
 )
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.rotation_values import TurnedPage
@@ -141,7 +143,7 @@ class Picked:
     """A selection traced to lines of a manuscript file: the file (inside the tree), the page, the range the paths
     agreed on (limn.pins.location.mapping.Traced), the file's line count and the chosen range's text, the viewer's frac as sent, the
     region's printed text as a short quote, the stored open pins that range overlaps, and the page directory it was
-    traced in. stale: the manuscript is newer than that build's PDF (by more than 2 s) and the answer is not SyncTeX's
+    traced in. stale: the manuscript was saved after the version that build compiled, and the answer is not SyncTeX's
     range read against that build's own lines and found standing whole in the file now - the one case where a rebuild
     and a second pick would answer the same lines; building: a LaTeX build is running now. boxes: where the chosen
     range prints on that build's pages (range_boxes), empty when there is no answer - the pin's mark is then the
@@ -330,24 +332,24 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             return on_map
         fallback = on_map
     pdf = publication.pdf
+    geometry = ctx.geometry.read(pdf)
+    turned = source.rendered_turn(geometry, page, request.size)
     if fallback is not None:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         region = _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
-    if D.uses_typst:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
-        hit = publication.typst_hit
+    if D.has_line_map:
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
+        hit = publication.line_hit
         selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
         if selected is not None:
-            placed = _typst_pick(request, ctx, publication, selected, rtext)
+            placed = _line_map_pick(request, ctx, publication, selected, rtext)
             if placed is not None:
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
-    geometry = ctx.geometry.read(pdf)
-    turned = source.rendered_turn(geometry, page, request.size)
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
 
@@ -365,17 +367,20 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # /api/pair-place asks up to nine points (#612) - but before the file's lines: the token cache keys their weights
     # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
     # may be saved.
-    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
-    # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
-    # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
+    # Which lines of a range that leaves one paragraph the box is on, a display or a table that ends there or a text
+    # beside what SyncTeX names its white space for, is told by the lines of what it prints. Asking for them starts tools
+    # too, so it is done here, by the lines SyncTeX numbers, and not for a range within a paragraph.
     named: set[int] = set()
-    ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
-    if sy and any(map(ends_body, ranged.values())):
-        held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
-        named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
+    numbered = tex_lines(found) if built is None else built
+    ranged = dict(enumerate(numbered[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
+    if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
+        held = _held(ctx, pdf, page, request, turned)
+        named = source.named_lines(pdf, page, answers, sy[0], dict(enumerate(numbered, 1)), held, (sy[1], sy[2]))
+        sy = (sy[0], *reaching(sy[1], sy[2], named))
     lines, mtime = found.snapshot()
     if not lines:
         return SourceUnreadable(found.path)
@@ -384,8 +389,13 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     middle = source.middle_lines(answers, sy[0]) if sy else []
     stands = False
     command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
+    # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
+    # print command is what its entries are named by, so there it is not asked.
+    only = named or set(ranged)
     if command is not None:
         synctex = command
+    elif len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
+        synctex, named, middle = (ended, ended), {ended}, [ended]
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         stands = carried is not None and carried.whole
@@ -411,7 +421,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     )
     placed = near(by_words=command is None)
     if placed is not None and placed.traced.by_macro:
-        beside = source.text_beside(ctx.words.read(pdf, page), x0, y0, x1, y1)
+        beside = source.text_beside(ctx.words.read(pdf, page, turned), x0, y0, x1, y1)
         if not stands_beside(placed.lines, *placed.raw, beside):
             # The drag is no part of the text that calls the macro (a page's header): the macro's text is left where it
             # is defined.
@@ -420,6 +430,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         placed = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, turned) or placed
     if placed is None:
         return NoSourceHere()
+    if sy is not None and command is None and placed.file.path == found.path:
+        # In the lines of the file as it is now, as the answer is.
+        apart = source.lines_apart(
+            pdf, page, answers, sy[0], (sy[1], sy[2]), partial(_held, ctx, pdf, page, request, turned)
+        )
+        if built is not None:
+            carried_apart = (carry_range(built, lines, number, number) for number in apart)
+            apart = [place.lo for place in carried_apart if place is not None]
+        placed = _beside_far(placed, apart)
     ctx.counted.put(str(placed.file), placed.mtime, placed.lines)
     traced = placed.traced
     return Picked(
@@ -472,6 +491,24 @@ class _Placed:
         ]
         covered = sum(1 for px, py in points if any(x <= px <= x + w and y <= py <= y + h for x, y, w, h in here))
         return covered / len(points)
+
+
+def _held(
+    ctx: PickContext, pdf: Path, page: int, request: Selection, turned: TurnedPage | None
+) -> Sequence[source.PageWord]:
+    """The words request's box holds on the page (source.held_words)."""
+    return source.held_words(ctx.words.read(pdf, page, turned), *request.box, turned)
+
+
+def _beside_far(here: _Placed, apart: Sequence[int]) -> _Placed:
+    """here, the answer in SyncTeX's file, with the first of the far lines the box prints too (apart, of the file as it is
+    now) that the answer does not hold as its split: a box over both columns of a page is on two places, and the answer
+    is one of them. An answer that carries a warning already keeps it."""
+    traced = here.traced
+    other = next((line for line in apart if not traced.lo <= line <= traced.hi), None)
+    if other is None or traced.weak or traced.split is not None:
+        return here
+    return replace(here, traced=replace(traced, split=(traced.raw_lo, other)))
 
 
 def _placed(
@@ -601,7 +638,7 @@ def _placed_elsewhere(
 
     there = best([hit for hit in answers.values() if hit is not None], True)
     if there is None:
-        words = ctx.words.read(publication.pdf, request.page)
+        words = ctx.words.read(publication.pdf, request.page, turned)
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
     if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))
@@ -657,7 +694,7 @@ def synctex_answers(D: Doc, request: Selection, ctx: PickContext) -> bool:
     return source.by_synctex(pdf, request.page, x0, y0, x1, y1, turned) is not None
 
 
-def _typst_pick(
+def _line_map_pick(
     request: Selection,
     ctx: PickContext,
     publication: BuildOnScreen,
@@ -680,8 +717,8 @@ def _typst_pick(
     if carried is None or not carried.whole:
         return None
     lo, hi = carried.lo, carried.hi
-    traced = Traced("typst", lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
-    boxes = publication.typst_boxes
+    traced = Traced(publication.line_via, lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
+    boxes = publication.line_boxes
     ctx.counted.put(str(found), mtime, lines)
     return Picked(
         file=found.path,
@@ -695,7 +732,7 @@ def _typst_pick(
         pdf_build=request.pdir.name,
         stale=False,
         building=publication.running,
-        boxes=typst_mark(boxes(found.path, first, last)) if boxes else (),
+        boxes=line_map_mark(boxes(found.path, first, last)) if boxes else (),
         src_mtime=mtime,
     )
 
@@ -796,7 +833,7 @@ def range_boxes(
     pdf: Path,
     pages: Sequence[tuple[float, float]],
     names: Sequence[str] = (),
-    typst_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
+    line_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
     geometry_cache: source.PageGeometryCache | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
@@ -849,11 +886,11 @@ def range_boxes(
 
     def pieces(lo: int, hi: int) -> tuple[MarkPiece, ...]:
         """The pieces of lines lo..hi, each as fractions of the page it prints on."""
-        if D.uses_typst:
+        if D.has_line_map:
             bounds = in_build(lo, hi)
             return (
-                typst_mark(typst_boxes(file, SourceLine(bounds[0]), SourceLine(bounds[1])))
-                if bounds and typst_boxes
+                line_map_mark(line_boxes(file, SourceLine(bounds[0]), SourceLine(bounds[1])))
+                if bounds and line_boxes
                 else ()
             )
         return source.boxes_for_range(

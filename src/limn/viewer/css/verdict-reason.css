@@ -31,7 +31,7 @@
 /* The popover (.pv-pop): inside its line, laid above it - never pushing the page down or making the floating line taller -
    from the line's start, no wider than the line or about forty Hangul letters. The field grows with its lines up to five
    (verdict/flow-reason.ts growReasonField); one row under it says whose reason it is, the draft's state ('저장 안 됨' in the warning
-   colour, '저장됨' with a check), the keys, and [지우기] [닫기] [저장]. */
+   colour, '저장됨' with a check, why a write failed in the destructive one), the keys, and [지우기] [닫기] [저장]. */
 .pv>.pv-pop{position:absolute;left:0;bottom:calc(100% + var(--space-2));z-index:5;box-sizing:border-box;width:min(100%,36rem);
   display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid var(--border-strong);border-radius:var(--radius);
   background:var(--popover);color:var(--popover-foreground);box-shadow:var(--shadow);user-select:text;-webkit-user-select:text;cursor:auto}
@@ -42,6 +42,7 @@
 .pv .pv-pop-to{color:var(--foreground);font-weight:600}
 .pv .pv-pop-from{font-weight:400;color:var(--muted-foreground)}
 .pv .pv-pop-st.warn{color:var(--warning);font-weight:600}
+.pv .pv-pop-st.err{color:var(--destructive);font-weight:600}
 .pv .pv-pop-st.ok{color:var(--success)}
 .pv .pv-pop-h:empty,.pv .pv-pop-st:empty{display:none}
 .pv .pv-pop-acts{display:flex;gap:var(--space-1);margin-left:auto}

@@ -135,6 +135,37 @@ class ManyCardsWhileThePdfScrolls(BrowserBase):
             % (max(laid), nodes, sorted(laid, reverse=True)[:8], long),
         )
 
+    def test_sorting_the_cards_reads_their_styles_once(self):
+        """Every card sorted anew, as after a first draw or a new width: the browser works the page's styles out a few
+        times, not once for each card that goes far."""
+        page = self.open(N_PINS)
+        self.skipping(page, "(%s)()>200" % SKIPPED, "the far cards are not skipped")
+        _, events = traced(
+            page,
+            "async () => {lazyAgain(); while ((%s)() < 200) await new Promise(requestAnimationFrame);}" % SKIPPED,
+            None,
+        )
+        styled = [e for e in events if e.get("name") == "UpdateLayoutTree"]
+        self.assertTrue(styled, "no style work in the trace")
+        self.assertLess(len(styled), N_PINS // 5)
+
+    def test_a_redraw_lays_out_the_cards_in_view_only(self):
+        """The list drawn again after a change elsewhere: a far card that is drawn from the same text stands at the
+        height it had, so the browser does not lay it out to learn it."""
+        page = self.open(N_PINS)
+        self.skipping(page, "(%s)()>200" % SKIPPED, "the far cards are not skipped")
+        nodes = page.evaluate(CARD_NODES)
+        _, events = traced(
+            page,
+            "async () => {drawPins(); for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);}",
+            None,
+        )
+        laid = laid_out(events)
+        self.assertTrue(laid, "no layout in the trace")
+        self.assertLess(max(laid), nodes // 3)
+        self.assertEqual(page.evaluate(HELD_IN_VIEW), [], "cards in view that the browser may skip")
+        self.assertEqual(page.evaluate(HEIGHTS), [], "cards that stand at another height than they are drawn at")
+
     def test_a_redraw_leaves_the_list_where_it_stands(self):
         """Down the list - on the phone in the sheet opened after the boot's draw - every card stands at the height it is
         drawn at, and after someone makes the note of a card above the view twelve times as long, the list read again

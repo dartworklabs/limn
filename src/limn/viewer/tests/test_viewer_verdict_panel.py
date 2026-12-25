@@ -1315,6 +1315,13 @@ class ReasonFieldKeys(PanelBase):
         page.locator(line + ' [data-act="pv-reason-open"]').click()
         page.wait_for_function("()=>isReasonField(document.activeElement)")
 
+    def hold_edit(self, page):
+        """The next edits held unanswered for as long as the test presses keys. The viewer gives a write to a pin up after
+        API_WAIT.SAVE, ten seconds, and makes the field writable again: sixteen keys took 6.6s on a fast machine and more
+        than the ten on a macOS runner, so the limit is lifted here (test_viewer_pin_write_wait.py is what tests it)."""
+        page.evaluate("()=>{API_WAIT.SAVE=600000;}")
+        self.held_edit = []
+
 
 class ReasonFieldStill(ReasonFieldKeys):
     """A key that would move the pages, pressed in the reason field while a syllable is composing or while its save is out,
@@ -1366,7 +1373,7 @@ class ReasonFieldStill(ReasonFieldKeys):
         settle(page)
         self.reason(page, 2)
         page.keyboard.type("가나")
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate("()=>{const L=document.querySelector('#left'); L.scrollLeft=(L.scrollWidth-L.clientWidth)/2;}")
@@ -1528,7 +1535,7 @@ class ReasonFieldLong(ReasonFieldKeys):
         the field only."""
         page = self.on()
         self.long_reason(page)
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate(KEYDOWNS)
@@ -1582,7 +1589,7 @@ class ReasonFieldLong(ReasonFieldKeys):
         page.evaluate("zoomTo(PAGE_SCALE*1.6)")
         settle(page)
         self.long_reason(page, 2)
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate("()=>{const L=document.querySelector('#left'); L.scrollLeft=(L.scrollWidth-L.clientWidth)/2;}")
@@ -2147,9 +2154,9 @@ class TakeBackOut(PanelBase):
         page.evaluate("searchToPage()")
         self.held_drop = []
         page.keyboard.press("1")
-        page.wait_for_function("()=>CANCEL_OUT.size===1")
-        page.wait_for_function("()=>CANCEL_OUT.size===0")
-        self.assertTrue(page.evaluate("()=>LINE.some(n=>n.title.startsWith('판정 취소의 답이 늦습니다'))"))
+        # Its bound is 150 ms, less than a frame of a busy machine: that the take-back was out is read from what it says after.
+        page.wait_for_function("()=>LINE.some(n=>n.title.startsWith('판정 취소의 답이 늦습니다'))")
+        self.assertEqual(page.evaluate("()=>CANCEL_OUT.size"), 0)
         self.assertIsNotNone(page.evaluate(FOCUS))
         page.locator(LINE_ACT % (2, "pv-reason-open")).first.focus()
         page.keyboard.press("Enter")
@@ -2366,10 +2373,10 @@ class LateAnswer(PanelBase):
     def test_a_take_backs_undo_on_the_status_line_says_its_restore_is_late_and_takes_the_late_failure_once(self):
         self.late_restore(500)
 
-    def test_a_late_answer_with_the_focus_left_alone_still_brings_it_to_the_reading_line(self):
+    def test_a_late_answer_with_the_focus_left_alone_still_brings_it_to_the_card_that_is_back(self):
         """A deleted card's row [되돌리기] pressed by key, its restore held past the bound and the focus left on it: the late
         answer brings the card back, whose redraw takes the row - and its focused button - away before the message ends.
-        The person moved nothing, so the focus goes to the reading page's line as with an answer in time, not to nothing."""
+        The person moved nothing, so the focus goes to the number of that card as with an answer in time, not to nothing."""
         mine = self.verdict(2, "채택")
         page = self.on(n_open=1)
         self.to(page, 2)
@@ -2389,7 +2396,8 @@ class LateAnswer(PanelBase):
         page.wait_for_function(LATE + ".length===0")
         settle(page)
         got = page.evaluate(FOCUS)
-        self.assertTrue(got and got["panel"], "the late answer left the focus on %s" % got)
+        self.assertTrue(got, "the late answer left the focus on nothing")
+        self.assertEqual((got["act"], got["card"]), ("view", str(mine)))
 
     def test_in_the_floating_line_a_late_undo_keeps_its_target_readable_and_the_line_as_wide(self):
         """The pin panel closed, so the status line is the floating card at most 420px wide, and a verdict's save undo on it
@@ -3111,6 +3119,10 @@ class TallPanel(PanelBase):
         page.locator(WORD % (2, "채택")).click()
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
+        # The save's undo chip stands in the panel and would leave after six seconds, in the middle of a test: it stays.
+        page.evaluate(
+            "()=>NOTICES.forEach(n=>{if(n.place==='chip'){clearTimeout(n.timer);n.life=NOTICE_LIFE.STICKY;}})"
+        )
         page.locator(LINE_ACT % (2, "pv-reason-open")).click()
         settle(page)
         for i in range(10):

@@ -84,8 +84,8 @@ What it does and does not do:
 
 Exit status:
   0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
-  1  an error before any instance was restarted: bad arguments, no remote tag, the install failed (limn stays on the
-     current version) or the unit file could not be written.
+  1  an error before any instance was restarted: bad arguments, another update is running, no remote tag, the install
+     failed (limn stays on the current version) or the unit file could not be written.
   3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
      failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
      --ref v<previous version>.
@@ -123,7 +123,8 @@ Run it from the administrator's own account. It only prints; nothing is installe
 usage: limn remove <name>
 
 Stop and disable the instance's unit, take down its `tailscale serve` entry and delete its config, which frees its
-ports. The state folder with the pins is kept. `limn rm` is the same command.
+ports. The state folder with the pins is kept, and so is the token file (<config dir>/<name>.token): its token works
+again once an instance uses that state folder. `limn rm` is the same command.
 """,
     "run": """\
 usage: limn run <name>

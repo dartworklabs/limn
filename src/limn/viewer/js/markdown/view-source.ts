@@ -93,6 +93,30 @@ function limitText(limit: string) {
       return translate('Markdown을 읽지 못해 원문 줄로 보입니다');
   }
 }
+/** Why a Markdown text is not drawn for limit (MARKDOWN_LIMIT), as a sentence of its own: for a view that shows no source
+ * lines in its place (the rendered compare), where limitText would say that it does. */
+function limitReason(limit: string) {
+  switch (limit) {
+    case MARKDOWN_LIMIT.NESTING:
+      return translateTemplate('중첩이 {max}단을 넘습니다', { max: MARKDOWN_LIMITS.nesting });
+    case MARKDOWN_LIMIT.BLOCKS:
+      return translateTemplate('블록이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.blocks) });
+    case MARKDOWN_LIMIT.INLINES:
+      return translateTemplate('글 조각이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.inlines) });
+    case MARKDOWN_LIMIT.ELEMENTS:
+      return translateTemplate('그릴 요소가 너무 많습니다(한도 {max}개)', {
+        max: formatCount(MARKDOWN_LIMITS.elements),
+      });
+    case MARKDOWN_LIMIT.TIME:
+      return translateTemplate('읽는 데 {s}초가 넘게 걸립니다', { s: MARKDOWN_LIMITS.ms / 1000 });
+    case MARKDOWN_LIMIT.LOAD:
+      return translate('Markdown 파서를 불러오지 못했습니다');
+    case MARKDOWN_LIMIT.NUL:
+      return translate('원문에 NUL 문자(U+0000)가 있습니다');
+    default:
+      return translate('Markdown을 읽지 못했습니다');
+  }
+}
 // Source lines (default: those on screen, MARKDOWN_VIEW.lines) as line spans in a new div of class className -
 // span(text, line) makes the empty span of line number line - for the text surface (buildTextView), the Markdown
 // surface's line view (lineView) and the side pane's text document (split/view-source.ts). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
@@ -190,6 +214,7 @@ export {
   textNotice,
   markedCharactersText,
   limitText,
+  limitReason,
   srcLines,
   namesViewText,
 };

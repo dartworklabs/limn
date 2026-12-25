@@ -9,12 +9,14 @@ import {
   setDefaultDoc,
   setDocs,
   META,
+  numbersParagraphs,
 } from '../app/state.ts';
 import { type Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
+import { onFontsIn } from '../platform/fonts.ts';
 import { $, $$, eventElement, findAll, findElement, findMaybe, focusedElement, isDisabled } from '../platform/dom.ts';
 import { docInfo, pdoc, isMarkdownDoc } from './state.ts';
 import { pageNavigation, markdownSurface, documentNavigation, splitPane } from './state-seams.ts';
@@ -71,16 +73,20 @@ function initialDoc() {
   if (typeof last === 'string' && last && docInfo(last)) return last;
   return DOCS.length ? DOCS[0].key : null;
 }
-async function loadDocs() {
+/** Reads the document list into DOCS and answers whether it was read; unread, DOCS is empty. */
+async function loadDocs(): Promise<boolean> {
+  let read = true;
   try {
     const answer = (await api('GET /api/docs', { what: '문서 목록', silent: true })).data;
     setDocs(Array.isArray(answer.docs) ? answer.docs : []);
     setDefaultDoc(answer.default || (DOCS[0] && DOCS[0].key) || 'main');
   } catch (error) {
     setDocs([]);
+    read = false;
   }
   document.body.classList.toggle('docs-multi', multiDoc());
   $('#all-docs').hidden = !multiDoc();
+  return read;
 }
 function docCount(doc: string) {
   return OPEN_ALL.filter((pin) => pdoc(pin) === doc).length;
@@ -115,6 +121,7 @@ function docTip(entry: DocEntry) {
     (isFigureKind(entry.kind)
       ? ' · ' + translate('그림 문서(드래그하면 요소와 그 요소를 그린 코드 줄을 찾습니다)')
       : '') +
+    (numbersParagraphs(entry.kind) ? ' · ' + translate('위치 번호는 문단 번호입니다') : '') +
     (entry.building
       ? translate(' · 빌드 중')
       : entry.stale_build
@@ -487,7 +494,7 @@ if (window.ResizeObserver) {
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
-document.fonts.addEventListener('loadingdone', docFit);
+onFontsIn(docFit);
 // The row is a scroll box only for how it is painted (frame.css): it never scrolls. The current link's bar reaches 1px
 // under it, which a browser lets keys scroll after a press in the row (moving the links up 1px) - undone at once - and
 // for which Firefox gives the row a Tab stop of its own, a ring round all the links (index.html takes it out of the Tab

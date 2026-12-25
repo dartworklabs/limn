@@ -2,6 +2,7 @@
 import { isRecord } from '../platform/tables.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { MARKDOWN_LIMITS } from './state.ts';
+import { API_WAIT } from '../platform/api.ts';
 
 let MARKDOWN_WORKER: Worker | null = null;
 let MARKDOWN_JOB: MarkdownParseJob | null = null;
@@ -86,20 +87,47 @@ function jobAnswer(job: MarkdownParseJob, value: unknown): MarkdownParse | null 
   if (!isRecord(value) || value.id !== job.id) return null;
   return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
 }
+// The parse workers whose code has arrived (md-parse.mjs, {ready:true}).
+const READY_WORKERS = new WeakSet<Worker>();
+// The timer that ends a parse on worker, through stop: MARKDOWN_LIMITS.ms once the worker can parse. One that was just
+// started fetches its code first, and until that is here the parse waits as any read of this server does
+// (API_WAIT.READ): a slow connection, or a busy machine, is no document too hard to parse.
+function parseTimer(worker: Worker, stop: (answer: { ok: false; limit: string }) => void) {
+  return READY_WORKERS.has(worker)
+    ? setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms)
+    : setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD }), API_WAIT.READ);
+}
+// Takes the worker's word that it can parse now, and gives the job waiting on it, if any, its time from here. false for
+// any other message.
+function noteWorkerReady(
+  worker: Worker,
+  value: unknown,
+  job: MarkdownParseJob | null,
+  stop: (answer: { ok: false; limit: string }) => void,
+) {
+  if (!isRecord(value) || value.ready !== true) return false;
+  READY_WORKERS.add(worker);
+  if (job) {
+    clearTimeout(job.t);
+    job.t = parseTimer(worker, stop);
+  }
+  return true;
+}
 // Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs out of time
+// (parseTimer), fails to load or is taken over is stopped (terminate) and a new one starts next time.
 function parseMarkdown(text: string): Promise<MarkdownParse | null> {
   stopMarkdownParse(null);
   return new Promise((resolve) => {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message: MessageEvent<unknown>) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
+          const job = MARKDOWN_JOB;
+          if (noteWorkerReady(started, message.data, job, stopMarkdownParse)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           MARKDOWN_JOB = null;
@@ -118,7 +146,7 @@ function parseMarkdown(text: string): Promise<MarkdownParse | null> {
     MARKDOWN_JOB = {
       id,
       resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stopMarkdownParse),
     };
     const question: MarkdownParseQuestion = {
       id,
@@ -146,5 +174,5 @@ function advanceMarkdownSequence() {
   return ++MARKDOWN_SEQUENCE;
 }
 
-export { parseMarkdown, jobAnswer, advanceMarkdownSequence };
+export { MARKDOWN_JOB, parseMarkdown, jobAnswer, parseTimer, noteWorkerReady, advanceMarkdownSequence };
 export type { MarkdownParseJob, MarkdownToken, MarkdownParse, MarkdownParseQuestion };

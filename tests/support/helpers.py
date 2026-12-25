@@ -112,9 +112,22 @@ def extract_js_fn(name: str) -> str:
     test pasted. The declaration is found by tokens (helpers_js), so braces, quotes and '//' inside strings, regexes
     and comments never cut it short; a name that no script declares at the top level, or declares twice, raises. The
     tables come along because a pulled function reads them from the page's shared scope, which a node harness lacks.
+    So do the questions about HWP and Word documents it asks (_paragraph_prelude).
     """
-    fn = helpers_js.function_source(HTML, name)
+    fn = _paragraph_prelude(name, helpers_js.function_source(HTML, name))
     return helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn) + fn
+
+
+def _paragraph_prelude(name: str, source: str) -> str:
+    """The source of the pulled function `name`, after the page's own hasChangesView and numbersParagraphs
+    (js/app/state.ts) when it asks them. paragraphWords stands in as on a document with line numbers: the words of the
+    others are read in the browser (test_paragraph_documents_browser.py)."""
+    for asked in ("hasChangesView", "numbersParagraphs"):
+        if asked != name and re.search(r"\b%s\(" % asked, source):
+            source = helpers_js.function_source(HTML, asked) + "\n" + source
+    if name != "paragraphWords" and re.search(r"\bparagraphWords\(", source):
+        source = "function paragraphWords(text){return text;}\n" + source
+    return source
 
 
 # Stand-ins for the hooks of the viewer's update messages (js/documents/flow-updates.ts; platform/notices.ts groupNote and the gathering) for a node
@@ -133,7 +146,7 @@ var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
 function drawStatus(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
 var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
-function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} var LIST_READERS=[];
+function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} function dropLeftLayer(){} var LIST_READERS=[];
 function groupNote(group,data,view){const v=view(data); return lineNote(v.msg,v.kind,v.act,v.o);} function newsWithout(){return ()=>null;}
 """
 )
@@ -320,8 +333,11 @@ def js_source_diff() -> str:
             extract_js_fn(name)
             for name in (
                 "commonSubsequence",
+                "unquotedPath",
                 "patchFileName",
                 "revisionFiles",
+                "wordsSharedOnce",
+                "wordsAlone",
                 "changedWords",
                 "markedDiffLine",
                 "diffLine",

@@ -296,6 +296,8 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("captureVisit"),
                 extract_js_fn("currentVisit"),
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map(),API_WAIT={SAVE:10000};",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -321,6 +323,8 @@ class VisitLocalContinuations(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map(),API_WAIT={SAVE:10000};",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -357,8 +361,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -393,8 +400,15 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
+                extract_js_fn("cardBaseline"),
+                extract_js_fn("takeStored"),
+                extract_js_fn("editDirty"),
+                extract_js_fn("isQuestion"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -427,8 +441,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -517,10 +534,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 self.assertEqual(json.loads(run_node(js)), [f"핀 #1 위치를 쪽 {expected_page} 영역 로 바꿨습니다"])
 
     def test_repick_reply_updates_the_same_editor_after_document_switch(self):
-        """A dirty editor kept across documents receives the relocation revision without reviving its banner."""
+        """A dirty editor kept across documents receives the relocation revision without reviving its banner, and after a
+        refusal the pin as it is stored (takeStored)."""
         for status, pin, expected_lo, expected_snips in (
             (200, {"id": 1, "rev": 2, "lo": 2, "hi": 3, "file": "a.tex"}, 2, 1),
-            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 1, 0),
+            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 4, 1),
         ):
             with self.subTest(status=status):
                 js = "\n".join(
@@ -541,6 +559,7 @@ class VisitLocalContinuations(unittest.TestCase):
                         function translateTemplate(s){return s;}function quietNote(){said++;}function bannerNote(){said++;}
                         function cancelRepick(){cancels++;REPICK=null;}
                         function editSnip(){snips++;}function loadPins(){loads++;return Promise.resolve();}
+                        function takeStored(card,pin){card.base_rev=pin.rev;card.lo=pin.lo;card.hi=pin.hi;}
                         function api(){return new Promise(resolve=>{finish=resolve;});}
                         (async()=>{
                           const pending=applyRepick();DOC='b';SWITCHSEQ++;cancelRepick();
@@ -576,6 +595,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("stillOwns"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -608,6 +628,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -646,6 +667,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();

@@ -1,11 +1,16 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
+import errno
 import json
+import os
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import unittest
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -13,11 +18,24 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.builds import artifacts, engine, source_parse, typst_parse
-from limn.builds.queries import TypstGeometry
+from limn.builds.queries import LineMapGeometry
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, jreq, pick, ps, req, set_config, split_resp
+
+
+def stray_file(path: bytes) -> bool:
+    """Write a small file at `path`; False when the file system refuses the name, as the one of macOS does for bytes
+    that are not UTF-8."""
+    try:
+        with open(path, "wb") as stray:
+            stray.write(b"x")
+    except OSError as error:
+        if error.errno == errno.EILSEQ:
+            return False
+        raise
+    return True
 
 
 @given(st.binary(min_size=16, max_size=16), st.sampled_from(["ok", "fail", "ok_errors", None]))
@@ -75,6 +93,30 @@ class Typst(Base):
         self.assertEqual(result.src_hash, artifacts.doc_fingerprint(self.doc, ps.APP.C.state))
         self.assertFalse((self.src / "paper.pdf").exists())
 
+    def test_the_copy_a_killed_build_left_goes_with_the_next_build(self):
+        """The copy may be hundreds of MB, and a server that was killed cannot remove it itself."""
+        paths = ps.APP.C.paths
+        code = (
+            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import artifacts, engine\n"
+            "from limn.runtime.documents import Doc, RunPaths\nsrc, main, state = map(Path, sys.argv[1:])\n"
+            "doc = Doc('paper', 'Typst', 'typst', src, src / 'paper.typ', paths=RunPaths(src, main, state))\n"
+            "engine.shutil.which = lambda name: '/bin/limn-typst'\n"
+            "engine.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "engine.compile_typst(doc, artifacts.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
+        )
+        killed = subprocess.run(
+            [sys.executable, "-c", code, str(paths.src), str(paths.main), str(paths.state)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
+        self.assertEqual(len([p for p in self.doc.dir.iterdir() if p.is_dir()]), 1)
+        with patch("limn.builds.engine.shutil.which", return_value=None):
+            self.assertIsInstance(self.builds.build_all(self.doc), BuildFailed)
+        self.assertEqual([p for p in self.doc.dir.iterdir() if p.is_dir()], [])
+
     def test_same_typst_files_in_different_roots_have_distinct_fingerprints(self):
         """The input names and file bytes alone cannot tell the two registered trees apart."""
         hashes = set()
@@ -126,7 +168,7 @@ class Typst(Base):
             ["section.typ", 3, 1, 0.1, 0.5, 0.4, 0.1],
         ]
         (out / "typst.json").write_text(json.dumps(dict(version=1, pages=1, marks=marks)))
-        geometry = TypstGeometry(self.src, out)
+        geometry = LineMapGeometry(self.src, out)
         self.assertIsNone(geometry.hit(1, (0.1, 0.1, 0.4, 0.5)))
         self.assertEqual(geometry.hit(1, (0.25, 0.35, 0, 0)), (self.section, 1, 1))
         self.assertEqual(geometry.hit(1, (0.1, 0.3, 0.4, 0.3)), (self.section, 1, 3))
@@ -138,9 +180,42 @@ class Typst(Base):
         (self.src / "other").mkdir()
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
-        scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
+        scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_snapshot_holds_every_kind_of_file_a_typst_function_loads(self):
+        """A journal's citation style, the plugin of a package kept in the manuscript folder, binary data, a raw block's
+        theme and its syntax are files a source names; left out, the document that names one does not build."""
+        kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
+        for name in kinds:
+            (self.src / name).write_text("x")
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
+
+    def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
+        """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
+        name, so it is left out and the document still builds."""
+        if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
+            self.skipTest("this file system refuses a name that is not UTF-8")
+        dest = self.src.parent / "copy"
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, dest)
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"})
+        self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_a_file_no_typst_source_can_name_never_makes_the_manuscript_look_modified(self):
+        """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
+        manuscript, which no rebuild could clear, nor has the watch build again."""
+        saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        folder = os.fsencode(self.src)
+        os.mkdir(folder + b"/a\\b")
+        made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
+        self.assertEqual(made[-2:], [b"/a\\c.png", b"/a\\b/d.typ"])  # the first is a name some file systems refuse
+        for name in made:
+            os.utime(folder + name, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
@@ -354,6 +429,65 @@ class Typst(Base):
         self.assertIsInstance(replacement, BuildOk)
         self.assertNotEqual(original.src_hash, replacement.src_hash)
         self.assertIsInstance(start(second)[0], BuildSkipped)
+
+    def printed(self) -> list[str]:
+        """Build the manuscript and return the words of each page of its PDF, a page's words joined by one space."""
+        self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
+        text = subprocess.check_output(["pdftotext", artifacts.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
+        return [" ".join(page.split()) for page in text.split("\f")[:-1]]
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_byte_order_mark_is_no_text_of_the_manuscript(self):
+        """Some editors begin a UTF-8 file with a byte-order mark. Typst's own compiler reads past it; read as text, it
+        turned the first heading into a plain line and gave a file that begins with a page rule an empty first page."""
+        mark = b"\xef\xbb\xbf"
+        self.section.write_bytes(mark + b"= Section\n")
+        self.doc.main.write_bytes(mark + b'#set page(width: 200pt)\n= Opening\n#include "section.typ"\n')
+        self.assertEqual(self.printed(), ["Opening Section"])
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_manuscript_that_prints_the_date_is_built(self):
+        """A title block with datetime.today() prints this machine's date, or the date at the offset it names."""
+        self.section.write_text(
+            "#datetime.today().display() #datetime.today(offset: 14).display() #datetime.today(offset: -12).display()\n"
+        )
+
+        def dates() -> str:
+            """The three dates now: local, UTC+14 and UTC-12."""
+            now = datetime.now(timezone.utc)
+            return " ".join(
+                (now.astimezone(zone)).strftime("%Y-%m-%d")
+                for zone in (None, timezone(timedelta(hours=14)), timezone(timedelta(hours=-12)))
+            )
+
+        before = dates()
+        page = self.printed()[0]
+        self.assertTrue(before in page or dates() in page, page)
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_says_why_a_file_was_not_read(self):
+        """A name with a typing error is the usual reason for a build to fail. The author reads which file was looked for,
+        that a file is not UTF-8, or that packages are not downloaded - not that access was denied, as for all of them."""
+        (self.src / "legacy.typ").write_bytes(b"\xb0\xa1")
+        (self.src / "notes.txt").write_text("x")
+        for source, reason in (
+            ('#include "chapter/none.typ"', "file not found (searched at chapter/none.typ)"),
+            ('#image("gone.png")', "file not found (searched at gone.png)"),
+            ('#include "legacy.typ"', "file is not valid UTF-8"),
+            ('#include "notes.txt"', "not a Typst source file"),
+            ('#import "@preview/cetz:0.2.0"', "failed to load file (Limn downloads no packages)"),
+        ):
+            with self.subTest(source=source):
+                self.section.write_text("\n" + source + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertIn("section.typ:2: " + reason + "\n", failed.output)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

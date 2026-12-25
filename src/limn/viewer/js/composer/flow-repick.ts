@@ -5,6 +5,7 @@ import {
   LAYOUT,
   COARSE_POINTER_QUERY,
   META,
+  OPEN_ALL,
   PICKSEQ,
   REPICK,
   SWITCHSEQ,
@@ -107,7 +108,7 @@ async function startRepick() {
   if (!EDITOR.current) return;
   if (EDITOR.current.doc && EDITOR.current.doc !== DOC) {
     const editing = EDITOR.current,
-      opening = switchDoc(editing.doc),
+      opening = switchDoc(editing.doc, { retry: () => void startRepick() }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== editing.doc || EDITOR.current !== editing || visit !== SWITCHSEQ) return;
@@ -130,12 +131,14 @@ async function startRepick() {
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
 // region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
 // manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
-// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
-// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
-// pin. Does nothing without a candidate.
+// another place. On any other 409 a warning banner on top of the panel says why, and it brings an editor open on that pin
+// up to the stored pin as a refused save of its own does (takeStored: a note both sides changed is asked about before it
+// is written over), and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with
+// the stored pin. Does nothing without a candidate, nor while this re-place is already being saved: a second press would
+// name the revision the first one is changing, and be refused as if somebody else had changed the pin.
 async function applyRepick() {
   const repick = REPICK;
-  if (!repick || !repick.cand) return;
+  if (!repick || !repick.cand || repick.saving) return;
   const candidate = repick.cand,
     rung = levelOf(candidate, candidate.default_level),
     level = rung || candidate;
@@ -172,6 +175,7 @@ async function applyRepick() {
   // The revision this save is against: an open edit card for that pin keeps the current one, and a re-place a badge
   // drag began has none, so it carries the pin's own (docs/adr/0051-pin-badge-drag-reposition.md D6).
   const base = EDITOR.current && EDITOR.current.id === repick.id ? EDITOR.current.base_rev : repick.base_rev;
+  repick.saving = true;
   try {
     const { status, data } = await api('POST /api/pins/{id}/edit', {
       id: repick.id,
@@ -195,7 +199,10 @@ async function applyRepick() {
           : '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다',
         NOTICE_KIND.WARN,
       );
-      if (EDITOR.current === editing && editing && data.pin) editing.base_rev = data.pin.rev;
+      if (EDITOR.current === editing && editing && data.pin && editing.id === data.pin.id) {
+        pinFields().takeStored(editing, data.pin);
+        pinFields().snipEdit(true);
+      }
       if (currentVisit(visit) && REPICK === repick) cancelRepick();
       await composerPins().load();
       return;
@@ -228,6 +235,16 @@ async function applyRepick() {
       }),
     );
     await composerPins().load();
-  } catch (error) {}
+  } catch (error) {
+  } finally {
+    repick.saving = false;
+  }
 }
-export { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick };
+/** After each pin list: a re-place ends with its pin - deleted, or closed with no edit card left that keeps it. The list
+ * has said what became of the pin; its banner would go on offering a place for it. */
+function endGoneRepick() {
+  const repick = REPICK;
+  if (!repick || repick.saving || OPEN_ALL.some((pin) => pin.id === repick.id)) return;
+  if (!EDITOR.current || EDITOR.current.id !== repick.id) cancelRepick();
+}
+export { applyRepick, badgeMovePin, endGoneRepick, repickFromBadge, restartRepick, startRepick };

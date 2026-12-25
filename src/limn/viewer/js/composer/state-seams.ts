@@ -99,10 +99,13 @@ function composerQueue(): ComposerQueue {
 }
 
 // A pin's own fields that use the composer's text tools (pins/flow-edit.ts, pins/flow-reply.ts): the open edit card's
-// snippet after a range change and the reply box's outcome after a mention changes.
+// snippet after a range change, the card itself after a refused re-place, and the reply box's outcome after a mention
+// changes.
 interface PinFields {
   /** Reads the open edit card's snippet again (with its range ladder when withLevels). */
   snipEdit(withLevels: boolean): Promise<void>;
+  /** Takes the stored pin into its open edit card after a refusal; what the person changed in the card stays. */
+  takeStored(card: EditCard, pin: Pin): boolean;
   /** Draws the reply box's outcome line again. */
   drawReplyOutcome(): void;
 }

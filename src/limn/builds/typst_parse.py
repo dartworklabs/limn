@@ -1,4 +1,7 @@
-"""Bounded, build-local Typst frame geometry. All coordinates are page fractions."""
+"""The line map of a build: where each source line is printed, in page fractions, bounded and bound to that build.
+
+The Typst helper writes one with its pages, and a HWP or Word build makes one from the layout of its document, where a
+line is a paragraph (limn.builds.office_parse). The names of the files are those of the first use."""
 
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -7,6 +10,7 @@ from typing import NamedTuple, TypeGuard
 from limn.builds.source_parse import is_object
 from limn.platform.values import is_finite_num, is_int
 
+MAPPED_SUFFIXES = (".typ", ".hwp", ".hwpx", ".docx")
 MAP_NAME = "typst.json"
 MAP_LIMIT = 32 * 1024 * 1024
 INPUT_NAME = "typst-inputs.json"
@@ -22,10 +26,11 @@ class Mark(NamedTuple):
 
 
 def valid_name(name: object) -> TypeGuard[str]:
-    """Only relative, visible snapshot names may cross the helper boundary."""
+    """Only relative, visible snapshot names may cross the helper boundary. The helper reads names as UTF-8 and stops on
+    any other, so a name with raw bytes, which os.fsdecode gives as lone surrogates, is not one either."""
     return (
         isinstance(name, str)
-        and not any(c in name for c in "\0\r\n\\")
+        and not any(c in "\0\r\n\\" or "\ud800" <= c <= "\udfff" for c in name)
         and all(part and not part.startswith(".") for part in name.split("/"))
     )
 
@@ -78,7 +83,7 @@ def parse(data: dict[str, object], files: Mapping[str, Sequence[str]] | None = N
         name, line, page, x, y, w, h = row
         if not (
             valid_name(name)
-            and name.lower().endswith(".typ")
+            and name.lower().endswith(MAPPED_SUFFIXES)
             and is_int(line)
             and line > 0
             and (files is None or line <= len(files.get(name, ())))

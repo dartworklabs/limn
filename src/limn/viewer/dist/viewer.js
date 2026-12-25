@@ -36,11 +36,13 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst' });
+const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
   TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
   PDF: 'pdf',
   FIGURE: 'figure',
   MARKDOWN: 'markdown',
@@ -146,6 +148,56 @@ const MARKDOWN_LIMIT = Object.freeze({
   NUL: 'nul',
 }); // the limit a Markdown document's drawing hit (markdown/state.ts, MARKDOWN_LIMITS): #md's data-limit
 
+// ------------------------------------------------ Closed value tables platform code compares
+// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
+// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
+// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
+const EVENT_TYPE = Object.freeze({
+  MENTION: 'mention',
+  REVIEW_REQUESTED: 'review_requested',
+  REPLIED: 'replied',
+  REOPENED: 'reopened',
+  ASSIGNED: 'assigned',
+  DROPPED: 'dropped',
+}); // an event's `type` (events.EventType)
+const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
+// what a message reports (platform/notices.ts): its icon, colour and how it is read out
+const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
+const NOTICE_PLACE = Object.freeze({
+  LINE: 'line',
+  BANNER: 'banner',
+  CHIP: 'chip',
+  ROW: 'row',
+  CARD: 'card',
+  TRASH: 'trash',
+}); // where a message is drawn (platform/notices.ts)
+const NOTICE_HOST = Object.freeze({
+  COMPOSER: 'composer',
+  LIST: 'list',
+  REVIEW: 'review',
+  TRASH: 'trash',
+  LINE: 'line',
+}); // a banner's panel or section; LINE puts an api() error on the status line
+// how long a message stays (armNotice)
+const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
+// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
+const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
+// what a message is about, so that it goes with it (endTopic): what a first-visit hint asks for - a selection, the panel
+// opened, a pin kept while cut off - and the restored draft on screen
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline', DRAFT: 'draft' });
+// the pin list's order (orderPins); index.html data-order
+const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
+// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
+// key the table does not name, so the caller's fallback stands for both.
+function tableEntry(table, key) {
+  return key == null ? undefined : table[key];
+}
+// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
+// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
+function isRecord(value) {
+  return typeof value === 'object' && value !== null;
+}
+
 ('use strict');
 const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 // Reduced motion (live, not only at load): read where it acts and never kept, so a setting changed with the page open
@@ -175,10 +227,53 @@ const BAND_MODE = Object.freeze({
 function isFigureKind(kind) {
   return kind === DOC_KIND.FIGURE;
 }
-// Whether a document of this `kind` is rebuilt from its source: a LaTeX or Typst manuscript. A view-only PDF and a figure redraw
+// Whether a document of this `kind` is rebuilt from its source: a LaTeX, Typst, HWP or Word manuscript. A view-only PDF and a figure redraw
 // when their files change, so they have no rebuild and word a finished build as a redraw.
 function buildsFromSource(kind) {
-  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST;
+  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST || numbersParagraphs(kind);
+}
+// Whether the line numbers of a document of this `kind` are paragraph numbers (the server's numbers_paragraphs,
+// limn.runtime.documents.Doc.numbers_paragraphs): a HWP and a Word one.
+function numbersParagraphs(kind) {
+  return kind === DOC_KIND.HWP || kind === DOC_KIND.WORD;
+}
+// Whether a document of this `kind` has the changes view (the server's shows_revisions): every kind but Typst.
+// latexdiff compares LaTeX only; a figure, a browser-drawn document and one read by its paragraphs compare in their own
+// ways.
+function hasChangesView(kind) {
+  return kind !== DOC_KIND.TYPST;
+}
+// What the words about lines say in a document whose numbers are paragraph numbers.
+const PARAGRAPH_WORDS = Object.freeze({
+  '{n}줄': '{n}문단',
+  '드래그한 줄': '드래그한 문단',
+  '드래그한 줄 {range}': '드래그한 문단 {range}',
+  '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
+  '넓히기 전에 드래그 영역이 직접 가리킨 줄만 잡습니다': '넓히기 전에 드래그 영역이 직접 가리킨 문단만 잡습니다',
+  '흐린 줄을 누르면 그 줄까지 넓어집니다': '흐린 문단을 누르면 그 문단까지 넓어집니다',
+  '흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다':
+    '흐린 문단을 누르면 그 문단까지 넓어지고, −를 누르면 그 문단이 빠집니다',
+  '이 줄 빼기 (L{n})': '이 문단 빼기 (L{n})',
+  '제안 수정은 80줄까지': '제안 수정은 80문단까지',
+  '소스 변경 내용을 읽는 중입니다.': '변경 내용을 읽는 중입니다.',
+  '소스 변경 내용을 읽지 못했습니다.': '변경 내용을 읽지 못했습니다.',
+  '소스 변경 내용을 읽지 못했습니다: {error}': '변경 내용을 읽지 못했습니다: {error}',
+  '변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.':
+    '변경 내용이 커서 앞부분만 표시했습니다.',
+  '이 줄을 바꾼 가장 최근 커밋': '이 문단을 바꾼 가장 최근 커밋',
+  '에이전트가 기록한 줄': '에이전트가 기록한 문단',
+  '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다':
+    '이 커밋의 변경에서 핀이 가리키는 문단을 찾지 못했습니다 — 가장 가까운 문단을 보입니다',
+  '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다':
+    '핀이 가리키는 문단은 바뀌지 않았고 바로 곁(±5문단)이 바뀌었습니다 — 가장 가까운 문단을 보입니다',
+  '강조한 줄이 핀 범위입니다': '테두리를 두른 문단이 핀이 가리키는 문단입니다',
+  '제안 수정은 80줄까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다':
+    '제안 수정은 80문단까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다',
+});
+// The UI words `text` (a key of the English table) as a document of this `kind`, or the one on screen, says them: about
+// paragraphs instead of lines when its numbers are paragraph numbers.
+function paragraphWords(text, kind = META?.kind) {
+  return (numbersParagraphs(kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -741,55 +836,6 @@ function findAnyPin(id) {
   );
 }
 
-// ------------------------------------------------ Closed value tables platform code compares
-// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
-// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
-// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
-const EVENT_TYPE = Object.freeze({
-  MENTION: 'mention',
-  REVIEW_REQUESTED: 'review_requested',
-  REPLIED: 'replied',
-  REOPENED: 'reopened',
-  ASSIGNED: 'assigned',
-  DROPPED: 'dropped',
-}); // an event's `type` (events.EventType)
-const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
-// what a message reports (platform/notices.ts): its icon, colour and how it is read out
-const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
-const NOTICE_PLACE = Object.freeze({
-  LINE: 'line',
-  BANNER: 'banner',
-  CHIP: 'chip',
-  ROW: 'row',
-  CARD: 'card',
-  TRASH: 'trash',
-}); // where a message is drawn (platform/notices.ts)
-const NOTICE_HOST = Object.freeze({
-  COMPOSER: 'composer',
-  LIST: 'list',
-  REVIEW: 'review',
-  TRASH: 'trash',
-  LINE: 'line',
-}); // a banner's panel or section; LINE puts an api() error on the status line
-// how long a message stays (armNotice)
-const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
-// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
-const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
-// the pin list's order (orderPins); index.html data-order
-const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
-// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
-// key the table does not name, so the caller's fallback stands for both.
-function tableEntry(table, key) {
-  return key == null ? undefined : table[key];
-}
-// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
-// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
-
 // ------------------------------------------------ DOM lookups, escaping, icons
 // $ and $$ look up the page's elements, esc() escapes text for markup (platform/markup.ts builds on it), ICONS is the
 // bundled Lucide table, and typingNow() says whether a text field has the focus.
@@ -806,6 +852,22 @@ const esc = (text) =>
 // that looks for the controls around the target finds none there.
 function eventElement(event) {
   return event.target instanceof Element ? event.target : null;
+}
+// Whether the press a drag began with is a mouse's that named the button it held. Kept with the drag for releaseLost: a
+// pen, or a mouse whose press named none, cannot tell a lost release.
+function namesButtons(press) {
+  return press.pointerType === 'mouse' && press.buttons > 0;
+}
+// Whether a move of a drag's pointer says that its release never came, as when a menu or a dialog of the system took it:
+// the mouse moves with every button up. A button that went down during the drag and outlasts the left one still holds
+// the drag, whose pointerup comes with the last button. named: namesButtons of the drag's press.
+function releaseLost(named, move) {
+  return named && !move.buttons;
+}
+// Whether a key is held with Alt, Ctrl or ⌘: another key than the one alone, which a control that answers the plain key
+// leaves to the browser (Alt+← is its Back) or to the viewer's own shortcuts.
+function withModifier(event) {
+  return event.altKey || event.ctrlKey || event.metaKey;
 }
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
@@ -838,6 +900,8 @@ function eventClosest(event, selector, type) {
   const target = eventElement(event);
   return target ? findClosest(target, selector, type) : null;
 }
+// The keys a browser scrolls by, with nothing in focus that has its own use for them.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 // Whether a text field has focus - a textarea, a text input or editable content - which on a touch screen means the
 // keyboard is up.
 function typingNow() {
@@ -1107,10 +1171,11 @@ function hoverTip(event) {
   const target = eventElement(event);
   const element = target ? findClosest(target, '[data-tip]', HTMLElement) : null;
   // Opening a panel can send mouseover for a new control under a stationary pointer.
-  // Dismiss the covered description and wait for intentional motion within the new control.
+  // Dismiss the covered description and wait for intentional motion within the new control. The description the
+  // keyboard's focus shows is not the pointer's: what appears under a resting mouse leaves it.
   if (MOUSE_AT && event.type === 'mouseover' && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) {
     if (element === armedTipElement) return;
-    hideTip();
+    if (!keyInput() || !armedTipElement?.contains(document.activeElement)) hideTip();
     waitForMotion = !!element;
     return;
   }
@@ -2069,6 +2134,7 @@ function makeNotice(fields) {
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
+    kept: fields.kept == null ? null : fields.kept,
     sec: fields.sec || '',
     prev: fields.prev == null ? null : fields.prev,
     rec: fields.rec || null,
@@ -2132,7 +2198,7 @@ function quietNote(message) {
 // by its action), alert (a warning read out as an alert: a banner whose place was not on screen), source (an error's:
 // one entry per source - sourceEntry), undo (it offers an undo: lineCap never evicts it). An error is always an alert:
 // read out assertively (#sr-alert) and first on the line (statusList). An error from a source that already has one
-// replaces it - and when its words are the same it is that one, kept and not said again. Past LINE_MAX the oldest
+// replaces it - and when its words are the same it is that one, kept and not said again (saidAgain). Past LINE_MAX the oldest
 // information leaves, then the oldest error, never an undo (lineCap). Any other message is read out by the line when it
 // shows it, else - another one holds the line - politely (#sr-news).
 function lineNote(message, kind, act, options) {
@@ -2145,7 +2211,7 @@ function lineNote(message, kind, act, options) {
   if (options.source) {
     const old = sourceEntry(options.source);
     if (old) {
-      if (old.place === NOTICE_PLACE.LINE && sameWords(old, text, kind)) return old;
+      if (old.place === NOTICE_PLACE.LINE && saidAgain(old, text, kind, act)) return old;
       endNotice(old, true);
     }
   }
@@ -2197,6 +2263,13 @@ function isUndo(notice) {
 function sameWords(notice, text, kind) {
   const [title, description] = splitMessage(text);
   return notice.kind === kind && notice.title === title && notice.desc === description;
+}
+// Whether a source's message says what `notice`, its last one, still says, with the same button. That one then stands for
+// it and its button does what the new one would: [다시 시도] sends what was last tried, not what failed the first time.
+function saidAgain(notice, text, kind, act) {
+  if (!sameWords(notice, text, kind) || notice.act?.label !== act?.label) return false;
+  notice.act = act || null;
+  return true;
 }
 // The message an error source has standing (one at most - a repeat replaces it), or null. A source is a request (its
 // method and URL, which names its pin and document, with what it asks of that URL - api()'s intent) or a named one.
@@ -2251,7 +2324,8 @@ function bannerNote(
   if (options.source) {
     const same = sourceEntry(options.source);
     if (same) {
-      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && sameWords(same, text, kind)) return same;
+      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && saidAgain(same, text, kind, act))
+        return same;
       endNotice(same, true);
     }
   }
@@ -2486,7 +2560,8 @@ function dotHeld(dot) {
 
 // Read before a message goes. A button of it with the focus goes with it, and what is returned, called once it has
 // gone, finds the focus a place: on a document with page lines the line of the page the button was on (a chip's) or the
-// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. Called
+// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. A row in a
+// card's place gives it to that card, which its [되돌리기] brought back, when it was pressed by keyboard. Called
 // where nothing took the focus meanwhile; a press with a reason being typed leaves it in its field (noticeAct). With a
 // card's editor or reply open it is left out of the pages: there a digit is the pages' verdict key (verdictKey shuts
 // them for a focus outside the pages), and a person in the middle of a reply did not ask for that. anyDoc: on a
@@ -2496,10 +2571,12 @@ function noticeFocusBack(notice, anyDoc) {
   const focused = focusedElement();
   const own = !!focused && !!focused.closest('[data-act^="notice-"][data-n="' + notice.n + '"]');
   const line = own && focused ? findClosest(focused, '#doc .pv', HTMLElement) : null,
-    page = line ? Number(line.dataset.page) || 0 : 0;
+    page = line ? Number(line.dataset.page) || 0 : 0,
+    pin = notice.place === NOTICE_PLACE.ROW && document.documentElement.dataset.input !== 'pointer' ? notice.pin : null;
   return () => {
     const nowFocused = document.activeElement;
     if (!own || (nowFocused && nowFocused !== document.body) || focusAfterNotice().fieldOpen()) return;
+    if (pin != null && focusAfterNotice().focusCard(pin)) return;
     const lines = focusAfterNotice().pageLinesOn();
     if (lines ? !focusAfterNotice().focusLine(page || focusAfterNotice().readingLinePage()) : anyDoc) searchToPage();
   };
@@ -2649,7 +2726,8 @@ function noticeClose(number) {
   endNotice(notice, false, true);
   back();
 }
-// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened).
+// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened),
+// the word of a restored draft with that draft (DRAFT).
 function endTopic(topic) {
   NOTICES.forEach((notice) => {
     if (notice.topic === topic) endNotice(notice, false, true);
@@ -3348,6 +3426,8 @@ function drawChips(focus) {
       return;
     }
     const anchor =
+      // a pin kept while cut off has no number yet: its own dotted mark (offline/view.ts)
+      (notice.kept !== null && findMaybe(document, '.qmark[data-qid="' + notice.kept + '"]', HTMLElement)) ||
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
       findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
@@ -3478,16 +3558,24 @@ function placeChips() {
     chipInRoom(chip, anchor);
   });
 }
-let CHIP_FRAME = 0;
+let CHIP_FRAME = 0,
+  CHIP_PLACINGS = 0;
+// The next frame places the chips, for as many frames as are still asked for (CHIP_PLACINGS).
+function placeChipsNextFrame() {
+  CHIP_FRAME = requestAnimationFrame(() => {
+    CHIP_FRAME = 0;
+    placeChips();
+    chipsClearOfBar();
+    if (--CHIP_PLACINGS > 0) placeChipsNextFrame();
+  });
+}
+// Twice for a scroll: in its own frame Safari's engine still gives a floating verdict line's place from before the
+// scroll, and a chip that keeps off that line's words (chipInRoom) stayed on them after the last one.
 $('#left').addEventListener(
   'scroll',
   () => {
-    if (!CHIP_FRAME)
-      CHIP_FRAME = requestAnimationFrame(() => {
-        CHIP_FRAME = 0;
-        placeChips();
-        chipsClearOfBar();
-      });
+    CHIP_PLACINGS = 2;
+    if (!CHIP_FRAME) placeChipsNextFrame();
   },
   { passive: true },
 );
@@ -3499,6 +3587,13 @@ function settleChip(notice) {
   if (!notice || !NOTICES.has(notice.n) || notice.place !== NOTICE_PLACE.CHIP) return;
   notice.pending = false;
   drawChips();
+}
+/** The offline queue now holds the records `held`: the undo of keeping any other ends, on its mark or on the status
+ * line. That record was sent or was dropped in the list, where its own undo stands. A pressed one waits for its answer. */
+function endKeptOffers(held) {
+  NOTICES.forEach((notice) => {
+    if (notice.kept !== null && !held.has(notice.kept) && !notice.busy) endNotice(notice, true);
+  });
 }
 // Moves an undo whose place left the screen to the status line, with the same action, what it holds (gone) and life; a
 // TIMER one gets a window of its own there. A pressed one (busy: its request is out) does not move - it is offered
@@ -3519,6 +3614,7 @@ function offerToLine(notice) {
     literal: true,
     undo: true,
     quiet: true,
+    kept: notice.kept,
   }); // said when it came: not again as it moves
   DEFERRED.forEach((send) => {
     if (send.note === notice) send.note = moved;
@@ -3617,15 +3713,16 @@ document.addEventListener('visibilitychange', () => {
 // back for as long as the system lets a connection wait - a minute and more. Everything that tells "cut off" from
 // "connected" hangs on a request failing, so a request that only waited would leave the viewer connected and busy: the
 // light poll would count no failure, a drag's composer would not open, a save would not end and nothing would reach the
-// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL the light poll, and
-// the question a send of the queue starts with READ a document read that has a stored answer to fall back on
-// (offline/flow.ts OFF_READS) PICK finding a selection's lines SAVE writing a new pin SEND a request of the queue's
-// send Requests without one (a rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says
-// the last request that ended got no answer (or the worker answered this page from its copy because the network did
-// not, offlineAskDown). While it stands and a stored answer may serve (offlineMayServe), a document read with a stored
-// answer is answered from it without asking: a visit's first reads are made one after another, and each waiting out its
-// own request would draw the page a read's wait later, every time. The light poll always asks, and its answer - any
-// answer - takes API_OUT down.
+// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL: the light poll, and
+// the question a send of the queue starts with. READ: a document read that has a stored answer to fall back on
+// (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check). PICK:
+// finding a selection's lines. SAVE: a write to a pin, to who comes in or to a pair's link. SEND: a request of the
+// queue's send. A document read and a pin's write have theirs without asking (requestApi). A request without one (a
+// rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says the last request that ended
+// got no answer (or the worker answered this page from its copy because the network did not, offlineAskDown). While it
+// stands and a stored answer may serve (offlineMayServe), a document read with a stored answer is answered from it
+// without asking: a visit's first reads are made one after another, and each waiting out its own request would draw the
+// page a read's wait later, every time. The light poll always asks, and its answer - any answer - takes API_OUT down.
 // The copies kept for reading while cut off (offline/flow.ts): a document read's key, whether a stored answer may
 // serve, the stored answer, saying once how old it is, the connection back, keeping an answer. Platform knows no
 // feature, so this is a seam: js/main.ts registers it once, before boot() runs (no code that runs while the script loads
@@ -3725,7 +3822,8 @@ async function requestApi(
       return { status: kept.status, data: kept.data, cached: true };
     }
   }
-  const wait = options.wait || (read ? API_WAIT.READ : 0);
+  const pinWrite = endpoint.startsWith('POST /api/pin'); // POST /api/pin itself and all of /api/pins/{id}
+  const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
   let timer = undefined;
   const controller = wait ? new AbortController() : null;
   if (controller) {
@@ -3753,12 +3851,13 @@ async function requestApi(
   try {
     body = await response.json();
   } catch (error) {
-    if (options.signal && options.signal.aborted) {
-      clearTimeout(timer);
-      throw error;
-    } // a body the caller's signal cut off is no answer, not an empty one
-    if (controller && controller.signal.aborted) return apiUnanswered(endpoint, url, options, error);
-  } // nor is one the wait ran out on
+    clearTimeout(timer);
+    // A body the caller's signal cut off is no answer, not an empty one. Nor is one the wait ran out on, or one the
+    // connection was lost in: only a body that came whole fails to parse.
+    if (options.signal && options.signal.aborted) throw error;
+    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+      return apiUnanswered(endpoint, url, options, error);
+  }
   clearTimeout(timer);
   API_OUT = false;
   const status = response.status;
@@ -4089,10 +4188,12 @@ function armGlide(to) {
     setJumpTarget(top);
     IS_GLIDING = true;
     LAST_SCROLL_AT = performance.now();
-  } else if (JUMP_TARGET !== null) {
-    setJumpTarget(null);
+  } else {
+    // This scroll replaces a glide in flight (reduced motion turned on during it), and its guard goes with it - also one
+    // whose target lapsed before it ended, as a slow machine's does (lapseJump).
+    if (JUMP_TARGET !== null) setJumpTarget(null);
     IS_GLIDING = false;
-  } // this scroll replaces a glide in flight (reduced motion turned on during it): its guard goes with it
+  }
   return how;
 }
 function glideTo(top) {
@@ -4127,6 +4228,25 @@ function setLastScrollAt(value) {
 // How far under the top of the PDF pane the reading line is: a quarter of the pane's height, at most 160px.
 function readingDepth(pane) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
+}
+
+// ------------------------------------------------ Web fonts that come in late
+// The page's FontFaceSet and one way to hear that fonts have come in (onFontsIn), the same in every browser.
+
+/** The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds
+ * it, often while the page still starts, and the listeners on it go with it: no font that came after that was heard of. */
+const PAGE_FONTS = document.fonts;
+
+/** Call listener each time the web fonts that began to load are in: those on their way as the page starts, and later
+ * ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts begin to load and
+ * never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
+ * FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had. */
+function onFontsIn(listener) {
+  const callOnceIn = () => {
+    void PAGE_FONTS.ready.then(listener);
+  };
+  PAGE_FONTS.addEventListener('loading', callOnceIn);
+  callOnceIn();
 }
 
 // The width last shown and its bounds - the handle's ARIA value while the panel is open (gripAria).
@@ -4359,6 +4479,12 @@ function panelField() {
 // registered there.
 let BACK = null,
   BACK_SKIP = false;
+// What waits for the entry on its way out (afterLayerEntry).
+let AFTER_ENTRY = [];
+// How long the browser has to end the viewer's own step back. It takes milliseconds or never comes: a Chrome drops the
+// step without a word on a page that was reloaded out of a note being written.
+const STEP_BACK_MS = 1000;
+let STEP_BACK_TIMER = undefined;
 // Which layer covers the document for a band (overlay = MID_OVERLAY): an open bottom-sheet dialog on top (dialogOpen -
 // the caller passes it only without CloseWatcher, where a modal dialog takes the back gesture itself), then the outline
 // overlay (the mid bands and the tablet sheet), then a sheet (phone, tablet) or the overlay panel (mid-overlay, a short
@@ -4394,7 +4520,9 @@ function syncBackLayer(closeTopLayer) {
   if (want && !BACK) armBack(closeTopLayer);
   else if (!want && BACK) disarmBack();
 }
-// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing.
+// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing. While
+// the last layer's entry is still on its way out (BACK_SKIP: a panel that takes the outline's place) a new one would go
+// with it, and the next back would leave Limn, so it is pushed once that one has gone (watchBackLayer).
 function armBack(closeTopLayer) {
   if (window.CloseWatcher) {
     try {
@@ -4409,10 +4537,21 @@ function armBack(closeTopLayer) {
       return;
     } catch (error) {}
   }
-  window.history.pushState({ limnLayer: 1 }, '', window.location.href);
   BACK = { kind: 'history' };
+  if (!BACK_SKIP) pushLayerEntry();
 }
-// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped).
+// Whether the history entry on screen is a layer's: the one of now, or one a reload with the layer open came back to.
+function onLayerEntry() {
+  const state = window.history.state;
+  return isRecord(state) && !!state.limnLayer;
+}
+// The history entry that stands for the open layer: the same URL, marked as ours. An entry a reload came back to is
+// that one: another on top of it would cost a press of back that does nothing.
+function pushLayerEntry() {
+  if (!onLayerEntry()) window.history.pushState({ limnLayer: 1 }, '', window.location.href);
+}
+// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped). A
+// layer still waiting for the last one's entry to go has none of its own to pop.
 function disarmBack() {
   const layer = BACK;
   BACK = null;
@@ -4421,11 +4560,43 @@ function disarmBack() {
     if (layer.w) layer.w.destroy();
     return;
   }
-  const state = window.history.state;
-  if (isRecord(state) && state.limnLayer) {
-    BACK_SKIP = true;
-    window.history.back();
-  }
+  popLayerEntry();
+}
+// Pops the layer's entry on screen, if there is one and it is not on its way out already. A step the browser does not
+// end in time is given up and not asked for again: were it only late, a second one would leave Limn. The entry then
+// stays, for the next layer to use.
+function popLayerEntry() {
+  if (BACK_SKIP || !onLayerEntry()) return;
+  BACK_SKIP = true;
+  STEP_BACK_TIMER = setTimeout(endStepBack, STEP_BACK_MS);
+  window.history.back();
+}
+// The viewer's own step back has ended or is given up: a layer opened meanwhile gets its entry, and what waited runs.
+function endStepBack() {
+  clearTimeout(STEP_BACK_TIMER);
+  BACK_SKIP = false;
+  if (BACK && BACK.kind === 'history') pushLayerEntry();
+  const waiting = AFTER_ENTRY;
+  AFTER_ENTRY = [];
+  for (const act of waiting) act();
+}
+/** Run an act that adds a history entry: now, or while a closed layer's entry is still on its way out, once that one has
+ * gone or is given up - history.back() ends later, and would take the new entry in its place. */
+function afterLayerEntry(act) {
+  if (BACK_SKIP) AFTER_ENTRY.push(act);
+  else act();
+}
+// Called once boot() has put its layers up (a kept draft opens its sheet), and while it still waits for its first
+// document: with none open, the entry of a layer that was open when the page was reloaded goes, or the next back would
+// do nothing. The address stays the one on screen: the entry below may name the document the layer was opened over, and
+// a page that has no document yet opens the one its address names.
+function dropLeftLayer() {
+  if (BACK || BACK_SKIP || !onLayerEntry()) return;
+  const address = window.location.href;
+  popLayerEntry();
+  afterLayerEntry(() => {
+    if (window.location.href !== address) window.history.replaceState(window.history.state, '', address);
+  });
 }
 // Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
 // while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the
@@ -4441,7 +4612,7 @@ function watchBackLayer(closeTopLayer, setHash, namesPin) {
     if (!ours || (!BACK_SKIP && namesPin())) return;
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
-      BACK_SKIP = false;
+      endStepBack();
       return;
     }
     BACK = null;
@@ -4706,7 +4877,9 @@ function applySide() {
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
 // (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
-// opening. Opening counts as seeing the list (noticeSeen).
+// opening. In wide the page is fitted again to the PDF area either way (relayout): at once without a slide, before a
+// caller scrolls to a place on it, else as the slide ends; compact does so when it sees the area's size change. Opening
+// counts as seeing the list (noticeSeen).
 function setSide(open, remember, slide) {
   if (open) {
     $('#list').hidden = false;
@@ -4752,9 +4925,11 @@ function setPanelOpen(open, remember, slide) {
   applySide();
   if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
+  // Wide: the PDF area has its new width now, or once the slide ends (finishSideSlide).
+  if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_SLIDE) relayout();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).
-  if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
+  else if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
 }
 // The panel's slide (0.18s; none with reduced motion, and none beside the document at 901-1099px, where the page
 // re-fits instead). While it slides out the body keeps side-open, so the layout does not jump until it is gone.
@@ -4770,13 +4945,15 @@ function startSideSlide(kind, ms) {
   document.body.classList.add('side-' + kind);
   SIDE_SLIDE = { kind, t: setTimeout(finishSideSlide, ms) };
 }
-// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back) -
-// a handle pressed mid-slide starts from the settled state, not from a half-slid one.
+// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back;
+// in wide the page is fitted to the room left either way) - a handle pressed mid-slide starts from the settled state,
+// not from a half-slid one.
 function finishSideSlide() {
   if (!SIDE_SLIDE) return;
   endSideSlide();
   applySide();
-  if (!SIDE_OPEN) applySideWidth();
+  if (LAYOUT === LAYOUT_MODE.WIDE) relayout();
+  else if (!SIDE_OPEN) applySideWidth();
 }
 // Stops a running slide at once without settling anything - the caller re-applies the panel (setSide, applyLayout); a
 // handle drag uses finishSideSlide() instead.
@@ -4919,8 +5096,8 @@ function bandStale() {
 }
 // Even a mere #left width change from expanding/collapsing the panel (compact) re-fits the page width. The layout is
 // never changed directly in the callback - it is deferred to the next frame (avoids a ResizeObserver loop warning).
-// wide reacts only to window-size changes. Never re-fit while the handle is being dragged (body.resizing) -
-// setSideWidth fits it once on release.
+// wide re-fits when the window's size changes and when its panel opens or collapses (setPanelOpen). Never re-fit while
+// the handle is being dragged (body.resizing) - setSideWidth fits it once on release.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     if (LAYOUT && LAYOUT !== LAYOUT_MODE.WIDE && !document.body.classList.contains('resizing')) scheduleRelayout();
@@ -5024,7 +5201,7 @@ document.addEventListener('keydown', holdCaret, true);
 // caret there as in a writable field - five lines a page - and lines it up with the scrollers outside as well, so the
 // pane would move from the middle of the field on either key. So their default is dropped there too, and the field
 // scrolls by Chromium's own page step (7/8 of what it shows), the caret where it stands.
-// pdf/view-outline.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
+// platform/dom.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
 const PAGE_KEYS = new Set(['PageUp', 'PageDown']);
 // Chromium's page scroll: 7/8 of what the scroller shows, in whole pixels.
 const PAGE_STEP = 0.875;
@@ -5494,8 +5671,8 @@ function watchFrameSize() {
   // The interface font arrives after the first layout (docs/handbook/viewer.md §글꼴): font-display: swap draws a text in
   // a fallback until its slice of Pretendard has loaded, and a slice loads when a character of its range first shows.
   // What was measured from text in the meantime - the sheet bar's steps (fitBarWords) and an open sheet's ink line
-  // (footInk, headInk) - is measured again each time a load finishes.
-  document.fonts.addEventListener('loadingdone', () => {
+  // (footInk, headInk) - is measured again each time fonts that began to load are in.
+  onFontsIn(() => {
     frameHost().fitBarWords();
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();
@@ -5564,17 +5741,20 @@ let RESULT = null;
 function setResult(result) {
   RESULT = result;
 }
-/** Whether the screen on show is older than the server: a write went through and the read that should have followed it
- * failed. While it is, the lists are not drawn - only what the server said and why they are missing. */
-let STALE = false;
-function setStale(stale) {
-  STALE = stale;
+/** Why the lists in hand are not drawn, or '' while they are: the last read failed, maybe the one after a write that went
+ * through, so they may be older than the server. The screen then shows this and what the server said. */
+let STALE = '';
+/** Whether STALE says that a change went through: a read that fails after it does not take that off the screen. */
+let STALE_AFTER_CHANGE = false;
+function setStale(why, afterChange = false) {
+  STALE = why;
+  STALE_AFTER_CHANGE = afterChange;
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */
-let NOTE = '';
+let NOTE$1 = '';
 function setNote(text) {
-  NOTE = text;
+  NOTE$1 = text;
 }
 
 // ------------------------------------------------ Access management: what the screen may offer, as pure decisions
@@ -5773,15 +5953,16 @@ function unmanagedBand(view) {
           ? html`<small class="acc-band-s" translate="no">--allow ${allow.join(', ')}</small>`
           : view.args.members_only
             ? html`<small class="acc-band-s">${translate('--members-only 로 멤버만 들어옵니다')}</small>`
-            : html`<small class="acc-band-s">${translate('지금은 테일넷의 누구나 들어옵니다')}</small>`
+            : html`<small class="acc-band-s">${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다')}</small>`
       }
     </p>
     <button class="btn-sm btn-default acc-band-b" data-act="access-manage">${translate('화면 관리로 전환')}</button>
   </div>`;
 }
-/** Why the last change was refused, inside the screen: a banner would stand behind the modal dialog. */
-function noteLine() {
-  return NOTE ? html`<p class="acc-err errline flush" role="alert">${NOTE}</p>` : null;
+/** A message inside the screen - why the last change was refused, or why the lists are away -, or nothing for '': a banner
+ * would stand behind the modal dialog. */
+function errorLine(text) {
+  return text ? html`<p class="acc-err errline flush" role="alert">${text}</p>` : null;
 }
 /** The line that says how the instance decides admission now. */
 function statusLine(view) {
@@ -5862,14 +6043,14 @@ function summaryLine(transition) {
 /** The transition view: two columns side by side (stacked in compact), the checkboxes in the right one. */
 function transitionColumns(transition, everyone) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
+    ${errorLine(NOTE$1)}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
     <p class="acc-note">
       ${translate('전환하면 이 목록이 입장을 정합니다 — [전환 뒤 들어오는 사람]에서 계속 들어올 사람을 고르세요')}
     </p>
     ${
       everyone
         ? html`<p class="acc-note">
-            ${translate('지금은 테일넷의 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
+            ${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
           </p>`
         : null
     }
@@ -5914,7 +6095,8 @@ function offLine(member) {
  * that names nobody who could get in (empty, or only logins no person could hold) - no one at all. The server says which (after_everyone), so the empty list is never read as
  * "nobody" by mistake. */
 function offAfterRows(view, preview) {
-  if (preview.after_everyone) return html`<p class="acc-every">${translate('신원 헤더가 확인한 테일넷의 모두')}</p>`;
+  if (preview.after_everyone)
+    return html`<p class="acc-every">${translate('테일넷이나 인증 프록시로 로그인한 모두')}</p>`;
   if (!preview.admitted_after.length)
     return html`<p class="acc-every">${translate('아무도 들어오지 못합니다 — 목록에 들어올 수 있는 로그인이 없습니다')}</p>`;
   return loginRows(preview.admitted_after, view.members).map(offLine);
@@ -5956,14 +6138,14 @@ function offSummary(preview) {
  * press, and where it holds the press is not offered at all: the server would refuse it (409 locks_out_owner). */
 function offColumns(view, preview) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
+    ${errorLine(NOTE$1)}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
     <p class="acc-note">
       ${translate('끄면 이 멤버 목록이 아니라 이 실행이 받은 --allow·--members-only 가 다시 입장을 정합니다')}
     </p>
     ${
       preview.after_everyone
         ? html`<p class="acc-note">
-            ${translate('이 실행에는 목록이 없어, 끄면 신원 헤더가 확인한 테일넷의 모두가 들어옵니다')}
+            ${translate('이 실행에는 목록이 없어, 끄면 테일넷이나 인증 프록시로 로그인한 모두가 들어옵니다')}
           </p>`
         : null
     }
@@ -6061,13 +6243,16 @@ function tailnetSection(view) {
  * could be let in; or, when the owner pressed [화면 관리로 전환] or [접근 관리 끄기], that direction's comparison. An
  * instance still running on --allow draws its members to read and nothing that changes them, since every such press
  * would be refused (409 not_managed): the band's switch is its one action. After a write whose read-back failed, no
- * list is drawn at all: it would be the world before the write. */
+ * list is drawn at all: it would be the world before the write. [다시 시도] reads it again. */
 function screenBody(view) {
-  if (STALE) return html`${noteLine()}${resultBlock()}`;
+  if (STALE)
+    return html`${errorLine(NOTE$1)}${errorLine(STALE)}
+      <div><button class="btn-sm btn-secondary" data-act="access-again">${translate('다시 시도')}</button></div>
+      ${resultBlock()}`;
   if (!view.managed && TRANSITION_OPEN && view.transition)
     return transitionColumns(view.transition, view.unmanaged_admits_everyone);
   if (view.managed && OFF_OPEN && view.off_preview) return offColumns(view, view.off_preview);
-  return html`${noteLine()}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
+  return html`${errorLine(NOTE$1)}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
     <section class="acc-sec">
       <h3 class="acc-h">
         ${translate('이 인스턴스의 멤버')}
@@ -6083,13 +6268,15 @@ function drawShell(view) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** Draws the screen from the last answer; nothing to draw before the first read. */
+/** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
-  if (body) setHtml(body, screenBody(view));
+  if (!body) return;
+  setHtml(body, screenBody(view));
+  findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
 // ------------------------------------------------ Access management: keeping Tab inside the open dialog
@@ -6133,13 +6320,15 @@ function controlKey(control) {
   if (accCheck !== undefined) return 'check|' + accCheck;
   return act ? [act, login || '', role || ''].join('|') : control.id;
 }
-/** Draws the screen again and puts the focus back on the same control; when that control is gone (a row that was
- * pressed to leave, a transition that closed) the focus rests on the dialog, as when it opened. */
+/** Draws the screen again and puts the focus back on the same control, in the login field with its caret or picked
+ * letters; when that control is gone (a row that was pressed to leave, a transition that closed) the focus rests on the
+ * dialog, as when it opened. */
 function redraw() {
   const key = controlKey(document.activeElement);
   const wasInside = !!key;
   const typed = findMaybe(document, '#acc-login', HTMLInputElement);
   if (typed) setTypedLogin(typed.value); // the login being typed survives the draw
+  const [start, stop, direction] = typed ? [typed.selectionStart, typed.selectionEnd, typed.selectionDirection] : [];
   drawAccess();
   if (!wasInside) return;
   const again = [...document.querySelectorAll('#access-body [data-act],#access-body input')].find(
@@ -6147,40 +6336,62 @@ function redraw() {
   );
   if (again instanceof HTMLInputElement && again.type === 'text') {
     again.focus();
-    again.setSelectionRange(again.value.length, again.value.length);
+    again.setSelectionRange(start ?? again.value.length, stop ?? again.value.length, direction ?? undefined);
   } else if (again instanceof HTMLElement) again.focus();
   else $('#access').focus({ preventScroll: true });
 }
-/** Says why a request failed inside the open dialog, where the owner can read it: a banner on the status line would stand
- * under the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any
- * other failure say so. */
-function failed(what, error) {
+/** Why a request failed, for the open dialog, where the owner can read it: a banner on the status line would stand under
+ * the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any other
+ * failure say so. */
+function failure(what, error) {
   const body = error instanceof Error && 'data' in error ? error.data : null;
   const status = error instanceof Error && 'status' in error ? error.status : null;
   const why = errText(body) || (status ? 'HTTP ' + String(status) : translate('서버에 닿지 않습니다'));
-  setNote(what + ' — ' + why);
-  redraw();
+  return what + ' — ' + why;
+}
+// The reads of GET /api/access as they were sent, and the oldest of them that may still be drawn: the one the screen was
+// last drawn from, or the first one sent after a change that went through.
+let readsSent = 0,
+  readFrom = 0;
+/** A change went through: a read sent before it may hold what the store held before it, so none of those is drawn. */
+function dropEarlierReads() {
+  readFrom = readsSent + 1;
 }
 /** Reads GET /api/access and draws the screen; the entry stays away until it answers, and for anyone but an owner
  * nothing is read. While the dialog is open a failed read is told inside it (and the screen is marked stale); before
- * that it is the status line's. Answers whether the read went through. */
-async function loadAccess() {
+ * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
+ * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
+ * store: this read failed, or nobody but an owner may read it. With keep, a read that fails leaves the open dialog as it
+ * stands. A comparison opened for the way management stood before is closed: its press has gone through. */
+async function loadAccess(keep = false) {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
-  const what = translate('접근 정보 읽기');
+  const what = translate('접근 정보 읽기'),
+    read = ++readsSent;
   try {
-    const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen });
+    const answer = await api('GET /api/access', {
+      what,
+      where: NOTICE_HOST.LINE,
+      silent: dialogOpen || keep,
+      wait: API_WAIT.READ,
+      retry: () => void loadAccess(), // no other press reads it again while the entry is not there
+    });
+    if (read < readFrom) return true;
+    readFrom = read;
     setAccess(answer.data);
   } catch (error) {
-    if (dialogOpen) {
-      setStale(true);
-      failed(what, error);
+    if (read < readFrom) return true;
+    if (dialogOpen && !keep) {
+      if (!STALE_AFTER_CHANGE) setStale(failure(what, error)); // that a change was made is said until the lists show it
+      redraw();
     }
     return false;
   }
   const view = ACCESS;
   if (!view) return false;
-  setStale(false);
+  setStale('');
+  if (view.managed) setTransitionOpen(false);
+  else setOffOpen(false);
   // The transition's checks are rebuilt from the answer: whoever gets in today is checked, which is the state
   // the owner would keep and makes the default press a no-op. A row the owner has decided by hand is not
   // rebuilt - their answer stands as they left it, whether the read lands while they are choosing, after they
@@ -6210,39 +6421,74 @@ function openAccess() {
   void loadAccess();
 }
 /** Says why a write was refused, inside the screen itself: a banner over the panel would stand behind the modal dialog,
- * and under a phone's sheet, where the owner cannot read it. */
+ * and under a phone's sheet, where the owner cannot read it. The lists are read again under the message: a refusal is
+ * often about a store another owner has changed since they were read. */
 function refused(what, body) {
   setNote(what + ' — ' + (errText(body) || translate('바꾸지 못했습니다')));
   redraw();
+  void loadAccess(true);
+}
+/** Says that a write failed or its answer never came. The store may have changed all the same, so the lists are read
+ * again under the message. */
+function unanswered(what, error) {
+  setNote(failure(what, error));
+  redraw();
+  void loadAccess(true);
 }
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
 function afterWriteUnread(what) {
-  setStale(true);
-  setNote(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
+  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'), true);
   redraw();
 }
-/** Sends one member change and reads the screen again, so the rows show what the store now holds. */
-async function sendMember(
-  endpoint,
-  body,
-  what,
-  done,
-) {
+/** The last change sent about each subject - a person by login, or how the instance admits (ADMISSION) - until the lists
+ * read after it are drawn. */
+const LAST_SENT = new Map();
+const ADMISSION = '';
+/** Runs send for a change unless it is the last one sent about its subject and still on its way: the second press of a
+ * double click (or of a held Enter) asks for what the first is asking, and its answer - "already a member", or nobody
+ * newly let in - would be told over the first one's. After another change about the same subject the press asks for
+ * something new. */
+async function sendOnce(subject, change, send) {
+  if (LAST_SENT.get(subject)?.change === change) return;
+  const sent = { change };
+  LAST_SENT.set(subject, sent);
+  try {
+    await send();
+  } finally {
+    if (LAST_SENT.get(subject) === sent) LAST_SENT.delete(subject);
+  }
+}
+/** What a member change asks for: whom it is about, and for some the role and the name. */
+/** Sends one member change, once (sendOnce). */
+function sendMember(endpoint, body, what, done) {
+  const change = endpoint + ' ' + JSON.stringify(body);
+  void sendOnce(body.login, change, () => changeMember(endpoint, body, what, done));
+}
+/** The change itself: sends it and reads the screen again, so the rows show what the store now holds. */
+async function changeMember(endpoint, body, what, done) {
   setNote('');
   setResult(null);
   try {
-    const answer = await api(endpoint, { body, what, silent: true, expect: [400, 409] });
+    const answer = await api(endpoint, {
+      body,
+      what,
+      silent: true,
+      wait: API_WAIT.SAVE,
+      expect: [400, 409],
+    });
     if (isRefusal(answer.data)) {
       refused(what, answer.data);
       return;
     }
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
+  dropEarlierReads();
   if (done) done(); // what a change that went through leaves behind (the typed login) is cleared
   if (!(await loadAccess())) afterWriteUnread(what);
+  LAST_PRESS.drawnAt = performance.now();
 }
 /** [들이기] under the list: the login typed in and the role beside it. */
 function addTyped() {
@@ -6252,9 +6498,12 @@ function addTyped() {
     if (field) field.focus();
     return;
   }
-  void sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
-    if (field) field.value = ''; // the draw that follows reads the field, so it is emptied first
-    setTypedLogin('');
+  sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
+    // the draw that follows reads the field, so it is emptied first: the one on screen, since a draw makes it anew.
+    // Another login typed meanwhile stays
+    const shown = findMaybe(document, '#acc-login', HTMLInputElement);
+    if (shown && shown.value.trim() === login) shown.value = '';
+    if (TYPED_LOGIN.trim() === login) setTypedLogin('');
   });
 }
 /** Sends the transition: the checked settable rows become the member list, and the flag goes on. */
@@ -6274,16 +6523,18 @@ async function applyManaged() {
       body: { managed: true, members, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409],
     });
     if (isRefusal(answer.data)) {
       refused(what, answer.data);
       return;
     }
+    dropEarlierReads();
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed }); // what the screen says next is the server's count, not the preview's
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setTransitionOpen(false);
@@ -6306,23 +6557,46 @@ async function applyOff() {
       body: { managed: false, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409],
     });
     if (isRefusal(answer.data)) {
       refused(what, answer.data);
       return;
     }
+    dropEarlierReads();
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed });
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setOffOpen(false);
   if (!(await loadAccess())) afterWriteUnread(what);
 }
-/** Every action of the access screen, by its data-act; answers whether it was one of them. */
-function accessAction(act, control) {
+/** How long after the rows were drawn anew a press at the spot of the last one still counts as its second, ms: about
+ * what it takes to see that another name stands there. */
+const ROWS_HOLD_MS = 1000;
+/** How far apart two presses of a finger at one spot may land, px: less than a row's height. */
+const SAME_SPOT_PX = 24;
+/** Where the last press that changed a person landed, and when the rows were last drawn after a change. */
+const LAST_PRESS = { x: 0, y: 0, drawnAt: -Infinity };
+/** Whether a press on a person's button is the second one of a pair, which changes nobody. The rows move as soon as a
+ * person is let in or taken out, or the message above them goes, so a second press at the same spot lands on another
+ * person's button - the browser calls it a double click (event.detail) only when it is quick. A press from the keyboard
+ * (detail 0) is on the control that has the focus and never strays. Any other press is noted as the last one. */
+function strayPress(press) {
+  if (press.detail > 1) return true;
+  const sameSpot =
+    Math.abs(press.clientX - LAST_PRESS.x) < SAME_SPOT_PX && Math.abs(press.clientY - LAST_PRESS.y) < SAME_SPOT_PX;
+  if (press.detail && sameSpot && performance.now() - LAST_PRESS.drawnAt < ROWS_HOLD_MS) return true;
+  LAST_PRESS.x = press.clientX;
+  LAST_PRESS.y = press.clientY;
+  return false;
+}
+/** Every action of the access screen, by its data-act; answers whether it was one of them. press is the click itself:
+ * the second of a pair changes nobody (strayPress). */
+function accessAction(act, control, press) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
   switch (act) {
@@ -6332,8 +6606,12 @@ function accessAction(act, control) {
     case 'access-close':
       $('#access').close();
       return true;
+    case 'access-again':
+      void loadAccess();
+      return true;
     case 'access-role':
-      void sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
+      if (strayPress(press)) return true;
+      sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
       PICKED_ROLE.set(login, role);
@@ -6344,13 +6622,15 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-remove':
-      void sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
+      if (strayPress(press)) return true;
+      sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
+      if (strayPress(press)) return true;
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);
-      void sendMember(
+      sendMember(
         'POST /api/members/add',
         { login, role: pickedRole(login), ...(user && user.name ? { name: user.name } : {}) },
         translate('멤버 들이기'),
@@ -6369,7 +6649,7 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-manage-apply':
-      void applyManaged();
+      void sendOnce(ADMISSION, act + ' ' + [...CHECKED].sort().join(' '), applyManaged);
       return true;
     case 'access-off':
       setOffOpen(true);
@@ -6380,7 +6660,7 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-off-apply':
-      void applyOff();
+      void sendOnce(ADMISSION, act, applyOff);
       return true;
     case undefined: // the control matched [data-act], so the attribute is there
     default:
@@ -6410,11 +6690,20 @@ function isMarkdownDoc() {
 function isTextDoc() {
   return !!META && showsSourceLines(META.kind);
 }
+// Whether the document on screen is a HWP or Word one, whose lines are its paragraphs.
+function isParagraphDoc() {
+  return numbersParagraphs(META?.kind);
+}
+// Whether the document on screen has no PDF to show: none of its builds has succeeded yet. A Markdown or text document,
+// which never has one, is not meant.
+function noPdfYet() {
+  return !!META && !rendersInBrowser(META.kind) && !META.pages.length;
+}
 function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
 function pinHasComparison(pin) {
-  return docInfo(pdoc(pin))?.kind !== DOC_KIND.TYPST;
+  return hasChangesView(docInfo(pdoc(pin))?.kind);
 }
 function pdoc(pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
@@ -6525,6 +6814,9 @@ function pageNavigation() {
   return PAGE_NAVIGATION;
 }
 
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, the
+// kind of element it was read on (markdown/view-reading.ts lineKey), and the source its line is counted in (lines), when
+// that is at hand: a place put back in a newer source is followed there from it (lineNow).
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -6692,7 +6984,7 @@ function timeAbs(stamp, now) {
 // knows the paragraph again, and the markup is in the way of that. readableHead shows the words instead: escaped
 // characters as themselves, ties and spacing commands as spaces, a reference as its label key (`fig:arch`, an
 // equation's `(eq:loss)`), a citation as its keys in brackets (`[smith2020]`), a command around words as those words,
-// a link as its words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
+// a link or coloured words as the words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
 // \includegraphics, a command with no argument) dropped. The head is cut at a character count, so its end may cut a
 // command short: what is left of one is dropped, and the words of a group left open are kept. Pairs are LaTeX
 // documents only (docs/handbook/operations.md --pair), so the head is always LaTeX.
@@ -6706,6 +6998,7 @@ const CITATION_COMMAND = /^(?:[Cc]ite\w*|[Pp]arencite|[Tt]extcite|[Aa]utocite|[F
 // paragraph is known by.
 const DROPPED_COMMANDS = new Set([
   'label',
+  'color',
   'begin',
   'end',
   'includegraphics',
@@ -6716,8 +7009,9 @@ const DROPPED_COMMANDS = new Set([
   'bibliography',
   'bibliographystyle',
 ]);
-// Commands whose first argument is dropped and whose words after it are kept: a link's address before its words.
-const ADDRESS_COMMANDS = new Set(['href']);
+// Commands whose first argument is dropped and whose words after it are kept: a link's address or a colour's name
+// before its words.
+const SECOND_KEPT_COMMANDS = new Set(['href', 'textcolor', 'colorbox']);
 // Commands outside the tables above that take optional arguments ([...]) before their braced one: sectioning, a
 // caption, an item's label, a footnote's mark. No other command takes any, so a bracket after one is the paragraph's
 // own (`$x \in [0,1)$`, `\noindent [a, b] is`).
@@ -6881,7 +7175,7 @@ function headWords(text) {
       args = headArguments(
         text,
         after,
-        reference || DROPPED_COMMANDS.has(bare) || ADDRESS_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
+        reference || DROPPED_COMMANDS.has(bare) || SECOND_KEPT_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
       );
     if (!args) break; // cut short inside an optional argument: nothing of the command is shown
     if (reference) {
@@ -6916,12 +7210,12 @@ function headWords(text) {
       index = tail;
       continue;
     }
-    if (ADDRESS_COMMANDS.has(bare)) {
+    if (SECOND_KEPT_COMMANDS.has(bare)) {
       if (args.group < 0) {
         index = args.end;
         continue;
       }
-      // The address goes; the words' group after it starts where it opens, past any white space between the two.
+      // The first argument goes; the words' group after it starts where it opens, past any white space between the two.
       const end = headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
       const words = headSkipSpace(text, end);
@@ -7193,7 +7487,7 @@ function sectionShown(facts) {
 // VERSION_EVERY_MS): when they differ, this tab runs the old viewer against a new server, and the status line says so
 // with [새로 고침] until it reloads. A call while one is out (busy) is left to it, and asked again once it is answered
 // (again): the one out may fail, or have been answered by the process a restart has just replaced - the return after a
-// lost connection must not go unasked.
+// lost connection must not go unasked. So the one out is given up after a read's wait (API_WAIT.READ).
 const VERSION = { page: '', server: '', at: 0, busy: false, again: false };
 const VERSION_EVERY_MS = 60000;
 function versionDue() {
@@ -7220,7 +7514,7 @@ async function checkVersion(drawStatus) {
   VERSION.again = false;
   VERSION.at = Date.now();
   try {
-    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true })).data,
+    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ })).data,
       version = String((answer && answer.version) || '');
     if (version && version !== VERSION.server) {
       const was = versionOutdated();
@@ -7402,16 +7696,20 @@ function initialDoc() {
   if (typeof last === 'string' && last && docInfo(last)) return last;
   return DOCS.length ? DOCS[0].key : null;
 }
+/** Reads the document list into DOCS and answers whether it was read; unread, DOCS is empty. */
 async function loadDocs() {
+  let read = true;
   try {
     const answer = (await api('GET /api/docs', { what: '문서 목록', silent: true })).data;
     setDocs(Array.isArray(answer.docs) ? answer.docs : []);
     setDefaultDoc(answer.default || (DOCS[0] && DOCS[0].key) || 'main');
   } catch (error) {
     setDocs([]);
+    read = false;
   }
   document.body.classList.toggle('docs-multi', multiDoc());
   $('#all-docs').hidden = !multiDoc();
+  return read;
 }
 function docCount(doc) {
   return OPEN_ALL.filter((pin) => pdoc(pin) === doc).length;
@@ -7446,6 +7744,7 @@ function docTip(entry) {
     (isFigureKind(entry.kind)
       ? ' · ' + translate('그림 문서(드래그하면 요소와 그 요소를 그린 코드 줄을 찾습니다)')
       : '') +
+    (numbersParagraphs(entry.kind) ? ' · ' + translate('위치 번호는 문단 번호입니다') : '') +
     (entry.building
       ? translate(' · 빌드 중')
       : entry.stale_build
@@ -7818,7 +8117,7 @@ if (window.ResizeObserver) {
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
-document.fonts.addEventListener('loadingdone', docFit);
+onFontsIn(docFit);
 // The row is a scroll box only for how it is painted (frame.css): it never scrolls. The current link's bar reaches 1px
 // under it, which a browser lets keys scroll after a press in the row (moving the links up 1px) - undone at once - and
 // for which Firefox gives the row a Tab stop of its own, a ring round all the links (index.html takes it out of the Tab
@@ -8247,7 +8546,8 @@ function beginRevisionComparison(id, base) {
   REVISION_VIEW.pdfCommit = '';
 }
 
-/** Replace the history page, retaining the expanded list on a repeat visit. */
+/** Replace the history page, retaining on a repeat visit the expanded list and the later pages read before: they follow
+ * the commit the new page ends in. */
 function setRevisionRows(
   rows,
   docKey,
@@ -8255,6 +8555,12 @@ function setRevisionRows(
   again,
   imagesLimited = false,
 ) {
+  const old = REVISION_VIEW.rows,
+    end = again && more ? old.findIndex((row) => row.id === rows[rows.length - 1].id) : -1;
+  if (end >= 0 && end < old.length - 1) {
+    rows = rows.concat(old.slice(end + 1));
+    more = REVISION_VIEW.more;
+  }
   REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
@@ -8413,13 +8719,52 @@ function setRevisionPinScope(value) {
   REVISION_VIEW.scope = value;
 }
 
+// A file's part of a source diff: its path and its patch text.
+
+/** Read the line ranges of patch hunks on one side, the new one unless told: a hunk without a line there gives its
+ * anchor, the line it stands after. */
+function hunkRanges(text, side = 'new') {
+  const out = [];
+  for (const match of String(text || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const [from, size] = side === 'old' ? [match[1], match[2]] : [match[3], match[4]],
+      start = +from,
+      count = size === undefined ? 1 : +size;
+    out.push([start, start + Math.max(count, 1) - 1]);
+  }
+  return out;
+}
+
+function pinFileIndex(files, file) {
+  file = String(file || '');
+  let best = -1,
+    bestLength = 0;
+  files.forEach((entry, index) => {
+    const name = entry.name;
+    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
+      best = index;
+      bestLength = name.length;
+    }
+  });
+  return best;
+}
+// A target without lines (a region pin's) touches none.
+function touchesPin(files, target, slack) {
+  const index = pinFileIndex(files, target.file),
+    { lo: first, hi: last } = target;
+  if (index < 0 || first == null || last == null) return false;
+  const reach = slack == null ? 5 : slack;
+  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
+}
+
 // ------------------------------------------------ A person's avatar
 // The avatar URLs that have failed: never requested again, so console errors do not pile up on every redraw.
 const FAILED_AVATARS = new Set();
+// A person's circle (Html): the photo, else the name's first letter - a whole code point, as half a surrogate pair draws
+// as a replacement mark. An agent has its robot, and nobody nothing.
 function avatar(person) {
   if (!person || !(person.name || person.login)) return html``;
   if (isAgent(person)) return html`<span class="av i agent" aria-hidden="true">${lucideIcon('bot')}</span>`;
-  const initial = (who(person).trim()[0] || '?').toUpperCase();
+  const initial = (Array.from(who(person).trim())[0] || '?').toUpperCase();
   return person.pic && !FAILED_AVATARS.has(person.pic)
     ? html`<img class="av" src="${person.pic}" alt="" referrerpolicy="no-referrer" data-ini="${initial}">`
     : html`<span class="av i" aria-hidden="true"><span class="av-l">${initial}</span></span>`;
@@ -8455,6 +8800,8 @@ function updateStaleBadge(meta) {
   badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
   rebuildButton.classList.add('btn-default');
 }
+// Why main sync did not happen, in words, by the reason that the server names (limn.sync.rules: every SkipReason and
+// FailReason, and the reasons of the statuses that no pull answers).
 const SYNC_REASON = {
   not_git: 'Git 저장소가 아닙니다',
   no_upstream: 'main 업스트림이 없습니다',
@@ -8464,10 +8811,18 @@ const SYNC_REASON = {
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
+  merge_timeout: '받은 main을 합치는 시간이 초과됐습니다',
+  locked: 'Git 저장소가 잠겨 있습니다(index.lock)',
+  merge_failed: '받은 main을 원고 폴더에 합치지 못했습니다',
   unexpected: '동기화 중 오류가 났습니다',
   building: '다른 PDF 빌드가 진행 중입니다',
   build_failed: '새 원고의 PDF 빌드가 실패했습니다',
 };
+// What follows the reason of a sync that did not happen: that the PDF built before may be on screen. Nothing in a document
+// the browser draws from its source, which has no PDF.
+function oldPdfNote() {
+  return isMarkdownDoc() ? '' : ' · ' + translate('기존 PDF가 보일 수 있습니다');
+}
 // The main sync badge (--git-pull) from a meta's `sync` {state, reason}: hidden when off or current, a warning when
 // blocked or failed. It also keeps the sync for the status line (STATUS_SYNC), which words the same state on compact
 // bands.
@@ -8493,9 +8848,7 @@ function updateSyncBadge(sync) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason
-    ? badge.textContent + ' · ' + reason + ' · ' + translate('기존 PDF가 보일 수 있습니다')
-    : badge.textContent;
+  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
 }
 // An agent identity (role agent): it neither deletes nor restores a verdict pin (D16, 403 verdict_human), so it is
 // offered neither.
@@ -8521,9 +8874,8 @@ function drawMeta() {
   $('#update-check').hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
-  // Typst has no latexdiff comparison.
-  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
-  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#view-revisions').hidden = !hasChangesView(meta.kind);
+  $('#ns-view').hidden = !hasChangesView(meta.kind);
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());
@@ -8921,11 +9273,34 @@ function markHiddenHtml(input) {
   return html`${out}`;
 }
 
+/** Whether the source diff shows another file the reader chose, of a commit that changed the pin's file too. */
+function isPinFileUnshown(target) {
+  const choice = $('#revision-file').value,
+    own = pinFileIndex(REVISION_VIEW.files, target.file);
+  return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
+/** What the source diff on screen says of target's lines: nothing until the diff is read (or when it could not be), nor
+ * under another file the reader chose, nor for a document of paragraphs that has no words to compare (the view itself says
+ * why). With isScoped, the diff is the pin's own changes alone. */
+function sourceGuideText(target, isScoped) {
+  if (REVISION_VIEW.sourceCommit !== revisionKey() || isPinFileUnshown(target)) return '';
+  if (isParagraphDoc() && !REVISION_VIEW.files.length) return '';
+  if (pinFileIndex(REVISION_VIEW.files, target.file) < 0)
+    return translate(isScoped ? '이 핀의 변경은 다른 파일에 있습니다' : '이 커밋의 diff에 핀의 파일이 없습니다');
+  if (target.hit === false)
+    return translate(paragraphWords('이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'));
+  if (target.near)
+    return translate(
+      paragraphWords('핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'),
+    );
+  return translate(paragraphWords('강조한 줄이 핀 범위입니다'));
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message) {
   const target = REVISION_VIEW.target,
-    box = $('#revision-pin');
+    box = $('#revision-pin'),
+    held = heldGuideAction();
   if (!target) {
     box.hidden = true;
     return;
@@ -8935,7 +9310,7 @@ function drawPinGuide(message) {
       {
         sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
         pr: translate('참조의 PR'),
-        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
+        lines: translate(paragraphWords('이 줄을 바꾼 가장 최근 커밋')),
         latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
       },
       target.via,
@@ -8950,7 +9325,7 @@ function drawPinGuide(message) {
   const scopeText = pinScope
     ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
       ' (' +
-      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
+      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? paragraphWords('에이전트가 기록한 줄') : '핀 자리로 추정') +
       ')'
     : '';
   let text = message
@@ -8967,13 +9342,7 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : sourceGuideText(target, !!pinScope));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -8994,14 +9363,20 @@ function drawPinGuide(message) {
   );
   box.dataset.id = String(target.id);
   box.hidden = false;
-  drawPinGuideActions();
+  drawPinGuideActions(held);
+}
+/** The data-act of the guide button that has the focus, '' when none has. */
+function heldGuideAction() {
+  const focused = focusedElement();
+  return (focused && findClosest(focused, '.rp-acts', HTMLElement) && focused.dataset.act) || '';
 }
 // The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
 // person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
 // data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
 // the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
-// right. Redrawn on a band change and whenever the pin lists change.
-function drawPinGuideActions() {
+// right. Redrawn on a band change and whenever the pin lists change; held, the button that had the focus, has it again
+// afterwards, and [원고로] once that button is gone.
+function drawPinGuideActions(held = heldGuideAction()) {
   const target = REVISION_VIEW.target,
     row = $('#revision-acts'),
     narrow = LAYOUT === LAYOUT_MODE.NARROW;
@@ -9028,6 +9403,11 @@ function drawPinGuideActions() {
   row.dataset.id = String(target.id);
   row.hidden = !narrow;
   document.body.classList.toggle('rev-thumb', narrow);
+  if (held)
+    (
+      findMaybe(actionBox, `[data-act="${held}"]`, HTMLButtonElement) ??
+      findMaybe(actionBox, 'button', HTMLButtonElement)
+    )?.focus({ preventScroll: true });
 }
 
 function buildChipText(build) {
@@ -9038,6 +9418,8 @@ function buildChipText(build) {
         copy: '원고 복사 중',
         latex: 'LaTeX 컴파일 중',
         typst: 'Typst 컴파일 중',
+        hwp: 'HWP 그리는 중',
+        word: 'Word 그리는 중',
         render: '쪽 그리는 중',
       },
       build.phase,
@@ -9082,6 +9464,11 @@ function setCurrentBuild(value) {
 }
 function setBuildUnchanged(value) {
   SHOWN_BUILD.unchanged = value;
+}
+// The source of the status line's word of another document's failed build (platform/notices.ts): one per document, gone
+// once a build of it succeeds or it is on screen, where its panel and chip say it.
+function buildFailureSource(doc) {
+  return 'build ' + doc;
 }
 
 // ------------------------------------------------ PDF rebuild
@@ -9184,7 +9571,6 @@ async function refreshDoc(meta) {
     pageSurface().releaseVector();
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
-      pageElement.dataset.ptw = String(page.pt_w);
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
       findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
     });
@@ -9239,14 +9625,13 @@ function rebuildSources(doc) {
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build) {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).
@@ -9985,9 +10370,8 @@ function announceNewPins(pins) {
             : typeof pin.lo === 'number'
               ? 'L' + pin.lo
               : '',
-          note: String(pin.note || '')
-            .split('\n')[0]
-            .slice(0, 40),
+          // cut in code points: half an emoji shows as a broken letter
+          note: [...String(pin.note || '').split('\n')[0]].slice(0, 40).join(''),
         })),
       },
       newPinsView,
@@ -10072,7 +10456,7 @@ function reloadForUpdate() {
 // of platform/notices.ts (LINE): background events, first-visit hints and an undo whose place has left the screen - the
 // only items the desktop's line shows besides a rebuild's 'no changes', a new Limn and the pins kept while cut off,
 // since its chips say the rest (statusShown).
-let STATUS_SIG = ''; // the drawn item's kind, action and count
+let STATUS_SIG = ''; // what the line's marks and buttons were drawn from (statusSig); its text is written at every draw
 // the number of the message the line shows (0: none, or another item): lineNote reads out one it does not
 let STATUS_TOP = 0;
 // a passing answer (no changes) stays on the line as long as an undo's window (NOTICE_MS)
@@ -10089,10 +10473,10 @@ function statusProgress(progress) {
     : null;
 }
 
-// The items the status line shows for an input {notices, build, buildErr, offline, sync, stale, png, canRebuild,
+// The items the status line shows for an input {notices, build, buildErr, noPdf, offline, sync, stale, png, canRebuild,
 // unchanged} (statusInput), highest priority first - errors before information (docs/handbook/viewer.md §알림 자리,
 // rule 1): the line's error messages (alert, or kind ERR), newest first (notices, platform/notices.ts LINE; act
-// 'notice'); the last build failed or had LaTeX errors; the connection is lost; the server runs another Limn than this
+// 'notice'); the last build failed (noPdf: with no earlier PDF to show) or had LaTeX errors; the connection is lost; the server runs another Limn than this
 // page (outdated: its version, [새로 고침], documents/flow-updates.ts); the line's other messages, newest first; a
 // build runs (rendering in the page render, else building); main sync is blocked; this tab's rebuild changed nothing
 // (unchanged, for STATUS_TRANSIENT_MS); the PDF is older than its source - not while a build runs, which clears it, nor
@@ -10114,7 +10498,7 @@ function statusList(input) {
     .filter(alert)
     .forEach((notice) => out.push({ kind: STATUS_KIND.NOTICE, notice: notice, act: 'notice' }));
   if (buildError && buildError.state === BUILD_STATE.FAIL)
-    out.push({ kind: STATUS_KIND.FAILED, act: 'build-err-reopen' });
+    out.push({ kind: STATUS_KIND.FAILED, noPdf: !!input.noPdf, act: 'build-err-reopen' });
   else if (buildError && buildError.state === BUILD_STATE.OK_ERRORS)
     out.push({ kind: STATUS_KIND.ERRORS, n: (buildError.errors || []).length, act: 'build-err-reopen' });
   if (input.offline) out.push({ kind: STATUS_KIND.OFFLINE, act: null });
@@ -10219,7 +10603,11 @@ function statusText(item, fit) {
       return [long && notice.desc ? notice.title + ' · ' + notice.desc : notice.title, ''];
     } // already in the UI language
     case STATUS_KIND.FAILED:
-      return [long ? translate('빌드 실패 · 이전 PDF를 보는 중') : translate('빌드 실패'), ''];
+      if (!long) return [translate('빌드 실패'), ''];
+      return [
+        item.noPdf ? translate('빌드 실패 · 아직 PDF가 없습니다') : translate('빌드 실패 · 이전 PDF를 보는 중'),
+        '',
+      ];
     case STATUS_KIND.ERRORS:
       return [
         long
@@ -10260,6 +10648,8 @@ function statusText(item, fit) {
           copy: '원고 복사 중',
           latex: 'LaTeX 컴파일 중',
           typst: 'Typst 컴파일 중',
+          hwp: 'HWP 그리는 중',
+          word: 'Word 그리는 중',
           render: '쪽 그리는 중',
         }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');
@@ -10365,6 +10755,7 @@ function statusInput() {
     notices: LINE,
     build: SHOWN_BUILD.cur,
     buildErr: SHOWN_BUILD.error,
+    noPdf: noPdfYet(),
     offline: POLL_FAILS >= 2,
     queued: offlineQueue().queued(),
     held: offlineQueue().held(),
@@ -10391,11 +10782,30 @@ function buildUnchanged(build) {
   }, STATUS_TRANSIENT_MS);
 }
 
+// What the marks and buttons of a line drawn from list depend on - all but the ticking text: the first item with what its
+// icon and its action's tip come from, how many wait behind it, and whether a build runs (the bar). A build can begin
+// or end behind a message that stays first with as many items as before. Pure.
+function statusSig(list, running) {
+  const [top] = list,
+    notice = itemNotice(top);
+  return JSON.stringify([
+    top.kind,
+    top.act,
+    list.length,
+    running,
+    // a message turned into a warning (noticeLate) takes its icon
+    notice && [notice.n, notice.kind],
+    top.kind === STATUS_KIND.SYNC && top.state,
+    top.kind === STATUS_KIND.SYNC_BLOCKED && top.reason,
+    top.kind === STATUS_KIND.QUEUED && top.held > 0,
+  ]);
+}
+
 // Draws the status line from statusInput() - the items the band shows (statusShown): the first item with its icon, its
 // text (the long form, the short one where the long does not fit and always in the short band's top row, then an
 // ellipsis), '+N' for the rest and its action (a message's and its [x]), and a 2px progress bar while a build runs -
-// counted when the build gives its progress, else one that does not know its end, all in .st-body, drawn again when the
-// item, its action or the count changes. The spoken label is a separate live node (.st-sr) that stays: every draw puts
+// counted when the build gives its progress, else one that does not know its end, whichever item is first - all in
+// .st-body, drawn again when what it is drawn from changes (statusSig). The spoken label is a separate live node (.st-sr) that stays: every draw puts
 // the item's label there, and its text changes - and is read out - only when the label does, never for a redraw or the
 // ticking numbers; an alert (an error message, a warning whose banner had no place on screen, a failed build, a lost
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
@@ -10440,17 +10850,7 @@ function drawStatus() {
     lineVisible(false);
     return;
   } // hidden: it holds nothing
-  const sig =
-    top.kind +
-    '|' +
-    (top.act || '') +
-    '|' +
-    list.length +
-    '|' +
-    ((top.kind === STATUS_KIND.SYNC && top.state) || '') +
-    '|' +
-    // a message turned into a warning (noticeLate) takes its icon
-    (topNotice ? topNotice.n + '|' + topNotice.kind : '');
+  const sig = statusSig(list, running);
   if (sig !== STATUS_SIG) {
     STATUS_SIG = sig;
     const more =
@@ -10484,7 +10884,7 @@ function drawStatus() {
   refocusStatus(focused);
   const bar = box.querySelector('.st-bar');
   if (!bar) return;
-  const progress = top.kind === STATUS_KIND.BUILDING || top.kind === STATUS_KIND.RENDERING ? top.progress : null,
+  const progress = statusProgress(SHOWN_BUILD.cur && SHOWN_BUILD.cur.progress),
     { done, total } = progress || { done: 0, total: 0 },
     percent = progress ? Math.round((done / total) * 100) : null;
   bar.classList.toggle('indet', percent === null);
@@ -10537,16 +10937,10 @@ function drawStatusList(list) {
   );
 }
 // The sentence [이유] of blocked main sync explains: main sync is blocked, why (SYNC_REASON), and that the previous PDF
-// may be showing. Only translate/translateTemplate beyond its argument.
+// may be showing where there is one (oldPdfNote).
 function syncWhyText(sync) {
   const reason = (sync && sync.reason) || '';
-  return (
-    translate('main 동기화 막힘') +
-    ' — ' +
-    translate(SYNC_REASON[reason] || reason) +
-    ' · ' +
-    translate('기존 PDF가 보일 수 있습니다')
-  );
+  return translate('main 동기화 막힘') + ' — ' + translate(SYNC_REASON[reason] || reason) + oldPdfNote();
 }
 // [이유] of blocked main sync: its sentence (syncWhyText, also the button's description) shown right at the button -
 // or, pressed in the '+N' list, which has just folded, at the line - and read out.
@@ -10760,6 +11154,7 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  sourceOk(buildFailureSource(DOC)); // its panel and chip say it from now on
   // A build of it that ended while another document was on screen has replaced the failure kept here.
   if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
@@ -10774,7 +11169,8 @@ function resetBuildForDoc() {
 }
 // Single-flight: if a request is already in flight, that same promise is returned instead of sending a new one (even if
 // the 1-second timer, visibilitychange, focus, and pollLight all call it together, /api/build only goes out once and
-// completion is only processed once).
+// completion is only processed once). So a request without an answer is given up after a read's wait (API_WAIT.READ): it
+// would keep the progress and the end of every build unsaid, and a rebuild waiting for it.
 function pollBuild() {
   if (document.hidden) return Promise.resolve(); // the request is never even sent while the tab is hidden
   if (BUILD.inflight) return BUILD.inflight;
@@ -10796,7 +11192,14 @@ async function pollBuildOnce() {
   const visitDoc = DOC,
     visit = SWITCHSEQ;
   try {
-    build = (await api('GET /api/build', { query: withDocQuery('?log=1'), what: '빌드 상태', silent: true })).data;
+    build = (
+      await api('GET /api/build', {
+        query: withDocQuery('?log=1'),
+        what: '빌드 상태',
+        silent: true,
+        wait: API_WAIT.READ,
+      })
+    ).data;
   } catch (error) {
     return;
   }
@@ -11032,6 +11435,7 @@ async function setLink(doc, linked) {
       what: '번역 짝 연결 바꾸기',
       expect: [403, 500, 503],
       source: PAIR_LINK_SOURCE,
+      wait: API_WAIT.SAVE,
     })
   ).data;
 }
@@ -11487,14 +11891,16 @@ function drawNavigationView() {
   roveSegment($('#ns-view')); // the group's one Tab stop is the view now chosen (platform/segments.ts)
 }
 // A document's kept view (VIEW_BY, saveView): a Markdown or text document's reading line (line, off), or a PDF's top
-// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in.
+// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in. lines
+// is the source the reading line is counted in (ReadingPlace.lines), so that a document edited while the reader was
+// elsewhere opens at the same text; sessionStorage keeps the number alone (saveViews).
 // Viewed position: page/fraction anchored at the top, page scale (PAGE_SCALE), whether zoomed manually in compact,
 // horizontal scroll. Kept in sessionStorage so it survives a reload.
 function saveView() {
   if (!DOC || !META) return;
   if (isMarkdownDoc()) {
     const anchor = markdownSurface().reading().shown === DOC ? markdownSurface().readingAnchor() : null;
-    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lay: LAYOUT });
+    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lines: anchor.lines, lay: LAYOUT });
     saveViews();
     return;
   } // its reading line
@@ -11527,7 +11933,8 @@ function forgetView(doc) {
 function saveViews() {
   if (multiDoc()) {
     try {
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries())));
+      const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
+      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
@@ -11597,7 +12004,7 @@ function restoreView(view) {
   if (!view) return;
   if (isMarkdownDoc()) {
     markdownSurface().reading().want =
-      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, top: 0 } : null;
+      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, lines: view.lines } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });
@@ -11614,12 +12021,20 @@ function restoreView(view) {
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
 // draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
 // destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
-// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box. retry is what [다시 시도]
+// does: the same switch with its arrival, unless the caller goes on after the switch itself - it then gives its whole
+// press, or the retry would open the document and forget what it was opened for.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc,
-  { keepMode = false, arrive } = {},
+  {
+    keepMode = false,
+    arrive,
+    retry = () => {
+      void switchDoc(doc, { keepMode, arrive });
+    },
+  } = {},
 ) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
@@ -11648,13 +12063,14 @@ async function switchDoc(
           query: withDocQuery('', doc),
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
-          retry: () => {
-            switchDoc(doc, { keepMode });
-          },
+          retry,
         })
       ).data;
     } catch (error) {
-      if (seq === SWITCHSEQ) documentWork().restoreDraft();
+      if (seq === SWITCHSEQ) {
+        documentWork().restoreDraft();
+        if (DOC) setHash(DOC); // a link's new entry, or the one back or forward went to, names the document that failed
+      }
       return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
@@ -11664,7 +12080,9 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
-    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    // The old PDF was still interactive during the read. What was picked and written there meanwhile is its draft, and
+    // its pick and translation must end before DOC changes.
+    documentWork().parkDraft();
     endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
@@ -11680,7 +12098,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
@@ -11718,6 +12136,15 @@ let SWITCH_TO = null;
 function switchPending(doc) {
   const pending = SWITCH_TO;
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
+}
+// Ends the switch that still waits for its document's meta, if one does: the reader stays on the document on screen, whose
+// draft and address come back as they do when the other document cannot be opened, and the late answer opens nothing.
+function endPendingSwitch() {
+  if (!SWITCH_TO || !switchPending(SWITCH_TO.k)) return;
+  SWITCH_TO = null;
+  setSwitchseq(SWITCHSEQ + 1);
+  documentWork().restoreDraft();
+  if (DOC) setHash(DOC);
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
 // background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
@@ -11766,14 +12193,19 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows. A link to a pin is left to the pins' own listener, which opens the pin's
-// document itself (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before
-// that listener reads it.
+// with the side document the pane shows. With its document on screen already no switch writes it, and an entry from
+// before the pane opened, or a side document that is none of the instance's, would leave the address without the one
+// shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
+// (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
+// reads it. An address that names no document of the instance, or only one for the side pane, names the ones on screen
+// again.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc !== DOC && docInfo(doc)) {
+    if (!switchPending(doc)) switchDoc(doc, { keepMode: true });
+  } else if ((doc || hashSide()) && DOC && docInfo(DOC)) setHash(DOC);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -11781,7 +12213,7 @@ function viaDoc(id, then) {
   const pin = OPEN_ALL.find((x) => x.id === id);
   if (!pin || pdoc(pin) === DOC || !docInfo(pdoc(pin))) return false;
   const doc = pdoc(pin),
-    opening = switchDoc(doc),
+    opening = switchDoc(doc, { retry: () => then(id) }),
     visit = SWITCHSEQ;
   opening.then(() => {
     if (DOC === doc && visit === SWITCHSEQ) then(id);
@@ -11793,9 +12225,9 @@ function viaDoc(id, then) {
 const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_KEEP_MARGIN = '150% 0px',
   VECTOR_DETAIL_MARGIN = 0.25;
-// What is drawn for one page (view-draw.ts pageDrawState): its page canvas and the size it was drawn at, its detail canvas
-// with the region of the page (fractions) it covers and the size and pixel ratio it was drawn at, and whether the page
-// must be drawn again.
+// What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
+// and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
+// pixel ratio it was drawn at, and whether the page must be drawn again.
 // The vector view's state (VECTOR_PDF): the PDF.js library once imported, the document on screen and its build, the
 // generation each open and each failure bumps (a draw of an older one is dropped), why vector drawing gave up, the observer of the pages near the view and those pages,
 // what is drawn for each page, the render running now, whether the draw queue is being worked, its timer, the draws'
@@ -11872,6 +12304,13 @@ function forgetVectorDocument(doc) {
     if (cachedDoc === doc) VECTOR_PDF.cache.delete(cachedKey);
   });
 }
+/** Frees what PDF.js keeps of a page it has drawn or read - its operators and decoded images, several MB for a page with
+ * a picture - unless the page's canvases are up: a zoom draws those again from it. PDF.js never lets go by itself, so
+ * whoever has read a page away from the canvases calls this when done. */
+function releasePageData(page) {
+  for (const pageState of VECTOR_PDF.st.values()) if (pageState.page === page) return;
+  page.cleanup();
+}
 // For measurement (Playwright): canvas count, render time.
 window.__pinVec = VECTOR_PDF;
 
@@ -11883,6 +12322,27 @@ function setVectorBuild(build) {
 }
 function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
+}
+
+// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
+function isFrac(box) {
+  return (
+    Array.isArray(box) &&
+    box.length === 4 &&
+    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+  );
+}
+// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
+// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
+// is not an object must leave the rest of the answer drawn.
+function isPiece(piece) {
+  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+}
+// Where a point of a PDF page (x, y in its own units, y up) is on the page as it is shown, as fractions of its width and
+// height from the top left: view is the page's viewport at any scale, which knows its crop, its origin and its turn.
+function viewportPoint(view, x, y) {
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
+  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
 }
 
 // ------------------------------------------------ What the page surface asks the features above it
@@ -11960,19 +12420,954 @@ function pageChanges() {
   return PAGE_CHANGES;
 }
 
-// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
-function isFrac(box) {
-  return (
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
+// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
+// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
+function popoverFreeArea() {
+  const leftPane = $('#left'),
+    paneRect = leftPane.getBoundingClientRect(),
+    frameRect = $('#sel-mode').getBoundingClientRect(),
+    bar = $('#sel-bar');
+  const area = {
+    left: Math.max(paneRect.left, frameRect.left),
+    top: Math.max(paneRect.top, frameRect.top),
+    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
+    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
+  };
+  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
+  return area;
+}
+
+// ------------------------------------------------ Going to a page, or a spot on one
+// Where a page, a figure or a picked heading lands in the PDF area: under the free area's top with the reading line on
+// it, a figure page at its figure. The outline, the page field and list, and a card's [보기] go through these.
+// Px between the top of the free PDF area and a picked heading.
+const OUTLINE_PICK_GAP = 8;
+// #left's scrollTop that puts the place `frac` down a page box `gap` px under the top of the free PDF area
+// (popoverFreeArea: under the section strip, the instance band or the select mode's bar) - lower when it stands near
+// its page's bottom, so that the reading line (readingDepth) still falls on its page and the strip names it - as far as
+// the pages scroll.
+function spotTop(pageBox, frac, gap) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    y = rect.top + frac * rect.height,
+    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
+  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
+  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
+}
+// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
+// jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
+// other page at its top.
+// The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
+// (docs/handbook/viewer.md §그림 쪽 도착). Each is a glide (glideTo, glideInto), so the keys wait for it to end.
+function arrivePage(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber);
+  if (!pageBox) return;
+  const to = figureTop(pageNumber),
+    pdfArea = $('#left');
+  const pageTop = () => {
+    const currentBox = document.getElementById('p' + pageNumber);
+    return currentBox ? scrollTopFor(currentBox) : null;
+  };
+  if (to === null) {
+    glideInto(pageBox);
+    arrivalWatch(pageTop);
+    return;
+  }
+  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
+  if (top) glideInto(pageBox);
+  else glideTo(to);
+  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
+}
+// The points of the page kept above an arrived figure at most: its label line ('PL18 · 지금 판') has no element.
+const FIGURE_ROOM_POINTS = 24;
+// Whether the last jump is still on its way to its place: gliding (the guard, as above) or owed its settling - its
+// watch has neither found the pages at the place nor let it go, and may glide the rest. A stop between scrolls is no
+// rest while either holds, however long: a busy machine's frames come late. An outline pick waits on this before it
+// lets go (outlinePickRest).
+function jumpOnItsWay() {
+  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
+}
+// #left's scrollTop of a page's figure arrival - its figure's top edge under the free PDF area's top (spotTop) with up
+// to FIGURE_ROOM_POINTS of the page above it, down to the element above (figure_above) or else the page's top, and at
+// least OUTLINE_PICK_GAP px - or null for a page without a figure body. In page points, so the room is the label line's
+// at every zoom. Room past the page's top would stand the page below the reading line at a large zoom: the line would
+// read the page before it.
+function figureTop(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber),
+    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
+  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
+  const height = pageBox.getBoundingClientRect().height,
+    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
+  return spotTop(
+    pageBox,
+    pageFacts.figure_top,
+    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
   );
 }
-// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
-// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
-// is not an object must leave the rest of the answer drawn.
-function isPiece(piece) {
-  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+// The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
+// empty or non-number entry, which goes nowhere. Pure.
+function clampPage(entry, pageCount) {
+  const text = String(entry == null ? '' : entry).trim();
+  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
+  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
+}
+
+// ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
+// One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
+// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
+// One label of GET /api/outline-labels: the LaTeX number, title, printed page, sectioning level and anchor of a heading.
+// How much of a PDF's outline the viewer reads (docs/handbook/viewer.md §모바일 레이아웃): the first
+// OUTLINE_MAX_ENTRIES entries in outline order, down to level OUTLINE_MAX_DEPTH (0 is the top level, so five levels).
+// What is left unread is counted (OUTLINE_CUT) and said at the end of the outline and of its filter's results
+// (outlineCutNote) - never dropped without a word.
+const OUTLINE_MAX_ENTRIES = 2000,
+  OUTLINE_MAX_DEPTH = 4;
+// Which document and build the entries in OUTLINE_ENTRIES were read for (outlineForget drops them when another document
+// comes on screen; the page list names a figure's pages by them only while they are those of the build on screen,
+// outlineOnScreen).
+let OUTLINE_DOC = null,
+  OUTLINE_BUILD = '';
+function applyPdfOutline(entries, cut, docName, build) {
+  OUTLINE_ENTRIES = entries;
+  OUTLINE_CUT = cut;
+  OUTLINE_DOC = docName;
+  OUTLINE_BUILD = build;
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  renderOutline();
+  updateSectionStrip();
+}
+// Drops the outline of the document that was on screen before, when another one comes on screen (openVectorDocument):
+// the page list and the section strip would otherwise name its pages by the old document's headings until the new
+// outline is read. The same document's new build keeps the old build's entries until its own are read - a rebuilt
+// manuscript's strip does not blank meanwhile.
+function outlineForget() {
+  if (OUTLINE_DOC === DOC) return;
+  OUTLINE_ENTRIES = [];
+  OUTLINE_CUT = 0;
+  OUTLINE_DOC = DOC;
+  OUTLINE_BUILD = '';
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  OUTLINE_MARKED = -1;
+  OUTLINE_SNAP = true;
+  OUTLINE_AIM = null;
+  // The sheet's outline rows are the old document's.
+  $('#ns-outline').hidden = true;
+}
+// Whether OUTLINE_ENTRIES were read for the build on screen.
+function outlineOnScreen() {
+  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
+}
+// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
+// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
+// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
+function mergeOutlineLabels(entries, labels) {
+  const normalize = (text) =>
+    String(text || '')
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+  const depthGuard = labels.some(
+    (label) =>
+      label.level === 'section' &&
+      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
+  );
+  let cursor = 0;
+  return entries.map((entry) => {
+    const title = normalize(entry.title);
+    let matched = null;
+    if (title)
+      for (let i = cursor; i < labels.length; i++) {
+        const label = labels[i];
+        if (normalize(label.title) !== title) continue;
+        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
+        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
+        matched = label;
+        cursor = i + 1;
+        break;
+      }
+    return Object.assign({}, entry, {
+      number: matched ? String(matched.number || '') : '',
+      pageLabel: matched ? String(matched.page || '') : '',
+    });
+  });
+}
+// OUTLINE_CUT: entries the PDF has that were not read.
+let OUTLINE_ENTRIES = [],
+  OUTLINE_CUT = 0,
+  OUTLINE_SELECTED = -1,
+  OUTLINE_ACTIVE_PAGE = 0;
+// Draws the outline into both of its lists - the outline panel and the phone's navigation sheet - each filtered by its
+// own search field; the sheet leaves its outline section out when the PDF has no outline.
+function renderOutline() {
+  outlineList($('#outline-items'), $('#outline-search').value);
+  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
+  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
+}
+/** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
+ * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
+ * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
+ * (outlineGrouped), on a line of its own above the row, small, muted and cut to one line: the results are a flat list,
+ * and `채택 › PL64` and `본문 그림 › PL64` are two places, and a long group name must not push the names down.
+ * Entries keep manuscript wording unchanged; empty-state sentences remain translatable UI text.
+ * A row's name is its number and title: the dot that stands in for no number is not read. A Markdown document's line
+ * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
+ */
+function outlineList(box, filterText) {
+  const query = String(filterText || '')
+    .trim()
+    .toLowerCase();
+  if (!OUTLINE_ENTRIES.length) {
+    // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
+    box.className = 'outline-empty';
+    const note = outlineCutNote(false);
+    if (note) setHtml(box, note);
+    else
+      box.textContent = isMarkdownDoc()
+        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
+        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
+    return;
+  }
+  const rows = [];
+  OUTLINE_ENTRIES.forEach((entry, index) => {
+    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
+  });
+  const note = outlineCutNote(!!query);
+  if (!rows.length) {
+    box.className = 'outline-empty';
+    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
+    else box.textContent = '찾은 장·절이 없습니다.';
+    return;
+  }
+  box.className = '';
+  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
+  setHtml(
+    box,
+    html`${rows.map((index) => {
+      const entry = OUTLINE_ENTRIES[index],
+        on = index === OUTLINE_SELECTED;
+      const page = entry.pageLabel || String(entry.page),
+        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
+      const isMarkdown = isMarkdownDoc(),
+        line = isMarkdown
+          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
+          : null;
+      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
+    })}${note}`,
+  );
+}
+// The name of an outline entry as a group: its number and title.
+function outlineGroupName(entry) {
+  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
+}
+// The indices of the entries that a filter's flat results must say the group of: those under a group (up >= 0) whose
+// number and title another entry has too under another group - a figure listed under its status and under the
+// manuscript figure that holds it. Entries that differ in number or title tell themselves apart, and a title said twice
+// under one group, or at the top, has no group to say. Over all the entries, not the rows found, so a row reads the
+// same whatever is typed. Memoised on the entries.
+let OUTLINE_GROUPED = { for: null, set: new Set() };
+function outlineGrouped(entries) {
+  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
+  const normalize = (text) =>
+    String(text || '')
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase(); // as mergeOutlineLabels reads a title
+  const under = new Map(),
+    several = new Set(),
+    set = new Set();
+  entries.forEach((entry) => {
+    const key = normalize((entry.number || '') + ' ' + entry.title),
+      up = typeof entry.up === 'number' ? entry.up : -1;
+    if (!under.has(key)) under.set(key, up);
+    else if (under.get(key) !== up) several.add(key);
+  });
+  entries.forEach((entry, index) => {
+    if (
+      typeof entry.up === 'number' &&
+      entry.up >= 0 &&
+      several.has(normalize((entry.number || '') + ' ' + entry.title))
+    )
+      set.add(index);
+  });
+  OUTLINE_GROUPED = { for: entries, set };
+  return set;
+}
+// The outline's last line when the PDF has entries that were not read (OUTLINE_CUT): how many, and what the viewer
+// reads at most. Under a filter it says the unread entries were not searched (it does not say they are not there).
+// Quiet text, not a row: it names no place. Html, or '' with no cut.
+function outlineCutNote(filtered) {
+  if (!OUTLINE_CUT) return '';
+  const values = {
+    n: OUTLINE_CUT.toLocaleString('en-US'),
+    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
+    depth: OUTLINE_MAX_DEPTH + 1,
+  };
+  return html`<p class="ol-more" role="note">${
+    filtered
+      ? translateTemplate(
+          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
+          values,
+        )
+      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
+  }</p>`;
+}
+// Moves the current-section mark to OUTLINE_SELECTED in both lists without drawing them again. The section strip
+// follows the reading line, so scrolling through a long document changes the section at every page, and redrawing
+// thousands of rows each time is what a long outline cannot afford. A row is found by its data-index; one the filter
+// hides has no row to mark. The panel follows the mark when it moves to another entry (outlineFollow) - not at every
+// page of one entry, and not when a new build's list comes with the same entry current: then nothing has moved, and a
+// list the person left somewhere stays there.
+function markOutline() {
+  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
+    for (const button of box.querySelectorAll('.ol-active')) {
+      button.classList.remove('ol-active');
+      button.setAttribute('aria-current', 'false');
+    }
+    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
+    if (on) {
+      on.classList.add('ol-active');
+      on.setAttribute('aria-current', 'location');
+    }
+  }
+  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
+    OUTLINE_MARKED = OUTLINE_SELECTED;
+    outlineFollow();
+  }
+}
+// The outline panel keeps the current section in view (docs/handbook/viewer.md §모바일 레이아웃, 목차가 지금 절을
+// 따라간다). The panel (#outline: the wide layout's panel, the overlay of mid and the tablet sheet) is its own scroller
+// and a figure document's list is many times taller than it, so the mark alone would move out of sight. Only #outline
+// scrolls - Element.scrollIntoView moves every scrolling ancestor too, the pages among them - and the focus stays where
+// it is. A row clear of the margin moves nothing. The phone has no panel: its sheet is modal, so nothing moves under
+// it, and it brings its own row up as it opens (revealSheetOutline).
+// The list stays put this long after the person's own wheel, press, key or scroll in it.
+const OUTLINE_FOLLOW_HOLD_MS = 3000;
+// Px of the list kept between the current row and the panel's edges, at the least.
+const OUTLINE_FOLLOW_MARGIN = 48;
+// Whole rows kept over the current row on the way up - and over its section's head where that fits.
+const OUTLINE_FOLLOW_ROWS_UP = 2;
+// How long a smooth follow can still be under way: a next one reckons from where it is heading.
+const OUTLINE_FOLLOW_FLIGHT_MS = 600;
+// OUTLINE_MARKED: the entry last marked. OUTLINE_SNAP: the next follow jumps (a new document's list), it does not
+// glide. OUTLINE_FOLLOW_DUE, OUTLINE_FOLLOW_TIMER: a follow the person held back (or a list the filter drew again) is
+// owed when they let go. OUTLINE_OVER: the mouse is over the panel; OUTLINE_HANDLED: when they last handled it;
+// OUTLINE_SHOWN: the panel is on screen. OUTLINE_AIM: where a smooth follow is heading, and since when.
+let OUTLINE_MARKED = -1,
+  OUTLINE_SNAP = true,
+  OUTLINE_FOLLOW_DUE = false,
+  OUTLINE_FOLLOW_TIMER = 0,
+  OUTLINE_OVER = false,
+  OUTLINE_HANDLED = -Infinity,
+  OUTLINE_SHOWN = false,
+  OUTLINE_AIM = null;
+// Where the list (scrollTop, view height viewHeight, content height contentHeight) scrolls to bring a row at [top,
+// bottom] of its content into view: null when the row stands margin px clear of both edges - else the nearest place
+// where it does (less on a view too short for that, and a row taller than the view by its top). The view's top edge is
+// cover px down: the filter's band stays there, so a row is only in view below it. The margin holds from the moment a
+// row enters it: following only once a row has left the view would bring it in with the margin, let the next rows use
+// it up and then move the list by all of it at once. Coming up, the list goes further than the margin: to what starts
+// at near (the rows just above the row) where that fits with the row and the margin under it - the margin alone would
+// leave the row a row and a half under the band, and from a section's second entry on its head out of sight - and to
+// group (the row's section head and the rows above that) where that fits too, so the head shows and the rows up to it
+// then move nothing. Only the landing changes: whether the list moves at all is the margin's alone, so two rows next to
+// each other cannot send a short panel back and forth. Going up, the very top where only part of the panel's head would
+// be left over the row (head: where the rows start), as long as the row keeps the margin over the view's foot there:
+// from the section's head the very top lies lower, and on the tablet sheet it would take the row under the folded
+// sheet's bar. Within what the list can scroll, so the list's two ends are as near as a row gets. Pure.
+function outlineRevealTop(
+  scrollTop,
+  viewHeight,
+  contentHeight,
+  top,
+  bottom,
+  margin,
+  head,
+  cover = 0,
+  near = top,
+  group = top,
+) {
+  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
+    edge = scrollTop + cover;
+  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
+  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
+  const up = top < edge + room || bottom - top > viewHeight - cover,
+    want = up
+      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
+      : bottom - viewHeight + room;
+  const to = Math.round(
+    Math.max(
+      0,
+      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
+    ),
+  );
+  return to === Math.round(scrollTop) ? null : to;
+}
+// Whether the filter is narrowing the list: its rows are the results, not the outline, and the current row is likely
+// not among them.
+function outlineFiltered() {
+  return !!$('#outline-search').value.trim();
+}
+// Whether the person has the list in hand, so it stays where they put it: the filter has text, the mouse is over the
+// panel, its width grip is being dragged, they wheeled, pressed, touched, scrolled or typed in it in the last
+// OUTLINE_FOLLOW_HOLD_MS, or the keyboard is on a row. Neither a focus left in an empty filter holds anything - a tap
+// on the pages does not take it away, so the outline would wait for good - nor a row a mouse pressed, which keeps the
+// focus after its pick: reading on must not leave the outline behind.
+function outlineHeld() {
+  const focused = document.activeElement;
+  const onRow = !!focused && !!focused.closest('#outline-items');
+  return (
+    outlineFiltered() ||
+    OUTLINE_OVER ||
+    $('#outline-grip').classList.contains('on') ||
+    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
+    (onRow && document.documentElement.dataset.input === 'key')
+  );
+}
+/** Brings the current row into the panel's view (outlineRevealTop), gliding unless the reader asked for reduced motion,
+ * the list is new or the way is longer than the panel is high - an outline out of page order sends a row a thousand px
+ * off, and rows racing past read as noise. One read of the row's place, at a move of the mark. A glide reckons from
+ * where a glide under way is heading (OUTLINE_AIM); a jump lands at once, so it reckons from where the list is. Held
+ * back (outlineHeld), it is owed until they let go. A panel closed or absent has nothing to show: it starts at the
+ * current row when it opens.
+ * @param [open] the panel has just come on screen: nobody has the list in hand yet, whatever the pointer rests on */
+function outlineFollow(open) {
+  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
+  if (open ? outlineFiltered() : outlineHeld()) {
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+    return;
+  }
+  const list = $('#outline-items'),
+    row = list.querySelector('.ol-active');
+  if (!row) return;
+  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
+  OUTLINE_FOLLOW_DUE = false;
+  OUTLINE_SNAP = false;
+  const box = $('#outline'),
+    panelRect = box.getBoundingClientRect(),
+    rowRect = row.getBoundingClientRect(),
+    now = performance.now(),
+    scrollTop = box.scrollTop;
+  const from = panelRect.top + box.clientTop - scrollTop,
+    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
+  // Where the rows OUTLINE_FOLLOW_ROWS_UP above a row start (the first row's top when there are fewer), and the section
+  // head of the current row (its entry's up): read in the same pass as the row, so no further layout.
+  const over = (start) => {
+    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
+      start = start.previousElementSibling;
+    return start.getBoundingClientRect().top - from;
+  };
+  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
+    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
+  // The tablet sheet's bar and the status line on it stand over the overlay's foot (frame.css: the overlay runs to the
+  // screen's bottom): what they cover is out of view, so the view is that much shorter and so is what the list can
+  // scroll to bring a row up.
+  const foot = outlineFoot(panelRect),
+    viewHeight = box.clientHeight,
+    to = outlineRevealTop(
+      at,
+      viewHeight - foot,
+      box.scrollHeight - foot,
+      rowRect.top - from,
+      rowRect.bottom - from,
+      OUTLINE_FOLLOW_MARGIN,
+      list.getBoundingClientRect().top - from,
+      $('#outline-find').offsetHeight,
+      over(row),
+      sectionHead ? over(sectionHead) : undefined,
+    );
+  if (to === null) return;
+  const land = jump || Math.abs(to - scrollTop) > viewHeight;
+  OUTLINE_AIM = land ? null : { top: to, at: now };
+  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
+}
+// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
+function outlineFoot(panelRect) {
+  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
+}
+// When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
+// event of their own.
+function outlineFollowLater() {
+  clearTimeout(OUTLINE_FOLLOW_TIMER);
+  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
+  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
+}
+// Makes the follow that is owed, if any.
+function outlineCatchUp() {
+  if (OUTLINE_FOLLOW_DUE) outlineFollow();
+}
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination) {
+  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination, view) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
+}
+// The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
+// page's two columns are two spots, not one.
+function destinationLeft(destination) {
+  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
+  return typeof left === 'number' ? left : null;
+}
+// The outline entry the reader is in at (page, frac), from the entries that start at or above that point. The
+// outline's order need not be the pages' order - a figure set's outline grouped by status lists page 3 before page 1 -
+// so the page decides first: the latest page any of them starts on, which is this page when a heading on it starts
+// above the reading line, else the nearest earlier page with an entry. On that page the outline's order is the reading
+// order (a two-column page lists its left column's headings first), so the last of them wins; entries that start at
+// the same spot - the same height and the same left edge (destinationLeft), as a group heading and its first figure at
+// a page's top - have no reading order between them, so of those only the deepest counts, and of equally deep ones the
+// first the outline lists. An outline in page order thus gets the last heading that starts at or above the point.
+// Before the first heading (a title page, the top of page 1) it is the first entry on the earliest page - never a later
+// heading on the same page: at the very top of page 1 it is "1", not "1.2", though 1, 1.1 and 1.2 all start on page 1.
+// -1 without entries. Pure.
+function outlineIndexAt(entries, page, frac) {
+  const at = (entry) => entry.frac || 0,
+    deep = (entry) => entry.depth || 0,
+    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
+  // edgeAt reads the left edge of an entry known to have one (those in byLeftEdge) as a number.
+  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
+    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
+    sameLeftEdge = (first, second) => {
+      const firstEdge = leftEdge(first),
+        secondEdge = leftEdge(second);
+      return firstEdge === null || secondEdge === null
+        ? firstEdge === secondEdge
+        : Math.abs(firstEdge - secondEdge) <= 1e-3;
+    };
+  let top = 0;
+  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
+  if (!top) {
+    let first = -1;
+    entries.forEach((entry, index) => {
+      if (first < 0 || entry.page < entries[first].page) first = index;
+    });
+    return first;
+  }
+  // Of the entries on that page above the point only the last that nothing at its spot outranks counts. An entry is
+  // outranked by one at the same spot (the same height within 1e-6 and the same left edge) that is deeper, or as deep
+  // and listed earlier. Comparing every pair would cost a figure document's page with hundreds of distinct entries tens
+  // of ms a scroll frame, so: at an exactly equal spot the winner (deepest, the first of them) outranks the rest, and
+  // only the winners are compared with one another - and each only with the winners that could share its spot. Those
+  // are found in two lists, the winners sorted by height and those with a left edge sorted by it (a finite one): a
+  // spot's rivals lie in its height window (+-1e-6) and, if it has a left edge, in its edge window (+-1e-3) too, so the
+  // shorter window is walked and the other test made on its members. A page of entries at one height and spread along
+  // it (a window of one in the edge list), or at one edge and spread down it (a window of one in the height list), is
+  // walked in linear time; only winners crowded into one such box (more distinct spots than there are in a 1e-6 x 1e-3
+  // box of a real page) cost a walk of the box each. A winner outranked by a loser of a neighbouring spot is outranked
+  // by that spot's winner too (it is as deep and as early or better), so the answer is the one the pairwise rule gives.
+  const spotWinner = new Map();
+  entries.forEach((entry, index) => {
+    if (entry.page !== top || !above(entry)) return;
+    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
+      winner = spotWinner.get(key);
+    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
+  });
+  // The last listed first: the first of them nothing outranks is the answer.
+  const winners = [...spotWinner.values()].sort((first, second) => second - first);
+  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
+    byLeftEdge = winners
+      .filter((index) => Number.isFinite(leftEdge(entries[index])))
+      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
+  // [from, to) in list (sorted by key) for the members whose key lies within tolerance of value, a little wider to be
+  // safe from the rounding of a difference; each is tested exactly below.
+  const near = (list, key, value, tolerance) => {
+    const lower = (target) => {
+      let low = 0,
+        high = list.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (key(entries[list[middle]]) < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
+  };
+  const beats = (other, index) =>
+    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
+  const outranked = (index) => {
+    const entry = entries[index];
+    let list = byAt,
+      [low, high] = near(byAt, at, at(entry), 1e-6);
+    if (Number.isFinite(leftEdge(entry))) {
+      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
+      if (edgeHigh - edgeLow < high - low) {
+        list = byLeftEdge;
+        low = edgeLow;
+        high = edgeHigh;
+      }
+    }
+    for (let position = low; position < high; position++) {
+      const other = list[position];
+      if (
+        other !== index &&
+        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
+        sameLeftEdge(entry, entries[other]) &&
+        beats(other, index)
+      )
+        return true;
+    }
+    return false;
+  };
+  for (const i of winners) if (!outranked(i)) return i;
+  // Not reached: the winner of the deepest, first spot is outranked by nothing.
+  return -1;
+}
+// An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
+// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
+// let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
+// takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
+// when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
+let OUTLINE_PINNED = null,
+  OUTLINE_PICK_WAIT = 0;
+// A smooth scroll moves the pages every frame; this long without a scroll, the pick looks whether they rest.
+const OUTLINE_PICK_SETTLE_MS = 250;
+// Picks an entry of the outline: the strip and the highlight name it, and the pages scroll to it (outlinePickTop).
+function pickOutline(index) {
+  // A heading of the Markdown surface.
+  if (isMarkdownDoc()) {
+    pageMarkdown().goToHeading(index);
+    return;
+  }
+  const entry = OUTLINE_ENTRIES[index];
+  if (!entry) return;
+  OUTLINE_SELECTED = index;
+  OUTLINE_ACTIVE_PAGE = entry.page;
+  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
+  outlinePickWait();
+  markOutline();
+  updateSectionStrip();
+  pageChanges().setMode('manuscript');
+  const top = outlinePickTop(entry);
+  if (top === null) {
+    arrivePage(entry.page);
+    return;
+  }
+  glideTo(top);
+  arrivalWatch(() => outlinePickTop(entry));
+}
+// Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
+// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
+// page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
+// figure document, whose pages are its figures.
+function outlinePickTop(entry) {
+  const pageBox = document.getElementById('p' + entry.page),
+    docEntry = docInfo(DOC);
+  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
+  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
+}
+// (Re)starts the wait after which a pick still on its way looks whether the pages rest (any scroll of the pages
+// restarts it).
+function outlinePickWait() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
+    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
+}
+// No scroll was heard for OUTLINE_PICK_SETTLE_MS. That alone is no rest: the viewer hears of a scroll in a frame, and a
+// busy machine runs this before the frame that carries the glide's next scroll - even its first, after a slow click -
+// and letting go then would leave the strip naming the page's own entry where the pick lands (a figure set's adopted
+// entry for a pick of the candidate at the same spot). So while the jump is on its way (jumpOnItsWay) the pick waits
+// on; at rest the reading line decides, measured now rather than in a frame still to come: on the pick's page the pick
+// has reached it (updateSectionStrip), anywhere else it is let go.
+function outlinePickRest() {
+  const pin = OUTLINE_PINNED;
+  if (!pin || pin.reached) return;
+  if (jumpOnItsWay()) {
+    outlinePickWait();
+    return;
+  }
+  updateSectionStrip();
+  if (!pin.reached) dropOutlinePick();
+}
+// Lets go of a pick that has not reached its page; one that has keeps to the end of its page.
+function dropOutlinePick() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
+  OUTLINE_PINNED = null;
+  updateSectionStrip();
+}
+// The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
+// position button (drawPos). Both page counts open the page list (openPageList).
+function updateSectionStrip() {
+  // The Markdown surface's strip and position button.
+  if (isMarkdownDoc()) {
+    pageMarkdown().updateStrip();
+    return;
+  }
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
+  const pin = OUTLINE_PINNED;
+  if (pin && pin.page === page) {
+    pin.reached = true;
+    clearTimeout(OUTLINE_PICK_WAIT);
+  } else if (pin && pin.reached) OUTLINE_PINNED = null;
+  const selected =
+    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
+  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
+    OUTLINE_ACTIVE_PAGE = page;
+    OUTLINE_SELECTED = selected;
+    markOutline();
+  }
+  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
+  $('#section-current').textContent = entry
+    ? (entry.number ? entry.number + '  ' : '') + entry.title
+    : translate('원고');
+  const pageCount = META && META.pages ? META.pages.length : 0,
+    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
+  $('#section-page-t').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
+  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
+  $('#section-page').setAttribute('aria-label', name);
+  $('#nav-page').setAttribute('aria-label', name);
+  drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+}
+// The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
+// its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
+// while nothing is typed: an empty filter lists every entry, and Enter must not pick the first of them - and ↓ moves
+// the focus onto it without choosing. On a result, ↑/↓ move between the results (↑ on the first goes back to the
+// field), Enter chooses (the row is a button), and Esc goes back to the field - and is not also taken by what Esc
+// closes (the overlay panel, the navigation sheet). An Enter or an arrow that an input method is composing with (Korean
+// typing commits its last syllable with Enter) is the method's, not ours. A key that moves the focus here makes the
+// keyboard the input the focus ring answers (html[data-input], platform/tooltip.ts): a field is clicked with the mouse
+// and typed in, and the first ↓ must show where the focus went.
+/** @returns the result rows (the unread-entries note is not one) */
+function outlineRows(box) {
+  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
+}
+// Wires one filter field to its list and its live region (outlineSay).
+function outlineFilter(field, box, status) {
+  const input = field,
+    keyed = () => {
+      document.documentElement.dataset.input = 'key';
+    },
+    mine = (event) =>
+      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
+  field.addEventListener('input', () => {
+    outlineList(box, input.value);
+    outlineSay(box, input.value, status);
+  });
+  field.addEventListener('keydown', (event) => {
+    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
+    // Nothing typed: the whole outline is listed, and none of it was asked for.
+    if (event.key === 'Enter' && !input.value.trim()) return;
+    const first = outlineRows(box)[0];
+    // Nothing found: the key is the field's own.
+    if (!first) return;
+    event.preventDefault();
+    keyed();
+    // The focus first: choosing in the sheet closes it and gives the focus back to where it was.
+    first.focus();
+    if (event.key === 'Enter') first.click();
+  });
+  box.addEventListener('keydown', (event) => {
+    const target = eventElement(event),
+      row = target ? target.closest('button[data-act="outline-page"]') : null;
+    if (!(row instanceof HTMLElement) || !mine(event)) return;
+    const rows = outlineRows(box),
+      at = rows.indexOf(row);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      keyed();
+      field.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      keyed();
+      if (rows[at + 1]) rows[at + 1].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      keyed();
+      if (at > 0) rows[at - 1].focus();
+      else field.focus();
+    }
+  });
+}
+// What a screen reader is told after each keystroke of a filter (a polite status): how many results, or that there are
+// none; nothing while the field is empty. The unread-entries note is not a result.
+function outlineSay(box, filterText, status) {
+  const count = outlineRows(box).length,
+    words = !String(filterText || '').trim()
+      ? ''
+      : count
+        ? translateTemplate('결과 {n}개', { n: count })
+        : translate('찾은 장·절이 없습니다.');
+  // The same words are not set again: a live region would read '없습니다' at every keystroke.
+  if (status.textContent !== words) status.textContent = words;
+}
+outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
+// each filter works on its own list only
+outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
+// The sheet's filter draws its list again with rows of other heights (a group's line): the open sheet is fitted to them
+// (refitFilteredSheet), so none is left cut. After the filter's own drawing, which is set up just above.
+$('#ns-outline-search').addEventListener('input', () => {
+  refitFilteredSheet();
+});
+// The person's hand on the panel (outlineHeld). A scroll inside a hold is theirs going on - a fling, a smooth wheel -
+// and extends it; a follow never runs inside one, so its own scroll does not hold anything. A hand on the panel stops a
+// glide, so nothing is heading anywhere any more (OUTLINE_AIM), and so do its end, a filter's new list, a panel closing
+// and another document (outlineForget).
+(function () {
+  const box = $('#outline'),
+    grip = $('#outline-grip'),
+    handled = () => {
+      OUTLINE_HANDLED = performance.now();
+      OUTLINE_AIM = null;
+    };
+  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
+    box.addEventListener(eventType, handled, { passive: true });
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
+    },
+    { passive: true },
+  );
+  box.addEventListener(
+    'scrollend',
+    () => {
+      OUTLINE_AIM = null;
+    },
+    { passive: true },
+  );
+  box.addEventListener('pointerenter', (event) => {
+    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
+  });
+  box.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'touch') {
+      OUTLINE_OVER = false;
+      outlineCatchUp();
+    }
+  });
+  // A task after a focusout, the focus has landed: it may be on another row.
+  box.addEventListener('focusout', () => {
+    setTimeout(outlineCatchUp, 0);
+  });
+  // The width grip stands beside the panel, and its press and keys are a hand on the panel all the same. A drag holds
+  // until it ends (outlineHeld), whatever its length; the timed hold runs from the release or the cancel, so an owed
+  // follow is made after it.
+  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
+    grip.addEventListener(eventType, () => {
+      handled();
+      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
+    });
+  // A press ends the keyboard's hold (html[data-input], platform/tooltip.ts) without a focusout when it lands where a
+  // press takes no focus: the pages leave it on the row. Not at once: this runs first of all, and a press in the panel
+  // or on its grip must hold before it looks.
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
+    },
+    true,
+  );
+  // Typing is a hand on the panel, and the list drawn again owes its row. Emptied, the filter ends with no event of its
+  // own: it is made when this hold is over, with the focus left in the field.
+  $('#outline-search').addEventListener('input', () => {
+    handled();
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+  });
+  // Display none to shown: a panel opening, here and not in its toggle, so that a band change that brings it back
+  // counts too.
+  if (window.ResizeObserver)
+    new ResizeObserver(([event]) => {
+      const shown = event.contentRect.height > 0;
+      if (!shown) {
+        OUTLINE_OVER = false;
+        OUTLINE_AIM = null;
+      }
+      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
+      OUTLINE_SHOWN = shown;
+    }).observe(box);
+  // A row the keyboard walks to stops below the filter's band (frame.css), which the hint makes taller while it shows.
+  if (window.ResizeObserver) {
+    const find = $('#outline-find');
+    new ResizeObserver(() => {
+      box.style.scrollPaddingTop = find.offsetHeight + 'px';
+    }).observe(find);
+  }
+})();
+$('#left').addEventListener(
+  'scroll',
+  () => {
+    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
+    updateSectionStripSoon();
+  },
+  { passive: true },
+);
+// The reader taking over the pages lets go of a pick still on its way (dropOutlinePick); so does a new size of the
+// window.
+for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
+  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
+// A key scrolls the pages when nothing else has the focus, or something on the pages has it.
+window.addEventListener('keydown', (event) => {
+  const focused = document.activeElement;
+  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
+    dropOutlinePick();
+});
+// Sets OUTLINE_BUILD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineBuild(value) {
+  OUTLINE_BUILD = value;
+  return value;
+}
+// Sets OUTLINE_CUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineCut(value) {
+  OUTLINE_CUT = value;
+  return value;
+}
+// Sets OUTLINE_DOC, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineDoc(value) {
+  OUTLINE_DOC = value;
+  return value;
+}
+// Sets OUTLINE_ENTRIES, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setOutlineEntries(value) {
+  OUTLINE_ENTRIES = value;
+  return value;
+}
+// Sets OUTLINE_SELECTED, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setOutlineSelected(value) {
+  OUTLINE_SELECTED = value;
+  return value;
 }
 
 /** Text as the viewer's finds compare it, with the way back to the text it came from (the page search, the pin list's
@@ -12018,24 +13413,6 @@ function searchFold(text) {
   return { t: folded.join(''), at };
 }
 
-// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
-// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
-// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
-function popoverFreeArea() {
-  const leftPane = $('#left'),
-    paneRect = leftPane.getBoundingClientRect(),
-    frameRect = $('#sel-mode').getBoundingClientRect(),
-    bar = $('#sel-bar');
-  const area = {
-    left: Math.max(paneRect.left, frameRect.left),
-    top: Math.max(paneRect.top, frameRect.top),
-    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
-    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
-  };
-  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
-  return area;
-}
-
 // ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
 // Searches run independently over the main canvases and the side pane's page images. Neither surface
 // exposes selectable text to the browser's own find. The text comes from PDF.js (a page's getTextContent), read page by
@@ -12056,16 +13433,17 @@ function popoverFreeArea() {
 // query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
 // \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
 // around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
-// its piece began: the lineno package writes a line's number after the line's text, in the margin to its left, and
-// without the cut the piece would hold text that does not run left to right (passageLines). In a line that holds an item
-// PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as a jump ahead is:
-// LuaLaTeX writes such text from right to left, and a word may be several items.
-// Each piece is {t, at, parts, end, plain, box}: its text folded (searchFold: at maps into the piece's unfolded text),
-// per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
-// its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
-// stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
-// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one - or null for text that
-// is skewed, mirrored or of mixed directions. Blank pieces are left out. Pure.
+// its piece began, for without the cut the piece would hold text that does not run left to right (passageLines). In a
+// line that holds an item PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as
+// a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be several items. A line's number in the
+// margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of its line.
+// Each piece is {t, at, parts, end, plain, margin, box}: its text folded (searchFold: at maps into the piece's unfolded
+// text), per item with text the item's index i and where its text starts in the unfolded piece (from), the last
+// character of its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece,
+// whether it is the line's number, and where it stands in PDF units measured in its own direction - {x0, x1 along the
+// line, y: across it, up being +, size: font size, ang: the line's angle in whole degrees}, so a page set sideways reads
+// as an upright one and an italic made by slanting an upright font as its upright line (SLANT_MAX) - or null for text
+// that is skewed further, mirrored or of mixed directions. Blank pieces are left out. Pure.
 function searchLines(items) {
   const rows = [];
   let row = [];
@@ -12073,25 +13451,19 @@ function searchLines(items) {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
     const runScale = Math.hypot(matrix[0], matrix[1]),
-      upScale = Math.hypot(matrix[2], matrix[3]),
-      ok =
-        runScale > 0 &&
-        upScale > 0 &&
-        matrix[0] * matrix[3] - matrix[1] * matrix[2] > 0 &&
-        Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= 1e-3 * runScale * upScale;
-    // The line's direction and its up.
+      size = searchHeight(matrix),
+      ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
+    // The line's direction; its up is a quarter turn from it.
     const runX = ok ? matrix[0] / runScale : 1,
-      runY = ok ? matrix[1] / runScale : 0,
-      upX = ok ? matrix[2] / upScale : 0,
-      upY = ok ? matrix[3] / upScale : 1;
+      runY = ok ? matrix[1] / runScale : 0;
     row.push({
       i: index,
       it: item,
       ok,
       x: matrix[4] * runX + matrix[5] * runY,
       w: Number(item.width) || 0,
-      y: matrix[4] * upX + matrix[5] * upY,
-      size: upScale,
+      y: matrix[5] * runX - matrix[4] * runY,
+      size,
       ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
     });
     if (item.hasEOL) {
@@ -12100,14 +13472,15 @@ function searchLines(items) {
     }
   });
   if (row.length) rows.push(row);
-  const lines = [];
+  const numbers = searchNumbers(rows),
+    lines = [];
   rows.forEach((rowItems) => {
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
     let raw = '',
       parts = [],
       pieceBox = null;
-    const end = () => {
+    const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw);
         mine.push({
@@ -12115,7 +13488,8 @@ function searchLines(items) {
           at: folded.at,
           parts,
           end: raw.trimEnd().slice(-1),
-          plain: true,
+          plain: !margin,
+          margin,
           box:
             pieceBox && pieceBox.ok
               ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: pieceBox.size, ang: pieceBox.ang }
@@ -12128,15 +13502,16 @@ function searchLines(items) {
     };
     rowItems.forEach((rowItem) => {
       if (rowItem.it.str.trim()) {
-        // A gap wider than the font, or a jump back to before the piece - in a line that holds a right-to-left item, one
-        // wider than the font: another piece.
+        // The line's number, a gap wider than the font, or a jump back to before the piece - in a line that holds a
+        // right-to-left item, one wider than the font: another piece.
         if (
-          pieceBox &&
-          pieceBox.ok &&
-          rowItem.ok &&
-          rowItem.ang === pieceBox.ang &&
-          (rowItem.x - pieceBox.x1 > pieceBox.size ||
-            pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0))
+          numbers.has(rowItem) ||
+          (pieceBox &&
+            pieceBox.ok &&
+            rowItem.ok &&
+            rowItem.ang === pieceBox.ang &&
+            (rowItem.x - pieceBox.x1 > pieceBox.size ||
+              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -12162,8 +13537,9 @@ function searchLines(items) {
         raw += rowItem.it.str;
       }
     });
-    end();
-    if (mine.length > 1)
+    // A number is the last text of its row.
+    end(rowItems.some((rowItem) => numbers.has(rowItem)));
+    if (mine.filter((linePiece) => !linePiece.margin).length > 1)
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
@@ -12171,27 +13547,162 @@ function searchLines(items) {
   });
   return lines;
 }
+// How far along its line, in heights, the top of a slanted letter may stand from its foot. A font without an italic is
+// slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
+// drawing.
+const SLANT_MAX = 0.5;
+/** The font size of a text item's matrix: its height square to its line, however far its letters are slanted. 0 for a
+ * matrix without a direction, negative for mirrored text. Pure. */
+function searchHeight(matrix) {
+  const runScale = Math.hypot(matrix[0], matrix[1]);
+  return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
+}
+// What tells a line's number in the margin (searchNumbers), in PDF points: how far the right ends of one vertical row of
+// numbers may differ and text may reach past them; and in the text's font sizes: how far a number stands clear of text it
+// could be a part of, and how near the numbers stand to the longest of their lines.
+const SEARCH_NUMBER = Object.freeze({ EDGE: 1, CLEAR: 0.5, NEAR: 4 });
+// The items of a page's rows that are line numbers in its margin, as the lineno package prints them: the number of a line
+// is written after the line's text, on its baseline, in the margin to its left or right, and the numbers of a column
+// stand under each other. Digits alone say little - a table's column, a contents page's numbers, an axis - so a number
+// has to look like one by all of these:
+// - It is all digits and the last text of its row, wholly to the left or the right of the row's other text. PDF.js ends a
+//   row at a raised last letter: a number alone in its row is held against the row before, on the same baseline.
+// - Left-to-right text is never followed by text on its left. Anywhere else more is asked, for a table's last column, a
+//   page number after its entry and the last word of a right-to-left line follow their text too: the number is set
+//   smaller than the text and stands clear of it, which a footnote's mark does not.
+// - The numbers whose right ends agree count up the page's lines: more than half of the steps from one to the next are
+//   the same, and up (the lines of a page may be numbered one by one or, say, by fives). Three show that. Fewer are
+//   believed only behind their text, and one alone only if it is set smaller than the text.
+// - They stand in the margin of their text, beside its longest line, and outside its column: the rows of the page that
+//   run over the strip they stand in and on into that column are fewer than the lines they count. A page-wide title or
+//   figure over a two-column page's gutter is such a row; a column's own lines are too many. The other column's lines may
+//   end in the strip, for LaTeX's default gutter is no wider than the numbers' distance from their text.
+// A number this misses only stays in the flow, between two lines that then do not join. Pure.
+function searchNumbers(rows) {
+  const numbers = new Set(),
+    candidates =
+      [],
+    spans = [];
+  let above = [];
+  for (const row of rows) {
+    const inked = row.filter((rowItem) => rowItem.it.str.trim());
+    if (!inked.length) continue;
+    const item = inked[inked.length - 1],
+      digits = /^\s*\d+\s*$/.test(item.it.str),
+      alone = digits && inked.length === 1,
+      text = alone ? above : digits ? inked.slice(0, -1) : inked;
+    above = inked;
+    if (!text.length || !item.ok || text.some((other) => !other.ok || other.ang !== item.ang)) continue;
+    let x0 = Infinity,
+      x1 = -Infinity,
+      size = 0;
+    for (const other of text) {
+      x0 = Math.min(x0, other.x);
+      x1 = Math.max(x1, other.x + other.w);
+      size = Math.max(size, other.size);
+    }
+    if (!alone) spans.push({ x0, x1, ang: item.ang });
+    const end = item.x + item.w,
+      left = end < x0,
+      small = item.size < size - 0.1;
+    if (!digits || (!left && item.x <= x1) || Math.abs(text[0].y - item.y) >= size * 0.5) continue;
+    const behind = left && !text.some((other) => 'dir' in other.it && other.it.dir === 'rtl'),
+      gap = (left ? x0 - end : item.x - x1) / size;
+    if (behind || (small && gap > SEARCH_NUMBER.CLEAR)) candidates.push({ item, end, left, behind, small, gap });
+  }
+  candidates.sort(
+    (one, other) => one.item.ang - other.item.ang || Number(one.left) - Number(other.left) || one.end - other.end,
+  );
+  for (let first = 0, next = 1; first < candidates.length; first = next++) {
+    const { left, item } = candidates[first];
+    while (
+      next < candidates.length &&
+      candidates[next].left === left &&
+      candidates[next].item.ang === item.ang &&
+      candidates[next].end - candidates[next - 1].end <= SEARCH_NUMBER.EDGE
+    )
+      next++;
+    const column = candidates.slice(first, next).sort((one, other) => other.item.y - one.item.y),
+      steps = new Map();
+    for (let k = 1; k < column.length; k++) {
+      const step = Number(column[k].item.it.str) - Number(column[k - 1].item.it.str);
+      steps.set(step, (steps.get(step) ?? 0) + 1);
+    }
+    const [step, times] = [...steps].reduce((most, other) => (other[1] > most[1] ? other : most), [1, 0]);
+    if (step <= 0 || (column.length > 1 && times * 2 < column.length)) continue;
+    if (column.length < 3 && !column.every(({ behind, small }) => behind && (small || column.length > 1))) continue;
+    if (!column.some(({ gap }) => gap <= SEARCH_NUMBER.NEAR)) continue;
+    // The strip they stand in, and the rows that run over it.
+    const x0 = column.reduce((least, number) => Math.min(least, number.item.x), Infinity),
+      x1 = candidates[next - 1].end,
+      edge = SEARCH_NUMBER.EDGE,
+      over = spans.filter(
+        (span) =>
+          span.ang === item.ang &&
+          (left ? span.x0 <= x0 + edge && span.x1 > x1 + edge : span.x0 < x0 - edge && span.x1 >= x1 - edge),
+      );
+    if (over.length < column.length * step) column.forEach((number) => numbers.add(number.item));
+  }
+  return numbers;
+}
 // How a line meets the next one in a page's flow (searchFlow), as the mark put between them. A query crosses a line's
 // end only between two consecutive lines of one wrapped paragraph, as TeX breaks a paragraph into lines; a false hit -
 // a highlight on text that does not hold the query - is worse than a missed one, so everything else is HARD and never
 // crossed (headings, centred and short lines, table rows, \hfill lines, equations, captions, another column). Two lines
 // are consecutive lines of a paragraph when both are plain (searchLines), run the same way at the same font size, the
 // first reaches its column's right edge and starts at the column's left edge or an indent, and the second starts at the
-// left edge or an indent directly below - one line pitch of that font lower (1 to 1.5 font sizes). The column's edges
-// are the line's (searchEdges), within SEARCH_EDGE_POINTS; two lines are held to a column's measure only when both are
-// given the same one (col), and otherwise both to their blocks' edges (blk) - so the last line of one column does not
-// run into a page-wide line under it that starts in the other, and a page-wide caption still runs on into its short
-// last line; an indent is 1 to 2.5 font sizes in from the left edge - a paragraph's indented first line, or the margin
-// a list's lines stand at (\leftmargini is 2.5em in LaTeX's standard classes, so a list item's wrapped line stands 2.5
-// font sizes in, not at the edge). Between two such lines: a line that ends in a hyphen (-, U+2010 or a soft hyphen) is
-// hyphenated - HYPH, the hyphen may be typed or left out; one that ends in a dash (an en or em dash, folded to -) runs
-// on with no space - DASH, the dash must be typed; a Hangul or CJK character on either side - CJK, the break is a space
-// or nothing, as such text breaks inside a word; else - SPACE, a word space that a query must type, as TeX never breaks
-// a Latin word without a hyphen.
+// left edge or an indent directly below - one line pitch of that font lower (1 to 1.5 font sizes, or the wider pitch
+// the page sets that column at: searchWide). The column's edges are the line's (searchEdges), within
+// SEARCH_EDGE_POINTS; two lines are held to a column's measure only when both are given the same one (col), and
+// otherwise both to their blocks' edges (blk) - so the last line of one column does not run into a page-wide line under
+// it that starts in the other, and a page-wide caption still runs on into its short last line; an indent is 0.9 to 2.5
+// font sizes in from the left edge - a paragraph's indented first line, or the margin a list's lines stand at:
+// \leftmargini is 2.5em in LaTeX's standard classes, and an itemize list on its own has its bullets for a left edge,
+// with its wrapped lines a bullet and a \labelsep in - 0.98em at 12pt. Between two such lines: a line that ends in a
+// hyphen (-, U+2010 or a soft hyphen) is hyphenated - HYPH, the hyphen may be typed or left out; one that ends in a
+// dash (an en or em dash, folded to -) runs on with no space - DASH, the dash must be typed; a Hangul or CJK character
+// on either side - CJK, the break is a space or nothing, as such text breaks inside a word; else - SPACE, a word space
+// that a query must type, as TeX never breaks a Latin word without a hyphen.
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 // How near a column's edge a line ends or starts to count as reaching it, in PDF points.
 const SEARCH_EDGE_POINTS = 3;
+// The line pitches, in font sizes: up to JOIN is a line pitch on every page - TeX sets a line 1.2 apart, and 1.5 with a
+// Hangul font. A wider one, up to MOST, is a line pitch only in a column that shows it (searchWide), in pairs of lines
+// at least WIDTH long; pitches within SAME are one.
+const SEARCH_PITCH = Object.freeze({ JOIN: 1.5, MOST: 3, SAME: 0.02, WIDTH: 10 });
+/** A column whose lines stand further apart than SEARCH_PITCH.JOIN: their pitch in font sizes, and its right edge. It has
+ * no one left edge: a Hangul report sets each level of its list further in, at the same pitch and right edge. */
+/** The columns a page sets at a pitch wider than SEARCH_PITCH.JOIN: a review copy at double spacing, a Word or Hangul
+ * document at its usual 160%. The gap alone does not tell a widely set paragraph from a heading over its text, a list
+ * or a table's rows, so the page has to show it: two lines that follow each other and start and end together, twice
+ * over at one pitch and one right edge. A paragraph shows that wherever three of its lines are full; one such pair says
+ * nothing. Pure. */
+function searchWide(lines) {
+  const once = [],
+    columns = [],
+    near = (one, other) => Math.abs(one - other) <= SEARCH_EDGE_POINTS,
+    isIn = (seen, { pitch, right }) =>
+      seen.some((pair) => Math.abs(pair.pitch - pitch) <= SEARCH_PITCH.SAME && near(pair.right, right));
+  lines.forEach((line, index) => {
+    const above = lines[index - 1]?.box,
+      { box } = line;
+    if (!above || !box || !lines[index - 1].plain || !line.plain || above.ang !== box.ang) return;
+    const pair = { pitch: (above.y - box.y) / above.size, right: box.x1 };
+    if (
+      pair.pitch <= SEARCH_PITCH.JOIN ||
+      pair.pitch > SEARCH_PITCH.MOST ||
+      Math.abs(above.size - box.size) > 0.1 ||
+      box.x1 - box.x0 < SEARCH_PITCH.WIDTH * box.size ||
+      !near(above.x0, box.x0) ||
+      !near(above.x1, pair.right) ||
+      isIn(columns, pair)
+    )
+      return;
+    (isIn(once, pair) ? columns : once).push(pair);
+  });
+  return columns;
+}
 // A page's blocks. Two lines are neighbours when they run the same way, overlap each other sideways and stand within
 // one line pitch of each other (1.5 font sizes of the larger - the pitch searchJoin allows, so every pair it could ever
 // join are neighbours); a block is a line with every line reachable from it through neighbours. A block is one column's
@@ -12200,32 +13711,36 @@ const SEARCH_EDGE_POINTS = 3;
 // the body. Returns each line's block, numbered from 0 in the order the lines come, and -1 for a line without geometry.
 // Pure.
 function searchBlocks(lines) {
-  // -2: in no block yet.
-  const blockOf = lines.map((line) => (line.box ? -2 : -1));
-  let blockCount = 0;
-  lines.forEach((line, index) => {
-    if (blockOf[index] !== -2) return;
-    const block = blockCount++,
-      queue = [index];
-    blockOf[index] = block;
-    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      const currentBox = lines[next].box;
-      if (!currentBox) continue; // only a line with a box is ever in no block yet (-2), so queued
-      lines.forEach((otherLine, otherIndex) => {
-        const otherBox = otherLine.box;
-        if (blockOf[otherIndex] !== -2 || !otherBox || otherBox.ang !== currentBox.ang) return;
-        if (
-          otherBox.x0 < currentBox.x1 &&
-          otherBox.x1 > currentBox.x0 &&
-          Math.abs(otherBox.y - currentBox.y) <= 1.5 * Math.max(currentBox.size, otherBox.size) + 0.01
-        ) {
-          blockOf[otherIndex] = block;
-          queue.push(otherIndex);
-        }
-      });
-    }
+  // Each line's way to the line that stands for its block, the block's line of the least number.
+  const leader = lines.map((_, index) => index),
+    leaderOf = (index) => {
+      while (leader[index] !== index) index = leader[index] = leader[leader[index]];
+      return index;
+    },
+    // A line has only to look as far up and down as its own size reaches: a larger neighbour finds it from there. So a
+    // figure of thousands of letters costs the few beside each, not all of them for every one.
+    placed = lines.flatMap(({ box }, index) => (box ? [{ box, index }] : []));
+  placed.sort((one, other) => one.box.ang - other.box.ang || one.box.y - other.box.y);
+  placed.forEach(({ box, index }, place) => {
+    const reach = 1.5 * box.size + 0.01;
+    for (const direction of [-1, 1])
+      for (let at = place + direction; at >= 0 && at < placed.length; at += direction) {
+        const other = placed[at];
+        if (other.box.ang !== box.ang || Math.abs(other.box.y - box.y) > reach) break;
+        if (other.box.x0 >= box.x1 || other.box.x1 <= box.x0) continue;
+        const one = leaderOf(index),
+          two = leaderOf(other.index);
+        leader[Math.max(one, two)] = Math.min(one, two);
+      }
   });
-  return blockOf;
+  const numbers = new Map();
+  return lines.map((line, index) => {
+    if (!line.box) return -1;
+    const first = leaderOf(index),
+      block = numbers.get(first) ?? numbers.size;
+    numbers.set(first, block);
+    return block;
+  });
 }
 // searchGutter's thresholds, in PDF points and fractions.
 const SEARCH_GUTTER = Object.freeze({ MIN: 8, MIDDLE: 0.2, SIDE: 0.25, BAR: 0.1 });
@@ -12252,7 +13767,8 @@ function searchGutter(lines) {
   // there.
   let running = 0;
   const coverCounts = at.slice(0, -1).map((x) => (running += coverChange.get(x) ?? 0)),
-    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * Math.max(...coverCounts)));
+    peak = coverCounts.reduce((most, count) => Math.max(most, count), 0),
+    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * peak));
   let best = null;
   for (let k = 0; k < coverCounts.length;) {
     if (coverCounts[k] > bar) {
@@ -12315,13 +13831,12 @@ function searchEdges(
     ),
     low = [-Infinity, gutter[1]],
     high = [gutter[0], Infinity];
-  const col = [0, 1].map((sideIndex) =>
-    Math.max(
-      ...lines
-        .filter((line, index) => side[index] === sideIndex && !!line.box)
-        .map((line) => Math.min(line.box.x1, high[sideIndex])),
-    ),
-  );
+  const col = [-Infinity, -Infinity];
+  lines.forEach((line, index) => {
+    const sideIndex = side[index];
+    if (line.box && (sideIndex === 0 || sideIndex === 1))
+      col[sideIndex] = Math.max(col[sideIndex], Math.min(line.box.x1, high[sideIndex]));
+  });
   const crossed = new Set(
       lines.flatMap((line, index) => (side[index] === 2 && blockOf[index] >= 0 ? [blockOf[index]] : [])),
     ),
@@ -12344,12 +13859,16 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
-// The break between a line and the next one, with their column edges (searchEdges): a SEARCH_BREAK mark. Pure.
+// The break between a line and the next one, with their column edges (searchEdges) and the page's widely set columns
+// (searchWide): a SEARCH_BREAK mark. At a wide pitch a line has to reach the right edge of a column that shows it, not its
+// block's - there a block is one line, which always reaches its own edges - and the next one starts no more than an indent
+// further in or out: a paragraph's first line stands in from the rest, a list item's stands out. Pure.
 function searchJoin(
   line,
   next,
   lineEdges,
   nextEdges,
+  wide = [],
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -12373,10 +13892,18 @@ function searchJoin(
   const rounding = 0.01,
     pitch = lineBox.y - nextBox.y,
     starts = (x, edges, size) =>
-      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size - rounding && x - edges.l <= 2.5 * size + rounding);
-  if (
+      x - edges.l <= SEARCH_EDGE_POINTS ||
+      (x - edges.l >= 0.9 * size - rounding && x - edges.l <= 2.5 * size + rounding);
+  if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
+    const reaches = wide.some(
+      (column) =>
+        Math.abs(pitch / lineBox.size - column.pitch) <= SEARCH_PITCH.SAME &&
+        Math.abs(column.right - lineBox.x1) <= SEARCH_EDGE_POINTS &&
+        nextBox.x1 - column.right <= SEARCH_EDGE_POINTS,
+    );
+    if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
+  } else if (
     pitch < lineBox.size - rounding ||
-    pitch > 1.5 * lineBox.size + rounding ||
     lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
     !starts(lineBox.x0, lineEdges, lineBox.size) ||
     !starts(nextBox.x0, nextEdges, nextBox.size)
@@ -12389,20 +13916,32 @@ function searchJoin(
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
 }
 // A page's lines as one flow of text, so a query may run over a line's end: each line's folded text (searchLines),
-// trimmed, joined to the next by the mark of how they meet (searchJoin). Returns {t, rows}: the flow and, for each
-// line, where it starts in the flow (at), how many folded characters the trim takes off its head (cut) and its trimmed
-// length (n). Pure.
+// trimmed, joined to the next by the mark of how they meet (searchJoin). The numbers in the margin are no part of the
+// text they stand beside: a line meets the next line of text, whatever number is written between them, and the numbers
+// follow the page's text, each on its own, where a query for one still finds it. Returns {t, rows, order}: the flow, for
+// each line where it starts in the flow (at), how many folded characters the trim takes off its head (cut) and its
+// trimmed length (n), and the lines' numbers in the order the flow has them. Pure.
 function searchFlow(lines) {
+  const indexes = lines.map((_, index) => index),
+    text = indexes.filter((index) => !lines[index].margin),
+    order = [...text, ...indexes.filter((index) => lines[index].margin)],
+    page = text.map((index) => lines[index]),
+    edges = searchEdges(page),
+    wide = searchWide(page),
+    rows = new Array(lines.length);
   let flow = '';
-  const rows = [],
-    edges = searchEdges(lines);
-  lines.forEach((line, index) => {
-    const body = line.t.trim();
-    if (index) flow += searchJoin(lines[index - 1], line, edges[index - 1], edges[index]);
-    rows.push({ at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length });
+  order.forEach((index, place) => {
+    const line = lines[index],
+      body = line.t.trim();
+    if (place)
+      flow +=
+        place < text.length
+          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide)
+          : SEARCH_BREAK.HARD;
+    rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
   });
-  return { t: flow, rows };
+  return { t: flow, rows, order };
 }
 // The folded query as a pattern over a page's flow (searchFlow): every character is itself; a space is a space, a SPACE
 // break or a CJK one; between two characters there may be a CJK break, a HYPH break (with the line's hyphen before it,
@@ -12422,30 +13961,28 @@ function searchPattern(query) {
   });
   return new RegExp(source, 'gu');
 }
-// Where a pattern matches in a page's flow, left to right and without overlap. Each hit is its pieces [line, from, to]
-// - one for every line it lies on, from-to in that line's folded text - in reading order; nothing without a pattern.
-// Pure.
-function searchFind(
-  flow,
-  pattern,
-) {
-  const out = [];
+// Where a pattern matches in a page's flow, without overlap. Each hit is its pieces [line, from, to] - one for every line
+// it lies on, from-to in that line's folded text - in reading order, and so are the hits, a number in the margin at its
+// line; nothing without a pattern. Pure.
+function searchFind(flow, pattern) {
+  const { rows, order } = flow,
+    out = [];
   if (!pattern) return out;
-  let rowIndex = 0;
+  let place = 0;
   for (const match of flow.t.matchAll(pattern)) {
     const start = match.index,
       end = start + match[0].length,
       pieces = [];
-    while (rowIndex < flow.rows.length - 1 && flow.rows[rowIndex + 1].at <= start) rowIndex++;
-    for (let i = rowIndex; i < flow.rows.length && flow.rows[i].at < end; i++) {
-      const row = flow.rows[i],
+    while (place < order.length - 1 && rows[order[place + 1]].at <= start) place++;
+    for (let i = place; i < order.length && rows[order[i]].at < end; i++) {
+      const row = rows[order[i]],
         from = Math.max(start, row.at),
         to = Math.min(end, row.at + row.n);
-      if (to > from) pieces.push([i, from - row.at + row.cut, to - row.at + row.cut]);
+      if (to > from) pieces.push([order[i], from - row.at + row.cut, to - row.at + row.cut]);
     }
     if (pieces.length) out.push(pieces);
   }
-  return out;
+  return out.sort((one, other) => one[0][0] - other[0][0]);
 }
 // The hit after (direction 1) or before (direction -1) the current one of count hits, wrapping at both ends; from no
 // current hit (current < 0) the first or the last; -1 with no hits. Pure.
@@ -12462,8 +13999,9 @@ function searchWidth(room, full, min) {
 // The box of characters [start, end) of a text item on its page, as fractions [x, y, w, h] of the viewportWidth x
 // viewportHeight viewport whose transform is viewportTransform: along the item's direction by the measured share of its
 // width (measure(text, family) in any unit - the item's own width scales it, as PDF.js's text layer does), across it
-// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none). A turned item gives the
-// bounding box of its turned run. Pure.
+// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none, or gives an ascent that is not
+// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run, a slanted
+// one the box its letters would have upright. Pure.
 function searchBox(
   item,
   style,
@@ -12485,16 +14023,20 @@ function searchBox(
     viewportTransform[1] * matrix[4] + viewportTransform[3] * matrix[5] + viewportTransform[5],
   ];
   const run = Math.hypot(transformed[0], transformed[1]) || 1,
-    up = Math.hypot(transformed[2], transformed[3]) || 1,
+    slant = (transformed[0] * transformed[2] + transformed[1] * transformed[3]) / (run * run),
+    upright = [transformed[2] - slant * transformed[0], transformed[3] - slant * transformed[1]],
+    up = Math.hypot(upright[0], upright[1]) || 1,
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
+  const flat = style.ascent !== undefined && style.descent !== undefined && style.ascent <= style.descent,
+    { ascent: high, descent: low } = flat ? {} : style;
   const ascent =
-      typeof style.ascent === 'number' && Number.isFinite(style.ascent)
-        ? style.ascent
-        : typeof style.descent === 'number' && Number.isFinite(style.descent)
-          ? 1 + style.descent
+      typeof high === 'number' && Number.isFinite(high)
+        ? high
+        : typeof low === 'number' && Number.isFinite(low)
+          ? 1 + low
           : 0.8,
-    descent = typeof style.descent === 'number' && Number.isFinite(style.descent) ? style.descent : -0.2;
+    descent = typeof low === 'number' && Number.isFinite(low) ? low : -0.2;
   const cornersX = [],
     cornersY = [];
   for (const along of [
@@ -12502,8 +14044,8 @@ function searchBox(
     (itemWidth * measure(item.str.slice(0, end), family)) / all,
   ])
     for (const across of [ascent * up, descent * up]) {
-      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * transformed[2]) / up);
-      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * transformed[3]) / up);
+      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * upright[0]) / up);
+      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * upright[1]) / up);
     }
   const x0 = Math.min(...cornersX),
     y0 = Math.min(...cornersY);
@@ -12533,9 +14075,10 @@ function searchKey(
 // upright (ok), where it starts along the line (x), how wide it is, where it stands across the line (y), its font size
 // and the line's angle in whole degrees.
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, and its geometry (null for text that is skewed or mirrored).
-// A page's text as one flow (searchFlow): the flow and, for each line, where it starts, how many characters the trim cuts
-// off its head and its trimmed length.
+// character, whether its line is in one piece, whether it is the line's number in the margin, and its geometry (null for
+// text skewed past a slant, or mirrored).
+// A page's text as one flow (searchFlow): the flow, for each line where it starts, how many characters the trim cuts off
+// its head and its trimmed length, and the lines' numbers in the flow's order.
 // A page of the document as searchRead keeps it once read.
 // One hit (searchPageHits): its page, where its first piece starts (line, a), its pieces as searchFind gives them and the
 // boxes searchBoxes caches.
@@ -12651,6 +14194,18 @@ function searchBoxes(search, hit) {
   if (!page) return [];
   return (hit.boxes = hit.pieces.map((piece) => searchPieceBox(page, piece)));
 }
+/** Where page pageNumber's hits begin in hits, which stand in document order: the index of the first hit on that page or
+ * after it. A common letter has a hundred thousand hits in a long document, so they are not walked for every page. Pure. */
+function firstHitOf(hits, pageNumber) {
+  let from = 0,
+    to = hits.length;
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if (hits[middle].page < pageNumber) from = middle + 1;
+    else to = middle;
+  }
+  return from;
+}
 /** Draws a page's hit boxes (the current hit's marked, every one of them), or removes them when the page is not near the
  * view or has none. */
 function searchDrawPage(search, pageNumber) {
@@ -12658,8 +14213,8 @@ function searchDrawPage(search, pageNumber) {
   if (!pageBox) return;
   pageBox.querySelectorAll('.search-hit').forEach((element) => element.remove());
   if (!search.near.has(pageNumber)) return;
-  for (const hit of search.hits) {
-    if (hit.page !== pageNumber) continue;
+  for (let index = firstHitOf(search.hits, pageNumber); search.hits[index]?.page === pageNumber; index++) {
+    const hit = search.hits[index];
     for (const box of searchBoxes(search, hit)) {
       const hitBox = document.createElement('div');
       hitBox.className = 'search-hit' + (hit === search.cur ? ' cur' : '');
@@ -12719,10 +14274,6 @@ function searchUnread(search) {
     ? searchPages(search.doc).filter((page, index) => !page && search.failed.has(index + 1))
         .length
     : 0;
-}
-// Hits in document order.
-function searchOrder(first, second) {
-  return first.page - second.page || first.line - second.line || first.a - second.a;
 }
 /** The part of the PDF area nothing covers, above the phone's search rows while they are up. */
 function searchArea(search) {
@@ -12805,10 +14356,23 @@ function searchPick(search) {
   search.cur = candidate || search.hits[0];
   searchReveal(search, search.cur);
 }
-/** Draws the search's state: the count ('n/m'; with '…' while pages are still to be read, and with how many pages could
- * not be read once they have been tried; nothing without a query), the arrows, the hit boxes of the pages near the
- * view, and - once the count is final and no input method is composing - the announcement for a screen reader. */
+/** Draws the search's state: its count (searchCount) and the hit boxes of the pages near the view. */
 function searchPaint(search) {
+  search.near.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Draws what one step of the search changed: its count, page pageNumber's boxes and, when the current hit is no longer
+ * before, the boxes of the pages it left and came to. The boxes of the other pages near the view stay. */
+function searchPaintPage(search, pageNumber, before) {
+  const changed = new Set([pageNumber]);
+  if (search.cur !== before) for (const hit of [before, search.cur]) if (hit) changed.add(hit.page);
+  changed.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Writes the count ('n/m'; with '…' while pages are still to be read, and with how many pages could not be read once
+ * they have been tried; nothing without a query), the arrows and - once the count is final and no input method is
+ * composing - the announcement for a screen reader. */
+function searchCount(search) {
   const { pane } = search;
   const count = search.hits.length,
     position = search.cur ? search.hits.indexOf(search.cur) + 1 : 0,
@@ -12817,7 +14381,6 @@ function searchPaint(search) {
   const miss = lost ? ' · ' + translateTemplate('못 읽은 쪽 {n}', { n: lost }) : '';
   pane.count.textContent = search.q ? position + '/' + count + (busy ? '…' : miss) : '';
   pane.previous.disabled = pane.next.disabled = !count;
-  search.near.forEach((number) => searchDrawPage(search, number));
   if (search === SEARCH) searchCover();
   if (busy || search.composing) return;
   const status = pane.status;
@@ -12844,15 +14407,21 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// The most text a page may hold for a drag to follow it. Reading a page and each step of a drag over it cost by the
+// text item, and a page of this many still answers a step well within a frame.
+const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 // Read-only measurement shared by quote recovery and interactive search.
 async function readTextPage(doc, number, bounded = false) {
   const { items, styles, vp: viewport } = await pageText(doc, number);
   // Dragging can happen on every page, including plots made of thousands of labels.
   // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
-  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+  if (
+    bounded &&
+    (items.length > PASSAGE_LIMIT.ITEMS ||
+      items.reduce((count, item) => count + item.str.length, 0) > PASSAGE_LIMIT.LETTERS)
+  )
     throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
-  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -12894,14 +14463,15 @@ async function searchRead(search) {
       }
       if (search.doc !== doc || !search.q) return;
       const read = pages[pageNumber - 1],
-        more = read ? searchPageHits(read, pageNumber, search.re) : [];
-      if (more.length) search.hits = search.hits.concat(more).sort(searchOrder);
+        more = read ? searchPageHits(read, pageNumber, search.re) : [],
+        before = search.cur;
+      search.hits.splice(firstHitOf(search.hits, pageNumber), 0, ...more);
       searchPick(search);
-      searchPaint(search);
+      searchPaintPage(search, pageNumber, before);
     }
   } finally {
     if (search.reading === doc) search.reading = null;
-    if (search.doc === doc) searchPaint(search);
+    if (search.doc === doc) searchCount(search);
   }
 }
 // A Hangul jamo standing alone - what an input method shows between the first key of a syllable and its vowel.
@@ -12959,9 +14529,10 @@ function runPageSearch(search, doc) {
 function searchGo(direction, search = SEARCH) {
   const count = search.hits.length;
   if (!count) return;
-  search.cur = search.hits[searchStep(search.cur ? search.hits.indexOf(search.cur) : -1, count, direction)];
+  const before = search.cur;
+  search.cur = search.hits[searchStep(before ? search.hits.indexOf(before) : -1, count, direction)];
   searchReveal(search, search.cur);
-  searchPaint(search);
+  searchPaintPage(search, search.cur.page, before);
 }
 
 // The field's place for the layout now (docs/handbook/viewer.md §본문 검색): on the phone it is the dock; elsewhere its
@@ -13401,7 +14972,7 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributes: true,
   attributeFilter: ['hidden'],
 });
-document.fonts.addEventListener('loadingdone', searchFit);
+onFontsIn(searchFit);
 /** Dismiss an empty main field on an outside press, even on pages that take no focus.
  * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
@@ -13669,7 +15240,8 @@ function glyphUnit(page, font) {
 }
 
 /** `text`, page `number` of `doc`, with its character edges measured, keeping `text` itself as its estimated page. Null
- * when no line could be measured. Rejects as PDF.js does when the page cannot be read. */
+ * when no line could be measured. Rejects as PDF.js does when the page cannot be read. Many of the pages read are never
+ * drawn - a lost quotation is looked for in the whole document - so what PDF.js kept for the read goes with it. */
 async function readGlyphPage(
   library,
   doc,
@@ -13677,9 +15249,13 @@ async function readGlyphPage(
   text,
 ) {
   const page = await doc.getPage(number);
-  const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
-  const edges = textEdges(text.items, glyphs);
-  return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  try {
+    const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+    const edges = textEdges(text.items, glyphs);
+    return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  } finally {
+    releasePageData(page);
+  }
 }
 
 // Selection and search share the PDF text runs, character measurements and column boundaries.
@@ -13687,14 +15263,20 @@ async function readGlyphPage(
 
 // The widest first-line or list indent in em, as searchJoin's.
 const PARAGRAPH_INDENT = 2.5;
+// The widest line pitch that joins two lines, in em, on a page set closer than that; and the widest a page's own usual
+// pitch may be. Word's double spacing is 2.3em in Times and 2.9em in a Hangul font.
+const PITCH_JOIN = 2.25;
+const PITCH_MAX = 3;
+const widestPitches = new WeakMap();
 const passagePages = new WeakMap();
 
-// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
-// pointer cannot measure cheaply remains selectable as an area.
+// Stay bounded on outlined lettering and malformed text layers. A page or line the pointer cannot measure cheaply
+// remains selectable as an area. What a page costs, once and for each step of a drag, grows with its text items
+// (PASSAGE_LIMIT), so the lines need no limit of their own.
 function passageLines(page) {
   const cached = passagePages.get(page);
   if (cached) return cached;
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
+  if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -13824,32 +15406,14 @@ function passageTextAt(page, x, y) {
   return !!passagePoint(page, x, y);
 }
 
-// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
-// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
-// little higher.
-function marginNumber(page, index) {
-  const text = page.lines[index - 1]?.box,
-    { box, t: digits } = page.lines[index] || {};
-  return (
-    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
-  );
-}
-
-// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
-// need their own alignment, or a formula that PDF.js took apart.
-function wholeLine(page, { index }) {
-  const { box, plain } = page.lines[index],
-    before = page.lines[index - 1]?.box;
-  if (plain) return true;
-  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
-}
-
-// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
-// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+// Whether two lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last line and
+// the next one's indented first line share no other edge or centre, and may not even overlap. Only a line in one piece
+// has a margin: one in more pieces is a table's row, whose cells need their own alignment, or a formula that PDF.js took
+// apart.
 function sameMargin(page, one, other) {
   return (
-    wholeLine(page, one) &&
-    wholeLine(page, other) &&
+    page.lines[one.index].plain &&
+    page.lines[other.index].plain &&
     (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
       Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
   );
@@ -13860,7 +15424,7 @@ function textSize(page, { index }) {
   const letters = new Map();
   for (const part of page.lines[index].parts) {
     const item = page.items[part.i],
-      size = Math.hypot(item.transform[2], item.transform[3]);
+      size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
   }
   return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
@@ -13871,14 +15435,40 @@ function sameSize(page, one, other) {
   return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
 }
 
+// The widest line pitch, in em, that still joins two lines of a page: a page whose usual pitch is wider, a double-spaced
+// one, joins at its own. The usual pitch is the median of its consecutive lines', the lower of two.
+function widestPitch(page) {
+  const cached = widestPitches.get(page);
+  if (cached) return cached;
+  const lines = passageLines(page);
+  const pitches = lines.flatMap((line, index) => {
+    const next = lines[index + 1];
+    if (!line || !next) return [];
+    const pitch = (next.centre - line.centre) / Math.max(line.fontSize, next.fontSize);
+    return pitch >= 0.65 && pitch <= PITCH_MAX ? [pitch] : [];
+  });
+  pitches.sort((one, other) => one - other);
+  const widest = Math.max(PITCH_JOIN, (pitches[(pitches.length - 1) >> 1] ?? 0) * 1.1);
+  widestPitches.set(page, widest);
+  return widest;
+}
+
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
 // For a directed drag require comparable type and a single line pitch.
-function onePitch(previous, next) {
+function onePitch(page, previous, next) {
   const pitch = next.centre - previous.centre,
     fontSize = Math.max(previous.fontSize, next.fontSize);
   return (
-    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 &&
+    pitch >= fontSize * 0.65 &&
+    pitch <= fontSize * widestPitch(page)
   );
+}
+
+// Whether one line comes right after another in the page's text, which holds no margin number (searchFlow).
+function nextInFlow({ flow }, previous, next) {
+  const row = flow.rows[previous.index];
+  return flow.rows[next.index].at === row.at + row.n + 1;
 }
 
 // Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
@@ -13887,10 +15477,10 @@ function alignedRows(page, previous, next) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
-  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
+  if (nextInFlow(page, previous, next) && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
-    onePitch(previous, next) &&
+    onePitch(page, previous, next) &&
     [0, 0.5, 1].some(
       (alignment) =>
         (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
@@ -13902,9 +15492,12 @@ function alignedRows(page, previous, next) {
 // Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
 // type size: a heading or a footnote starts there too.
 function indentedRows(page, previous, next) {
-  const following =
-    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
-  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+  return (
+    nextInFlow(page, previous, next) &&
+    onePitch(page, previous, next) &&
+    sameMargin(page, previous, next) &&
+    sameSize(page, previous, next)
+  );
 }
 
 function neighbouringRows(page, previous, next) {
@@ -13912,26 +15505,30 @@ function neighbouringRows(page, previous, next) {
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
-// ambiguous row instead of walking sideways into another cell or skipping over it.
+// ambiguous row instead of walking sideways into another cell or skipping over it. The numbers in a margin, this
+// column's or the next one's, are no rows of the text, nor is the text a row of the numbers.
 function passageRows(page, lines, first, last) {
   if (first === last) return [first];
   if (first.centre >= last.centre) return [];
-  const between = lines
-    .filter((line) => !!line && line.centre >= first.centre && line.centre <= last.centre)
-    .sort((previous, next) => previous.centre - next.centre);
+  const { margin } = page.lines[first.index];
   const left = Math.max(first.bounds[0], last.bounds[0]),
     right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
+  const shares = (line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left;
   // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
-  // are not in the text.
+  // the column, and the two ends themselves may not share one.
   const oneMargin = sameMargin(page, first, last);
-  const rows = between.filter(
-    (line) =>
-      line === first ||
-      line === last ||
-      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
-  );
+  // Only the rows that count are put in order: a figure has thousands of letters beside them.
+  const rows = lines
+    .filter(
+      (line) =>
+        !!line &&
+        line.centre >= first.centre &&
+        line.centre <= last.centre &&
+        (line === first ||
+          line === last ||
+          (page.lines[line.index].margin === margin && (shares(line) || (oneMargin && sameMargin(page, line, first))))),
+    )
+    .sort((previous, next) => previous.centre - next.centre);
   if (
     (oneMargin || right > left) &&
     rows.every(
@@ -13940,6 +15537,7 @@ function passageRows(page, lines, first, last) {
   )
     return rows;
   if (right <= left) return [];
+  const shared = rows.filter(shares);
   return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
@@ -13964,23 +15562,27 @@ function passageFrom(page, runs) {
   return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
 }
 
-function passageChoices(page, frac, downhill) {
-  const [left, top, width, height] = frac,
-    right = left + width,
-    bottom = top + height;
-  const lines = passageLines(page);
+// The text from the letter under one end of a drag to the letter under the other, or null when no text joins them. It is
+// all a moving drag needs, at every step.
+function passageText(page, [left, top, width, height], downhill) {
+  const right = left + width;
   const start = passagePoint(page, downhill ? left : right, top);
-  const end = passagePoint(page, downhill ? right : left, bottom);
-  const stream = [],
-    inside = [];
-  if (start && end) {
-    for (const line of passageRows(page, lines, start.line, end.line)) {
-      const from = line === start.line ? start.position : 0;
-      const to = line === end.line ? end.position : line.units.length - 1;
-      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
-    }
-  }
-  for (const line of lines) {
+  const end = start && passagePoint(page, downhill ? right : left, top + height);
+  if (!start || !end) return null;
+  const runs = passageRows(page, passageLines(page), start.line, end.line).map((line) => {
+    const from = line === start.line ? start.position : 0;
+    const to = line === end.line ? end.position : line.units.length - 1;
+    return { line, first: Math.min(from, to), last: Math.max(from, to) };
+  });
+  return passageFrom(page, runs);
+}
+
+// The letters whose centres are in a rectangle, or null when it holds none.
+function passageInside(page, [left, top, width, height]) {
+  const right = left + width,
+    bottom = top + height;
+  const inside = [];
+  for (const line of passageLines(page)) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
@@ -14004,7 +15606,12 @@ function passageChoices(page, frac, downhill) {
     }
     if (begin <= last) inside.push({ line, first: begin, last });
   }
-  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+  return passageFrom(page, inside);
+}
+
+// What a finished drag can stand for: the text it follows and the letters inside its rectangle.
+function passageChoices(page, frac, downhill) {
+  return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
 }
 
 // A drag is the reader's selection. The source range remains the editor's context.
@@ -14125,13 +15732,21 @@ function passageQuote(passage) {
 function dragChoice(selection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
+/** The text a stroke follows, or the text it last followed (held) where it has left the text. */
+function followedText(
+  page,
+  frac,
+  downhill,
+  last,
+) {
+  const text = passageText(page, frac, downhill);
+  if (text || !last) return { text };
+  const held = passageText(page, last.frac, last.downhill);
+  return held ? { text: held, held: { text: last, area: { frac, downhill } } } : { text };
+}
 function initialChoice(page, frac, downhill, last) {
-  const { text, inside } = passageChoices(page, frac, downhill);
-  if (!text && last) {
-    const held = passageChoices(page, last.frac, last.downhill).text;
-    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
-  }
-  return { text, inside, mode: text ? 'text' : 'area' };
+  const followed = followedText(page, frac, downhill, last);
+  return { ...followed, inside: passageInside(page, frac), mode: followed.text ? 'text' : 'area' };
 }
 function selectMode(choice, mode) {
   if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
@@ -14494,6 +16109,953 @@ function citationLines(lines, point, name) {
   return result;
 }
 
+/** Find the places in a page's text that name a figure, a table or an equation by its number. */
+
+/** What a printed reference names. The words for one kind stand for each other: 그림, Figure and Fig. */
+/** One reference in a text: its range, where its number starts, and the labels it may mean, the most exact first. */
+
+// The text is folded for search (platform/text-fold.ts) and may be a page's flow, whose lines meet at a mark. A word and
+// its number may stand on two lines of one paragraph, never on either side of a hard break.
+const SPACE = '[ \\n\\u0002]';
+// 1, 2-3, 2- 3 (HWP sets a space after the hyphen), 4.1, A1, E-1, A.1 and Ⅱ-1.
+const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
+const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
+const KIND_WORDS =
+  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
+// 별표 (an annex of a Korean regulation) ends in the word for a table and is another thing.
+const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
+const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+// A part of a figure: 3a, 3(a), 3 (a), 3-a and 3(가).
+const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
+const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
+// A Korean number followed by one of these counts things: 표 2개, 그림 3 장. Some do so only without a space: 표 3 회의
+// goes on with another word.
+const COUNTED = new RegExp(
+  '(?:' +
+    SPACE +
+    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
+    COUNTED_END,
+  'uy',
+);
+// A number followed by one of these is an amount: 표 3 kg, the table 4 times.
+const AMOUNT = new RegExp(
+  SPACE +
+    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
+    SPACE +
+    '(?:times|percent|people)(?![a-z])',
+  'uy',
+);
+// Behind the last number of a list these say what it counts: Tables 1 and 30 participants.
+const LIST_COUNTED = new RegExp(
+  SPACE +
+    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
+  'uy',
+);
+// The equation 2 + 2 is a sum.
+const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
+const PARTICLE =
+  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
+// What may follow the last number of an unbracketed Korean list, so that "표 1, 3월" does not name table 3.
+const LIST_END = new RegExp(
+  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
+  'uy',
+);
+const PLURAL_JOIN = new RegExp(
+  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
+  'uy',
+);
+// Tables 2-1 and 2-3: numbers with a chapter, not a range.
+const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
+const KOREAN_JOIN = new RegExp(
+  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
+  'uy',
+);
+// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, [3] 그림 2, Smith (2019) Fig. 2.
+const ELSEWHERE_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
+    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
+    SPACE +
+    '?$',
+  'u',
+);
+// A citation that the name stands in: [12, Fig. 1], [KL+20, Table 2] and (Kim et al., 2019, Fig. 1). Behind a semicolon
+// something else begins.
+const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
+// A figure 8 is a shape, not the eighth figure.
+const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
+const CONTEXT = 80; // letters before a name that are looked at for these
+// Fig. 2 of [5], Figure 1 of the Supplementary Material, Fig. 2 of their paper.
+const ELSEWHERE_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    '(?:\\[|(?:the' +
+    SPACE +
+    '|our' +
+    SPACE +
+    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
+  'uy',
+);
+// Fig. 3 of Smith (2019), Fig. 3 in Kim et al. 2019, Fig. 3 from Smith and Kim [5]: read in the text as printed.
+const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
+const AUTHORS_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    AUTHOR +
+    '(?:(?:,|,?' +
+    SPACE +
+    '(?:and|&))?' +
+    SPACE +
+    AUTHOR +
+    '){0,4}(?:,?' +
+    SPACE +
+    'et al|,?' +
+    SPACE +
+    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
+  'uy',
+);
+
+/** A sticky pattern's match exactly at a place of the text, or null. */
+function matchAt(pattern, text, place) {
+  pattern.lastIndex = place;
+  return pattern.exec(text);
+}
+
+/** A printed number as its label: 2- 1 and 2-1 are one. */
+function labelOf(number) {
+  return number.replace(/ /g, '');
+}
+
+/** Whether a letter of the text was printed as a capital. The folded text has none; `printed` keeps them in place. */
+function isCapital(printed, place) {
+  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
+}
+
+/**
+ * The references of a text to a numbered figure, table or equation, in order and without overlap. `printed` is the text
+ * before it was folded, letter for letter, and tells a Roman number (Table IV) from a word. A plural or a bracketed list
+ * gives one reference for each number it prints. A part of a figure (3a) falls back to the whole (3). Pure.
+ */
+function mentionsIn(text, printed = text) {
+  const found = [];
+  WORD.lastIndex = 0;
+  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
+    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
+    const after = WORD.lastIndex;
+    const first = matchAt(FIRST, text, after);
+    if (!first?.groups) continue;
+    const { open, number, roman } = first.groups;
+    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
+    // 방정식 and 수식 name a numbered equation only with its bracket: 수식 2 may as well count them.
+    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
+    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
+    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
+    const korean = /\p{Script=Hangul}/u.test(word[0]);
+    const plural = !korean && /s\.?$/.test(word[0]);
+    if (!korean && ARTICLE_BEFORE.test(before)) continue;
+    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
+    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
+      continue;
+    const named = [];
+    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
+    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
+      // Figs. 3-5 names two figures and those between them.
+      const start = FIRST.lastIndex - number.length;
+      const end = start + range[1].length;
+      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      const last = end + range[2].length;
+      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+    } else {
+      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+    }
+    let place = read.to;
+    while (plural || korean || (kind === 'equation' && open)) {
+      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
+      if (!join) break;
+      const start = place + join[0].length;
+      const next = matchAt(NEXT, text, start);
+      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
+      const digits = next.groups.number || next.groups.roman;
+      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
+      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
+      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
+      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
+      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      place = more.to;
+    }
+    // Figs. 1 and 2 of [5]: what stands behind the last number tells whose they all are.
+    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
+    WORD.lastIndex = place;
+  }
+  return found;
+}
+
+/** The rest of a number that ends at `end` and is `length` long: its part letter, its closing bracket and its labels.
+ * Null where the number goes on (1,000), counts something (2개) or its bracket is never closed. */
+function readNumber(text, end, length, open, korean) {
+  const label = labelOf(text.slice(end - length, end));
+  let to = end;
+  const after = matchAt(PART, text, to);
+  // Tables I-V is a range of Roman numbers, not the part v of table I.
+  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
+  const letter = part?.groups?.letter ?? part?.groups?.inside;
+  if (part && !(open && part.groups?.inside)) to += part[0].length;
+  if (open) {
+    if (text[to] !== ')') return null;
+    to += 1;
+  }
+  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
+  if (korean && !open && matchAt(COUNTED, text, to)) return null;
+  const labels = letter && to > end ? [label + letter, label] : [label];
+  return { to, number: end - length, labels };
+}
+
+/** Find on a page the captions of its figures and tables and the numbers of its equations: what a reference means. */
+
+/** One piece of a printed line in the page's own frame, in points from the top left, its baseline at `base`. `turn` is
+ * the direction it runs in on the screen, in degrees: 0 for upright text. `text` is folded, `printed` is not. */
+/** A column of body text. */
+/** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
+ * tells a form only a caption has from one that a sentence can open with, too: a title or a full stop behind the number.
+ * `form` is how the name is printed, its word and the marks round its number, which a document's captions have in
+ * common. `end` is where the number ends in the row's text. */
+
+const OPENING = '<[(【〈《「『{';
+const CLOSING = '>])】〉》」』}';
+const START = new RegExp(
+  '^ ?(?<open>[' + OPENING + ']) ?|^ ?', // an opening [ stands for itself between the brackets
+  'u',
+);
+const NAMED = new RegExp(
+  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
+  'uy',
+);
+const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
+const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
+const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
+const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
+const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
+const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
+const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+
+/** The end of a row's text, long enough for dot leaders and a number. The patterns that look for them start anew at each
+ * dot, so a whole line of dots would cost its length squared. */
+function endOf(text) {
+  return text.trimEnd().slice(-40);
+}
+
+/** Whether two rows stand on one line. */
+function onOneLine(one, other) {
+  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
+}
+
+/** The value a share of the sorted numbers stands below. */
+function quantile(values, share) {
+  const sorted = [...values].sort((one, other) => one - other);
+  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
+}
+
+/**
+ * The columns the page's text is set in, one or two, or none on a page with too little text. Two columns are read from
+ * wide rows that end before the page's middle and start after it, with few that cross it. A page whose text fills only
+ * one of them has the other opposite it. Pure.
+ */
+function pageColumns(rows, pageWidth) {
+  const wide = rows.filter(
+    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
+  );
+  if (wide.length < 2) return [];
+  const middle = pageWidth / 2;
+  const before = wide.filter((row) => row.right <= middle + 6),
+    after = wide.filter((row) => row.left >= middle - 6);
+  const most = Math.max(before.length, after.length);
+  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
+    const left =
+      before.length >= 4
+        ? {
+            left: quantile(
+              before.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              before.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const right =
+      after.length >= 4
+        ? {
+            left: quantile(
+              after.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              after.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
+    if (left) return [left, right ?? mirror(left)];
+    if (right) return [mirror(right), right];
+  }
+  return [
+    {
+      left: quantile(
+        wide.map((row) => row.left),
+        0.1,
+      ),
+      right: quantile(
+        wide.map((row) => row.right),
+        0.9,
+      ),
+    },
+  ];
+}
+
+/** The column a stretch of a line stands in: the one holding its middle, or all of them together where it crosses the
+ * gap between two. */
+function columnOf(columns, left, right) {
+  if (!columns.length) return null;
+  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
+  if (columns.length === 1) return all;
+  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
+  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+/** The row right over another that shares some of its width, no further off than 2.6 lines, or null. */
+function rowAbove(rows, row) {
+  let above = null;
+  for (const other of rows) {
+    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    const drop = row.base - other.base;
+    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
+  }
+  return above;
+}
+
+/** The usual distance between two lines of the page's text, in type sizes. */
+function linePitch(rows) {
+  const drops = rows.flatMap((row) => {
+    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
+    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
+  });
+  return drops.length ? quantile(drops, 0.5) : 2.6;
+}
+
+/** Whether a row goes on with the paragraph above it: the row over it is as large, no further off than the page's lines
+ * are, ends at the paragraph's right edge and starts where this one does. A caption starts anew. */
+function goesOn(rows, index, pitch) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
+  if (row.base - above.base > 1.4 * pitch * row.size) return false;
+  let edge = row.right;
+  for (const other of rows) {
+    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
+      edge = Math.max(edge, other.right);
+  }
+  const inset = row.left - above.left;
+  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
+}
+
+/** Whether a row is a line of a list of tables or figures: dot leaders, or a page number at the line's far end with
+ * another such line right over or under it. */
+function isListed(rows, index, starts) {
+  const row = rows[index];
+  if (LEADERS.test(endOf(row.text))) return true;
+  const numbered = (line) =>
+    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
+    LEADERS.test(endOf(line.text));
+  if (!numbered(row)) return false;
+  return [...starts].some((other) => {
+    const line = rows[other];
+    const distance = Math.abs(line.base - row.base);
+    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
+  });
+}
+
+/** The caption a row has the form of, or null. A caption closes its number with a bracket or a mark, or goes straight to a title;
+ * a sentence that opens with the same words goes on with a particle or a verb. */
+function captionAt(rows, index) {
+  const { text, printed } = rows[index];
+  const start = START.exec(text);
+  const open = start?.groups?.open;
+  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
+  if (!found?.groups || found.groups.equation) return null;
+  const { figure, number, part, roman } = found.groups;
+  const end = NAMED.lastIndex;
+  const digits = number ? number + (part || '') : roman;
+  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
+  const target = {
+    row: index,
+    kind: figure ? ('figure') : ('table'),
+    label: labelOf(digits),
+    printed: labelOf(printed.slice(end - digits.length, end)),
+    end,
+  };
+  let rest = text.slice(end);
+  if (/^[-.]?\d/.test(rest)) return null;
+  let sure = false,
+    form = (open ?? '') + printed.slice(found.index, end - digits.length);
+  if (open) {
+    const close = CLOSING[OPENING.indexOf(open)];
+    const closed = /^ ?(.)/u.exec(rest);
+    if (closed?.[1] !== close) return null;
+    rest = rest.slice(closed[0].length);
+    if (SAYS_AFTER_BRACKET.test(rest)) return null;
+    // A sentence can end in (표 1), so round brackets alone prove nothing.
+    sure = open !== '(';
+  } else {
+    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
+    if (mark) {
+      rest = rest.slice(mark[0].length);
+      form += mark[0];
+      sure = mark[0] !== '.';
+    } else {
+      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
+      // A title starts with a capital, a digit or a bracket. "Table 2 shows" is a sentence.
+      const title = printed.slice(end).trimStart();
+      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
+    }
+  }
+  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
+  // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
+  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+    return null;
+  return { ...target, sure, form: form.replace(/ /g, '') }; // 그 림 and 그림 are one
+}
+
+/** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */
+function titled(rows, index) {
+  const row = rows[index];
+  const beside = rows.filter(
+    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+  );
+  const next = beside.filter((other) => other.left >= row.right);
+  if (!beside.length) return true;
+  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+/** The equation number a row prints, or null: a number in round brackets that ends its line at the column's right edge,
+ * apart from what stands before it, or behind dot leaders. The head of a table's columns, (1) (2) (3), is none. */
+function equationAt(rows, index, columns) {
+  const row = rows[index];
+  if (row.turn !== 0) return null;
+  const text = row.text.trim();
+  const alone = EQUATION_NUMBER.exec(text);
+  const found = alone ?? EQUATION_END.exec(endOf(text));
+  const column = columnOf(columns, row.right - row.size, row.right);
+  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
+  if (alone) {
+    const line = rows.filter(
+      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
+    );
+    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
+      return null;
+    const near = rows.some(
+      (other) =>
+        other !== row &&
+        other.turn === row.turn &&
+        other.right <= row.left - 2 * row.size &&
+        other.left >= column.left - 6 &&
+        Math.abs(other.base - row.base) <= 1.5 * row.size,
+    );
+    if (!near) return null;
+  }
+  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
+  const end = start + found.groups.label.length;
+  const printed = labelOf(row.printed.slice(start, end));
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
+}
+
+/** The captions and equation numbers of a page, in the order of its rows. A line of a list of tables or figures is none.
+ * Pure. */
+function targetsOn(rows, pageWidth) {
+  const columns = pageColumns(rows, pageWidth);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const starts = new Set(captions.map((target) => target.row));
+  const pitch = captions.length ? linePitch(rows) : 0;
+  const kept = captions.filter(
+    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch), //
+  );
+  // Of two with one name on a page, the one punctuated unlike the page's other captions is a sentence at a page's top.
+  const alike = (target) => kept.filter((other) => other.form === target.form).length;
+  const own = kept.filter((target) =>
+    kept.every(
+      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target), //
+    ),
+  );
+  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
+  return [...own, ...equations].sort((one, other) => one.row - other.row);
+}
+
+/** The caption among those with one name that the name stands for, or null where nothing tells them apart. A sentence at
+ * a page's top can open like a caption, so the form that most captions have is the right one. A surer form decides
+ * between two as frequent, and nothing is chosen against it. */
+function likeliest(targets, uses) {
+  if (targets.length === 1) return targets[0];
+  const count = (target) => uses.get(target.kind + target.form) ?? 0;
+  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
+  const usual = targets.filter((target) => count(target) === most),
+    sure = targets.filter((target) => target.sure);
+  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
+  return fitting.length === 1 ? fitting[0] : null;
+}
+
+/** The targets by kind and label, for chooseTarget: under each label the one it stands for, or null where more than one
+ * fits. Pure. */
+function nameTargets(targets) {
+  const uses = new Map(),
+    groups = new Map();
+  for (const target of targets) {
+    const form = target.kind + target.form,
+      name = target.kind + ' ' + target.label;
+    uses.set(form, (uses.get(form) ?? 0) + 1);
+    const group = groups.get(name);
+    if (group) group.push(target);
+    else groups.set(name, [target]);
+  }
+  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
+}
+
+/** The target that the first of the labels with any stands for, or null. Pure. */
+function chooseTarget(
+  named,
+  kind,
+  labels,
+) {
+  for (const label of labels) {
+    const target = named.get(kind + ' ' + label);
+    if (target !== undefined) return target;
+  }
+  return null;
+}
+
+/** Read in idle time which figures, tables and equations the PDF on screen has and where its text names them. */
+
+/** A reference printed in a page's text: what it may name and its box in page fractions [x, y, width, height]. */
+/** A caption or an equation's number, and the page it stands on. */
+/** A reference in a page's text whose target is known. */
+/** A page's references whose targets are known, and its lines in reading order. */
+/** What is kept of a page once read. Its text is not; the places of its lines in reading order, as mention boxes are
+ * given, are kept only where it names something. */
+/** A document's reading: the pages read so far, how much text and time they took, and the links once all are read. A
+ * document past a limit is `over` and has none. */
+
+// A label is sure only when every page was read, so a document past one of these gets no links at all.
+const REFERENCE_LIMIT = Object.freeze({
+  PAGES: 1000,
+  LETTERS: 4_000_000,
+  READING: 60_000, // ms spent on reading pages, waiting left out
+});
+const REST = 250, // ms without a press, a key or a scroll before the next page is read
+  RECHECK = 120; // ms between two looks at whether the viewer is at rest
+const INDEXES = new WeakMap();
+let touched = 0;
+
+/** The upright and turned rows of a read page as the caption rules take them, with each row's line and its rectangle on
+ * the page. The rules see a turned row in its own direction. */
+function pageRows(page) {
+  const rows = [],
+    lines = [],
+    places = [];
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
+  page.lines.forEach((line, index) => {
+    const { box } = line;
+    if (!box || !(box.x1 > box.x0)) return;
+    const angle = (box.ang * Math.PI) / 180;
+    const shown = (along, up) => {
+      const x = along * Math.cos(angle) - up * Math.sin(angle),
+        y = along * Math.sin(angle) + up * Math.cos(angle);
+      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
+    };
+    const [startX, startY] = shown(box.x0, box.y),
+      [endX, endY] = shown(box.x1, box.y);
+    const length = Math.hypot(endX - startX, endY - startY),
+      size = (box.size * length) / (box.x1 - box.x0);
+    const runX = (endX - startX) / length,
+      runY = (endY - startY) / length;
+    const [topX, topY] = shown(box.x1, box.y + box.size);
+    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    rows.push({
+      text: line.t,
+      printed: line.at
+        .slice(0, line.t.length)
+        .map((place) => letters[place] ?? ' ')
+        .join(''),
+      left: startX * runX + startY * runY,
+      right: endX * runX + endY * runY,
+      base: startY * runX - startX * runY,
+      size,
+      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
+    });
+    lines.push(index);
+    places.push({
+      left: Math.min(startX, endX, topX),
+      right: Math.max(startX, endX, topX),
+      top: Math.min(startY, endY, topY),
+      bottom: Math.max(startY, endY, topY),
+    });
+  });
+  return { rows, lines, places };
+}
+
+/** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const printed = page.flow.t.split('');
+  rows.forEach((row, index) => {
+    const { at, cut, n: length } = page.flow.rows[lines[index]];
+    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+  });
+  let line = 0;
+  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
+    // A reference broken over a line end is linked where its number stands.
+    const { at, cut, n: length } = page.flow.rows[line];
+    const from = Math.max(mention.from, at) - at + cut,
+      to = Math.min(mention.to, at + length) - at + cut;
+    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+    const box = searchPieceBox(page, [line, from, to]);
+    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
+  });
+  const shown = places.map(({ left, right, top, bottom }) => [
+    left / page.w,
+    top / page.h,
+    (right - left) / page.w,
+    (bottom - top) / page.h,
+  ]);
+  return { mentions, targets, lines: mentions.length ? shown : [] };
+}
+
+/** Wait until nothing is drawn, searched or touched, and the browser is idle. False once another document is on
+ * screen. */
+async function restOn(doc) {
+  for (;;) {
+    if (doc !== VECTOR_PDF.doc) return false;
+    if (isResting(doc)) {
+      await new Promise((resolve) =>
+        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
+      );
+      // A drawing or a search may have begun while the idle moment was awaited.
+      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
+    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
+  }
+}
+function isResting(doc) {
+  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
+}
+
+/** What a page holds, read now unless the search has its text. A page that cannot be read, or is too large to, holds
+ * nothing. */
+async function readPrinted(doc, number) {
+  const known = searchPages(doc)[number - 1];
+  let text = known;
+  if (!text) {
+    text = await readTextPage(doc, number, true).catch(() => null);
+    releasePageData(await doc.getPage(number));
+  }
+  return {
+    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
+    letters: text?.flow.t.length ?? 0,
+  };
+}
+
+/** Read the document's pages one by one while the viewer rests, and say whether its links are known. Left for another
+ * document, the reading goes on from the same page when the document comes back. */
+async function indexReferences(doc) {
+  let index = INDEXES.get(doc);
+  if (!index) {
+    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
+    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
+    INDEXES.set(doc, index);
+  }
+  if (index.reading || index.over || index.links) return false;
+  index.reading = true;
+  try {
+    while (index.pages.length < doc.numPages) {
+      if (!(await restOn(doc))) return false;
+      const started = performance.now();
+      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
+      index.pages.push(found);
+      index.letters += letters;
+      index.spent += performance.now() - started;
+      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
+        index.over = true;
+        index.pages = [];
+        return false;
+      }
+    }
+    const named = nameTargets(index.pages.flatMap((page) => page.targets));
+    index.named = named;
+    index.links = index.pages.map(({ mentions, lines }) => ({
+      lines,
+      links: mentions.flatMap(({ kind, labels, box }) => {
+        const target = chooseTarget(named, kind, labels);
+        return target ? [{ box, target }] : [];
+      }),
+    }));
+  } catch {
+    return false; // the document was closed while a page was read
+  } finally {
+    index.reading = false;
+  }
+  return doc === VECTOR_PDF.doc;
+}
+
+/** The references of a page whose targets are known. None before the whole document is read. */
+function printedLinks(doc, number) {
+  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
+}
+
+/**
+ * The caption or number in the document that a link's words name, where the PDF leads the link to another object: null
+ * where page `number`, which it leads to, has that name itself, and where nothing in the document has it alone. A name
+ * that a sentence could open with, too, is believed only against a page that shows another object of the kind.
+ */
+function printedElsewhere(doc, kind, labels, number) {
+  const index = INDEXES.get(doc);
+  if (!index?.links) return null;
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  if (alike.some(({ label }) => labels.includes(label))) return null;
+  const target = chooseTarget(index.named, kind, labels);
+  return target && (target.sure || alike.length) ? target : null;
+}
+
+/** The reference printed under a point of a page, given in page fractions, or null. */
+async function mentionAt(doc, number, x, y) {
+  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
+  return (
+    page.mentions.find(
+      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
+    ) ?? null
+  );
+}
+
+/** Note when the reader last did something, so that reading waits for a pause. */
+function watchReaderActivity() {
+  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
+    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
+}
+
+/** Tell which figure, table or equation a link's destination stands for. */
+
+/** The kind a destination's name gives, or null: hyperref, caption and cleveref write figure.2, figure.caption.3,
+ * subfigure.1.2, table.1 and equation.2.4; Pandoc and Quarto write the label, fig:flow or tbl-cases. Pure. */
+function destinationKind(name) {
+  const found = /^(?:(sub)?(figure|table)\*?\.|(?:sub)?equation(?:group)?\*?\.|ams\.|(fig|tab|tbl|eqn?)[:-])/i.exec(
+    name ?? '',
+  );
+  if (!found) return null;
+  const word = (found[2] || found[3] || 'equation').toLowerCase();
+  return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
+}
+
+/**
+ * The target on its page that a link means, or null. `labels` is what the link's own text names and settles it: a page
+ * without that label is no answer. Where two lines open with it, or without labels, the first target at or below the
+ * destination in its column is meant, since a destination stands at the top of its float. `point` is in points from the
+ * page's top left, and its x is null where the destination gives none. Pure.
+ */
+function destinationTarget(
+  rows,
+  targets,
+  kind,
+  labels,
+  point,
+  width,
+) {
+  const only = labels && chooseTarget(nameTargets(targets), kind, labels);
+  if (only || !point) return only;
+  const label = labels?.find((wanted) => targets.some((target) => target.kind === kind && target.label === wanted));
+  if (labels && label === undefined) return null;
+  const columns = pageColumns(rows, width);
+  const { x, y } = point;
+  const below = targets
+    .filter((target) => {
+      const row = rows[target.row];
+      if (target.kind !== kind || (label !== undefined && target.label !== label)) return false;
+      if (row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
+      const column = columnOf(columns, row.left, row.right);
+      return x === null || !column || (x >= column.left - 2 * row.size && x <= column.right + row.size);
+    })
+    .sort((one, other) => rows[one.row].base - rows[other.row].base);
+  const [first, second] = below;
+  if (!first) return null;
+  // Two captions on one line belong to one float: the place alone does not tell them apart.
+  return second && Math.abs(rows[first.row].base - rows[second.row].base) < rows[first.row].size ? null : first;
+}
+
+/** How far one press or one turn of the wheel zooms. Pure. */
+
+const ZOOM_STEP = 1.2;
+
+// The factor for one wheel tick. One mouse-wheel notch (|deltaY| >= 50 pixels, or a line or page unit) gets the same
+// ZOOM_STEP as one button press; a trackpad pinch's finely divided deltaY is composed via exp(-deltaY/100) - the
+// inverse of the formula Chrome uses to turn pinch scale into wheel events, so it grows in proportion to how far the
+// fingers spread. deltaY is clamped to +-18 so a single event never exceeds one button press's worth (ZOOM_STEP ~
+// exp(0.18)).
+function wheelFactor(deltaY, mode) {
+  if (!deltaY) return 1;
+  if (mode === 1 || mode === 2 || Math.abs(deltaY) >= 50) return deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+  return Math.exp(-Math.max(-18, Math.min(18, deltaY)) / 100);
+}
+
+/** Zoom gestures over a reference's card: two fingers, Ctrl+wheel and a trackpad's pinch. */
+
+/** What a zoom to so many times the scale it began at does, with the gesture's middle at a point of the screen. */
+
+/** Hear zoom gestures: two fingers on the picture's window `area`, the wheel and a trackpad anywhere on the card
+ * `panel`. `grab` is called as one begins at a point of the screen. The browser's own zoom, which would enlarge the whole
+ * viewer, does not take part. */
+function watchCardZoom(panel, area, grab) {
+  let pinch = null,
+    gesture = null;
+  const fingersOn = (event) =>
+    [...event.touches].filter(({ target }) => target instanceof Node && area.contains(target));
+  const pair = ([first, second]) => ({
+    spread: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
+    x: (first.clientX + second.clientX) / 2,
+    y: (first.clientY + second.clientY) / 2,
+  });
+  const begin = (event) => {
+    const fingers = fingersOn(event);
+    if (fingers.length !== 2) {
+      pinch = null;
+      return;
+    }
+    if (event.cancelable) event.preventDefault();
+    const { spread, x, y } = pair(fingers);
+    pinch = { spread, zoom: grab(x, y) };
+  };
+  area.addEventListener('touchstart', begin, { passive: false });
+  area.addEventListener(
+    'touchmove',
+    (event) => {
+      const fingers = fingersOn(event);
+      if (!pinch || fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const { spread, x, y } = pair(fingers);
+      pinch.zoom(spread / pinch.spread, x, y);
+    },
+    { passive: false },
+  );
+  // A third finger's lift leaves two that zoom on from here; any other lift ends the pinch.
+  area.addEventListener('touchend', begin, { passive: false });
+  area.addEventListener('touchcancel', () => {
+    pinch = null;
+  });
+  panel.addEventListener(
+    'wheel',
+    (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const { clientX, clientY } = event;
+      grab(clientX, clientY)(wheelFactor(event.deltaY, event.deltaMode), clientX, clientY);
+    },
+    { passive: false },
+  );
+  panel.addEventListener(
+    'gesturestart',
+    (event) => {
+      event.preventDefault();
+      gesture = pinch ? null : grab(event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+  panel.addEventListener(
+    'gesturechange',
+    (event) => {
+      event.preventDefault();
+      if (event.scale > 0) gesture?.(event.scale, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+}
+
+/** How a reference's card and what it shows change size together (docs/handbook/viewer.md §PDF 참조 미리보기). Pure. */
+
+/** A width and a height: of a picture in points, of a window or a room in px. */
+/** A card's window on its picture, in px, and the picture's scale in px to a point. */
+/** The scales a picture is drawn at. */
+
+// px: a flatter window counts as this tall when it is pulled, and a narrower one as this wide. An equation's window is
+// one line, which a hand's shake would make half as large again.
+const STEADY = 96;
+const LEAST_WINDOW = Object.freeze({ width: 120, height: 48 }); // px, where a window shows a part of its picture
+
+function clamp(value, least, most) {
+  return Math.min(Math.max(value, least), Math.max(least, most));
+}
+
+/** Whether a window shows only a part of its picture, across and down. A rounded pixel is none. */
+function cutSides(picture, view) {
+  return {
+    across: picture.width * view.scale > view.width + 1,
+    down: picture.height * view.scale > view.height + 1,
+  };
+}
+
+/** The window on a picture at a scale: all of the picture, as far as there is room. */
+function viewAt(picture, scale, room) {
+  return {
+    scale,
+    width: Math.min(room.width, picture.width * scale),
+    height: Math.min(room.height, picture.height * scale),
+  };
+}
+
+/**
+ * A card whose corner was pulled `byX` and `byY` px from where it stood at `start`. The picture grows and shrinks with
+ * the window, and the window keeps to the picture's shape, so that nothing is cut and no paper is left over. Where there
+ * is no more room on one side, a pull on the other still enlarges the picture, which then scrolls. A side that shows only
+ * a part of the picture opens and closes at the same scale, up to the picture's end.
+ */
+function pulledView(
+  picture,
+  start,
+  byX,
+  byY,
+  room,
+  { least, most },
+) {
+  const cut = cutSides(picture, start);
+  const width = clamp(start.width + byX, Math.min(LEAST_WINDOW.width, start.width), room.width),
+    height = clamp(start.height + byY, Math.min(LEAST_WINDOW.height, start.height), room.height);
+  const across = cut.across ? 1 : 1 + (width - start.width) / Math.max(start.width, STEADY),
+    down = cut.down ? 1 : 1 + (height - start.height) / Math.max(start.height, STEADY);
+  // The further pull leads; pulls against each other make up for one another.
+  const turn =
+    across >= 1 && down >= 1
+      ? Math.max(across, down)
+      : across <= 1 && down <= 1
+        ? Math.min(across, down)
+        : across * down;
+  const filled = Math.max(cut.across ? width / picture.width : 0, cut.down ? height / picture.height : 0);
+  const view = viewAt(picture, clamp(Math.max(start.scale * turn, filled), least, most), room);
+  if (cut.across) view.width = Math.min(view.width, width);
+  if (cut.down) view.height = Math.min(view.height, height);
+  return view;
+}
+
+/** A card whose picture was zoomed to `factor` times its scale at `start`. The window grows with the picture while there
+ * is room; a side that already shows only a part keeps its size. */
+function zoomedView(picture, start, factor, room, { least, most }) {
+  const cut = cutSides(picture, start);
+  const view = viewAt(picture, clamp(start.scale * factor, least, most), room);
+  if (cut.across) view.width = Math.min(view.width, start.width);
+  if (cut.down) view.height = Math.min(view.height, start.height);
+  return view;
+}
+
 // The reference window lives in the uncovered manuscript rectangle. Each link starts
 // beside its source, regardless of how the reader arranged the previous preview.
 
@@ -14559,21 +17121,120 @@ function positionCard(panel, source) {
   const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
   Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
 }
-/** The widest a card may be drawn: the manuscript's uncovered width. */
-function cardRoom() {
-  return room().width;
+/** The most a card may take: the manuscript's uncovered width, and the taller of the rooms over and under its link. */
+function cardRoom(source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  return { width: area.width, height: Math.min(area.height, Math.max(above, below)) };
 }
 
+/** An icon button of a preview's title bar. */
+function referenceButton(label, icon, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-icon';
+  button.setAttribute('aria-label', label);
+  setHtml(button, html`${lucideIcon(icon)}`);
+  button.addEventListener('click', action);
+  return button;
+}
+
+/** A card's title bar: what it shows, [쪽 보기] and [닫기]. */
+function cardHead(caption, showPage, close) {
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', showPage);
+  head.append(label, whole, referenceButton(translate('닫기'), 'x', close));
+  return head;
+}
+
+/** The part of a card that shows the page: a named region that takes the focus. */
+function cardCrop(caption) {
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  return crop;
+}
+
+/** Stand a preview at a place, or as near to it as the manuscript's uncovered area lets it. Its size stays. */
+function standAt(panel, { left, top, width, height }) {
+  const box = bounded({ left, top, width, height }, room());
+  Object.assign(panel.style, { left: box.left + 'px', top: box.top + 'px' });
+}
+
+/** How a preview answers the reader's hand. `grab` is called as its corner is taken and gives what a pull of so many px
+ * does from there; `moved` is told that the reader has put the preview elsewhere; while `isHeld` it stays as it is. */
+/** Let the reader move a preview by its title bar and size it by its corner, with a pointer or the arrow keys. */
+function bindFrameHandles(panel, head, { grab, moved, isHeld }) {
+  const grip = document.createElement('div');
+  grip.className = 'ref-resize';
+  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
+  panel.append(grip);
+  head.tabIndex = 0;
+  head.setAttribute('role', 'group');
+  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
+  const lift = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX, byY) => {
+      standAt(panel, { left: left + byX, top: top + byY, width, height });
+      moved?.();
+    };
+  };
+  head.addEventListener('keydown', (event) => {
+    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || isHeld?.()) return;
+    const byX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+    const byY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
+    if (!byX && !byY) return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.shiftKey ? grab() : lift())(byX, byY);
+  });
+  for (const handle of [head, grip]) {
+    let drag = null;
+    handle.addEventListener('pointerdown', (event) => {
+      if (
+        isHeld?.() ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        (event.target instanceof Element && event.target.closest('button'))
+      )
+        return;
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      drag = {
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        pull: handle === grip ? grab() : lift(),
+      };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (drag?.pointer === event.pointerId) drag.pull(event.clientX - drag.x, event.clientY - drag.y);
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      drag = null;
+    });
+  }
+}
+
+/** The page preview's frame: moved, sized by its corner within the manuscript's uncovered area, and maximized. */
 function bindReferenceFrame(
   panel,
   head,
   expand,
   refit,
 ) {
-  const grip = document.createElement('div');
-  grip.className = 'ref-resize';
-  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
-  panel.append(grip);
   let restore = null;
   function update(box, area = room()) {
     if (area.width <= 0 || area.height <= 0) return;
@@ -14589,81 +17250,1112 @@ function bindReferenceFrame(
   }
   expand.addEventListener('click', toggleSize);
   expand.dataset.tip = translate('미리보기 최대화');
-  head.tabIndex = 0;
-  head.setAttribute('role', 'group');
-  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
-  head.addEventListener('keydown', (event) => {
-    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || restore) return;
-    const deltaX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
-    const deltaY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
-    if (!deltaX && !deltaY) return;
-    event.preventDefault();
-    event.stopPropagation();
-    adjust(panel.getBoundingClientRect(), deltaX, deltaY, event.shiftKey);
+  const grab = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX, byY) => {
+      // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
+      const area = room(),
+        right = area.left + area.width,
+        bottom = area.top + area.height;
+      if (right <= left || bottom <= top) return;
+      update(
+        {
+          left,
+          top,
+          width: Math.min(right - left, Math.max(Math.min(260, width), width + byX)),
+          height: Math.min(bottom - top, Math.max(Math.min(156, height), height + byY)),
+        },
+        area,
+      );
+    };
+  };
+  bindFrameHandles(panel, head, { grab, isHeld: () => !!restore });
+}
+
+/** A card by a reference's link: a window on one picture cut from the page, which grows and shrinks with the card. */
+
+/** What a card shows: a paper of its own, its size in points, the size of its type, and how it is drawn again at a
+ * density in canvas pixels to a point. */
+/** The widest a card opens, in px, and whether a picture whose type is then too small to read is shown whole at first,
+ * or at a size that can be read and scrolling. `held` is told that the reader moved, sized or zoomed the card. */
+
+const CARD_TEXT = 14, // px: the type size a card opens at, the interface's own reading size, where the picture fits
+  CARD_LEAST = 11, // px: type drawn smaller is hard to read
+  CARD_LARGEST = 3, // times CARD_TEXT, the largest the reader can make it
+  CARD_PAD = 12, // px round the window, --space-3
+  CARD_EDGES = 2 * CARD_PAD + 2, // px: the pads and the card's border
+  SHARPEN_REST = 150; // ms after the last change of size
+
+/** The most of a card's window as it opens by a link, in px, under a title bar `head` px tall. */
+function openingRoom(source, widest, head = 0) {
+  const { width, height } = cardRoom(source);
+  return { width: Math.min(widest, width) - CARD_EDGES, height: Math.max(120, height - head - CARD_EDGES) };
+}
+
+/** The scale that draws type of so many points at the size a card opens with. */
+function readingScale(type) {
+  return CARD_TEXT / type;
+}
+
+/**
+ * Show a picture in the card `panel` by its link. It opens whole where its type can be read. The reader moves the card
+ * by its title bar; pulling its corner, two fingers and Ctrl+wheel make the picture larger or smaller with the card. A
+ * button turns between the whole picture and one that can be read, where they differ.
+ */
+function drawCard(
+  panel,
+  source,
+  head,
+  caption,
+  picture,
+  { widest, whole: startsWhole, held },
+) {
+  const { paper, type } = picture;
+  const crop = cardCrop(caption);
+  crop.append(paper);
+  panel.classList.add('ref-card');
+  panel.removeAttribute('style');
+  panel.setAttribute('aria-label', caption);
+  panel.replaceChildren(head, crop);
+  document.body.append(panel);
+  const opening = openingRoom(source, widest, head.offsetHeight);
+  const reading = readingScale(type),
+    whole = Math.min(reading, opening.width / picture.width, opening.height / picture.height),
+    isLegible = whole * type >= CARD_LEAST;
+  const near = startsWhole
+    ? Math.max(reading, 1.5 * whole)
+    : Math.max(Math.min(reading, opening.width / picture.width), CARD_LEAST / type);
+  const range = { least: whole / 2, most: Math.max(near, CARD_LARGEST * reading) };
+  let view = viewAt(picture, isLegible || startsWhole ? whole : near, opening),
+    isPlaced = false,
+    rest = 0;
+  /** The most of the window on a card that the reader has taken in hand: all of the manuscript's uncovered area. */
+  const wholeRoom = () => {
+    const { width, height } = room();
+    return { width: width - CARD_EDGES, height: height - head.offsetHeight - CARD_EDGES };
+  };
+  /** Draw at a view, with the picture's point (x, y) at the window's top left corner. A card in the reader's hand stays
+   * where its top left corner is, or moves back as far as its new size needs; any other stands by its link. */
+  const show = (next, most, x, y, { left, top } = panel.getBoundingClientRect()) => {
+    view = next;
+    paper.style.width = picture.width * view.scale + 'px';
+    const cut = cutSides(picture, view);
+    // A window that shows a whole side has a pixel to spare: a rounded one would scroll.
+    const width = view.width + Number(!cut.across),
+      height = view.height + Number(!cut.down);
+    Object.assign(crop.style, {
+      width: width + 'px',
+      height: height + 'px',
+      overflowX: cut.across ? 'auto' : 'hidden',
+      overflowY: cut.down ? 'auto' : 'hidden',
+    });
+    // A scroll bar that takes room stands beside the picture. Where there is none for it, the side it covers scrolls.
+    const besideX = crop.offsetWidth - crop.clientWidth,
+      besideY = crop.offsetHeight - crop.clientHeight;
+    if (besideX) crop.style.width = Math.min(most.width, width + besideX) + 'px';
+    if (besideY) crop.style.height = Math.min(most.height, height + besideY) + 'px';
+    if (besideX && width + besideX > most.width) crop.style.overflowX = 'auto';
+    if (besideY && height + besideY > most.height) crop.style.overflowY = 'auto';
+    const hides = isLegible && !cut.across && !cut.down;
+    if (hides && document.activeElement === zoom) head.focus({ preventScroll: true }); // not lost with the button
+    zoom.hidden = hides;
+    zoom.setAttribute('aria-label', isCut() ? translate('전체 보기') : translate('확대'));
+    setHtml(zoom, html`${lucideIcon(isCut() ? 'move-horizontal' : 'plus')}`);
+    if (isPlaced) standAt(panel, { left, top, width: panel.offsetWidth, height: panel.offsetHeight });
+    else positionCard(panel, source);
+    crop.scrollLeft = x * view.scale;
+    crop.scrollTop = y * view.scale;
+    clearTimeout(rest);
+    rest = window.setTimeout(() => {
+      if (panel.isConnected) picture.sharpen(view.scale * devicePixelRatio);
+    }, SHARPEN_REST);
+  };
+  const isCut = () => {
+    const { across, down } = cutSides(picture, view);
+    return across || down;
+  };
+  /** The picture's point at the window's top left corner. */
+  const corner = () => ({ x: crop.scrollLeft / view.scale, y: crop.scrollTop / view.scale });
+  const zoom = referenceButton('', 'plus', () => {
+    const { x, y } = corner(),
+      most = isPlaced ? wholeRoom() : opening;
+    const scale = isCut()
+      ? Math.max(whole, Math.min(view.width / picture.width, view.height / picture.height))
+      : Math.min(range.most, Math.max(near, 1.5 * view.scale));
+    show(viewAt(picture, scale, most), most, x, y);
   });
-  function adjust(start, deltaX, deltaY, resize) {
-    const { left, top, width, height } = start;
-    const area = room();
-    if (!resize) {
-      place(panel, bounded({ left: left + deltaX, top: top + deltaY, width, height }, area));
-      return;
+  head.querySelector('span')?.after(zoom);
+  show(view, opening, 0, 0);
+  const take = () => {
+    isPlaced = true;
+    held();
+  };
+  bindFrameHandles(panel, head, {
+    moved: take,
+    grab: () => {
+      const start = view,
+        { x, y } = corner(),
+        from = panel.getBoundingClientRect(),
+        most = wholeRoom();
+      return (byX, byY) => {
+        take();
+        show(pulledView(picture, start, byX, byY, most, range), most, x, y, from);
+      };
+    },
+  });
+  watchCardZoom(panel, crop, (fromX, fromY) => {
+    const start = view,
+      { x, y } = corner(),
+      from = panel.getBoundingClientRect(),
+      { left, top } = crop.getBoundingClientRect(),
+      most = wholeRoom();
+    // The picture's point under the fingers, which stays under them.
+    const heldX = x + (fromX - left) / start.scale,
+      heldY = y + (fromY - top) / start.scale;
+    return (factor, atX, atY) => {
+      take();
+      show(zoomedView(picture, start, factor, most, range), most, 0, 0, from);
+      // A card that shrinks away from under the pointer would leave the next turn of the wheel to the manuscript.
+      const { left: cardLeft, top: cardTop, right, bottom, width, height } = panel.getBoundingClientRect();
+      const byX = Math.max(0, atX + CARD_PAD - right),
+        byY = Math.max(0, atY + CARD_PAD - bottom);
+      if (byX || byY) standAt(panel, { left: cardLeft + byX, top: cardTop + byY, width, height });
+      const now = crop.getBoundingClientRect();
+      crop.scrollLeft = heldX * view.scale - (atX - now.left);
+      crop.scrollTop = heldY * view.scale - (atY - now.top);
+    };
+  });
+}
+
+/** Read what is drawn on a page from a small grid of its ink: the separate drawn parts, and where a stretch is blank. */
+
+/** A rectangle on the page as shown, in points from its top left. */
+/** A page's ink: `width` x `height` cells of `cell` points each, row by row, 1 where something is printed. */
+
+/** The rectangle round all the given ones. */
+function areaAround(areas) {
+  const around = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const { left, top, right, bottom } of areas) {
+    around.left = Math.min(around.left, left);
+    around.top = Math.min(around.top, top);
+    around.right = Math.max(around.right, right);
+    around.bottom = Math.max(around.bottom, bottom);
+  }
+  return around;
+}
+
+/** The rectangles round each connected piece of ink, touching corners included. Runs of dark cells are joined to those
+ * of the row above, so the work grows with the grid and not with the shapes on it. Pure. */
+function drawnParts({ width, height, cell, dark }) {
+  const parent = [];
+  const boxes = [];
+  const rootOf = (run) => {
+    let root = run;
+    while (parent[root] !== root) root = parent[root] = parent[parent[root]];
+    return root;
+  };
+  let above = [];
+  for (let y = 0; y < height; y++) {
+    const runs = [];
+    let place = 0;
+    for (let x = 0; x < width; x++) {
+      if (!dark[y * width + x]) continue;
+      const from = x;
+      while (x < width && dark[y * width + x]) x++;
+      const run = parent.length;
+      parent.push(run);
+      boxes.push({ left: from, top: y, right: x, bottom: y + 1 });
+      runs.push({ from, to: x, run });
+      while (place < above.length && above[place].to < from) place++;
+      for (let i = place; i < above.length && above[i].from <= x; i++) {
+        const one = rootOf(above[i].run),
+          other = rootOf(run);
+        if (one === other) continue;
+        parent[other] = one;
+        boxes[one] = areaAround([boxes[one], boxes[other]]);
+      }
     }
-    // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
-    const right = area.left + area.width;
-    const bottom = area.top + area.height;
-    if (right <= left || bottom <= top) return;
-    update(
-      {
-        left,
-        top,
-        width: Math.min(right - left, Math.max(Math.min(260, width), width + deltaX)),
-        height: Math.min(bottom - top, Math.max(Math.min(156, height), height + deltaY)),
-      },
-      area,
-    );
+    above = runs;
   }
-  for (const handle of [head, grip]) {
-    let drag = null;
-    handle.addEventListener('pointerdown', (event) => {
-      if (
-        restore ||
-        event.button !== 0 ||
-        !event.isPrimary ||
-        (event.target instanceof Element && event.target.closest('button'))
+  return boxes.flatMap(({ left, top, right, bottom }, run) =>
+    parent[run] === run ? [{ left: left * cell, top: top * cell, right: right * cell, bottom: bottom * cell }] : [],
+  );
+}
+
+/** The cells an area covers, kept on the grid. */
+function cellsOf({ width, height, cell }, area) {
+  const within = (value, most) => Math.min(most, Math.max(0, value));
+  return {
+    left: within(Math.floor(area.left / cell), width),
+    right: within(Math.ceil(area.right / cell), width),
+    top: within(Math.floor(area.top / cell), height),
+    bottom: within(Math.ceil(area.bottom / cell), height),
+  };
+}
+
+/** The rectangle round the ink inside an area, or null where it is blank. Pure. */
+function inkWithin(grid, area) {
+  const cells = cellsOf(grid, area);
+  const found = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (let y = cells.top; y < cells.bottom; y++) {
+    for (let x = cells.left; x < cells.right; x++) {
+      if (!grid.dark[y * grid.width + x]) continue;
+      found.left = Math.min(found.left, x);
+      found.right = Math.max(found.right, x + 1);
+      found.top = Math.min(found.top, y);
+      found.bottom = y + 1;
+    }
+  }
+  if (found.right < 0) return null;
+  const { cell } = grid;
+  return {
+    left: found.left * cell,
+    top: found.top * cell,
+    right: found.right * cell,
+    bottom: found.bottom * cell,
+  };
+}
+
+/** The stretches of an area from top to bottom that hold ink, each as its top and bottom. Pure. */
+function inkBands(grid, area) {
+  const cells = cellsOf(grid, area);
+  const bands = [];
+  let start = -1;
+  for (let y = cells.top; y <= cells.bottom; y++) {
+    let inked = false;
+    for (let x = cells.left; y < cells.bottom && x < cells.right && !inked; x++)
+      inked = !!grid.dark[y * grid.width + x];
+    if (inked && start < 0) start = y;
+    if (!inked && start >= 0) {
+      bands.push({ top: start * grid.cell, bottom: y * grid.cell });
+      start = -1;
+    }
+  }
+  return bands;
+}
+
+/** The grid with the given areas blank. Pure. */
+function withoutInk(grid, areas) {
+  const dark = grid.dark.slice();
+  for (const area of areas) {
+    const { left, right, top, bottom } = cellsOf(grid, area);
+    for (let y = top; y < bottom; y++) dark.fill(0, y * grid.width + left, y * grid.width + right);
+  }
+  return { ...grid, dark };
+}
+
+/** Tell which part of a page is the figure, the table or the equation that a caption or a number stands at. */
+
+/** A numbered object on its page: all of it with its caption or number, or null where the page does not tell; the lines
+ * of the caption or the number alone; and for an equation the blank stretch before its number, which a narrow card may
+ * leave out. */
+/** A caption with its lines, and the width its object may take. */
+/** A page sorted into what the rules look at: its text, the rows that belong to body text, what is drawn besides text
+ * and the captions. */
+/** The room on one side of a caption, up to body text, another caption or the page's end, and what stands in it.
+ * `rival` is the caption that ends it, and `open` says that only the page's end does. */
+
+const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+const PART_LABEL = /^\(?[a-z가-힣]\)/u;
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
+
+/** The rectangle a row of text takes. */
+function rowArea({ left, right, base, size }) {
+  return { left, right, top: base - 0.95 * size, bottom: base + 0.28 * size };
+}
+function across(one, other) {
+  return Math.min(one.right, other.right) - Math.max(one.left, other.left);
+}
+function contains(outer, inner, slack) {
+  return (
+    inner.left >= outer.left - slack &&
+    inner.right <= outer.right + slack &&
+    inner.top >= outer.top - slack &&
+    inner.bottom <= outer.bottom + slack
+  );
+}
+
+/** The rows of a caption: the one it starts on, what stands beside its label, and each line it runs on to. */
+function captionRows(rows, target, starts, pitch) {
+  const first = rows[target.row];
+  const block = [first];
+  // A label set apart from its title: <표 1-2>   제목.
+  const title = rows.find(
+    (row) =>
+      row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
+  );
+  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  let last = areaAround(block.map(rowArea)),
+    base = first.base;
+  for (let count = 0; count < 12; count++) {
+    const under = rows
+      .filter(
+        (row) =>
+          row.turn === first.turn &&
+          row.base - base > 0.6 * first.size &&
+          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          across(row, last) > 0,
       )
-        return;
-      handle.setPointerCapture(event.pointerId);
-      event.preventDefault();
-      drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, box: panel.getBoundingClientRect() };
+      .sort((one, other) => one.base - other.base);
+    const next = under.filter((row) => onOneLine(under[0], row));
+    const [row] = next;
+    // A wrapped line is full, so the line after it is no longer. Several pieces on a line are a table's cells.
+    if (
+      next.length !== 1 ||
+      starts.has(row) ||
+      Math.abs(row.size - first.size) > 0.4 ||
+      row.right > last.right + first.size ||
+      row.left < last.left - 2 * first.size ||
+      last.right - last.left < 16 * first.size
+    )
+      break;
+    block.push(row);
+    base = row.base;
+    last = rowArea(row);
+  }
+  return block;
+}
+
+/** The lines of text in the page's top and bottom margin: a running title or a page number, apart from the rest. */
+function marginRows(rows, parts, height) {
+  const margin = new Set();
+  const solid = parts.filter((part) => part.bottom - part.top > 3);
+  for (const atTop of [true, false]) {
+    const outward = rows
+      .filter((row) => row.turn === 0 && (atTop ? row.base < 0.12 * height : row.base > 0.9 * height))
+      .sort((one, other) => (atTop ? one.base - other.base : other.base - one.base));
+    const [edge] = outward;
+    if (!edge) continue;
+    const line = outward.filter((row) => onOneLine(edge, row));
+    const { top, bottom } = areaAround(line.map(rowArea));
+    const others = [...rows.filter((row) => !line.includes(row)).map(rowArea), ...solid];
+    const apart = others.every((other) =>
+      atTop ? other.top >= bottom + 0.6 * edge.size : other.bottom <= top - 0.6 * edge.size,
+    );
+    if (apart) for (const row of line) margin.add(row);
+  }
+  return margin;
+}
+
+/** Whether a row is one of three or more lines in a row set to the same two edges, as text beside a figure is. */
+function isJustified(rows, row, pitch) {
+  if (row.right - row.left < 14 * row.size) return false;
+  const stack = rows
+    .filter((other) => other.turn === 0 && Math.abs(other.left - row.left) <= 0.5 * row.size)
+    .sort((one, other) => one.base - other.base);
+  const place = stack.indexOf(row);
+  /** How many lines next to the row on one side are set like it. */
+  const alike = (step) => {
+    let count = 0;
+    for (let at = place + step; at >= 0 && at < stack.length; at += step) {
+      const drop = Math.abs(stack[at].base - stack[at - step].base);
+      if (drop > 1.3 * pitch * row.size || Math.abs(stack[at].right - row.right) > 0.7 * row.size) break;
+      if (stack[at].text.trim().split(' ').length < 4) break;
+      count++;
+    }
+    return count;
+  };
+  return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
+}
+
+/** The rows of body text: long lines, lines set to one width, and the lines that go on from one. What a drawn frame
+ * holds is none. */
+function proseRows(rows, frames, columns, pitch) {
+  const prose = new Set();
+  /** Whether another cell stands beside a row. A bullet, a number or a line number is none. */
+  const inCells = (row, column) =>
+    rows.some(
+      (other) =>
+        other !== row &&
+        onOneLine(row, other) &&
+        across(other, column) > 0 &&
+        (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
+    );
+  const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
+  for (const { row, index } of order) {
+    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
+    const column = columnOf(columns, row.left, row.right);
+    if (!column || inCells(row, column)) continue;
+    const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
+    const long =
+      letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
+    const above = [...prose].some(
+      (other) => other.base < row.base && row.base - other.base <= 1.5 * pitch * row.size && across(other, row) > 0,
+    );
+    if (long || (above && letters >= 2 && goesOn(rows, index, pitch))) prose.add(row);
+  }
+  return prose;
+}
+
+/** Sort a page into text, body text, drawn parts and captions. */
+function layoutOf(
+  rows,
+  grid,
+  targets,
+  width,
+  height,
+) {
+  const columns = pageColumns(rows, width);
+  const pitch = linePitch(rows);
+  const named = targets.filter((target) => target.kind !== 'equation' && rows[target.row].turn === 0);
+  const starts = new Set(named.map((target) => rows[target.row]));
+  const blocks = named.map((target) => ({ target, block: captionRows(rows, target, starts, pitch) }));
+  // A caption set tight against its table touches the frame. Without its letters the frame starts where it is drawn.
+  const drawing = withoutInk(
+    grid,
+    blocks.flatMap(({ block }) => block.map((row) => ({ ...rowArea(row), bottom: row.base + 0.22 * row.size }))),
+  );
+  const texts = rows.filter((row) => row.turn === 0).map(rowArea);
+  const parts = drawnParts(drawing).filter(
+    (part) =>
+      Math.max(part.right - part.left, part.bottom - part.top) >= 4 &&
+      // A page's own frame, or a band across it from edge to edge, belongs to no object on it.
+      !(part.right - part.left > 0.85 * width && part.bottom - part.top > 0.85 * height) &&
+      !(part.left < 0.02 * width && part.right > 0.98 * width) &&
+      !texts.some((text) => contains(text, part, 2)),
+  );
+  const frames = parts.filter((part) => part.right - part.left >= 40 && part.bottom - part.top >= 14);
+  const taken = new Set(blocks.flatMap(({ block }) => block));
+  const rest = rows.filter((row) => row.turn === 0 && !taken.has(row));
+  const prose = proseRows(rest, frames, columns, pitch);
+  const margin = marginRows(rest, parts, height);
+  const ruled = (part) =>
+    part.bottom - part.top <= 3 &&
+    part.right - part.left >= 0.4 * width &&
+    [...margin].some((row) => {
+      const { top, bottom } = rowArea(row);
+      return part.top <= bottom + 1.2 * row.size && part.bottom >= top - 1.2 * row.size;
     });
-    handle.addEventListener('pointermove', (event) => {
-      if (drag?.pointer === event.pointerId)
-        adjust(drag.box, event.clientX - drag.x, event.clientY - drag.y, handle === grip);
-    });
-    handle.addEventListener('lostpointercapture', () => {
-      drag = null;
+  const captions = blocks.map(({ target, block }) => {
+    const lines = block.map(rowArea);
+    const area = areaAround(lines);
+    const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
+    // What stands beside the caption bounds its object: text a figure is set into, or another object's caption.
+    for (const row of [...prose, ...taken]) {
+      const other = rowArea(row);
+      if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
+      const share = taken.has(row) ? 0.5 : 0;
+      if (other.right <= area.left) span.left = Math.max(span.left, other.right + share * (area.left - other.right));
+      else if (other.left >= area.right)
+        span.right = Math.min(span.right, other.left - share * (other.left - area.right));
+    }
+    return { target, area, lines, size: block[0].size, span };
+  });
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+}
+
+function opposite(side) {
+  return side === 'below' ? 'above' : 'below';
+}
+/** How far from the caption a rectangle starts and ends, on a side of it. */
+function reachOf(caption, side, area) {
+  return side === 'below'
+    ? { near: area.top - caption.area.bottom, far: area.bottom - caption.area.bottom }
+    : { near: caption.area.top - area.bottom, far: caption.area.top - area.top };
+}
+
+/** The room on one side of a caption. */
+function roomBeside(layout, caption, side) {
+  const { span } = caption;
+  let limit = side === 'below' ? layout.height - caption.area.bottom : caption.area.top;
+  let rival = null,
+    open = true;
+  const meets = (area) => across(area, span) > 0.1 * Math.min(area.right - area.left, span.right - span.left);
+  for (const row of [...layout.prose, ...layout.margin]) {
+    const area = rowArea(row);
+    const { near } = reachOf(caption, side, area);
+    if (near <= -0.5 * caption.size || near >= limit || !meets(area)) continue;
+    limit = Math.max(0, near);
+    open = layout.margin.has(row);
+  }
+  for (const other of layout.captions) {
+    if (other === caption || !meets(other.area)) continue;
+    const { near } = reachOf(caption, side, other.area);
+    if (near >= 0 && near < limit) {
+      limit = near;
+      rival = other;
+      open = false;
+    }
+  }
+  const inside = (area) => {
+    const { near, far } = reachOf(caption, side, area);
+    return (
+      near >= -2 &&
+      far <= limit + 2 &&
+      across(area, span) >= 0.3 * Math.min(area.right - area.left, span.right - span.left)
+    );
+  };
+  const parts = layout.parts.filter(inside);
+  const rows = layout.rows.filter((row) => !layout.margin.has(row) && !layout.prose.has(row) && inside(rowArea(row)));
+  return { side, limit, parts, rows, rival, open };
+}
+
+/** The lines of a room that are set in several pieces, as a table's rows are. */
+function celledRows(rows) {
+  return rows.filter((row) => rows.some((other) => other !== row && onOneLine(row, other)));
+}
+
+/** Whether a room holds something the caption can be of, close enough to it: for a figure a drawing, for a table rules, a
+ * picture or lines of cells. */
+function holds(caption, room) {
+  const { size } = caption;
+  const large = room.parts.filter((part) => Math.max(part.right - part.left, part.bottom - part.top) >= 3 * size);
+  const cells = caption.target.kind === 'table' ? celledRows(room.rows) : [];
+  const near = Math.min(
+    ...[...room.parts, ...room.rows.map(rowArea)].map((area) => reachOf(caption, room.side, area).near),
+  );
+  if (near > 6 * size) return false;
+  if (caption.target.kind === 'table')
+    return large.some((part) => part.right - part.left >= 3 * size) || cells.length >= 4;
+  if (!large.length) return false;
+  const around = areaAround(large);
+  return around.right - around.left >= 3 * size && around.bottom - around.top >= 1.5 * size;
+}
+
+/** The rooms a caption's object may be in, the likelier first, and whether the first of several may be taken. A figure
+ * stands over its caption and a table under it. The other side counts only close to the caption, and not where the usual
+ * one ends with the page soon: the object may be on the next page. Where both hold something and the other side is far
+ * closer, a line of text before the usual one's settles it, and else only the captions around do. */
+function likelyRooms(layout, caption) {
+  const [usual, other] = (
+    caption.target.kind === 'figure' ? (['above', 'below']) : (['below', 'above'])
+  ).map((side) => roomBeside(layout, caption, side));
+  const { size } = caption;
+  const near = (room, areas) =>
+    Math.min(...areas.map((area) => reachOf(caption, room.side, area).near));
+  const gap = (room) => {
+    const cells = celledRows(room.rows);
+    return near(room, [
+      ...room.parts.filter((part) => part.right - part.left >= 3 * size),
+      ...(cells.length >= 4 ? cells.map(rowArea) : []),
+    ]);
+  };
+  const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
+  if (!holds(caption, usual))
+    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
+    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
+    return { rooms: [usual, other], sure: false };
+  }
+  return { rooms: [usual, ...second], sure: true };
+}
+
+/** Give each caption the side its object is on, or none. Two captions with one object between them cannot both have it:
+ * the one with no other side gets it. */
+function chooseSides(layout) {
+  const usual = (caption) => (caption.target.kind === 'figure' ? 'above' : 'below');
+  const likely = new Map(layout.captions.map((caption) => [caption, likelyRooms(layout, caption)]));
+  const open = new Map([...likely].map(([caption, { rooms }]) => [caption, rooms]));
+  const chosen = new Map();
+  const settle = (caption, room) => {
+    chosen.set(caption, room);
+    open.delete(caption);
+    const { rival } = room;
+    const others = rival && open.get(rival);
+    if (!others || leavesRoom(layout, caption, room, rival)) return;
+    open.set(
+      rival,
+      others.filter((other) => other.rival !== caption),
+    );
+  };
+  while (open.size) {
+    const entries = [...open].filter(([, rooms]) => rooms.length);
+    if (!entries.length) break;
+    const forced = entries.filter(([, rooms]) => rooms.length === 1);
+    const next =
+      forced.find(([one, [room]]) => room.side === usual(one)) ??
+      forced[0] ??
+      entries
+        .filter(([caption]) => likely.get(caption)?.sure)
+        .sort(([one], [other]) => one.area.top - other.area.top)[0];
+    if (!next) break;
+    settle(next[0], next[1][0]);
+  }
+  return chosen;
+}
+
+/** Whether a room holds a table for one caption and a drawing beyond it for the other. */
+function leavesRoom(layout, caption, room, rival) {
+  const table = caption.target.kind === 'table' ? caption : rival;
+  const figure = table === caption ? rival : caption;
+  if (table.target.kind !== 'table' || figure.target.kind !== 'figure') return false;
+  const side = table === caption ? room.side : opposite(room.side);
+  const end = tableReach(layout, table, side);
+  if (end === null) return false;
+  const beyond = room.parts.filter((part) => reachOf(table, side, part).near >= end - 1);
+  return holds(figure, { ...room, side: opposite(side), parts: beyond });
+}
+
+/** What stands on one side of a caption within its width, the nearest first, up to the next caption. */
+function outward(layout, caption, side) {
+  const { size, span } = caption;
+  const next = layout.captions.flatMap((other) => {
+    const { near } = reachOf(caption, side, other.area);
+    return other !== caption && near >= 0 && across(other.area, span) > 0 ? [near] : [];
+  });
+  const most = Math.min(Infinity, ...next);
+  return [
+    ...layout.parts.map((area) => ({ area, row: null })),
+    ...layout.rows.filter((row) => !layout.margin.has(row)).map((row) => ({ area: rowArea(row), row })),
+  ]
+    .map((item) => ({ ...item, ...reachOf(caption, side, item.area) }))
+    .filter(
+      ({ area, near, far }) =>
+        near >= -0.4 * size &&
+        far <= most &&
+        across(area, span) >= 0.3 * Math.min(area.right - area.left, span.right - span.left),
+    )
+    .sort((one, other) => one.near - other.near);
+}
+
+/** How far from its caption a table ends: over its rules, frames and lines of cells as they follow one another, until
+ * body text or a wide blank. A table set between rules may hold long lines of text; then the next rule as wide as the
+ * first ends it. Null where no part of it is found. */
+function tableReach(layout, caption, side) {
+  const { size } = caption;
+  const items = outward(layout, caption, side);
+  const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  let first = null,
+    end = null,
+    last = 0,
+    rules = 0,
+    text = false; // body text since the table's last sure part
+  for (const { area, row, near, far } of items) {
+    if (near - last > (end === null ? 6 : 1.8) * size) break;
+    const wide = area.right - area.left >= 5 * size,
+      thin = area.bottom - area.top <= 3 * size;
+    if (row && layout.prose.has(row)) {
+      if (!first || !rules || rules > 2) break;
+      text = true;
+    } else if (row) {
+      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+        end = Math.max(end ?? 0, far);
+    } else if (!first) {
+      if (!wide) continue;
+      first = area;
+      end = Math.max(end ?? 0, far);
+      if (thin) rules = 1;
+    } else {
+      const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
+      if (text && !(same && thin)) continue;
+      end = Math.max(end ?? 0, far);
+      if (same && thin) rules++;
+      text = false;
+    }
+    last = Math.max(last, far);
+  }
+  return end;
+}
+
+/** The notes right under a table: lines that open with an asterisk, Note or 주, and what they run on to. */
+function noteRows(layout, table, size) {
+  const notes = [];
+  let end = table.bottom;
+  for (const row of [...layout.rows].sort((one, other) => one.base - other.base)) {
+    const area = rowArea(row);
+    if (area.top < end - 0.4 * size || layout.margin.has(row) || across(area, table) <= 0) continue;
+    const last = notes[notes.length - 1];
+    const gap = area.top - end;
+    if (gap > 1.6 * size || notes.length >= 6) break;
+    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    notes.push(row);
+    end = area.bottom;
+  }
+  return notes;
+}
+
+/** The parts and rows of a figure: outward from its caption up to a line of text that stands alone at the column's left
+ * edge beyond a drawing, or a wide blank. */
+function figureAreas(caption, room) {
+  const { size, span } = caption;
+  const reach = (area) => reachOf(caption, room.side, area);
+  const items = [
+    ...room.parts.map((area) => ({ area, row: null })),
+    ...room.rows.map((row) => ({ area: rowArea(row), row })),
+  ].sort((one, other) => reach(one.area).near - reach(other.area).near);
+  const drawn = [],
+    texts = [];
+  let end = 0;
+  for (const { area, row } of items) {
+    const { near, far } = reach(area);
+    if (drawn.length && near - end > 8 * size) break;
+    if (row) {
+      const alone =
+        Math.abs(row.left - span.left) <= 1.5 * size &&
+        /\p{L} ?\p{L}/u.test(row.text) &&
+        !PART_LABEL.test(row.text) &&
+        !room.rows.some((other) => other !== row && onOneLine(row, other)) &&
+        !room.parts.some((part) => contains(part, area, 2));
+      if (alone && drawn.length && near - end >= 0.15 * size) break;
+      texts.push(area);
+    } else drawn.push(area);
+    end = Math.max(end, far);
+  }
+  if (!drawn.length) return [];
+  const around = areaAround(drawn);
+  const { far } = reach(around);
+  // An axis title or a legend can stand just past the drawing. Text further out is not the figure's.
+  const own = texts.filter((area) => reach(area).near <= far + 1.2 * size && across(area, around) > -3 * size);
+  // A label of several lines, or a listing beside the drawing, goes on past it.
+  for (const area of own)
+    for (const text of texts) {
+      const apart = Math.max(text.top - area.bottom, area.top - text.bottom);
+      const lined =
+        Math.abs(text.left - area.left) <= size ||
+        Math.abs(text.left + text.right - area.left - area.right) <= 2 * size;
+      if (!own.includes(text) && lined && apart <= 0.6 * size) own.push(text);
+    }
+  return [...drawn, ...own];
+}
+
+/** The figure or table of a caption, with the caption. Pure. */
+function captionedExtent(layout, target) {
+  const rooms = chooseSides(layout);
+  const caption = layout.captions.find((other) => other.target === target);
+  const unknown = { area: null, marked: caption?.lines ?? [], blank: null };
+  const room = caption && rooms.get(caption);
+  if (!caption || !room) return unknown;
+  let areas;
+  if (target.kind === 'table') {
+    const end = tableReach(layout, caption, room.side);
+    if (end === null) return unknown;
+    areas = outward(layout, caption, room.side).flatMap(({ area, far }) => (far <= end + 1 ? [area] : []));
+    if (areas.length && room.side === 'below')
+      areas.push(...noteRows(layout, areaAround(areas), caption.size).map(rowArea));
+  } else {
+    // A table between the figure and the next caption belongs to that caption.
+    const side = opposite(room.side);
+    const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
+    const end = table && tableReach(layout, table, side);
+    const free = (area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    areas = figureAreas(caption, {
+      ...room,
+      parts: room.parts.filter(free),
+      rows: room.rows.filter((row) => free(rowArea(row))),
     });
   }
+  if (!areas.length) return unknown;
+  return { area: areaAround([...areas, caption.area]), marked: caption.lines, blank: null };
+}
+
+/** Whether a row is a line of text and not of an equation. A line with signs in it is text where it has four words, or
+ * where it opens with one that no sign follows and has three: "Since f(0) = 0, we also have". */
+function isWording(row, column) {
+  const text = row.text.replace(FUNCTION_WORD, '');
+  const words = text.match(/\p{L}{3,}|[\p{Script=Hangul}]{2,}/gu) ?? [];
+  if (words.length >= 5 && !MATH.test(text)) return true;
+  if (row.left - column.left > 4 * row.size) return false;
+  if (!words.length) return /^(?:and|for|otherwise)[,:]?$/.test(row.text.trim());
+  if (!MATH.test(text) || words.length >= 4) return true;
+  const opens = /^[a-z]{2,},? [\p{L}\d]/u.test(text);
+  return opens && (row.text.match(/(?<!\p{L})[a-z]{2,}(?!\p{L})/gu)?.length ?? 0) >= 3;
+}
+
+/** The lines of an equation up to the text over and under it, and its number. Equations one under the other are told
+ * apart by the clear blank between them; where there is none, all of them are shown. Nothing before the number leaves the
+ * extent open. Pure. */
+function equationExtent(
+  rows,
+  grid,
+  targets,
+  target,
+  width,
+  height,
+) {
+  const row = rows[target.row];
+  const { size, base } = row;
+  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
+  // The number may end a piece that starts with dot leaders.
+  const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
+  const number = { ...rowArea(row), left: numberLeft };
+  const unknown = { area: null, marked: [number], blank: null };
+  if (!column) return unknown;
+  const margin = marginRows(rows, [], height);
+  const texts = rows.filter(
+    (other) =>
+      other.turn === 0 &&
+      across(other, column) > 0.5 * (other.right - other.left) &&
+      (isWording(other, column) || (margin.has(other) && !onOneLine(other, row))),
+  );
+  if (texts.some((other) => onOneLine(other, row))) return unknown;
+  let top = base - 16 * size,
+    bottom = base + 16 * size;
+  for (const text of texts) {
+    const area = rowArea(text);
+    if (text.base < base) top = Math.max(top, area.bottom);
+    else bottom = Math.min(bottom, area.top);
+  }
+  const area = { left: column.left - 3, right: column.right + 3, top, bottom };
+  // What is left of a descender or an accent of the text over and under it is no line.
+  const bands = inkBands(grid, area).filter(
+    (band) => band.bottom - band.top > 0.2 * size || (band.top > top + 0.2 * size && band.bottom < bottom - 0.2 * size),
+  );
+  const middle = (number.top + number.bottom) / 2;
+  const own = bands.findIndex((band) => band.top <= middle && band.bottom >= middle);
+  if (own < 0) return unknown;
+  let first = own,
+    last = own;
+  while (first > 0 && bands[first].top - bands[first - 1].bottom < 1.6 * size) first--;
+  while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
+  for (const other of targets) {
+    const sibling = rows[other.row];
+    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue; // already apart
+    const between = [];
+    const under = sibling.base > base;
+    const [upper, lower] = under ? [base, sibling.base] : [sibling.base, base];
+    for (let i = first; i < last; i++) {
+      const gap = bands[i + 1].top - bands[i].bottom;
+      if (bands[i].bottom > upper - 0.5 * size && bands[i + 1].top < lower + 0.2 * size)
+        between.push({ index: i, gap, off: Math.abs(bands[i].bottom + bands[i + 1].top - upper - lower) });
+    }
+    between.sort((one, another) => another.gap - one.gap);
+    if (!between.length || (between.length > 1 && between[0].gap < 1.3 * between[1].gap)) continue;
+    // In lines set tight the widest blank can be the one over a denominator.
+    if (between[0].gap < 0.5 * size && between.some((one) => one.off < between[0].off)) continue;
+    if (under) last = Math.min(last, between[0].index);
+    else first = Math.max(first, between[0].index + 1);
+  }
+  const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
+  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  return {
+    area: areaAround([formula, number]),
+    marked: [number],
+    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+  };
+}
+
+/** Where the object of a target stands on its page. Pure. */
+function objectExtent(
+  rows,
+  grid,
+  targets,
+  target,
+  width,
+  height,
+) {
+  return target.kind === 'equation'
+    ? equationExtent(rows, grid, targets, target, width, height)
+    : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
+}
+
+/** Show what a reference means: find the figure, table or equation on its drawn page, mark its caption or number there, and
+ * cut it or a cited entry off the page for a card by the link. */
+
+/** What a link means: a kind of object, and the labels its text gives, if any. */
+/** An object found on its page, in points from the page's top left. `area` is null where its extent is not told, and
+ * `size` is the type size of its caption or number. */
+
+/** A part of a page drawn on a canvas: the page's point at its top left, and its canvas pixels to a point. */
+/** Draws an area of the page again at a density, or gives null once the preview is gone. */
+/** An area to cut off a page: the lines marked in it, a stretch of paper left out of it, and its type size. */
+
+const OBJECT_WIDTH = 760, // px: the widest a card of an object opens
+  OBJECT_EDGE = 1.5, // points cut round the object, for the soft edge of its outermost strokes
+  INK_CELLS = 1_000_000,
+  INK_LIGHT = 248; // of 255: the paper; a screen shot's pale ground is ink
+
+/** An object's name as the interface says it: 그림 3, Table A1. */
+function objectName({ kind, printed }) {
+  const values = { number: printed };
+  if (kind === 'figure') return translateTemplate('그림 {number}', values);
+  return kind === 'table' ? translateTemplate('표 {number}', values) : translateTemplate('식 ({number})', values);
+}
+
+/** The ink of a drawn page, one cell to a point; coarser on a page larger than INK_CELLS points. */
+function inkOf(canvas, width, height) {
+  const cell = Math.max(1, Math.sqrt((width * height) / INK_CELLS));
+  const small = document.createElement('canvas');
+  small.width = Math.max(1, Math.round(width / cell));
+  small.height = Math.max(1, Math.round(height / cell));
+  const context = small.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(canvas, 0, 0, small.width, small.height);
+  const { data } = context.getImageData(0, 0, small.width, small.height);
+  const dark = new Uint8Array(small.width * small.height);
+  for (let i = 0; i < dark.length; i++)
+    dark[i] = Number((data[i * 4] * 3 + data[i * 4 + 1] * 6 + data[i * 4 + 2]) / 10 < INK_LIGHT);
+  const grid = { width: small.width, height: small.height, cell, dark };
+  small.width = small.height = 0;
+  return grid;
+}
+
+/** Find what a link means on its page, or null where the page has no such caption or number. `canvas` shows the whole
+ * page, `point` is the link's destination on it, and `row` the row that names the object where that is known. */
+function findObject(
+  text,
+  canvas,
+  meant,
+  point,
+  row,
+) {
+  const { rows, places } = pageRows(text);
+  const targets = targetsOn(rows, text.w);
+  const target =
+    targets.find((known) => known.row === row) ??
+    destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
+  if (!target) return null;
+  const { size, turn } = rows[target.row];
+  const found = { kind: target.kind, name: objectName(target), size };
+  const grid = turn === 0 ? inkOf(canvas, text.w, text.h) : null;
+  // A caption set sideways is marked where it stands; what belongs to it is not looked for.
+  if (!grid) return { ...found, area: null, marked: [places[target.row]], blank: null };
+  return { ...found, ...objectExtent(rows, grid, targets, target, text.w, text.h) };
+}
+
+/** Lay a mark over part of a paper that is `width` x `height` points large. */
+function addMark(paper, { left, top, right, bottom }, width, height) {
+  const mark = document.createElement('div');
+  mark.className = 'ref-highlight';
+  Object.assign(mark.style, {
+    left: (left / width) * 100 + '%',
+    top: (top / height) * 100 + '%',
+    width: ((right - left) / width) * 100 + '%',
+    height: ((bottom - top) / height) * 100 + '%',
+  });
+  paper.append(mark);
+}
+
+/** Mark an object's caption or number on its whole page, and say where the page should open: at the object's top, or
+ * with the caption in view and room for what should stand over or under it. */
+function markObject(paper, { kind, area, marked }, width, height) {
+  for (const line of marked) addMark(paper, line, width, height);
+  const shown = area ?? areaAround(marked);
+  const lead = area ? null : kind === 'figure' ? 0.7 : kind === 'equation' ? 0.4 : 0.1;
+  return { left: shown.left / width, top: shown.top / height, lead };
+}
+
+const PIECE_PIXELS = 4_000_000, // the largest canvas a card is drawn on
+  SHARPER = 1.2; // times the density it has: a smaller gain is not worth another drawing
+
+/** Cut an area off its drawn page onto a paper of its own. The paper is drawn anew from the page when its card is
+ * larger than what `part` holds. */
+function cutPicture(part, { area, marked, blank, size }, draw) {
+  const spans = blank
+    ? [
+        { from: area.left, to: blank.left + size },
+        { from: blank.right - size, to: area.right },
+      ]
+    : [{ from: area.left, to: area.right }];
+  const width = spans.reduce((sum, { from, to }) => sum + to - from, 0),
+    height = area.bottom - area.top;
+  const paper = document.createElement('div'),
+    piece = document.createElement('canvas');
+  paper.className = 'ref-page';
+  paper.append(piece);
+  const paint = ({ canvas, left, top, density }) => {
+    piece.width = Math.max(1, Math.round(width * density));
+    piece.height = Math.max(1, Math.round(height * density));
+    const context = piece.getContext('2d', { alpha: false });
+    if (!context) return false;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, piece.width, piece.height);
+    let start = 0;
+    for (const { from, to } of spans) {
+      const wide = (to - from) * density,
+        tall = height * density;
+      context.drawImage(canvas, (from - left) * density, (area.top - top) * density, wide, tall, start, 0, wide, tall);
+      start += wide;
+    }
+    return true;
+  };
+  if (!paint(part)) return null;
+  let start = 0;
+  for (const { from, to } of spans) {
+    for (const line of marked) {
+      const left = Math.max(from, line.left),
+        right = Math.min(to, line.right);
+      if (right <= left) continue;
+      const shift = start - from;
+      addMark(
+        paper,
+        { left: left + shift, right: right + shift, top: line.top - area.top, bottom: line.bottom - area.top },
+        width,
+        height,
+      );
+    }
+    start += to - from;
+  }
+  let drawn = part.density,
+    turn = 0;
+  const sharpen = (wanted) => {
+    const density = Math.min(wanted, Math.sqrt(PIECE_PIXELS / ((area.right - area.left) * height)));
+    if (density < drawn * SHARPER) return;
+    const own = ++turn;
+    draw(area, density)
+      .then((sharper) => {
+        if (!sharper) return;
+        if (own === turn && paint(sharper)) drawn = density;
+        sharper.canvas.width = sharper.canvas.height = 0;
+      })
+      .catch(() => {}); // the drawing it has stays
+  };
+  return { paper, width, height, type: size, sharpen };
+}
+
+/** The part of the page that holds an area with some room round it, within the page. */
+function widened({ left, top, right, bottom }, by, page) {
+  return {
+    left: Math.max(0, left - by),
+    top: Math.max(0, top - by),
+    right: Math.min(page.width, right + by),
+    bottom: Math.min(page.height, bottom + by),
+  };
+}
+
+/** Show an object alone in the card `panel` by its link. A figure opens whole; a table or an equation that would be too
+ * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. `held`
+ * is told that the reader took the card in hand. False where the object cannot be cut out. */
+function drawObjectCard(
+  panel,
+  source,
+  head,
+  caption,
+  part,
+  object,
+  page,
+  draw,
+  held,
+) {
+  if (!object.area) return false;
+  const { size, kind, marked } = object;
+  // The margin round it is the card's own: a wider cut could take in a stroke of the line above.
+  const area = widened(object.area, OBJECT_EDGE, page);
+  const isNarrow = (area.right - area.left) * readingScale(size) > openingRoom(source, OBJECT_WIDTH).width;
+  const picture = cutPicture(part, { area, marked, blank: isNarrow ? object.blank : null, size }, draw);
+  if (!picture) return false;
+  panel.classList.add('ref-object');
+  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure', held });
+  return true;
 }
 
 /** Preview internal destinations without changing the reading position, search, zoom or pin selection. */
 
+/** A link and where it leads: a destination the PDF gives, or a target read from the pages' text. */
 let preview = null;
 let dwell = 0,
   leave = 0;
 
+/** Close the open preview and tell whether there was one. Its link takes the focus when restore asks for it, and when the
+ * preview held the focus: the focus would go with it to the document's start. */
 function dismissReference(restore = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   const old = preview;
   preview = null;
   if (!old) return false;
+  const held = old.panel.contains(document.activeElement);
   old.link.source.setAttribute('aria-expanded', 'false');
   old.task?.cancel();
   old.panel.remove();
   const canvas = old.panel.querySelector('canvas');
   if (canvas) canvas.width = canvas.height = 0;
-  if (restore) old.link.source.focus({ preventScroll: true });
+  if (restore || held) old.link.source.focus({ preventScroll: true });
   return true;
 }
 
@@ -14673,15 +18365,10 @@ function leaveReference() {
   if (!preview?.fixed) leave = window.setTimeout(() => dismissReference(), 300);
 }
 
-function referencePoint(view, x, y) {
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
-  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
-}
-
 /** Position a link or its highlight in page fractions. Skip invalid and fully clipped rectangles. */
 function placeReferenceBox(element, view, [x, y, endX, endY]) {
-  const [startLeft, startTop] = referencePoint(view, x, y),
-    [endLeft, endTop] = referencePoint(view, endX, endY);
+  const [startLeft, startTop] = viewportPoint(view, x, y),
+    [endLeft, endTop] = viewportPoint(view, endX, endY);
   if (![startLeft, startTop, endLeft, endTop].every(Number.isFinite)) return false;
   const left = Math.max(0, Math.min(startLeft, endLeft)),
     top = Math.max(0, Math.min(startTop, endTop));
@@ -14697,143 +18384,117 @@ function placeReferenceBox(element, view, [x, y, endX, endY]) {
   return true;
 }
 
-// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
-function internalReference(data) {
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !('subtype' in data) ||
-    data.subtype !== 'Link' ||
-    'url' in data ||
-    'unsafeUrl' in data ||
-    'action' in data ||
-    !('dest' in data) ||
-    !('rect' in data) ||
-    !Array.isArray(data.rect) ||
-    data.rect.length !== 4 ||
-    !data.rect.every(Number.isFinite)
-  )
-    return false;
-  const destination = data.dest;
-  if (typeof destination === 'string') return destination.length > 0;
-  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
-  const parts = destination;
-  const [ref, kind, ...args] = parts;
-  return (
-    (Number.isInteger(ref) ||
-      (!!ref &&
-        typeof ref === 'object' &&
-        'num' in ref &&
-        'gen' in ref &&
-        Number.isInteger(ref.num) &&
-        Number.isInteger(ref.gen))) &&
-    !!kind &&
-    typeof kind === 'object' &&
-    'name' in kind &&
-    typeof kind.name === 'string' &&
-    args.every((value) => value === null || Number.isFinite(value))
-  );
+/** The title bar of a preview's card. [쪽 보기] opens the whole page in its place. */
+function cardTitle({ link }, caption) {
+  const showPage = () => {
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
+    showReference(link, true, true);
+  };
+  return cardHead(caption, showPage, () => dismissReference(true));
 }
 
-function referenceButton(label, icon, action) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn-ghost btn-icon';
-  button.setAttribute('aria-label', label);
-  setHtml(button, html`${lucideIcon(icon)}`);
-  button.addEventListener('click', action);
-  return button;
+/** Keep a preview that the reader has taken in hand: the pointer's leaving closes it no more. */
+function holdReference(current) {
+  current.fixed = true;
 }
 
-const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
-  CARD_PAD = 12, // px round the entry
-  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
-/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
- * the link. Hovering a number then leaves the paragraph being read in view. */
+const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
+ * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
 function drawCitationCard(
   current,
   view,
   boxes,
-  paper,
+  part,
   caption,
+  draw,
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
-  const [left, top] = referencePoint(
+  const [left, top] = viewportPoint(
       view,
       Math.min(...boxes.map((box) => box.x0)) - size * 0.1,
       Math.max(...boxes.map((box) => box.y)) + size * 0.92,
     ),
-    [right, bottom] = referencePoint(
+    [right, bottom] = viewportPoint(
       view,
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
     );
-  const most = Math.min(CARD_WIDTH, cardRoom()) - 2 * CARD_PAD - 2;
-  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
-    pageHeight = (pageWidth * view.height) / view.width;
-  const crop = document.createElement('div');
-  crop.className = 'ref-crop';
-  crop.tabIndex = 0;
-  crop.setAttribute('role', 'region');
-  crop.setAttribute('aria-label', caption);
-  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
-  Object.assign(paper.style, {
-    width: pageWidth + 'px',
-    marginLeft: -left * pageWidth + 'px',
-    marginTop: -top * pageHeight + 'px',
-  });
-  crop.append(paper);
-  const head = document.createElement('div'),
-    label = document.createElement('span');
-  head.className = 'ref-head';
-  label.textContent = caption;
-  const whole = document.createElement('button');
-  whole.type = 'button';
-  whole.className = 'btn-ghost btn-sm';
-  whole.textContent = translate('쪽 보기');
-  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
-  whole.addEventListener('click', () => {
-    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
-    showReference(link, true, true);
-  });
-  head.append(
-    label,
-    whole,
-    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
-  );
-  panel.classList.add('ref-card');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(head, crop);
-  document.body.append(panel);
-  positionCard(panel, link.source);
-  focusReference(current);
+  const area = {
+    left: left * view.width,
+    top: top * view.height,
+    right: right * view.width,
+    bottom: bottom * view.height,
+  };
+  if (!(area.right > area.left && area.bottom > area.top)) return false;
+  const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
+  if (!picture) return false;
+  const opening = { widest: CITATION_WIDTH, whole: true, held: () => holdReference(current) };
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, opening);
+  return true;
 }
 
-/** Draw the single destination page and its optional citation highlights before showing the current preview. */
+/** The page a link leads to and the point there in PDF units, or null for a destination that names none. `row` is the
+ * page's row that names the object, where the whole document tells it. LaTeX can give two objects one destination, an
+ * appendix's equation (A.1) that of equation (1): the words under the link then name the page. */
+async function referencePlace({ doc, destination, target }, meant) {
+  const printed = ({ page, row }) => ({ number: page, x: null, y: null, exact: false, row });
+  if (target) return printed(target);
+  const found = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
+  if (!found || found[0] == null) return null;
+  const index = typeof found[0] === 'number' ? found[0] : await doc.getPageIndex(found[0]);
+  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null;
+  const elsewhere = meant?.labels ? printedElsewhere(doc, meant.kind, meant.labels, index + 1) : null;
+  if (elsewhere) return printed(elsewhere);
+  const kind = found[1]?.name;
+  const x = kind === 'XYZ' ? found[2] : null,
+    y = kind === 'FitH' || kind === 'FitBH' ? found[2] : kind === 'FitR' ? found[5] : found[3];
+  const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ', row: null };
+}
+
+/** The figure, table or equation a link means: by its target, by its destination's name or by the words printed under
+ * it. Null for any other link. */
+async function meantObject({ source, doc, destination, target }) {
+  if (target) return { kind: target.kind, labels: [target.label] };
+  const host = source.closest('.pg');
+  if (!(host instanceof HTMLElement)) return null;
+  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const page = host.getBoundingClientRect(),
+    box = source.getBoundingClientRect();
+  const mention = await mentionAt(
+    doc,
+    Number(host.dataset.page),
+    (box.left + box.width / 2 - page.left) / page.width,
+    (box.top + box.height / 2 - page.top) / page.height,
+  );
+  if (!kind) return mention;
+  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+}
+
+/** Draw the page a link leads to, and show the cited entry or the object there, or the page itself. */
 async function drawReference(current) {
   const {
+    link,
     link: { source, doc, destination },
     panel,
   } = current;
-  const target = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
-  if (!target || target[0] == null || preview !== current) return;
-  const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
-  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
-  const page = await doc.getPage(index + 1);
+  const meant = await meantObject(link).catch(() => null);
+  const place = await referencePlace(link, meant);
+  if (!place || preview !== current) return;
+  const page = await doc.getPage(place.number);
   if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(panel, source)) return;
   const view = page.getViewport({ scale: 1 });
-  const kind = target[1]?.name;
-  const x = target[2],
-    y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
-  const [atX, atY] = referencePoint(
-    view,
-    typeof x === 'number' && kind === 'XYZ' ? x : 0,
-    typeof y === 'number' ? y : 0,
-  );
-  const top = Number.isFinite(y) && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0;
-  const title = translateTemplate('{page}쪽', { page: index + 1 });
+  const { x, y } = place;
+  const [atX, atY] = viewportPoint(view, x ?? 0, y ?? 0);
+  // Where the page opens, in page fractions; `lead` is the share of the window left over it.
+  let start = {
+    left: atX,
+    top: y !== null && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0,
+    lead: null,
+  };
+  const title = translateTemplate('{page}쪽', { page: place.number });
   const head = document.createElement('div'),
     body = document.createElement('div'),
     paper = document.createElement('div'),
@@ -14850,15 +18511,16 @@ async function drawReference(current) {
   let zoomed = false;
   /** Keep the first visible row and column on resize, or return to the destination when zooming. */
   function fit(apply) {
-    const row = apply ? body.scrollTop / canvas.offsetHeight : top;
-    const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
+    const row = apply ? body.scrollTop / canvas.offsetHeight : start.top;
+    const column = apply ? body.scrollLeft / canvas.offsetWidth : start.left;
     apply?.();
     // A very wide preview can otherwise show just the title of a plot. Keep roughly half a
     // portrait page in view on first open. Manual width fitting and zoom remain available.
     const inset = Math.min(16, body.clientHeight / 8);
     const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
     paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
-    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
+    const lead = start.lead === null ? inset : start.lead * body.clientHeight;
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : lead);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
@@ -14887,16 +18549,63 @@ async function drawReference(current) {
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
-  await current.task.promise;
+  try {
+    await current.task.promise;
+  } finally {
+    releasePageData(page); // drawn once: the preview zooms its canvas
+  }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const part = { canvas, left: 0, top: 0, density: canvas.width / view.width };
+  /** Draw an area of the page again for a card the reader has made larger. */
+  async function drawAgain({ left, top, right, bottom }, density) {
+    const sharper = document.createElement('canvas');
+    sharper.width = Math.max(1, Math.round((right - left) * density));
+    sharper.height = Math.max(1, Math.round((bottom - top) * density));
+    const canvasContext = sharper.getContext('2d');
+    if (!canvasContext || preview !== current || doc !== VECTOR_PDF.doc) return null;
+    current.task?.cancel();
+    const task = page.render({
+      canvasContext,
+      viewport: page.getViewport({ scale: density, offsetX: -left * density, offsetY: -top * density }),
+      transform: [1, 0, 0, 1, 0, 0],
+    });
+    current.task = task;
+    try {
+      await task.promise;
+    } finally {
+      if (current.task === task) current.task = undefined;
+      releasePageData(page);
+    }
+    return preview === current ? { canvas: sharper, left, top, density } : null;
+  }
   const name = typeof destination === 'string' ? destination : undefined;
   const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
-  const point = kind === 'XYZ' && typeof x === 'number' && typeof y === 'number' && onPage ? { x, y } : null;
+  const point = destination && place.exact && x !== null && y !== null && onPage ? { x, y } : null;
   // Use the selection limits on just this page. Missing or oversized text leaves a plain preview.
-  const text = point && mayCite(name) ? await readTextPage(doc, index + 1, true).catch(() => null) : null;
+  const text = meant || (point && mayCite(name)) ? await readTextPage(doc, place.number, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
-  const citation = point && text ? citationLines(text.lines, point, name) : null;
+  const spot = y === null ? null : { x: x === null ? null : atX * view.width, y: atY * view.height };
+  const object = meant && text ? findObject(text, canvas, meant, spot, place.row) : null;
+  if (object) {
+    const caption = object.name + ' · ' + title;
+    label.textContent = caption;
+    panel.setAttribute('aria-label', caption);
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', caption);
+    if (
+      !current.whole &&
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain, () =>
+        holdReference(current),
+      )
+    ) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
+      return;
+    }
+    start = markObject(paper, object, view.width, view.height);
+  }
+  const citation = !object && point && text ? citationLines(text.lines, point, name) : null;
   if (citation) {
     for (const { x0, x1, y: baseline, size } of citation.boxes) {
       const mark = document.createElement('div');
@@ -14913,8 +18622,9 @@ async function drawReference(current) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
-    if (!current.whole) {
-      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+    if (!current.whole && drawCitationCard(current, view, citation.boxes, part, label.textContent, drawAgain)) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
       return;
     }
   }
@@ -14957,7 +18667,7 @@ function showReference(link, fixed, whole = false) {
   panel.addEventListener('pointerenter', () => clearTimeout(leave));
   panel.addEventListener('pointerleave', leaveReference);
   panel.addEventListener('pointerdown', () => {
-    if (preview) preview.fixed = true;
+    if (preview) holdReference(preview);
   });
   const current = { link, panel, fixed, whole };
   preview = current;
@@ -14969,48 +18679,6 @@ function showReference(link, fixed, whole = false) {
     });
 }
 
-/** Create an interactive hit target only for a visible, internal link on this page. */
-function addReference(host, doc, view, data) {
-  if (!internalReference(data)) return;
-  const source = document.createElement('button'),
-    link = { source, doc, destination: data.dest };
-  if (!placeReferenceBox(source, view, data.rect)) return;
-  source.type = 'button';
-  source.className = 'pdf-ref';
-  source.setAttribute('aria-label', translate('참조 미리보기'));
-  source.setAttribute('aria-expanded', 'false');
-  source.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
-    clearTimeout(dwell);
-    dwell = window.setTimeout(() => showReference(link, false), 180);
-  });
-  source.addEventListener('pointerleave', leaveReference);
-  source.addEventListener('click', () => showReference(link, true));
-  host.append(source);
-}
-
-const layers = new WeakMap();
-async function readReferences(host, doc, page, view) {
-  if (layers.has(host)) return;
-  const layer = document.createElement('div');
-  layer.className = 'ref-layer';
-  layers.set(host, layer);
-  host.append(layer);
-  try {
-    const items = await page.getAnnotations();
-    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
-    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
-  } catch {
-    layer.remove();
-  }
-}
-function releaseReferences(host) {
-  const layer = layers.get(host);
-  if (!layer) return;
-  if (preview && layer.contains(preview.link.source)) dismissReference();
-  layer.remove();
-  layers.delete(host);
-}
 function watchReferences() {
   window.addEventListener(
     'pointerdown',
@@ -15024,6 +18692,463 @@ function watchReferences() {
   $('#left').addEventListener('scroll', () => dismissReference(), { passive: true });
   window.addEventListener('resize', () => dismissReference());
 }
+/** Close the preview a page's link opened, when the page's links are taken down. */
+function dismissReferenceOf(layer) {
+  if (preview && layer.contains(preview.link.source)) dismissReference();
+}
+/** Open the preview once the mouse has rested on a link, unless one is held open. */
+function dwellOnReference(link) {
+  if (preview?.fixed) return;
+  clearTimeout(dwell);
+  dwell = window.setTimeout(() => showReference(link, false), 180);
+}
+
+/** Where a page's printed references stand among the PDF's own links (docs/handbook/viewer.md §PDF 참조 미리보기). Pure.
+ * A box is [left, top, width, height] in page fractions. */
+
+/** Whether one of the PDF's own links already lies on a reference. Boxes of lines set close meet at their edges; only a
+ * real overlap is one spot. */
+function isTaken([left, top, width, height], links) {
+  return links.some(
+    ([otherLeft, otherTop, otherWidth, otherHeight]) =>
+      Math.min(left + width, otherLeft + otherWidth) > Math.max(left, otherLeft) &&
+      Math.min(top + height, otherTop + otherHeight) - Math.max(top, otherTop) > 0.3 * Math.min(height, otherHeight),
+  );
+}
+
+/** The line a box stands on, of a page's lines in reading order: the one its middle is nearest to. */
+function lineUnder([left, top, width, height], lines) {
+  const x = left + width / 2,
+    y = top + height / 2;
+  let nearest = 0,
+    least = Infinity;
+  lines.forEach(([lineLeft, lineTop, lineWidth, lineHeight], index) => {
+    const aside = Math.max(lineLeft - x, x - lineLeft - lineWidth, 0),
+      off = Math.abs(lineTop + lineHeight / 2 - y);
+    if (aside + off < least) [nearest, least] = [index, aside + off];
+  });
+  return nearest;
+}
+
+/** How many of `links`, in their order, come before a reference as the page is read: line by line in the lines' order,
+ * so that one column ends before the next begins, and from the left on one line. */
+function linksBefore(
+  box,
+  links,
+  lines,
+) {
+  const line = lineUnder(box, lines);
+  const next = links.findIndex((link) => {
+    const other = lineUnder(link, lines);
+    return other > line || (other === line && link[0] > box[0]);
+  });
+  return next < 0 ? links.length : next;
+}
+
+/** How a mark's number leaves the links near it their presses (docs/handbook/viewer.md §모바일 레이아웃). Pure. */
+
+/** A drawn box in px. */
+/** How far a number's press area may go past its drawn box on each side, in px. */
+
+/** The area two boxes share, 0 where they only touch. */
+function sharedArea(first, second) {
+  const wide = Math.min(first.x + first.w, second.x + second.w) - Math.max(first.x, second.x),
+    tall = Math.min(first.y + first.h, second.y + second.h) - Math.max(first.y, second.y);
+  return wide > 0 && tall > 0 ? wide * tall : 0;
+}
+
+/** Cut a number's press area back to the links it reaches, so that a press on a link outside the drawn number is the
+ * link's. A link clear of the number takes the area on the side where it stands furthest off, up to its edge; a link the
+ * number partly covers takes each side it sticks out on. */
+function linkRooms(badge, links, rooms) {
+  const left = { ...rooms };
+  for (const link of links) {
+    const area = {
+      x: badge.x - left.l,
+      y: badge.y - left.t,
+      w: badge.w + left.l + left.r,
+      h: badge.h + left.t + left.b,
+    };
+    if (!sharedArea(area, link)) continue;
+    const gaps = [
+      ['t', badge.y - (link.y + link.h)],
+      ['r', link.x - (badge.x + badge.w)],
+      ['b', link.y - (badge.y + badge.h)],
+      ['l', badge.x - (link.x + link.w)],
+    ];
+    const [side, gap] = gaps.reduce((best, next) => (next[1] > best[1] ? next : best));
+    if (gap >= 0) {
+      left[side] = Math.min(left[side], gap);
+      continue;
+    }
+    if (link.y < badge.y) left.t = 0;
+    if (link.y + link.h > badge.y + badge.h) left.b = 0;
+    if (link.x < badge.x) left.l = 0;
+    if (link.x + link.w > badge.x + badge.w) left.r = 0;
+  }
+  return left;
+}
+
+/** Where a number that hides more than half of a link goes instead: the shortest straight move, no longer than the
+ * number is tall, to a place on the page free of every link and of the other numbers. null when it hides none, or when
+ * no such place is that near: far from its mark a number no longer says whose it is. */
+function stepOffLinks(badge, links, others, page) {
+  if (!links.some((link) => sharedArea(badge, link) > (link.w * link.h) / 2)) return null;
+  const taken = [...links, ...others];
+  let nearest = null,
+    shortest = badge.h;
+  for (const other of taken)
+    for (const place of [
+      { ...badge, x: other.x - badge.w },
+      { ...badge, x: other.x + other.w },
+      { ...badge, y: other.y - badge.h },
+      { ...badge, y: other.y + other.h },
+    ]) {
+      const move = Math.abs(place.x - badge.x) + Math.abs(place.y - badge.y);
+      const inside =
+        place.x >= page.x &&
+        place.y >= page.y &&
+        place.x + place.w <= page.x + page.w &&
+        place.y + place.h <= page.y + page.h;
+      if (!inside || move > shortest || (nearest && move === shortest)) continue;
+      if (taken.some((spot) => sharedArea(place, spot) > 0.5)) continue;
+      nearest = place;
+      shortest = move;
+    }
+  return nearest;
+}
+
+// ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
+// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
+// left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
+// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
+// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
+// text the box points at. Pure.
+function markBadgeIn(markLeft, pageWidth, pad, reach) {
+  return markLeft * pageWidth + pad < reach;
+}
+// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
+// --badge-over), so a longer number needs more room than a short one.
+const MARK_BADGE_OVER = 6;
+/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
+function markBadgeReach(mark) {
+  const badge = mark.querySelector('button.mark-jump');
+  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
+}
+// A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
+// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
+// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
+// view hides the pages).
+function markBadgeRoom(page) {
+  const pane = $('#left');
+  if (!pane || !page || !page.getClientRects().length) return null;
+  const rect = page.getBoundingClientRect();
+  return {
+    pad: rect.left - pane.getBoundingClientRect().left - pane.clientLeft + pane.scrollLeft,
+    w: rect.width,
+    reach: COARSE_POINTER_QUERY.matches ? 28 : 24,
+  };
+}
+// A badge's room on each side (markHitRooms): the px a neighbour leaves it, null where none limits it.
+// How far each mark badge's press area may reach on each side (docs/handbook/viewer.md §모바일 레이아웃): boxes are the
+// badges' drawn boxes {x,y,w,h} in one coordinate space and reach the press area's full size. Two badges whose press
+// areas would overlap split the gap between their drawn boxes in half, along the axis on which their centres are
+// further apart - so a press goes to the nearer badge, and a badge with no close neighbour keeps its whole area.
+// Returns one {t,r,b,l} per box: the room in px on that side, or null where no neighbour limits it; 0 where the drawn
+// boxes touch or overlap. Pure.
+function markHitRooms(boxes, reach) {
+  const rooms = boxes.map(() => ({ t: null, r: null, b: null, l: null }));
+  const cut = (room, side, value) => {
+    room[side] = room[side] === null ? value : Math.min(room[side], value);
+  };
+  boxes.forEach((box, index) => {
+    for (let j = index + 1; j < boxes.length; j++) {
+      const other = boxes[j];
+      const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
+        apartY = other.y + other.h / 2 - (box.y + box.h / 2);
+      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
+      if (Math.abs(apartY) >= Math.abs(apartX)) {
+        const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
+        cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
+        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
+      } else {
+        const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
+        cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
+        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
+      }
+    }
+  });
+  return rooms;
+}
+// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
+// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
+// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
+// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
+const TEXT_GAP = 3; // between the number and the text beside it, in px
+function badgeStep(badge, left, right, text) {
+  const beside = text
+    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
+    .sort((first, second) => first.x - second.x);
+  let start = left,
+    nearest = null;
+  const consider = (end) => {
+    if (end - start < badge.w) return;
+    const x = Math.max(start, Math.min(badge.x, end - badge.w));
+    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
+  };
+  for (const other of beside) {
+    consider(Math.min(other.x - TEXT_GAP, right));
+    start = Math.max(start, other.x + other.w + TEXT_GAP);
+  }
+  consider(right);
+  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
+}
+// Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
+// by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
+// viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
+// inside it). A link on the page takes its own place out of the press area, and a number that would hide a link moves
+// off it (rules-badge-link.ts). Badges that are not laid out (the changes view hides the pages) have no boxes to read:
+// nothing is set, and setViewMode measures when the pages show again.
+function markHitSides() {
+  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
+  if (badges.some((badge) => !badge.getClientRects().length)) return;
+  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
+  // their numbers before dividing tap targets, without moving the highlighted text.
+  const boxes = badges.map((badge) => {
+    const rect = badge.getBoundingClientRect();
+    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
+    const page = badge.parentElement?.parentElement;
+    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
+    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
+  });
+  const pane = $('#left');
+  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
+  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
+  const printed = new Map();
+  const placed = [];
+  const linked = new Map();
+  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
+      const page = box.page.getBoundingClientRect();
+      let text = printed.get(box.page);
+      if (!text) {
+        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
+          x: page.left + x * page.width,
+          y: page.top + y * page.height,
+          w: width * page.width,
+          h: height * page.height,
+        }));
+        printed.set(box.page, text);
+      }
+      const others = placed.filter((other) => other.page === box.page);
+      const aside = text.length
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        : null;
+      if (aside !== null) box.x = aside;
+    }
+    // Scan in each direction once. Do not push the number far away from its paragraph.
+    const neighbours = placed.filter(
+      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
+    );
+    const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
+    let below = box.origin;
+    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
+    if (below !== box.origin && box.page) {
+      let above = box.origin;
+      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
+      const page = box.page.getBoundingClientRect();
+      const distance = (top) => Math.abs(top - box.origin);
+      const free = [below, above]
+        .sort((left, right) => distance(left) - distance(right))
+        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
+      if (free !== undefined) box.y = free;
+    }
+    if (box.page) {
+      let links = linked.get(box.page);
+      if (!links) {
+        links = findAll(box.page, '.pdf-ref', HTMLElement).map((link) => {
+          const { x, y, width, height } = link.getBoundingClientRect();
+          return { x, y, w: width, h: height };
+        });
+        linked.set(box.page, links);
+      }
+      const { x, y, width, height } = box.page.getBoundingClientRect();
+      const others = placed.filter((other) => other.page === box.page);
+      const from = Math.max(start, x - box.w); // the number may hang in the page's margin
+      const aside = stepOffLinks(box, links, others, { x: from, y, w: x + width - from, h: height });
+      if (aside) Object.assign(box, { x: aside.x, y: aside.y });
+    }
+    const next = placed.findIndex((other) => other.y > box.y);
+    if (next < 0) placed.push(box);
+    else placed.splice(next, 0, box);
+  }
+  const rooms = markHitRooms(boxes, 44).map((room, index) => {
+    const { page, ...box } = boxes[index],
+      links = (page && linked.get(page)) || [];
+    const reach = (44 - box.h) / 2; // the touch area's reach past the drawn number
+    const cut = linkRooms(box, links, {
+      t: room.t ?? reach,
+      r: room.r ?? reach,
+      b: room.b ?? reach,
+      l: room.l ?? reach,
+    });
+    const kept = (side) => (cut[side] < (room[side] ?? reach) ? cut[side] : room[side]);
+    return { t: kept('t'), r: kept('r'), b: kept('b'), l: kept('l') };
+  });
+  badges.forEach((badge, index) => {
+    const room = rooms[index],
+      px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
+    const offset = boxes[index].y - boxes[index].origin;
+    const shift = boxes[index].x - boxes[index].corner;
+    badge.style.translate = shift ? shift + 'px' : '';
+    badge.style.marginTop = offset ? offset + 'px' : '';
+    badge.style.setProperty('--room-t', px(room.t));
+    badge.style.setProperty('--room-r', px(room.r));
+    badge.style.setProperty('--room-b', px(room.b));
+    badge.style.setProperty('--room-l', px(room.l));
+  });
+}
+
+/** Lay buttons over a drawn page's references: the PDF's own internal links, and those only its text prints. */
+
+// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
+function internalReference(data) {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !('subtype' in data) ||
+    data.subtype !== 'Link' ||
+    'url' in data ||
+    'unsafeUrl' in data ||
+    'action' in data ||
+    !('dest' in data) ||
+    !('rect' in data) ||
+    !Array.isArray(data.rect) ||
+    data.rect.length !== 4 ||
+    !data.rect.every(Number.isFinite)
+  )
+    return false;
+  const destination = data.dest;
+  if (typeof destination === 'string') return destination.length > 0;
+  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
+  const parts = destination;
+  const [ref, kind, ...args] = parts;
+  return (
+    (Number.isInteger(ref) ||
+      (!!ref &&
+        typeof ref === 'object' &&
+        'num' in ref &&
+        'gen' in ref &&
+        Number.isInteger(ref.num) &&
+        Number.isInteger(ref.gen))) &&
+    !!kind &&
+    typeof kind === 'object' &&
+    'name' in kind &&
+    typeof kind.name === 'string' &&
+    args.every((value) => value === null || Number.isFinite(value))
+  );
+}
+
+/** Make a link's button: it opens the preview on a press, and on a mouse resting on it. */
+function referenceLink(
+  name,
+  doc,
+  destination,
+  target,
+) {
+  const source = document.createElement('button'),
+    link = { source, doc, destination, target };
+  source.type = 'button';
+  source.className = 'pdf-ref';
+  source.setAttribute('aria-label', name);
+  source.setAttribute('aria-expanded', 'false');
+  source.addEventListener('pointerenter', (event) => {
+    if (event.pointerType === 'mouse' && !event.buttons) dwellOnReference(link);
+  });
+  source.addEventListener('pointerleave', leaveReference);
+  source.addEventListener('click', () => showReference(link, true));
+  return source;
+}
+
+/** Create an interactive hit target only for a visible, internal link on this page. */
+function addReference(host, doc, view, data) {
+  if (!internalReference(data)) return;
+  const source = referenceLink(translate('참조 미리보기'), doc, data.dest, null);
+  if (placeReferenceBox(source, view, data.rect)) host.append(source);
+}
+
+/** The place of a link annotation of any kind in page fractions, or null for any other annotation. */
+function linkArea(view, data) {
+  if (!data || typeof data !== 'object' || !('subtype' in data) || data.subtype !== 'Link' || !('rect' in data))
+    return null;
+  const rect = Array.isArray(data.rect) ? data.rect : [];
+  const [startX, startY, endX, endY] = rect.map(Number);
+  const [left, top] = viewportPoint(view, startX, startY),
+    [right, bottom] = viewportPoint(view, endX, endY);
+  if (![left, top, right, bottom].every(Number.isFinite)) return null;
+  return [Math.min(left, right), Math.min(top, bottom), Math.abs(right - left), Math.abs(bottom - top)];
+}
+
+/** What a drawn page's links are made from: its layer, the PDF, and the places of the PDF's own links once read. */
+const layers = new Map();
+
+/** Add a button for each printed reference whose target is known, where the PDF has no link of its own. The buttons
+ * stand in the layer in the order the page is read. */
+function addPrintedReferences(host, { layer, doc, taken }) {
+  if (!taken || layer.dataset.printed) return;
+  const { links, lines } = printedLinks(doc, Number(host.dataset.page));
+  if (!links.length) return;
+  layer.dataset.printed = '1';
+  const own = [...layer.children];
+  const places = own.map((button) =>
+    button instanceof HTMLElement
+      ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
+          (part) => parseFloat(part) / 100,
+        )
+      : [0, 0, 0, 0],
+  );
+  for (const { box, target } of links) {
+    if (isTaken(box, taken)) continue;
+    const name = translateTemplate('{name} 미리보기', { name: objectName(target) });
+    const source = referenceLink(name, doc, null, target);
+    const [left, top, width, height] = box.map((part) => part * 100 + '%');
+    Object.assign(source.style, { left, top, width, height });
+    layer.insertBefore(source, own[linksBefore(box, places, lines)] ?? null);
+  }
+  markHitSides();
+}
+
+/** Put a drawn page's links up: the PDF's own at once, and the ones its text prints once the whole PDF is read. */
+async function readReferences(host, doc, page, view) {
+  if (layers.has(host)) return;
+  const layer = document.createElement('div');
+  layer.className = 'ref-layer';
+  const entry = { layer, doc, taken: null };
+  layers.set(host, entry);
+  host.append(layer);
+  try {
+    const items = await page.getAnnotations();
+    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
+    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
+    entry.taken = items.flatMap((item) => {
+      const area = linkArea(view, item);
+      return area ? [area] : [];
+    });
+    if (layer.childElementCount) markHitSides();
+    addPrintedReferences(host, entry);
+  } catch {
+    layer.remove();
+    return;
+  }
+  if (await indexReferences(doc)) for (const [shown, other] of layers) addPrintedReferences(shown, other);
+}
+function releaseReferences(host) {
+  const layer = layers.get(host)?.layer;
+  if (!layer) return;
+  dismissReferenceOf(layer);
+  layer.remove();
+  layers.delete(host);
+}
 
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
 // The pages of the PDF pdf/flow-open.ts opened, drawn onto canvases one job at a time: pages within the viewport first,
@@ -15036,7 +19161,8 @@ function closeVectorDocument(doc) {
     doc.loadingTask.destroy();
   } catch (error) {}
 }
-// Gives up on vector drawing for the document on screen: the pages stay PNG, and #vec-chip says why.
+// Gives up on vector drawing for the document on screen: the pages stay PNG, #vec-chip says why, and an outline that was
+// still to be read says that it was not (outlineUnread).
 function failVector(message, cause) {
   setVectorFailed(message);
   advanceVectorGeneration();
@@ -15045,8 +19171,9 @@ function failVector(message, cause) {
   forgetVectorDocument(VECTOR_PDF.doc);
   closeVectorDocument(VECTOR_PDF.doc);
   setVectorDocument(null);
-  // No PDF to read: no search.
+  // No PDF to read: no search, and no outline.
   searchOffer();
+  outlineUnread();
   const chip = $('#vec-chip');
   chip.hidden = false;
   chip.dataset.tip = translateTemplate(
@@ -15064,7 +19191,7 @@ function failVector(message, cause) {
 function pageDrawState(pageNumber) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -15076,6 +19203,7 @@ function dropCanvas(canvas) {
   canvas.height = 0;
   canvas.remove();
 }
+// Takes a page's canvases down, with what PDF.js keeps of the page (releasePageData): the PNG under them shows again.
 function releasePageCanvases(pageNumber) {
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.n === pageNumber) cancelVectorDraw();
   const pageState = VECTOR_PDF.st.get(pageNumber);
@@ -15083,6 +19211,7 @@ function releasePageCanvases(pageNumber) {
   dropCanvas(pageState.base);
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
+  if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
@@ -15123,16 +19252,37 @@ function observeVectorPages() {
   setVectorObserver(io);
   $$('.pg').forEach((pageElement) => io.observe(pageElement));
 }
+const ZOOM_REST = 150; // ms without a change of size before the pages are drawn at the new one
+// The performance.now() before which no page is drawn (invalidateVectorDraws); 0 when nothing holds drawing back.
+let heldUntil = 0;
+// Draws what is missing after ms, or once the size has rested (ZOOM_REST) if that is later; replaces the timer set
+// before it.
 function scheduleVectorDraw(ms) {
   clearTimeout(VECTOR_PDF.timer);
-  setVectorTimer(setTimeout(pumpDrawJobs, ms || 0));
+  setVectorTimer(
+    setTimeout(
+      () => {
+        heldUntil = 0;
+        void pumpDrawJobs();
+      },
+      Math.max(ms, heldUntil - performance.now()),
+    ),
+  );
 }
-// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn shortly after.
-// Meanwhile, the old canvas is shown stretched.
+// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn once the size
+// has rested. Meanwhile, the old canvas is shown stretched. A pump at work stops too: it would start the next page at
+// a size the zoom's next step discards, once every frame of a pinch.
 function invalidateVectorDraws() {
   if (!VECTOR_PDF.doc) return;
   cancelVectorDraw();
-  scheduleVectorDraw(150);
+  heldUntil = performance.now() + ZOOM_REST;
+  scheduleVectorDraw(ZOOM_REST);
+}
+// Draws the document or the build just put up. Its pages have no canvas to show stretched, so they wait neither for the
+// width they were given with it nor for a zoom of the pages before them to rest.
+function drawOpenedDocument() {
+  heldUntil = 0;
+  scheduleVectorDraw(0);
 }
 // Backing pixels per CSS pixel: the device pixel ratio times the browser's pinch scale.
 function backingScale() {
@@ -15238,12 +19388,13 @@ function nextDrawJob() {
   }
   return null;
 }
-// Runs the draw jobs one after another until none is left; one pump at a time.
+// Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
+// next pump); one pump at a time.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 400 && !heldUntil; i++) {
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -15268,9 +19419,11 @@ async function runDrawJob(job) {
     if (gen === VECTOR_PDF.gen) failVector('쪽을 읽지 못했습니다', error);
     return;
   }
-  if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
+  if (heldUntil || gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement))
+    return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
+  pageDrawState(pageNumber).page = page;
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -15404,919 +19557,20 @@ function watchVectorViewport() {
     });
 }
 
-// ------------------------------------------------ Going to a page, or a spot on one
-// Where a page, a figure or a picked heading lands in the PDF area: under the free area's top with the reading line on
-// it, a figure page at its figure. The outline, the page field and list, and a card's [보기] go through these.
-// Px between the top of the free PDF area and a picked heading.
-const OUTLINE_PICK_GAP = 8;
-// #left's scrollTop that puts the place `frac` down a page box `gap` px under the top of the free PDF area
-// (popoverFreeArea: under the section strip, the instance band or the select mode's bar) - lower when it stands near
-// its page's bottom, so that the reading line (readingDepth) still falls on its page and the strip names it - as far as
-// the pages scroll.
-function spotTop(pageBox, frac, gap) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    y = rect.top + frac * rect.height,
-    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
-  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
-  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
-}
-// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
-// jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
-// other page at its top.
-// The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
-// (docs/handbook/viewer.md §그림 쪽 도착). Each is a glide (glideTo, glideInto), so the keys wait for it to end.
-function arrivePage(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber);
-  if (!pageBox) return;
-  const to = figureTop(pageNumber),
-    pdfArea = $('#left');
-  const pageTop = () => {
-    const currentBox = document.getElementById('p' + pageNumber);
-    return currentBox ? scrollTopFor(currentBox) : null;
-  };
-  if (to === null) {
-    glideInto(pageBox);
-    arrivalWatch(pageTop);
-    return;
-  }
-  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
-  if (top) glideInto(pageBox);
-  else glideTo(to);
-  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
-}
-// The points of the page kept above an arrived figure at most: its label line ('PL18 · 지금 판') has no element.
-const FIGURE_ROOM_POINTS = 24;
-// Whether the last jump is still on its way to its place: gliding (the guard, as above) or owed its settling - its
-// watch has neither found the pages at the place nor let it go, and may glide the rest. A stop between scrolls is no
-// rest while either holds, however long: a busy machine's frames come late. An outline pick waits on this before it
-// lets go (outlinePickRest).
-function jumpOnItsWay() {
-  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
-}
-// #left's scrollTop of a page's figure arrival - its figure's top edge under the free PDF area's top (spotTop) with up
-// to FIGURE_ROOM_POINTS of the page above it, down to the element above (figure_above) or else the page's top, and at
-// least OUTLINE_PICK_GAP px - or null for a page without a figure body. In page points, so the room is the label line's
-// at every zoom. Room past the page's top would stand the page below the reading line at a large zoom: the line would
-// read the page before it.
-function figureTop(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber),
-    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
-  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
-  const height = pageBox.getBoundingClientRect().height,
-    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
-  return spotTop(
-    pageBox,
-    pageFacts.figure_top,
-    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
-  );
-}
-// The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
-// empty or non-number entry, which goes nowhere. Pure.
-function clampPage(entry, pageCount) {
-  const text = String(entry == null ? '' : entry).trim();
-  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
-  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
-}
+// ------------------------------------------------ How wide each page of a document is drawn beside the others
+// Pages keep the sizes they have on paper relative to each other (docs/handbook/viewer.md §PDF 영역 전용 확대), but a
+// page lying on its side in a manuscript of upright pages would make every other page smaller: fit-width fits the
+// widest page, so one turned A4 page took 29% off the size of the text on every other page, on a phone too. Pure.
 
-// ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
-// One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
-// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
-// One label of GET /api/outline-labels: the LaTeX number, title, printed page, sectioning level and anchor of a heading.
-// How much of a PDF's outline the viewer reads (docs/handbook/viewer.md §모바일 레이아웃): the first
-// OUTLINE_MAX_ENTRIES entries in outline order, down to level OUTLINE_MAX_DEPTH (0 is the top level, so five levels).
-// What is left unread is counted (OUTLINE_CUT) and said at the end of the outline and of its filter's results
-// (outlineCutNote) - never dropped without a word.
-const OUTLINE_MAX_ENTRIES = 2000,
-  OUTLINE_MAX_DEPTH = 4;
-// Which document and build the entries in OUTLINE_ENTRIES were read for (outlineForget drops them when another document
-// comes on screen; the page list names a figure's pages by them only while they are those of the build on screen,
-// outlineOnScreen).
-let OUTLINE_DOC = null,
-  OUTLINE_BUILD = '';
-function applyPdfOutline(entries, cut, docName, build) {
-  OUTLINE_ENTRIES = entries;
-  OUTLINE_CUT = cut;
-  OUTLINE_DOC = docName;
-  OUTLINE_BUILD = build;
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  renderOutline();
-  updateSectionStrip();
-}
-// Drops the outline of the document that was on screen before, when another one comes on screen (openVectorDocument):
-// the page list and the section strip would otherwise name its pages by the old document's headings until the new
-// outline is read. The same document's new build keeps the old build's entries until its own are read - a rebuilt
-// manuscript's strip does not blank meanwhile.
-function outlineForget() {
-  if (OUTLINE_DOC === DOC) return;
-  OUTLINE_ENTRIES = [];
-  OUTLINE_CUT = 0;
-  OUTLINE_DOC = DOC;
-  OUTLINE_BUILD = '';
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  OUTLINE_MARKED = -1;
-  OUTLINE_SNAP = true;
-  OUTLINE_AIM = null;
-  // The sheet's outline rows are the old document's.
-  $('#ns-outline').hidden = true;
-}
-// Whether OUTLINE_ENTRIES were read for the build on screen.
-function outlineOnScreen() {
-  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
-}
-// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
-// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
-// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
-function mergeOutlineLabels(entries, labels) {
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
-  let cursor = 0;
-  return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched = null;
-    if (title)
-      for (let i = cursor; i < labels.length; i++) {
-        const label = labels[i];
-        if (normalize(label.title) !== title) continue;
-        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
-        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
-        cursor = i + 1;
-        break;
-      }
-    return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
-    });
-  });
-}
-// OUTLINE_CUT: entries the PDF has that were not read.
-let OUTLINE_ENTRIES = [],
-  OUTLINE_CUT = 0,
-  OUTLINE_SELECTED = -1,
-  OUTLINE_ACTIVE_PAGE = 0;
-// Draws the outline into both of its lists - the outline panel and the phone's navigation sheet - each filtered by its
-// own search field; the sheet leaves its outline section out when the PDF has no outline.
-function renderOutline() {
-  outlineList($('#outline-items'), $('#outline-search').value);
-  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
-  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
-}
-/** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
- * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
- * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
- * (outlineGrouped), on a line of its own above the row, small, muted and cut to one line: the results are a flat list,
- * and `채택 › PL64` and `본문 그림 › PL64` are two places, and a long group name must not push the names down.
- * Entries keep manuscript wording unchanged; empty-state sentences remain translatable UI text.
- * A row's name is its number and title: the dot that stands in for no number is not read. A Markdown document's line
- * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
- */
-function outlineList(box, filterText) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
-  if (!OUTLINE_ENTRIES.length) {
-    // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
-    box.className = 'outline-empty';
-    const note = outlineCutNote(false);
-    if (note) setHtml(box, note);
-    else
-      box.textContent = isMarkdownDoc()
-        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
-        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
-    return;
-  }
-  const rows = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
-  const note = outlineCutNote(!!query);
-  if (!rows.length) {
-    box.className = 'outline-empty';
-    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
-    else box.textContent = '찾은 장·절이 없습니다.';
-    return;
-  }
-  box.className = '';
-  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
-  setHtml(
-    box,
-    html`${rows.map((index) => {
-      const entry = OUTLINE_ENTRIES[index],
-        on = index === OUTLINE_SELECTED;
-      const page = entry.pageLabel || String(entry.page),
-        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
-      const isMarkdown = isMarkdownDoc(),
-        line = isMarkdown
-          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
-          : null;
-      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
-    })}${note}`,
-  );
-}
-// The name of an outline entry as a group: its number and title.
-function outlineGroupName(entry) {
-  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
-}
-// The indices of the entries that a filter's flat results must say the group of: those under a group (up >= 0) whose
-// number and title another entry has too under another group - a figure listed under its status and under the
-// manuscript figure that holds it. Entries that differ in number or title tell themselves apart, and a title said twice
-// under one group, or at the top, has no group to say. Over all the entries, not the rows found, so a row reads the
-// same whatever is typed. Memoised on the entries.
-let OUTLINE_GROUPED = { for: null, set: new Set() };
-function outlineGrouped(entries) {
-  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase(); // as mergeOutlineLabels reads a title
-  const under = new Map(),
-    several = new Set(),
-    set = new Set();
-  entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
-      up = typeof entry.up === 'number' ? entry.up : -1;
-    if (!under.has(key)) under.set(key, up);
-    else if (under.get(key) !== up) several.add(key);
-  });
-  entries.forEach((entry, index) => {
-    if (
-      typeof entry.up === 'number' &&
-      entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
-    )
-      set.add(index);
-  });
-  OUTLINE_GROUPED = { for: entries, set };
-  return set;
-}
-// The outline's last line when the PDF has entries that were not read (OUTLINE_CUT): how many, and what the viewer
-// reads at most. Under a filter it says the unread entries were not searched (it does not say they are not there).
-// Quiet text, not a row: it names no place. Html, or '' with no cut.
-function outlineCutNote(filtered) {
-  if (!OUTLINE_CUT) return '';
-  const values = {
-    n: OUTLINE_CUT.toLocaleString('en-US'),
-    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
-    depth: OUTLINE_MAX_DEPTH + 1,
-  };
-  return html`<p class="ol-more" role="note">${
-    filtered
-      ? translateTemplate(
-          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
-          values,
-        )
-      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
-  }</p>`;
-}
-// Moves the current-section mark to OUTLINE_SELECTED in both lists without drawing them again. The section strip
-// follows the reading line, so scrolling through a long document changes the section at every page, and redrawing
-// thousands of rows each time is what a long outline cannot afford. A row is found by its data-index; one the filter
-// hides has no row to mark. The panel follows the mark when it moves to another entry (outlineFollow) - not at every
-// page of one entry, and not when a new build's list comes with the same entry current: then nothing has moved, and a
-// list the person left somewhere stays there.
-function markOutline() {
-  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
-    for (const button of box.querySelectorAll('.ol-active')) {
-      button.classList.remove('ol-active');
-      button.setAttribute('aria-current', 'false');
-    }
-    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
-    if (on) {
-      on.classList.add('ol-active');
-      on.setAttribute('aria-current', 'location');
-    }
-  }
-  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
-    OUTLINE_MARKED = OUTLINE_SELECTED;
-    outlineFollow();
-  }
-}
-// The outline panel keeps the current section in view (docs/handbook/viewer.md §모바일 레이아웃, 목차가 지금 절을
-// 따라간다). The panel (#outline: the wide layout's panel, the overlay of mid and the tablet sheet) is its own scroller
-// and a figure document's list is many times taller than it, so the mark alone would move out of sight. Only #outline
-// scrolls - Element.scrollIntoView moves every scrolling ancestor too, the pages among them - and the focus stays where
-// it is. A row clear of the margin moves nothing. The phone has no panel: its sheet is modal, so nothing moves under
-// it, and it brings its own row up as it opens (revealSheetOutline).
-// The list stays put this long after the person's own wheel, press, key or scroll in it.
-const OUTLINE_FOLLOW_HOLD_MS = 3000;
-// Px of the list kept between the current row and the panel's edges, at the least.
-const OUTLINE_FOLLOW_MARGIN = 48;
-// Whole rows kept over the current row on the way up - and over its section's head where that fits.
-const OUTLINE_FOLLOW_ROWS_UP = 2;
-// How long a smooth follow can still be under way: a next one reckons from where it is heading.
-const OUTLINE_FOLLOW_FLIGHT_MS = 600;
-// OUTLINE_MARKED: the entry last marked. OUTLINE_SNAP: the next follow jumps (a new document's list), it does not
-// glide. OUTLINE_FOLLOW_DUE, OUTLINE_FOLLOW_TIMER: a follow the person held back (or a list the filter drew again) is
-// owed when they let go. OUTLINE_OVER: the mouse is over the panel; OUTLINE_HANDLED: when they last handled it;
-// OUTLINE_SHOWN: the panel is on screen. OUTLINE_AIM: where a smooth follow is heading, and since when.
-let OUTLINE_MARKED = -1,
-  OUTLINE_SNAP = true,
-  OUTLINE_FOLLOW_DUE = false,
-  OUTLINE_FOLLOW_TIMER = 0,
-  OUTLINE_OVER = false,
-  OUTLINE_HANDLED = -Infinity,
-  OUTLINE_SHOWN = false,
-  OUTLINE_AIM = null;
-// Where the list (scrollTop, view height viewHeight, content height contentHeight) scrolls to bring a row at [top,
-// bottom] of its content into view: null when the row stands margin px clear of both edges - else the nearest place
-// where it does (less on a view too short for that, and a row taller than the view by its top). The view's top edge is
-// cover px down: the filter's band stays there, so a row is only in view below it. The margin holds from the moment a
-// row enters it: following only once a row has left the view would bring it in with the margin, let the next rows use
-// it up and then move the list by all of it at once. Coming up, the list goes further than the margin: to what starts
-// at near (the rows just above the row) where that fits with the row and the margin under it - the margin alone would
-// leave the row a row and a half under the band, and from a section's second entry on its head out of sight - and to
-// group (the row's section head and the rows above that) where that fits too, so the head shows and the rows up to it
-// then move nothing. Only the landing changes: whether the list moves at all is the margin's alone, so two rows next to
-// each other cannot send a short panel back and forth. Going up, the very top where only part of the panel's head would
-// be left over the row (head: where the rows start), as long as the row keeps the margin over the view's foot there:
-// from the section's head the very top lies lower, and on the tablet sheet it would take the row under the folded
-// sheet's bar. Within what the list can scroll, so the list's two ends are as near as a row gets. Pure.
-function outlineRevealTop(
-  scrollTop,
-  viewHeight,
-  contentHeight,
-  top,
-  bottom,
-  margin,
-  head,
-  cover = 0,
-  near = top,
-  group = top,
-) {
-  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
-    edge = scrollTop + cover;
-  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
-  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
-  const up = top < edge + room || bottom - top > viewHeight - cover,
-    want = up
-      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
-      : bottom - viewHeight + room;
-  const to = Math.round(
-    Math.max(
-      0,
-      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
-    ),
-  );
-  return to === Math.round(scrollTop) ? null : to;
-}
-// Whether the filter is narrowing the list: its rows are the results, not the outline, and the current row is likely
-// not among them.
-function outlineFiltered() {
-  return !!$('#outline-search').value.trim();
-}
-// Whether the person has the list in hand, so it stays where they put it: the filter has text, the mouse is over the
-// panel, its width grip is being dragged, they wheeled, pressed, touched, scrolled or typed in it in the last
-// OUTLINE_FOLLOW_HOLD_MS, or the keyboard is on a row. Neither a focus left in an empty filter holds anything - a tap
-// on the pages does not take it away, so the outline would wait for good - nor a row a mouse pressed, which keeps the
-// focus after its pick: reading on must not leave the outline behind.
-function outlineHeld() {
-  const focused = document.activeElement;
-  const onRow = !!focused && !!focused.closest('#outline-items');
-  return (
-    outlineFiltered() ||
-    OUTLINE_OVER ||
-    $('#outline-grip').classList.contains('on') ||
-    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
-    (onRow && document.documentElement.dataset.input === 'key')
-  );
-}
-/** Brings the current row into the panel's view (outlineRevealTop), gliding unless the reader asked for reduced motion,
- * the list is new or the way is longer than the panel is high - an outline out of page order sends a row a thousand px
- * off, and rows racing past read as noise. One read of the row's place, at a move of the mark. A glide reckons from
- * where a glide under way is heading (OUTLINE_AIM); a jump lands at once, so it reckons from where the list is. Held
- * back (outlineHeld), it is owed until they let go. A panel closed or absent has nothing to show: it starts at the
- * current row when it opens.
- * @param [open] the panel has just come on screen: nobody has the list in hand yet, whatever the pointer rests on */
-function outlineFollow(open) {
-  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
-  if (open ? outlineFiltered() : outlineHeld()) {
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-    return;
-  }
-  const list = $('#outline-items'),
-    row = list.querySelector('.ol-active');
-  if (!row) return;
-  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
-  OUTLINE_FOLLOW_DUE = false;
-  OUTLINE_SNAP = false;
-  const box = $('#outline'),
-    panelRect = box.getBoundingClientRect(),
-    rowRect = row.getBoundingClientRect(),
-    now = performance.now(),
-    scrollTop = box.scrollTop;
-  const from = panelRect.top + box.clientTop - scrollTop,
-    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
-  // Where the rows OUTLINE_FOLLOW_ROWS_UP above a row start (the first row's top when there are fewer), and the section
-  // head of the current row (its entry's up): read in the same pass as the row, so no further layout.
-  const over = (start) => {
-    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
-      start = start.previousElementSibling;
-    return start.getBoundingClientRect().top - from;
-  };
-  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
-    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
-  // The tablet sheet's bar and the status line on it stand over the overlay's foot (frame.css: the overlay runs to the
-  // screen's bottom): what they cover is out of view, so the view is that much shorter and so is what the list can
-  // scroll to bring a row up.
-  const foot = outlineFoot(panelRect),
-    viewHeight = box.clientHeight,
-    to = outlineRevealTop(
-      at,
-      viewHeight - foot,
-      box.scrollHeight - foot,
-      rowRect.top - from,
-      rowRect.bottom - from,
-      OUTLINE_FOLLOW_MARGIN,
-      list.getBoundingClientRect().top - from,
-      $('#outline-find').offsetHeight,
-      over(row),
-      sectionHead ? over(sectionHead) : undefined,
-    );
-  if (to === null) return;
-  const land = jump || Math.abs(to - scrollTop) > viewHeight;
-  OUTLINE_AIM = land ? null : { top: to, at: now };
-  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
-}
-// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
-function outlineFoot(panelRect) {
-  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  const rect = $('#right').getBoundingClientRect();
-  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
-    return 0;
-  return Math.max(0, panelRect.bottom - rect.top);
-}
-// When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
-// event of their own.
-function outlineFollowLater() {
-  clearTimeout(OUTLINE_FOLLOW_TIMER);
-  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
-  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
-}
-// Makes the follow that is owed, if any.
-function outlineCatchUp() {
-  if (OUTLINE_FOLLOW_DUE) outlineFollow();
-}
-// Where a PDF outline destination sits on its page, as a fraction from the top (0 = top). An XYZ destination carries
-// the top edge in PDF points from the bottom; anything else (Fit, no top) counts as the top of the page.
-function destinationFraction(destination, pageHeight) {
-  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  if (typeof top !== 'number' || !(pageHeight > 0)) return 0;
-  return Math.min(1, Math.max(0, 1 - top / pageHeight));
-}
-// The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
-// page's two columns are two spots, not one.
-function destinationLeft(destination) {
-  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
-  return typeof left === 'number' ? left : null;
-}
-// The outline entry the reader is in at (page, frac), from the entries that start at or above that point. The
-// outline's order need not be the pages' order - a figure set's outline grouped by status lists page 3 before page 1 -
-// so the page decides first: the latest page any of them starts on, which is this page when a heading on it starts
-// above the reading line, else the nearest earlier page with an entry. On that page the outline's order is the reading
-// order (a two-column page lists its left column's headings first), so the last of them wins; entries that start at
-// the same spot - the same height and the same left edge (destinationLeft), as a group heading and its first figure at
-// a page's top - have no reading order between them, so of those only the deepest counts, and of equally deep ones the
-// first the outline lists. An outline in page order thus gets the last heading that starts at or above the point.
-// Before the first heading (a title page, the top of page 1) it is the first entry on the earliest page - never a later
-// heading on the same page: at the very top of page 1 it is "1", not "1.2", though 1, 1.1 and 1.2 all start on page 1.
-// -1 without entries. Pure.
-function outlineIndexAt(entries, page, frac) {
-  const at = (entry) => entry.frac || 0,
-    deep = (entry) => entry.depth || 0,
-    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
-  // edgeAt reads the left edge of an entry known to have one (those in byLeftEdge) as a number.
-  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
-    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
-    sameLeftEdge = (first, second) => {
-      const firstEdge = leftEdge(first),
-        secondEdge = leftEdge(second);
-      return firstEdge === null || secondEdge === null
-        ? firstEdge === secondEdge
-        : Math.abs(firstEdge - secondEdge) <= 1e-3;
-    };
-  let top = 0;
-  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
-  if (!top) {
-    let first = -1;
-    entries.forEach((entry, index) => {
-      if (first < 0 || entry.page < entries[first].page) first = index;
-    });
-    return first;
-  }
-  // Of the entries on that page above the point only the last that nothing at its spot outranks counts. An entry is
-  // outranked by one at the same spot (the same height within 1e-6 and the same left edge) that is deeper, or as deep
-  // and listed earlier. Comparing every pair would cost a figure document's page with hundreds of distinct entries tens
-  // of ms a scroll frame, so: at an exactly equal spot the winner (deepest, the first of them) outranks the rest, and
-  // only the winners are compared with one another - and each only with the winners that could share its spot. Those
-  // are found in two lists, the winners sorted by height and those with a left edge sorted by it (a finite one): a
-  // spot's rivals lie in its height window (+-1e-6) and, if it has a left edge, in its edge window (+-1e-3) too, so the
-  // shorter window is walked and the other test made on its members. A page of entries at one height and spread along
-  // it (a window of one in the edge list), or at one edge and spread down it (a window of one in the height list), is
-  // walked in linear time; only winners crowded into one such box (more distinct spots than there are in a 1e-6 x 1e-3
-  // box of a real page) cost a walk of the box each. A winner outranked by a loser of a neighbouring spot is outranked
-  // by that spot's winner too (it is as deep and as early or better), so the answer is the one the pairwise rule gives.
-  const spotWinner = new Map();
-  entries.forEach((entry, index) => {
-    if (entry.page !== top || !above(entry)) return;
-    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
-      winner = spotWinner.get(key);
-    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
-  });
-  // The last listed first: the first of them nothing outranks is the answer.
-  const winners = [...spotWinner.values()].sort((first, second) => second - first);
-  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
-    byLeftEdge = winners
-      .filter((index) => Number.isFinite(leftEdge(entries[index])))
-      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
-  // [from, to) in list (sorted by key) for the members whose key lies within tolerance of value, a little wider to be
-  // safe from the rounding of a difference; each is tested exactly below.
-  const near = (list, key, value, tolerance) => {
-    const lower = (target) => {
-      let low = 0,
-        high = list.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (key(entries[list[middle]]) < target) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
-  };
-  const beats = (other, index) =>
-    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
-  const outranked = (index) => {
-    const entry = entries[index];
-    let list = byAt,
-      [low, high] = near(byAt, at, at(entry), 1e-6);
-    if (Number.isFinite(leftEdge(entry))) {
-      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
-      if (edgeHigh - edgeLow < high - low) {
-        list = byLeftEdge;
-        low = edgeLow;
-        high = edgeHigh;
-      }
-    }
-    for (let position = low; position < high; position++) {
-      const other = list[position];
-      if (
-        other !== index &&
-        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
-        sameLeftEdge(entry, entries[other]) &&
-        beats(other, index)
-      )
-        return true;
-    }
-    return false;
-  };
-  for (const i of winners) if (!outranked(i)) return i;
-  // Not reached: the winner of the deepest, first spot is outranked by nothing.
-  return -1;
-}
-// An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
-// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
-// let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
-// takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
-// when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
-let OUTLINE_PINNED = null,
-  OUTLINE_PICK_WAIT = 0;
-// A smooth scroll moves the pages every frame; this long without a scroll, the pick looks whether they rest.
-const OUTLINE_PICK_SETTLE_MS = 250;
-// Picks an entry of the outline: the strip and the highlight name it, and the pages scroll to it (outlinePickTop).
-function pickOutline(index) {
-  // A heading of the Markdown surface.
-  if (isMarkdownDoc()) {
-    pageMarkdown().goToHeading(index);
-    return;
-  }
-  const entry = OUTLINE_ENTRIES[index];
-  if (!entry) return;
-  OUTLINE_SELECTED = index;
-  OUTLINE_ACTIVE_PAGE = entry.page;
-  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
-  outlinePickWait();
-  markOutline();
-  updateSectionStrip();
-  pageChanges().setMode('manuscript');
-  const top = outlinePickTop(entry);
-  if (top === null) {
-    arrivePage(entry.page);
-    return;
-  }
-  glideTo(top);
-  arrivalWatch(() => outlinePickTop(entry));
-}
-// Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
-// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
-// page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
-// figure document, whose pages are its figures.
-function outlinePickTop(entry) {
-  const pageBox = document.getElementById('p' + entry.page),
-    docEntry = docInfo(DOC);
-  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
-  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
-}
-// (Re)starts the wait after which a pick still on its way looks whether the pages rest (any scroll of the pages
-// restarts it).
-function outlinePickWait() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
-    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
-}
-// No scroll was heard for OUTLINE_PICK_SETTLE_MS. That alone is no rest: the viewer hears of a scroll in a frame, and a
-// busy machine runs this before the frame that carries the glide's next scroll - even its first, after a slow click -
-// and letting go then would leave the strip naming the page's own entry where the pick lands (a figure set's adopted
-// entry for a pick of the candidate at the same spot). So while the jump is on its way (jumpOnItsWay) the pick waits
-// on; at rest the reading line decides, measured now rather than in a frame still to come: on the pick's page the pick
-// has reached it (updateSectionStrip), anywhere else it is let go.
-function outlinePickRest() {
-  const pin = OUTLINE_PINNED;
-  if (!pin || pin.reached) return;
-  if (jumpOnItsWay()) {
-    outlinePickWait();
-    return;
-  }
-  updateSectionStrip();
-  if (!pin.reached) dropOutlinePick();
-}
-// Lets go of a pick that has not reached its page; one that has keeps to the end of its page.
-function dropOutlinePick() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
-  OUTLINE_PINNED = null;
-  updateSectionStrip();
-}
-// The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
-// position button (drawPos). Both page counts open the page list (openPageList).
-function updateSectionStrip() {
-  // The Markdown surface's strip and position button.
-  if (isMarkdownDoc()) {
-    pageMarkdown().updateStrip();
-    return;
-  }
-  const spot = readingSpot(),
-    page = spot ? spot.page : 1,
-    frac = spot ? spot.frac : 0;
-  const pin = OUTLINE_PINNED;
-  if (pin && pin.page === page) {
-    pin.reached = true;
-    clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached) OUTLINE_PINNED = null;
-  const selected =
-    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
-  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
-    OUTLINE_ACTIVE_PAGE = page;
-    OUTLINE_SELECTED = selected;
-    markOutline();
-  }
-  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
-  $('#section-current').textContent = entry
-    ? (entry.number ? entry.number + '  ' : '') + entry.title
-    : translate('원고');
-  const pageCount = META && META.pages ? META.pages.length : 0,
-    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
-  $('#section-page-t').textContent = pageText;
-  $('#nav-page-text').textContent = pageText;
-  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
-  $('#section-page').setAttribute('aria-label', name);
-  $('#nav-page').setAttribute('aria-label', name);
-  drawPos();
-}
-// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
-// view hides them.
-function updateSectionStripSoon() {
-  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
-}
-// The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
-// its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
-// while nothing is typed: an empty filter lists every entry, and Enter must not pick the first of them - and ↓ moves
-// the focus onto it without choosing. On a result, ↑/↓ move between the results (↑ on the first goes back to the
-// field), Enter chooses (the row is a button), and Esc goes back to the field - and is not also taken by what Esc
-// closes (the overlay panel, the navigation sheet). An Enter or an arrow that an input method is composing with (Korean
-// typing commits its last syllable with Enter) is the method's, not ours. A key that moves the focus here makes the
-// keyboard the input the focus ring answers (html[data-input], platform/tooltip.ts): a field is clicked with the mouse
-// and typed in, and the first ↓ must show where the focus went.
-/** @returns the result rows (the unread-entries note is not one) */
-function outlineRows(box) {
-  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
-}
-// Wires one filter field to its list and its live region (outlineSay).
-function outlineFilter(field, box, status) {
-  const input = field,
-    keyed = () => {
-      document.documentElement.dataset.input = 'key';
-    },
-    mine = (event) =>
-      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
-  field.addEventListener('input', () => {
-    outlineList(box, input.value);
-    outlineSay(box, input.value, status);
-  });
-  field.addEventListener('keydown', (event) => {
-    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
-    // Nothing typed: the whole outline is listed, and none of it was asked for.
-    if (event.key === 'Enter' && !input.value.trim()) return;
-    const first = outlineRows(box)[0];
-    // Nothing found: the key is the field's own.
-    if (!first) return;
-    event.preventDefault();
-    keyed();
-    // The focus first: choosing in the sheet closes it and gives the focus back to where it was.
-    first.focus();
-    if (event.key === 'Enter') first.click();
-  });
-  box.addEventListener('keydown', (event) => {
-    const target = eventElement(event),
-      row = target ? target.closest('button[data-act="outline-page"]') : null;
-    if (!(row instanceof HTMLElement) || !mine(event)) return;
-    const rows = outlineRows(box),
-      at = rows.indexOf(row);
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      keyed();
-      field.focus();
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      keyed();
-      if (rows[at + 1]) rows[at + 1].focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      keyed();
-      if (at > 0) rows[at - 1].focus();
-      else field.focus();
-    }
-  });
-}
-// What a screen reader is told after each keystroke of a filter (a polite status): how many results, or that there are
-// none; nothing while the field is empty. The unread-entries note is not a result.
-function outlineSay(box, filterText, status) {
-  const count = outlineRows(box).length,
-    words = !String(filterText || '').trim()
-      ? ''
-      : count
-        ? translateTemplate('결과 {n}개', { n: count })
-        : translate('찾은 장·절이 없습니다.');
-  // The same words are not set again: a live region would read '없습니다' at every keystroke.
-  if (status.textContent !== words) status.textContent = words;
-}
-outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
-// each filter works on its own list only
-outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
-// The sheet's filter draws its list again with rows of other heights (a group's line): the open sheet is fitted to them
-// (refitFilteredSheet), so none is left cut. After the filter's own drawing, which is set up just above.
-$('#ns-outline-search').addEventListener('input', () => {
-  refitFilteredSheet();
-});
-// The person's hand on the panel (outlineHeld). A scroll inside a hold is theirs going on - a fling, a smooth wheel -
-// and extends it; a follow never runs inside one, so its own scroll does not hold anything. A hand on the panel stops a
-// glide, so nothing is heading anywhere any more (OUTLINE_AIM), and so do its end, a filter's new list, a panel closing
-// and another document (outlineForget).
-(function () {
-  const box = $('#outline'),
-    grip = $('#outline-grip'),
-    handled = () => {
-      OUTLINE_HANDLED = performance.now();
-      OUTLINE_AIM = null;
-    };
-  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
-    box.addEventListener(eventType, handled, { passive: true });
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
-    },
-    { passive: true },
-  );
-  box.addEventListener(
-    'scrollend',
-    () => {
-      OUTLINE_AIM = null;
-    },
-    { passive: true },
-  );
-  box.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
-  });
-  box.addEventListener('pointerleave', (event) => {
-    if (event.pointerType !== 'touch') {
-      OUTLINE_OVER = false;
-      outlineCatchUp();
-    }
-  });
-  // A task after a focusout, the focus has landed: it may be on another row.
-  box.addEventListener('focusout', () => {
-    setTimeout(outlineCatchUp, 0);
-  });
-  // The width grip stands beside the panel, and its press and keys are a hand on the panel all the same. A drag holds
-  // until it ends (outlineHeld), whatever its length; the timed hold runs from the release or the cancel, so an owed
-  // follow is made after it.
-  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
-    grip.addEventListener(eventType, () => {
-      handled();
-      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
-    });
-  // A press ends the keyboard's hold (html[data-input], platform/tooltip.ts) without a focusout when it lands where a
-  // press takes no focus: the pages leave it on the row. Not at once: this runs first of all, and a press in the panel
-  // or on its grip must hold before it looks.
-  document.addEventListener(
-    'pointerdown',
-    () => {
-      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
-    },
-    true,
-  );
-  // Typing is a hand on the panel, and the list drawn again owes its row. Emptied, the filter ends with no event of its
-  // own: it is made when this hold is over, with the focus left in the field.
-  $('#outline-search').addEventListener('input', () => {
-    handled();
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-  });
-  // Display none to shown: a panel opening, here and not in its toggle, so that a band change that brings it back
-  // counts too.
-  if (window.ResizeObserver)
-    new ResizeObserver(([event]) => {
-      const shown = event.contentRect.height > 0;
-      if (!shown) {
-        OUTLINE_OVER = false;
-        OUTLINE_AIM = null;
-      }
-      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
-      OUTLINE_SHOWN = shown;
-    }).observe(box);
-  // A row the keyboard walks to stops below the filter's band (frame.css), which the hint makes taller while it shows.
-  if (window.ResizeObserver) {
-    const find = $('#outline-find');
-    new ResizeObserver(() => {
-      box.style.scrollPaddingTop = find.offsetHeight + 'px';
-    }).observe(find);
-  }
-})();
-$('#left').addEventListener(
-  'scroll',
-  () => {
-    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    updateSectionStripSoon();
-  },
-  { passive: true },
-);
-// The reader taking over the pages lets go of a pick still on its way (dropOutlinePick); so does a new size of the
-// window.
-for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
-  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
-// A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
-window.addEventListener('keydown', (event) => {
-  const focused = document.activeElement;
-  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
-    dropOutlinePick();
-});
-// Sets OUTLINE_BUILD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineBuild(value) {
-  OUTLINE_BUILD = value;
-  return value;
-}
-// Sets OUTLINE_CUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineCut(value) {
-  OUTLINE_CUT = value;
-  return value;
-}
-// Sets OUTLINE_DOC, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineDoc(value) {
-  OUTLINE_DOC = value;
-  return value;
-}
-// Sets OUTLINE_ENTRIES, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setOutlineEntries(value) {
-  OUTLINE_ENTRIES = value;
-  return value;
-}
-// Sets OUTLINE_SELECTED, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setOutlineSelected(value) {
-  OUTLINE_SELECTED = value;
-  return value;
+// The width in points each page is drawn from, in page order: its paper width - except that in a manuscript (figure
+// false) at least half of whose pages are upright, a page wider than it is tall is drawn no wider than the widest
+// upright page. A figure document keeps every paper width: comparing the sizes in print is what it is opened for.
+function drawnWidths(pages, figure) {
+  const widths = pages.map((page) => page.pt_w),
+    upright = pages.filter((page) => !(page.pt_w > page.pt_h));
+  if (figure || upright.length * 2 < pages.length) return widths;
+  const cap = upright.reduce((widest, page) => Math.max(widest, page.pt_w || 0), 0);
+  return widths.map((width) => Math.min(width, cap)); // an upright page is never wider than the widest of them
 }
 
 // ------------------------------------------------ PDF pages: their boxes, scale and zoom, and arriving at one
@@ -16336,13 +19590,17 @@ function pageSrc(page) {
 // times one scale (PAGE_SCALE) for the document on screen (CSS px per point), so the pages keep the sizes they have on
 // paper relative to each other - a one-column figure is half as wide as a two-column one, as in print. PAGE_SCALE =
 // POINT_PX is the print size (1pt = 1/72in, the CSS inch 96px), which the zoom figure reads as 100%. Fit-width fits the
-// widest page.
+// widest page. A manuscript's page lying on its side is drawn from an upright page's width instead (drawnWidths).
 const POINT_PX = 96 / 72;
-// The widest page's width in points: fit-width fits it and the limits count it. 612 (a letter page) before there are
-// pages, only so that the arithmetic never divides by zero - nothing is drawn then.
+// The width in points each page of the document on screen is drawn from (drawnWidths), in page order; none before
+// there are pages.
+function drawnPoints() {
+  return META && META.pages ? drawnWidths(META.pages, isFigureKind(META.kind)) : [];
+}
+// The widest of them: fit-width fits it and the limits count it. 612 (a letter page) before there are pages, only so
+// that the arithmetic never divides by zero - nothing is drawn then.
 function widestPagePoints() {
-  const widest =
-    META && META.pages ? META.pages.reduce((widestSeen, page) => Math.max(widestSeen, page.pt_w || 0), 0) : 0;
+  const widest = drawnPoints().reduce((widestSeen, width) => Math.max(widestSeen, width || 0), 0);
   return widest > 0 ? widest : 612;
 }
 // The most common of the page widths (points): the mode, the wider on a tie; 0 for none. A figure document opens by it
@@ -16393,13 +19651,14 @@ function buildDoc() {
     focusedBadge = badgeFocus();
   doc.replaceChildren();
   setComposeBox(null);
+  const widths = drawnPoints();
   knownMeta().pages.forEach((page, index) => {
     const pageBox = document.createElement('div');
     pageBox.className = 'pg';
     pageBox.id = 'p' + (index + 1);
     pageBox.dataset.page = String(index + 1);
-    pageBox.dataset.ptw = String(page.pt_w);
-    pageBox.style.width = pageWidth(page.pt_w, PAGE_SCALE) + 'px';
+    pageBox.dataset.ptw = String(widths[index]);
+    pageBox.style.width = pageWidth(widths[index], PAGE_SCALE) + 'px';
     pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
     setHtml(
       pageBox,
@@ -16425,8 +19684,7 @@ function buildDoc() {
 // fit-width (minimum 160px), widened to hold the print size so [100%] is always in reach - also for a page smaller than
 // 160px. Overflow scrolls horizontally only within the PDF area (#left).
 const ZOOM_MIN = 0.5,
-  ZOOM_MAX = 5,
-  ZOOM_STEP = 1.2;
+  ZOOM_MAX = 5;
 // The widest page's width limits [low, high] in px, for the fitted width fit and the print-size width actual. Not
 // rounded: a rounded limit would put the print size a fraction of a pixel out of reach. Pure.
 function widthBounds(fit, actual) {
@@ -16443,8 +19701,10 @@ function fitScale() {
 // (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
 // count are read again at the next frame: at the document's top a zoom brings another page under the reading line
 // without a scroll.
+// A new scale closes an open reference preview.
 function setScale(scale, save) {
-  const widest = widestPagePoints(),
+  const before = PAGE_SCALE,
+    widest = widestPagePoints(),
     bounds = widthBounds(fitWidth(), widest * POINT_PX);
   setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
   SCALE_UNBOUNDED = false;
@@ -16458,6 +19718,7 @@ function setScale(scale, save) {
     if (!META) return;
     saveScale();
   }
+  if (PAGE_SCALE !== before) dismissReference(); // its link moved, as at a scroll
   invalidateVectorDraws();
   drawZoom();
   if (META) updateSectionStripSoon();
@@ -16485,10 +19746,15 @@ function pageWidthVars() {
 // measures 0 wide, so bounding the scale by that width would cut an 1800px page to the least it allows (816px, the
 // print size of a letter page).
 let SCALE_UNBOUNDED = false;
-// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count). A drawn PDF
-// area bounds the scale (setScale). A hidden one has no width to bound it by: the boxes take their new widths at
-// PAGE_SCALE as it is, and the bounds follow when the area shows again (boundScale).
+// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count): every box takes
+// the width its page is drawn from now. A drawn PDF area bounds the scale (setScale). A hidden one has no width to
+// bound it by: the boxes take their new widths at PAGE_SCALE as it is, and the bounds follow when the area shows again
+// (boundScale).
 function reapplyScale() {
+  const widths = drawnPoints();
+  findAll(document, '.pg', HTMLElement).forEach((pageBox, index) => {
+    pageBox.dataset.ptw = String(widths[index]);
+  });
   if ($('#left').getClientRects().length) {
     setScale(PAGE_SCALE, false);
     return;
@@ -17002,14 +20268,15 @@ async function loadOutline(doc, gen) {
         if (!Array.isArray(destination) || destination[0] == null) return null;
         const page =
           typeof destination[0] === 'number' ? destination[0] + 1 : (await doc.getPageIndex(destination[0])) + 1;
-        const pageHeight = META && META.pages && META.pages[page - 1] ? +META.pages[page - 1].pt_h : 0;
         if (!(Number.isInteger(page) && page >= 1 && page <= doc.numPages)) return null;
+        // A page that cannot be read still has its entry, which leads to its top.
+        const shown = destinationTop(destination) === null ? null : await doc.getPage(page).catch(() => null);
         return {
           title: item.title || translate('제목 없음'),
           page,
           depth: 0,
           up: -1,
-          frac: destinationFraction(destination, pageHeight),
+          frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
         };
       } catch (error) {
@@ -17172,8 +20439,17 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
+/** Leave a document that has no PDF yet without one: its pages are not PNG in place of anything, there is no text to
+ * search, and the outline says why it is empty. */
+function showNoPdf() {
+  setVectorFailed(null);
+  $('#vec-chip').hidden = true;
+  searchOffer();
+  outlineUnread();
+}
 /** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
- * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. A document with
+ * no PDF yet asks for none. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -17182,7 +20458,10 @@ async function openVectorDocument() {
     cancelVectorDraw();
     return;
   }
-  if (!VECTOR_PDF.lib || !META) return;
+  if (!VECTOR_PDF.lib || !META) {
+    if (VECTOR_PDF.failed) outlineUnread(); // PDF.js did not load: no document's outline is read in this page
+    return;
+  }
   const gen = advanceVectorGeneration(),
     build = META.pages_build || '',
     pageCount = META.pages.length,
@@ -17200,6 +20479,10 @@ async function openVectorDocument() {
     setVectorDocument(null);
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
+    if (!pageCount) {
+      showNoPdf();
+      return;
+    }
     try {
       const opened = await trackVectorOpening(
         loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
@@ -17240,7 +20523,7 @@ async function openVectorDocument() {
     pageState.stale = true;
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
-  scheduleVectorDraw(0);
+  drawOpenedDocument();
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }
@@ -17286,6 +20569,432 @@ function setComparisonDocument(pdf, summary) {
   COMPARISON_PDF.doc = pdf;
 }
 
+// ------------------------------------------------ The comparison PDF's zoom (docs/handbook/viewer.md §변경 보기)
+// The changes view's own page geometry, zoom and rendering: its ratio is the comparison's alone, and nothing here
+// writes the manuscript's zoom or any other preference. REVISION_ZOOM: the ratio, the fit width and pane height it was
+// laid out at, the generation stale work compares against (gen), the generation a paint runs for (busy), the frame a
+// paint waits on, whether a paint was asked for while one ran (repaint), the pages, the reading point kept across a
+// layout (anchor) and the reset of the gesture state (resetInput).
+const REVISION_ZOOM = {
+  ratio: 1,
+  fit: 0,
+  height: 0,
+  gen: 0,
+  busy: 0,
+  frame: 0,
+  repaint: false,
+  holdPaint: false,
+  pages: [],
+  anchor: null,
+  resetInput: () => {},
+};
+// Sets the revision view's zoom ratio, for another module that changes it (ADR-0042 D1).
+function setRevisionZoomRatio(value) {
+  REVISION_ZOOM.ratio = value;
+}
+
+/** Clamp a requested ratio, including non-finite input, to the comparison range. */
+function revisionRatio(ratio) {
+  return Number.isNaN(ratio) ? 1 : Math.max(0.5, Math.min(5, ratio));
+}
+
+/** Only a ready, visible comparison PDF owns PDF zoom input. */
+function revisionPdfActive() {
+  return (
+    document.body.classList.contains('revision-open') &&
+    REVISION_VIEW.format === DIFF_FORMAT.PDF &&
+    REVISION_ZOOM.pages.length > 0
+  );
+}
+
+/** Synchronize the comparison toolbar without touching manuscript controls. */
+function drawRevisionZoom() {
+  $('#revision-zoom').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
+  const ready = revisionPdfActive();
+  $('#revision-zoom-value').textContent = Math.round(REVISION_ZOOM.ratio * 100) + '%';
+  $('#revision-zoom-out').disabled = !ready || REVISION_ZOOM.ratio <= 0.5;
+  $('#revision-zoom-in').disabled = !ready || REVISION_ZOOM.ratio >= 5;
+  $('#revision-fit').disabled = !ready;
+}
+
+/** Cancel a page and release its pixel allocation on zoom, eviction or exit. */
+function dropRevisionPage(item) {
+  if (item.task) {
+    item.task.cancel();
+    COMPARISON_PDF.tasks.delete(item.task);
+    item.task = null;
+  }
+  if (item.canvas) {
+    item.canvas.width = item.canvas.height = 0;
+    item.canvas.remove();
+    item.canvas = null;
+  }
+  delete item.el.dataset.state;
+}
+
+/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
+ * from what is kept. */
+function releaseRevisionPage(item) {
+  dropRevisionPage(item);
+  if (item.read) releasePageData(item.page);
+  item.read = false;
+}
+
+/** Invalidate asynchronous work and retained gesture anchors for a document visit. */
+function disposeRevisionZoom() {
+  ++REVISION_ZOOM.gen;
+  REVISION_ZOOM.resetInput();
+  REVISION_ZOOM.repaint = false;
+  if (REVISION_ZOOM.frame) {
+    cancelAnimationFrame(REVISION_ZOOM.frame);
+    REVISION_ZOOM.frame = 0;
+  }
+  REVISION_ZOOM.pages.forEach(dropRevisionPage);
+  REVISION_ZOOM.pages = [];
+  REVISION_ZOOM.anchor = null;
+  REVISION_ZOOM.fit = REVISION_ZOOM.height = 0;
+  drawRevisionZoom();
+}
+
+/** Remember the nearest page and fractional position under a viewport point. */
+function revisionAnchor(x, y) {
+  const box = $('#revision-pdf'),
+    boxRect = box.getBoundingClientRect();
+  x = x ?? boxRect.left + box.clientWidth / 2;
+  y = y ?? boxRect.top + box.clientHeight / 2;
+  let nearest = null,
+    distance = Infinity;
+  for (const item of REVISION_ZOOM.pages) {
+    const pageRect = item.el.getBoundingClientRect(),
+      gap = Math.max(pageRect.top - y, y - pageRect.bottom, 0);
+    if (gap < distance) {
+      nearest = item.el;
+      distance = gap;
+    }
+  }
+  if (!nearest) return null;
+  const pageRect = nearest.getBoundingClientRect();
+  return {
+    el: nearest,
+    fx: (x - pageRect.left) / pageRect.width,
+    fy: (y - pageRect.top) / pageRect.height,
+    x: x - boxRect.left,
+    y: y - boxRect.top,
+  };
+}
+
+/** Restore the same page point after layout, allowing ordinary edge clamping. */
+function restoreRevisionAnchor(anchor, x, y) {
+  if (!anchor || !anchor.el.isConnected) return;
+  const box = $('#revision-pdf'),
+    boxRect = box.getBoundingClientRect(),
+    pageRect = anchor.el.getBoundingClientRect();
+  box.scrollLeft += pageRect.left + pageRect.width * anchor.fx - (x ?? boxRect.left + anchor.x);
+  box.scrollTop += pageRect.top + pageRect.height * anchor.fy - (y ?? boxRect.top + anchor.y);
+}
+
+/** Measure usable width, excluding scroll-area padding and its scrollbar. */
+function revisionFitWidth() {
+  const box = $('#revision-pdf'),
+    style = getComputedStyle(box);
+  return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+}
+
+/** Move the retained reading point to the resized viewport's new center. */
+function resizeRevisionPdf() {
+  const box = $('#revision-pdf'),
+    anchor = REVISION_ZOOM.anchor ? { ...REVISION_ZOOM.anchor, x: box.clientWidth / 2, y: box.clientHeight / 2 } : null;
+  layoutRevisionPdf(anchor);
+}
+
+/** Release stale bitmaps and render visible pages at their current size. */
+function redrawRevisionPages() {
+  ++REVISION_ZOOM.gen;
+  REVISION_ZOOM.pages.forEach(dropRevisionPage);
+  scheduleRevisionPaint();
+}
+
+/** Resize pages in proportion to the widths they are drawn from (drawnWidths: a comparison is always of a manuscript,
+ * never of a figure document) and restore the anchor. During a pinch the existing bitmaps scale with the pages so the
+ * browser can keep delivering events to the canvases the fingers landed on. */
+function layoutRevisionPdf(anchor) {
+  if (!revisionPdfActive()) return;
+  const box = $('#revision-pdf'),
+    fit = revisionFitWidth();
+  if (fit <= 0) return;
+  REVISION_ZOOM.fit = fit;
+  REVISION_ZOOM.height = box.clientHeight;
+  const width = fit * REVISION_ZOOM.ratio,
+    group = box.firstElementChild,
+    widths = drawnWidths(
+      REVISION_ZOOM.pages.map((item) => ({ pt_w: item.base.width, pt_h: item.base.height })),
+      false,
+    ),
+    widest = Math.max(...widths);
+  if (group instanceof HTMLElement) group.style.width = width + 'px';
+  for (const [index, item] of REVISION_ZOOM.pages.entries()) {
+    const pageWidth = (width * widths[index]) / widest;
+    item.el.style.width = pageWidth + 'px';
+    item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
+  }
+  restoreRevisionAnchor(anchor);
+  REVISION_ZOOM.anchor = revisionAnchor();
+  drawRevisionZoom();
+  if (!REVISION_ZOOM.holdPaint) redrawRevisionPages();
+}
+
+/** Zoom around a pointer, a touch midpoint or the viewport center. */
+function revisionZoomTo(ratio, x, y, anchor) {
+  if (!revisionPdfActive()) return;
+  const point = anchor || revisionAnchor(x, y);
+  REVISION_ZOOM.ratio = revisionRatio(ratio);
+  layoutRevisionPdf(point);
+  if (anchor) {
+    restoreRevisionAnchor(anchor, x, y);
+    REVISION_ZOOM.anchor = revisionAnchor();
+  }
+}
+
+/** Apply the same button step as the manuscript, or restore fit width. */
+function revisionZoom(action) {
+  revisionZoomTo(action === 'fit' ? 1 : REVISION_ZOOM.ratio * (action === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP));
+}
+
+/** Obtain page geometry without allocating canvases; abandon stale PDF visits. */
+async function mountRevisionPdf(pdf, seq, docKey, id) {
+  const generation = REVISION_ZOOM.gen,
+    pages = [];
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+    const page = await pdf.getPage(pageNumber);
+    if (generation !== REVISION_ZOOM.gen || !revisionCurrent(seq, docKey, id)) return;
+    const pageElement = document.createElement('div');
+    pageElement.className = 'revision-page';
+    pageElement.dataset.page = String(pageNumber);
+    pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
+    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
+  }
+  const group = document.createElement('div');
+  group.className = 'revision-pages';
+  for (const item of pages) group.append(item.el);
+  $('#revision-pdf').replaceChildren(group);
+  REVISION_ZOOM.pages = pages;
+  layoutRevisionPdf(null);
+  drawRevisionZoom();
+  if (REVISION_VIEW.target && REVISION_VIEW.target.page) {
+    pages[Math.min(REVISION_VIEW.target.page, pages.length) - 1]?.el.scrollIntoView({ block: 'start' });
+    drawPinGuide();
+  }
+  REVISION_ZOOM.anchor = revisionAnchor();
+  scheduleRevisionPaint();
+}
+
+/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
+function scheduleRevisionPaint() {
+  if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
+  REVISION_ZOOM.frame = requestAnimationFrame(() => {
+    REVISION_ZOOM.frame = 0;
+    void paintRevisionPdf();
+  });
+}
+
+/** Render near pages serially with a pixel cap; canceled work never reports errors. */
+async function paintRevisionPdf() {
+  if (REVISION_ZOOM.holdPaint || !revisionPdfActive()) return;
+  if (REVISION_ZOOM.busy === REVISION_ZOOM.gen) {
+    REVISION_ZOOM.repaint = true;
+    return;
+  }
+  REVISION_ZOOM.repaint = false;
+  const generation = REVISION_ZOOM.gen;
+  REVISION_ZOOM.busy = generation;
+  try {
+    const box = $('#revision-pdf'),
+      boxRect = box.getBoundingClientRect(),
+      margin = box.clientHeight * 1.5;
+    const near = REVISION_ZOOM.pages.filter((item) => {
+      const pageRect = item.el.getBoundingClientRect();
+      const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
+      if (!keep) releaseRevisionPage(item);
+      return keep;
+    });
+    near.sort(
+      (left, right) =>
+        Math.abs(left.el.getBoundingClientRect().top - boxRect.top) -
+        Math.abs(right.el.getBoundingClientRect().top - boxRect.top),
+    );
+    for (const item of near) {
+      if (REVISION_ZOOM.holdPaint || generation !== REVISION_ZOOM.gen || !revisionPdfActive()) return;
+      if (item.canvas || item.el.dataset.state === 'error') continue;
+      const pageRect = item.el.getBoundingClientRect();
+      if (pageRect.bottom < boxRect.top - margin || pageRect.top > boxRect.bottom + margin) continue;
+      const canvas = document.createElement('canvas'),
+        width = item.el.clientWidth,
+        height = item.el.clientHeight;
+      const target = canvasBackingTarget(width, height, Math.min(2, devicePixelRatio || 1), VECTOR_PIXEL_CAP);
+      canvas.width = target.bw;
+      canvas.height = target.bh;
+      item.canvas = canvas;
+      item.el.append(canvas);
+      item.el.dataset.state = 'loading';
+      const viewport = item.page.getViewport({ scale: width / item.base.width });
+      const canvasContext = canvas.getContext('2d');
+      // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
+      if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
+      item.read = true;
+      const task = item.page.render({
+        canvasContext,
+        viewport,
+        transform: [target.bw / width, 0, 0, target.bh / height, 0, 0],
+      });
+      item.task = task;
+      COMPARISON_PDF.tasks.add(task);
+      try {
+        await task.promise;
+        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) item.el.dataset.state = 'ready';
+      } catch (error) {
+        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
+          item.el.dataset.state = 'error';
+          $('#revision-info').hidden = true;
+          $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+        }
+      } finally {
+        COMPARISON_PDF.tasks.delete(task);
+        if (item.task === task) item.task = null;
+      }
+    }
+  } catch (error) {
+    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
+      $('#revision-info').hidden = true;
+      $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+    }
+  } finally {
+    if (REVISION_ZOOM.busy === generation) {
+      REVISION_ZOOM.busy = 0;
+      if (REVISION_ZOOM.repaint) scheduleRevisionPaint();
+    }
+  }
+}
+
+/** Comparison input stays on its scroll area; detach gesture state on document exit. */
+(function revisionZoomInputs() {
+  const box = $('#revision-pdf');
+  let frame = 0,
+    pendingFactor = 1,
+    point = null;
+  let gesture = null;
+  let touch = null;
+  /** Apply the composed wheel gesture only to the current comparison. */
+  const flush = () => {
+    frame = 0;
+    const factor = pendingFactor,
+      wheelPoint = point;
+    pendingFactor = 1;
+    point = null;
+    if (wheelPoint) revisionZoomTo(REVISION_ZOOM.ratio * factor, wheelPoint[0], wheelPoint[1]);
+  };
+  REVISION_ZOOM.resetInput = () => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    pendingFactor = 1;
+    point = null;
+    gesture = null;
+    touch = null;
+    REVISION_ZOOM.holdPaint = false;
+  };
+  box.addEventListener(
+    'wheel',
+    (event) => {
+      if (!revisionPdfActive() || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
+      point = [event.clientX, event.clientY];
+      if (!frame) frame = requestAnimationFrame(flush);
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'gesturestart',
+    (event) => {
+      if (!revisionPdfActive()) return;
+      event.preventDefault();
+      gesture = { ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(event.clientX, event.clientY) };
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'gesturechange',
+    (event) => {
+      if (!gesture || touch || !revisionPdfActive() || !(event.scale > 0)) return;
+      event.preventDefault();
+      revisionZoomTo(gesture.ratio * event.scale, event.clientX, event.clientY, gesture.anchor);
+    },
+    { passive: false },
+  );
+  box.addEventListener('gestureend', () => {
+    gesture = null;
+  });
+  /** Contacts on other controls do not participate in the comparison gesture. */
+  const pdfTouches = (event) =>
+    Array.from(event.touches).filter((finger) => finger.target instanceof Node && box.contains(finger.target));
+  /** Distance and midpoint of the two touches in viewport coordinates. */
+  const points = ([first, second]) => ({
+    distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
+    x: (first.clientX + second.clientX) / 2,
+    y: (first.clientY + second.clientY) / 2,
+  });
+  /** A finger landing or lifting can leave a new pair. Its current spread starts at the current zoom. */
+  const syncTouches = (event) => {
+    if (!revisionPdfActive()) return;
+    const fingers = pdfTouches(event);
+    if (fingers.length === 2) {
+      if (event.cancelable) event.preventDefault();
+      const pinch = points(fingers);
+      REVISION_ZOOM.holdPaint = true;
+      touch = { distance: pinch.distance, ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(pinch.x, pinch.y) };
+    } else {
+      touch = null;
+      if (!fingers.length && REVISION_ZOOM.holdPaint) {
+        REVISION_ZOOM.holdPaint = false;
+        redrawRevisionPages();
+      }
+    }
+  };
+  box.addEventListener('touchstart', syncTouches, { passive: false });
+  box.addEventListener('touchend', syncTouches, { passive: false });
+  box.addEventListener('touchcancel', syncTouches, { passive: false });
+  box.addEventListener(
+    'touchmove',
+    (event) => {
+      if (!touch || !revisionPdfActive()) return;
+      const fingers = pdfTouches(event);
+      if (fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const pinch = points(fingers);
+      revisionZoomTo((touch.ratio * pinch.distance) / touch.distance, pinch.x, pinch.y, touch.anchor);
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (revisionPdfActive()) {
+        // A resize may clamp the scroll before its observer runs: the reading point read before stays until the layout
+        // handles it.
+        if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) <= 0.5 && box.clientHeight === REVISION_ZOOM.height)
+          REVISION_ZOOM.anchor = revisionAnchor();
+        scheduleRevisionPaint();
+      }
+    },
+    { passive: true },
+  );
+  const observer = new ResizeObserver(() => {
+    if (!revisionPdfActive()) return;
+    if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) > 0.5 || box.clientHeight !== REVISION_ZOOM.height)
+      resizeRevisionPdf();
+  });
+  observer.observe(box);
+})();
+
 // Sets and remembers the outline width (pinPrefs.outlineWidth), then re-fits; the phone has no outline.
 function setOutlineWidth(width) {
   if (BAND === LAYOUT_BAND.PHONE) return;
@@ -17327,6 +21036,33 @@ function cycleSheet() {
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
 }
 
+/** How fast a dragged panel or sheet was moving when the finger let it go (docs/handbook/viewer.md §패널 폭과 시트 높이).
+ * Times are the input's own (event.timeStamp), not when the page came round to hearing of it: a busy page hears several
+ * moves at once or each one late, and judged by that a slow drag closed the panel and a flick did nothing. */
+
+/** Where a dragging finger was, along the drag, and when. */
+
+/** The stretch before a release that its speed is the mean of. */
+const RELEASE_WINDOW_MS = 100;
+
+/** Adds a sample to a drag, the press being its first, and drops those no later release can ask for: a release needs
+ * where the finger was a window earlier, which is the newest sample at least that old. */
+function dragSample(samples, time, position) {
+  samples.push([time, position]);
+  while (samples.length > 2 && time - samples[1][0] >= RELEASE_WINDOW_MS) samples.shift();
+}
+
+/** The mean speed over the window before a release at time released, in px/ms, positive toward larger positions. A finger
+ * that rests sends no moves, so it stood at each sample until the next: one that stopped a window before it lifted has
+ * no speed, however fast it came there. A drag shorter than the window is measured from its press. */
+function dragSpeed(samples, released) {
+  if (!samples.length) return 0;
+  const since = released - RELEASE_WINDOW_MS,
+    from = samples.filter(([time]) => time <= since).pop() || samples[0],
+    last = samples[samples.length - 1];
+  return (last[1] - from[1]) / Math.max(1, released - Math.max(from[0], since));
+}
+
 // Panel width handle - mouse, touch and pen all share one Pointer Events path. The handle has touch-action:none, so
 // dragging it never fights browser scrolling, and setPointerCapture keeps tracking it even outside the handle. While
 // dragging, only the width changes (the body's page width stays put); relayout runs once on release. Where the drag
@@ -17337,6 +21073,13 @@ function cycleSheet() {
 // opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
 // or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
+// A handle's drag ends here without a release when a move says that one was lost (releaseLost): the handle lets the mouse
+// go, or the next press would come to it wherever it is made, and the drag ends as the browser's own cancel ends it. That
+// move is heard on the window: Chromium has taken the capture from the handle by then, and gives it no move to end on.
+function letHandleGo(handle, event, cancel) {
+  if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  cancel(event, true);
+}
 
 (function () {
   const grip = $('#grip');
@@ -17359,6 +21102,8 @@ const LONGPRESS_MS = 450;
   grip.addEventListener('pointerdown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
+    // The drag is the first finger's: another that touches the handle meanwhile neither takes it over nor taps it.
+    if (drag && drag.id !== event.pointerId) return;
     hideTip();
     // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
     const closing = document.body.classList.contains('side-closing');
@@ -17371,6 +21116,7 @@ const LONGPRESS_MS = 450;
       rail: !SIDE_OPEN,
       moved: false,
       mouse: event.pointerType === 'mouse',
+      buttons: namesButtons(event),
       zone: null,
     };
     try {
@@ -17379,8 +21125,12 @@ const LONGPRESS_MS = 450;
     grip.classList.add('on');
     document.body.classList.add('resizing');
   });
-  grip.addEventListener('pointermove', (event) => {
+  window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event) || LAYOUT === LAYOUT_MODE.NARROW) {
+      letHandleGo(grip, event, end);
+      return;
+    }
     const deltaX = drag.x - event.clientX;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
@@ -17391,10 +21141,11 @@ const LONGPRESS_MS = 450;
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
-  // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
-  // in the min and blocked zones).
-  const end = (event) => {
+  // The release: a cancel restores the state before the drag, and so does the panel having become the sheet meanwhile
+  // (a phone or a fold turned under the finger); a tap opens the rail or closes the panel; a rail drag opens past half
+  // the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum in the min and
+  // blocked zones).
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT === LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -17402,7 +21153,7 @@ const LONGPRESS_MS = 450;
     document.body.classList.remove('resizing');
     cue(null);
     // A cancel goes back to exactly how it was before the drag.
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applySide();
       applySideWidth();
       relayout();
@@ -17422,8 +21173,9 @@ const LONGPRESS_MS = 450;
         applySideWidth();
         return;
       }
+      const width = currentSideWidth(); // opening re-fits the page, and draws the saved width for it
       setSide(true, true);
-      setSideWidth(currentSideWidth());
+      setSideWidth(width);
       return;
     }
     if (released.zone === 'collapse') {
@@ -17438,10 +21190,12 @@ const LONGPRESS_MS = 450;
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
+    // Enter and Space held down are one press; the arrows go on with the key's repeats.
+    if (event.repeat && action.act !== 'width') return;
     if (action.act === 'collapse' || action.act === 'open') toggleSide();
     else if (action.act === 'cycle') cycleSideWidth();
     else {
@@ -17470,44 +21224,50 @@ const LONGPRESS_MS = 450;
       x: event.clientX,
       w: Math.round($('#outline').getBoundingClientRect().width),
       moved: false,
+      buttons: namesButtons(event),
+      handle: event.currentTarget === close ? close : grip,
     };
     try {
-      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
+      drag.handle.setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
   };
   const move = (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.handle, event, end);
+      return;
+    }
     const deltaX = event.clientX - drag.x;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
     showOutlineWidth(drag.w + deltaX);
   };
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applyOutlineState();
       relayout();
     } else if (released.moved) {
       // Both the rail and its chevron resize. Only a plain press on the button should also click it.
-      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      if (released.handle === close) setSwallowClick(Date.now() + 400);
       setOutlineWidth($('#outline').getBoundingClientRect().width);
     }
   };
+  window.addEventListener('pointermove', move);
   const handles = [grip, close];
   for (const handle of handles) {
     handle.addEventListener('pointerdown', start);
-    handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
   }
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const bounds = outlineBounds(),
       width = Math.round($('#outline').getBoundingClientRect().width);
     const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: bounds.min, End: bounds.max }[event.key];
@@ -17517,18 +21277,6 @@ const LONGPRESS_MS = 450;
     }
   });
 })();
-// The release speed of a drag from its last 100ms of samples [[t, pos], ...], in px/ms (positive = toward larger pos).
-function dragSpeed(samples) {
-  if (samples.length < 2) return 0;
-  const first = samples[0],
-    last = samples[samples.length - 1];
-  return (last[1] - first[1]) / Math.max(1, last[0] - first[0]);
-}
-// Adds one [time, position] sample to a drag, keeping only the last 100ms (dragSpeed's window).
-function dragSample(samples, time, pos) {
-  samples.push([time, pos]);
-  while (samples.length > 2 && time - samples[0][0] > 100) samples.shift();
-}
 // Where the phone sheet settles when a drag ends (docs/handbook/viewer.md §패널 폭과 시트 높이). fraction = the sheet
 // height as a fraction of the screen, deltaY = the whole move (down positive), speed = the release speed (px/ms, down
 // positive), keep = the height to save when it stays (shownSheetFraction). Below 25% or a downward fling (more than
@@ -17567,6 +21315,19 @@ function settleSheet(shown, deltaY, speed) {
     applySheet();
     setSide(false, true);
   } else setSheetFraction(outcome.f);
+}
+// How the sheet stands when a drag takes it: open or folded, whether a height set while composing keeps it from the
+// composing lift, and whether it is low for a pin's place (pin-room) - all of which the drag changes as it goes.
+function sheetStand() {
+  return { open: SIDE_OPEN, kept: SHEET_KEPT, room: document.body.classList.contains('pin-room') };
+}
+// A cancelled drag puts the sheet back to how it stood.
+function putSheetBack(stood) {
+  setSheetKept(stood.kept);
+  if (SIDE_OPEN === stood.open) applySide();
+  else setSide(stood.open);
+  document.body.classList.toggle('pin-room', stood.room);
+  applySheet();
 }
 // The height a dragged sheet shows: never below 12% - or 30% while a draft is open, where it will stop anyway. A drag
 // ends the composing lift (keepSheet): from here the finger sets the height.
@@ -17608,8 +21369,10 @@ function dragSheetTo(height) {
       h: $('#right').getBoundingClientRect().height,
       moved: false,
       lazy,
+      buttons: namesButtons(event),
       el: lazy ? bar : grip,
-      pts: [],
+      stood: sheetStand(),
+      pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
       event.preventDefault();
@@ -17620,6 +21383,10 @@ function dragSheetTo(height) {
   bar.addEventListener('pointerdown', (event) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event) || LAYOUT !== LAYOUT_MODE.NARROW) {
+      letHandleGo(drag.el, event, end);
+      return;
+    }
     const deltaY = drag.y - event.clientY;
     if (!drag.moved) {
       if (Math.abs(deltaY) < (drag.lazy ? 8 : 6)) return;
@@ -17634,18 +21401,21 @@ function dragSheetTo(height) {
         endPress();
       }
     }
-    dragSample(drag.pts, performance.now(), event.clientY);
+    dragSample(drag.pts, event.timeStamp, event.clientY);
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event) => {
+  // The sheet having become a panel meanwhile (the screen turned under the finger) ends the drag as a cancel does, but
+  // the panel stands as the new layout has it.
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT !== LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
-      if (released.moved) applySheet();
+    if (cancelled) {
+      if (released.moved && LAYOUT === LAYOUT_MODE.NARROW) putSheetBack(released.stood);
+      else applySheet();
       return;
     }
     if (!released.moved) {
@@ -17660,12 +21430,12 @@ function dragSheetTo(height) {
       applySheet();
       return;
     }
-    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts));
+    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts, event.timeStamp));
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+    if (LAYOUT !== LAYOUT_MODE.NARROW || withModifier(event)) return;
     const fraction = sheetFraction();
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -17675,15 +21445,21 @@ function dragSheetTo(height) {
       setSheetFraction(fraction - 0.05);
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      cycleSheet();
+      if (!event.repeat) cycleSheet(); // held down it is one press
     }
   });
 })();
+// Whether `from`, or a box between it and `box`, is scrolled down: a pull-down on it scrolls that inner box back first.
+function scrolledWithin(from, box) {
+  for (let element = from; element && element !== box; element = element.parentElement)
+    if (element.scrollTop > 0) return true;
+  return false;
+}
 // A pull-down that a scroll box at its top hands to its sheet (the phone sheet's content, the documents sheet): touch
 // events, because the browser cancels a pointer stream as soon as it starts its own scroll. The first move decides -
-// down, mostly vertical, the box at scrollTop 0, not in a text field or a nested scroller - and from then on the move
-// is the sheet's (preventDefault). ok(event) filters the touchstart; onMove(deltaY) follows; onEnd(deltaY, speed)
-// settles (deltaY null = cancelled; speed in px/ms, down positive).
+// down, mostly vertical, the box and every list inside it under the finger at scrollTop 0 (scrolledWithin), not in a
+// text field - and from then on the move is the sheet's (preventDefault). ok(event) filters the touchstart;
+// onMove(deltaY) follows; onEnd(deltaY, speed) settles (deltaY null = cancelled; speed in px/ms, down positive).
 function pullDown(
   box,
   ok,
@@ -17697,16 +21473,13 @@ function pullDown(
     (event) => {
       if (pull && pull.on) onEnd(null, 0);
       pull = null;
-      const touch = event.touches[0];
+      const touch = event.touches[0],
+        from = eventElement(event);
       // A second finger cancels a pull. The order control does not scroll and heads the list, where a pull starts, so
       // it is not skipped like the other segment controls.
-      if (
-        event.touches.length !== 1 ||
-        !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
-      )
+      if (event.touches.length !== 1 || !ok(event) || from?.closest('textarea,input,select:not(#list-order),pre,.seg'))
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, from, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -17719,7 +21492,8 @@ function pullDown(
         deltaY = touch.clientY - pull.y;
       if (!pull.on) {
         if (Math.hypot(deltaX, deltaY) < 8) return;
-        if (!(deltaY > 0 && deltaY > Math.abs(deltaX) && box.scrollTop <= 0 && event.cancelable)) {
+        const down = deltaY > 0 && deltaY > Math.abs(deltaX);
+        if (!(down && box.scrollTop <= 0 && !scrolledWithin(pull.from, box) && event.cancelable)) {
           pull = null;
           return;
         }
@@ -17727,7 +21501,7 @@ function pullDown(
         onStart();
       }
       event.preventDefault();
-      dragSample(pull.pts, performance.now(), touch.clientY);
+      dragSample(pull.pts, event.timeStamp, touch.clientY);
       onMove(deltaY);
     },
     { passive: false },
@@ -17737,7 +21511,10 @@ function pullDown(
     const released = pull;
     pull = null;
     if (!released.on) return;
-    onEnd(event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y, dragSpeed(released.pts));
+    onEnd(
+      event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y,
+      dragSpeed(released.pts, event.timeStamp),
+    );
   };
   box.addEventListener('touchend', end);
   box.addEventListener('touchcancel', end);
@@ -17745,7 +21522,8 @@ function pullDown(
 // The phone sheet: pulling its content down at the top lowers the sheet (nested scroll hand-off); the release is
 // sheetRelease().
 (function () {
-  let startHeight = 0;
+  let startHeight = 0,
+    stood = sheetStand();
   pullDown(
     $('#right'),
     (event) => {
@@ -17754,6 +21532,7 @@ function pullDown(
     },
     () => {
       startHeight = $('#right').getBoundingClientRect().height;
+      stood = sheetStand();
       document.body.classList.add('resizing');
       hideTip();
       endPress();
@@ -17761,8 +21540,12 @@ function pullDown(
     (deltaY) => dragSheetTo(startHeight - deltaY),
     (deltaY, speed) => {
       document.body.classList.remove('resizing');
-      if (deltaY === null) {
+      if (LAYOUT !== LAYOUT_MODE.NARROW) {
         applySheet();
+        return;
+      } // the sheet became a panel under the finger
+      if (deltaY === null) {
+        putSheetBack(stood);
         return;
       }
       setSwallowClick(Date.now() + 400);
@@ -17845,6 +21628,8 @@ function dismissOutcome(distance, size, speed) {
     setX(out === 'close' ? currentSideWidth() : 0);
     setTimeout(done, ms);
   };
+  // The panel lies over the page, where a swipe dismisses it.
+  const overlaid = () => LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN;
   panel.addEventListener('pointerdown', (event) => {
     // A second finger ends the swipe.
     if (!event.isPrimary) {
@@ -17853,23 +21638,23 @@ function dismissOutcome(distance, size, speed) {
       return;
     }
     swipe = null;
-    if (event.pointerType === 'mouse' || !(LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN)) return;
+    if (event.pointerType === 'mouse' || !overlaid()) return;
     if (eventElement(event)?.closest(SKIP)) return;
     swipe = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      t: performance.now(),
+      t: event.timeStamp,
       axis: null,
       w: 0,
-      pts: [],
+      pts: [[event.timeStamp, event.clientX]],
     };
   });
   window.addEventListener('pointermove', (event) => {
     if (!swipe || event.pointerId !== swipe.id) return;
     const deltaX = event.clientX - swipe.x,
       deltaY = event.clientY - swipe.y,
-      now = performance.now();
+      now = event.timeStamp;
     if (!swipe.axis) {
       const axis = swipeAxis(deltaX, deltaY);
       if (axis === null) return;
@@ -17892,11 +21677,14 @@ function dismissOutcome(distance, size, speed) {
     const released = swipe;
     swipe = null;
     if (released.axis !== 'x') return;
-    if (event.type === 'pointercancel' || draftOpen()) {
+    // Not overlaid any more: the screen turned under the finger, and the panel it became is not the swipe's to close.
+    if (event.type === 'pointercancel' || draftOpen() || !overlaid()) {
       settle('back');
       return;
     }
-    settle(dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts)));
+    settle(
+      dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts, event.timeStamp)),
+    );
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
@@ -17909,168 +21697,6 @@ watchBackLayer(
   () => frameHost().addressNamesPin(),
 );
 
-// ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
-// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
-// left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
-// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
-// text the box points at. Pure.
-function markBadgeIn(markLeft, pageWidth, pad, reach) {
-  return markLeft * pageWidth + pad < reach;
-}
-// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
-// --badge-over), so a longer number needs more room than a short one.
-const MARK_BADGE_OVER = 6;
-/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
-function markBadgeReach(mark) {
-  const badge = mark.querySelector('button.mark-jump');
-  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
-}
-// A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
-// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
-// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
-// view hides the pages).
-function markBadgeRoom(page) {
-  const pane = $('#left');
-  if (!pane || !page || !page.getClientRects().length) return null;
-  const rect = page.getBoundingClientRect();
-  return {
-    pad: rect.left - pane.getBoundingClientRect().left - pane.clientLeft + pane.scrollLeft,
-    w: rect.width,
-    reach: COARSE_POINTER_QUERY.matches ? 28 : 24,
-  };
-}
-// A badge's room on each side (markHitRooms): the px a neighbour leaves it, null where none limits it.
-// How far each mark badge's press area may reach on each side (docs/handbook/viewer.md §모바일 레이아웃): boxes are the
-// badges' drawn boxes {x,y,w,h} in one coordinate space and reach the press area's full size. Two badges whose press
-// areas would overlap split the gap between their drawn boxes in half, along the axis on which their centres are
-// further apart - so a press goes to the nearer badge, and a badge with no close neighbour keeps its whole area.
-// Returns one {t,r,b,l} per box: the room in px on that side, or null where no neighbour limits it; 0 where the drawn
-// boxes touch or overlap. Pure.
-function markHitRooms(boxes, reach) {
-  const rooms = boxes.map(() => ({ t: null, r: null, b: null, l: null }));
-  const cut = (room, side, value) => {
-    room[side] = room[side] === null ? value : Math.min(room[side], value);
-  };
-  boxes.forEach((box, index) => {
-    for (let j = index + 1; j < boxes.length; j++) {
-      const other = boxes[j];
-      const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
-        apartY = other.y + other.h / 2 - (box.y + box.h / 2);
-      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
-      if (Math.abs(apartY) >= Math.abs(apartX)) {
-        const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
-        cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
-        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
-      } else {
-        const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
-        cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
-        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
-      }
-    }
-  });
-  return rooms;
-}
-// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
-// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
-// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
-// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
-const TEXT_GAP = 3; // between the number and the text beside it, in px
-function badgeStep(badge, left, right, text) {
-  const beside = text
-    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
-    .sort((first, second) => first.x - second.x);
-  let start = left,
-    nearest = null;
-  const consider = (end) => {
-    if (end - start < badge.w) return;
-    const x = Math.max(start, Math.min(badge.x, end - badge.w));
-    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
-  };
-  for (const other of beside) {
-    consider(Math.min(other.x - TEXT_GAP, right));
-    start = Math.max(start, other.x + other.w + TEXT_GAP);
-  }
-  consider(right);
-  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
-}
-// Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
-// by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
-// viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
-// inside it). Badges that are not laid out (the changes view hides the pages) have no boxes to read: nothing is set,
-// and setViewMode measures when the pages show again.
-function markHitSides() {
-  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
-  if (badges.some((badge) => !badge.getClientRects().length)) return;
-  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
-  // their numbers before dividing tap targets, without moving the highlighted text.
-  const boxes = badges.map((badge) => {
-    const rect = badge.getBoundingClientRect();
-    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
-    const page = badge.parentElement?.parentElement;
-    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
-    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
-  });
-  const pane = $('#left');
-  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
-  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
-  const printed = new Map();
-  const placed = [];
-  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
-    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const page = box.page.getBoundingClientRect();
-      let text = printed.get(box.page);
-      if (!text) {
-        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
-          x: page.left + x * page.width,
-          y: page.top + y * page.height,
-          w: width * page.width,
-          h: height * page.height,
-        }));
-        printed.set(box.page, text);
-      }
-      const others = placed.filter((other) => other.page === box.page);
-      const aside = text.length
-        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
-        : null;
-      if (aside !== null) box.x = aside;
-    }
-    // Scan in each direction once. Do not push the number far away from its paragraph.
-    const neighbours = placed.filter(
-      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
-    );
-    const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
-    let below = box.origin;
-    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
-    if (below !== box.origin && box.page) {
-      let above = box.origin;
-      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
-      const page = box.page.getBoundingClientRect();
-      const distance = (top) => Math.abs(top - box.origin);
-      const free = [below, above]
-        .sort((left, right) => distance(left) - distance(right))
-        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
-      if (free !== undefined) box.y = free;
-    }
-    const next = placed.findIndex((other) => other.y > box.y);
-    if (next < 0) placed.push(box);
-    else placed.splice(next, 0, box);
-  }
-  const rooms = markHitRooms(boxes, 44);
-  badges.forEach((badge, index) => {
-    const room = rooms[index],
-      px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
-    const offset = boxes[index].y - boxes[index].origin;
-    const shift = boxes[index].x - boxes[index].corner;
-    badge.style.translate = shift ? shift + 'px' : '';
-    badge.style.marginTop = offset ? offset + 'px' : '';
-    badge.style.setProperty('--room-t', px(room.t));
-    badge.style.setProperty('--room-r', px(room.r));
-    badge.style.setProperty('--room-b', px(room.b));
-    badge.style.setProperty('--room-l', px(room.l));
-  });
-}
-
 // ------------------------------------------------ Drag selection (mouse/touch/pen - one Pointer Events path)
 // Mouse: a drag follows text or draws an area. Touch/pen: the same gesture works only in selection mode
 // (SELMODE), and a tap does quick selection; outside selection mode, scroll/pinch zoom work as usual and a
@@ -18082,7 +21708,7 @@ function markHitSides() {
 // The pin a badge drag is placing again: its number, the box it stands on (a region pin's, which moves whole; empty
 // for a line pin, whose drag sends a probe instead - docs/adr/0051-pin-badge-drag-reposition.md D3, D7), and which of
 // the two it is. On the drag itself, `began` marks a re-place the drag turned on, so cancelling it turns that off
-// again.
+// again. `buttons`: namesButtons of its press.
 let DRAG = null,
   LONG_PRESS = null;
 const clampUnit = (value) => Math.min(1, Math.max(0, value));
@@ -18200,11 +21826,18 @@ function boxOnFrac(box, frac) {
     height: frac[3] * 100 + '%',
   });
 }
+// Ends the drag under way without a selection: its box goes, and a re-place it turned on ends.
 function cancelDrag() {
   if (DRAG && DRAG.box) DRAG.box.remove();
   if (DRAG) badgeDragUndo(DRAG);
   setMovingPin(null);
   DRAG = null;
+}
+// Whether the drag under way can no longer end in a selection: its release never came (releaseLost), or its page left the
+// screen (a build with another page count, another document), where no point of the page can be measured. The caller
+// cancels it.
+function dragLost(drag, event) {
+  return !drag.pg.isConnected || (event.type === 'pointermove' && releaseLost(drag.buttons, event));
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -18338,6 +21971,35 @@ window.addEventListener(
   },
   true,
 );
+// The finger that leads on the PDF area while the first one on the screen rests elsewhere. The browser calls that first
+// finger the primary one wherever it is, so the thumb that holds a tablet, resting on the panel, would make every finger
+// on the pages a second one, which here means a pinch. The first to land on the area after it leads instead, until it
+// lifts. PRIMARY_AWAY = the primary finger landed off the area.
+let PRIMARY_AWAY = false,
+  LEAD = null;
+function leadsOnPdf(event) {
+  return event.isPrimary || event.pointerId === LEAD;
+}
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType !== 'touch') return;
+    const onPdf = event.target instanceof Node && $('#left').contains(event.target);
+    if (event.isPrimary) {
+      PRIMARY_AWAY = !onPdf;
+      LEAD = null;
+    } else if (PRIMARY_AWAY && onPdf && LEAD === null) LEAD = event.pointerId;
+  },
+  true,
+);
+for (const eventType of ['pointerup', 'pointercancel'])
+  window.addEventListener(
+    eventType,
+    (event) => {
+      if (event.pointerId === LEAD) LEAD = null;
+    },
+    true,
+  );
 // A finger in [선택] mode that lands on a pin's number badge - its 44px press area reaches over the page's text - still
 // starts a box (DRAG.badge) once it moves: on a small page the badges' areas cover much of its left edge, where no drag
 // could start otherwise. A tap stays the badge's (its click), and so does a press that never passes TAP_SLOP, with the
@@ -18347,11 +22009,12 @@ $('#doc').addEventListener('pointerdown', (event) => {
   const element = eventElement(event);
   if (!element) return;
   const badge = element.closest('.mark [data-act=mark-jump]'),
-    mouse = event.pointerType === 'mouse';
-  const move = badge instanceof HTMLElement && (mouse || (SELMODE && event.isPrimary)) ? badgeMove(badge, mouse) : null;
-  if (badge && !move && (mouse || !SELMODE || !event.isPrimary)) return;
+    mouse = event.pointerType === 'mouse',
+    leads = leadsOnPdf(event);
+  const move = badge instanceof HTMLElement && (mouse || (SELMODE && leads)) ? badgeMove(badge, mouse) : null;
+  if (badge && !move && (mouse || !SELMODE || !leads)) return;
   // A second finger is a pinch: the box being drawn is discarded.
-  if (!event.isPrimary) {
+  if (!leads) {
     cancelDrag();
     cancelLongPress();
     TAP = null;
@@ -18362,6 +22025,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (DRAG) cancelDrag(); // its release never came
     if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
@@ -18370,6 +22034,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
       sy: startY,
       id: event.pointerId,
       mouse,
+      buttons: namesButtons(event),
       cx: event.clientX,
       cy: event.clientY,
       box: mouse && !badge ? newBox(pageElement) : null,
@@ -18394,7 +22059,8 @@ $('#doc').addEventListener('pointerdown', (event) => {
     t: setTimeout(() => {
       const longPress = LONG_PRESS;
       LONG_PRESS = null;
-      if (longPress) {
+      // A page that left the screen under the finger has no place to pick.
+      if (longPress?.pg.isConnected) {
         LONG_PRESS_PICKED = longPress.id;
         quickPick(longPress.pg, longPress.cx, longPress.cy);
       }
@@ -18422,8 +22088,14 @@ function hoverCursor(event) {
     });
 }
 // Keep the last readable endpoint across gutters, other cells and page margins.
-// The raw pointer is still needed for the tools and an explicit area choice.
-function strokeAt(drag, x, y) {
+// The raw pointer is still needed for the tools and an explicit area choice. `read` is followedText while the pointer
+// moves, which is all a step draws, and initialChoice on release.
+function strokeAt(
+  drag,
+  x,
+  y,
+  read,
+) {
   const number = Number(drag.pg.dataset.page);
   const page = !REPICK && dragPage(number)?.page;
   if (!page) return;
@@ -18434,11 +22106,12 @@ function strokeAt(drag, x, y) {
   }
   const frac = dragRect(number, startX, startY, x, y);
   const downhill = (x - startX) * (y - startY) >= 0;
-  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  const choice = read(page, frac, downhill, drag.lastText);
   if (choice.text && !choice.held) drag.lastText = { frac, downhill };
   return choice;
 }
 window.addEventListener('pointermove', (event) => {
+  if (DRAG && event.pointerId === DRAG.id && dragLost(DRAG, event)) cancelDrag();
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
@@ -18470,7 +22143,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const text = strokeAt(DRAG, x, y)?.text;
+  const text = strokeAt(DRAG, x, y, followedText)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -18527,6 +22200,10 @@ window.addEventListener('pointerup', (event) => {
   )
     clickOffNow(off.box);
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  if (dragLost(DRAG, event)) {
+    cancelDrag();
+    return;
+  }
   const drag = DRAG;
   DRAG = null;
   setMovingPin(null); // the hand is off the badge: the pin stands at its own strength again, moved or not
@@ -18551,7 +22228,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
-  const choice = strokeAt(drag, x, y);
+  const choice = strokeAt(drag, x, y, initialChoice);
   if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.
@@ -18615,7 +22292,7 @@ function pressOutsideSelection(event) {
 }
 $('#left').addEventListener('pointerdown', (event) => {
   PRESS_OFF =
-    event.isPrimary && pressOutsideSelection(event)
+    leadsOnPdf(event) && pressOutsideSelection(event)
       ? {
           id: event.pointerId,
           mouse: event.pointerType === 'mouse',
@@ -18822,567 +22499,6 @@ function selectionRoom() {
     bottom,
   };
 }
-
-// ------------------------------------------------ PDF-area-only zoom - docs/handbook/viewer.md §PDF 영역 전용 확대
-// Browser zoom would also enlarge the sidebar and tool bar, so zoom input over the PDF area is intercepted to change
-// only the pages' scale (PAGE_SCALE).
-// - Desktop: Ctrl(Cmd)+wheel over #left, anchored to the pointer. A trackpad pinch also arrives as a wheel event with
-//   ctrlKey set, in Chrome and Firefox.
-// - Safari trackpad pinch: gesturestart/gesturechange (the event's scale).
-// - Keyboard Ctrl(Cmd) + = / + / - / 0 -> zoom in/out/fit width (never intercepted while an input field has focus -
-//   see the key handler).
-// - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
-//   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
-//   A page in selection mode has touch-action:none, so it goes through the same path.
-// - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
-//   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
-//   there).
-// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key.
-function zoomKey(event) {
-  const key = event.key,
-    code = event.code;
-  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
-  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
-  return null;
-}
-// The factor for one wheel tick. One mouse-wheel notch (|deltaY| >= 50 pixels, or a line or page unit) gets the same
-// ZOOM_STEP as one button press; a trackpad pinch's finely divided deltaY is composed via exp(-deltaY/100) - the
-// inverse of the formula Chrome uses to turn pinch scale into wheel events, so it grows in proportion to how far the
-// fingers spread. deltaY is clamped to +-18 so a single event never exceeds one button press's worth (ZOOM_STEP ~
-// exp(0.18)).
-function wheelFactor(deltaY, mode) {
-  if (!deltaY) return 1;
-  if (mode === 1 || mode === 2 || Math.abs(deltaY) >= 50) return deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-  return Math.exp(-Math.max(-18, Math.min(18, deltaY)) / 100);
-}
-(function () {
-  const pdfArea = $('#left');
-  let pendingFactor = 1,
-    wheelPoint = null,
-    wheelFrame = 0,
-    gestureStart = null,
-    pinchStart = null;
-  const flush = () => {
-    wheelFrame = 0;
-    if (pendingFactor === 1 || !wheelPoint) return;
-    const factor = pendingFactor;
-    pendingFactor = 1;
-    zoomTo(PAGE_SCALE * factor, wheelPoint[0], wheelPoint[1]);
-  };
-  pdfArea.addEventListener(
-    'wheel',
-    (event) => {
-      if (!(event.ctrlKey || event.metaKey) || isMarkdownDoc()) return;
-      event.preventDefault(); // a Markdown document's text zooms with the browser
-      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
-      wheelPoint = [event.clientX, event.clientY];
-      if (!wheelFrame) wheelFrame = requestAnimationFrame(flush);
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gesturestart',
-    (event) => {
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-      if (!pinchStart) gestureStart = { k: PAGE_SCALE };
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gesturechange',
-    (event) => {
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-      if (gestureStart && !pinchStart && event.scale > 0)
-        zoomTo(gestureStart.k * event.scale, event.clientX, event.clientY);
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gestureend',
-    (event) => {
-      gestureStart = null;
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-    },
-    { passive: false },
-  );
-  const midpointOf = (first, second) => [
-    (first.clientX + second.clientX) / 2,
-    (first.clientY + second.clientY) / 2,
-  ];
-  const fingerDistance = (first, second) =>
-    Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
-  let pinchFrame = 0,
-    last = null;
-  const apply = () => {
-    pinchFrame = 0;
-    if (!pinchStart || !last) return;
-    setScale((pinchStart.k * last.d) / pinchStart.d);
-    markZoomed();
-    zoomRestore(pinchStart.a, last.m[0], last.m[1]);
-  };
-  pdfArea.addEventListener(
-    'touchstart',
-    (event) => {
-      if (isMarkdownDoc()) {
-        pinchStart = null;
-        return;
-      }
-      if (event.touches.length !== 2) {
-        if (event.touches.length > 2) pinchStart = null;
-        return;
-      }
-      if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1],
-        midpoint = midpointOf(first, second);
-      cancelDrag();
-      cancelLongPress();
-      pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
-      last = { d: pinchStart.d, m: midpoint };
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'touchmove',
-    (event) => {
-      if (!pinchStart || event.touches.length !== 2) return;
-      if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1];
-      last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
-      if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
-    },
-    { passive: false },
-  );
-  const end = (event) => {
-    if (pinchStart && event.touches.length < 2) {
-      if (pinchFrame) {
-        cancelAnimationFrame(pinchFrame);
-        apply();
-      }
-      pinchStart = null;
-      last = null;
-    }
-  };
-  pdfArea.addEventListener('touchend', end);
-  pdfArea.addEventListener('touchcancel', end);
-})();
-
-// ------------------------------------------------ The comparison PDF's zoom (docs/handbook/viewer.md §변경 보기)
-// The changes view's own page geometry, zoom and rendering: its ratio is the comparison's alone, and nothing here
-// writes the manuscript's zoom or any other preference. REVISION_ZOOM: the ratio, the fit width and pane height it was
-// laid out at, the generation stale work compares against (gen), the generation a paint runs for (busy), the frame a
-// paint waits on, whether a paint was asked for while one ran (repaint), the pages, the reading point kept across a
-// layout (anchor) and the reset of the gesture state (resetInput).
-const REVISION_ZOOM = {
-  ratio: 1,
-  fit: 0,
-  height: 0,
-  gen: 0,
-  busy: 0,
-  frame: 0,
-  repaint: false,
-  holdPaint: false,
-  pages: [],
-  anchor: null,
-  resetInput: () => {},
-};
-// Sets the revision view's zoom ratio, for another module that changes it (ADR-0042 D1).
-function setRevisionZoomRatio(value) {
-  REVISION_ZOOM.ratio = value;
-}
-
-/** Clamp a requested ratio, including non-finite input, to the comparison range. */
-function revisionRatio(ratio) {
-  return Number.isNaN(ratio) ? 1 : Math.max(0.5, Math.min(5, ratio));
-}
-
-/** Only a ready, visible comparison PDF owns PDF zoom input. */
-function revisionPdfActive() {
-  return (
-    document.body.classList.contains('revision-open') &&
-    REVISION_VIEW.format === DIFF_FORMAT.PDF &&
-    REVISION_ZOOM.pages.length > 0
-  );
-}
-
-/** Synchronize the comparison toolbar without touching manuscript controls. */
-function drawRevisionZoom() {
-  $('#revision-zoom').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
-  const ready = revisionPdfActive();
-  $('#revision-zoom-value').textContent = Math.round(REVISION_ZOOM.ratio * 100) + '%';
-  $('#revision-zoom-out').disabled = !ready || REVISION_ZOOM.ratio <= 0.5;
-  $('#revision-zoom-in').disabled = !ready || REVISION_ZOOM.ratio >= 5;
-  $('#revision-fit').disabled = !ready;
-}
-
-/** Cancel a page and release its pixel allocation on zoom, eviction or exit. */
-function dropRevisionPage(item) {
-  if (item.task) {
-    item.task.cancel();
-    COMPARISON_PDF.tasks.delete(item.task);
-    item.task = null;
-  }
-  if (item.canvas) {
-    item.canvas.width = item.canvas.height = 0;
-    item.canvas.remove();
-    item.canvas = null;
-  }
-  delete item.el.dataset.state;
-}
-
-/** Invalidate asynchronous work and retained gesture anchors for a document visit. */
-function disposeRevisionZoom() {
-  ++REVISION_ZOOM.gen;
-  REVISION_ZOOM.resetInput();
-  REVISION_ZOOM.repaint = false;
-  if (REVISION_ZOOM.frame) {
-    cancelAnimationFrame(REVISION_ZOOM.frame);
-    REVISION_ZOOM.frame = 0;
-  }
-  REVISION_ZOOM.pages.forEach(dropRevisionPage);
-  REVISION_ZOOM.pages = [];
-  REVISION_ZOOM.anchor = null;
-  REVISION_ZOOM.fit = REVISION_ZOOM.height = 0;
-  drawRevisionZoom();
-}
-
-/** Remember the nearest page and fractional position under a viewport point. */
-function revisionAnchor(x, y) {
-  const box = $('#revision-pdf'),
-    boxRect = box.getBoundingClientRect();
-  x = x ?? boxRect.left + box.clientWidth / 2;
-  y = y ?? boxRect.top + box.clientHeight / 2;
-  let nearest = null,
-    distance = Infinity;
-  for (const item of REVISION_ZOOM.pages) {
-    const pageRect = item.el.getBoundingClientRect(),
-      gap = Math.max(pageRect.top - y, y - pageRect.bottom, 0);
-    if (gap < distance) {
-      nearest = item.el;
-      distance = gap;
-    }
-  }
-  if (!nearest) return null;
-  const pageRect = nearest.getBoundingClientRect();
-  return {
-    el: nearest,
-    fx: (x - pageRect.left) / pageRect.width,
-    fy: (y - pageRect.top) / pageRect.height,
-    x: x - boxRect.left,
-    y: y - boxRect.top,
-  };
-}
-
-/** Restore the same page point after layout, allowing ordinary edge clamping. */
-function restoreRevisionAnchor(anchor, x, y) {
-  if (!anchor || !anchor.el.isConnected) return;
-  const box = $('#revision-pdf'),
-    boxRect = box.getBoundingClientRect(),
-    pageRect = anchor.el.getBoundingClientRect();
-  box.scrollLeft += pageRect.left + pageRect.width * anchor.fx - (x ?? boxRect.left + anchor.x);
-  box.scrollTop += pageRect.top + pageRect.height * anchor.fy - (y ?? boxRect.top + anchor.y);
-}
-
-/** Measure usable width, excluding scroll-area padding and its scrollbar. */
-function revisionFitWidth() {
-  const box = $('#revision-pdf'),
-    style = getComputedStyle(box);
-  return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-}
-
-/** Move the retained reading point to the resized viewport's new center. */
-function resizeRevisionPdf() {
-  const box = $('#revision-pdf'),
-    anchor = REVISION_ZOOM.anchor ? { ...REVISION_ZOOM.anchor, x: box.clientWidth / 2, y: box.clientHeight / 2 } : null;
-  layoutRevisionPdf(anchor);
-}
-
-/** Release stale bitmaps and render visible pages at their current size. */
-function redrawRevisionPages() {
-  ++REVISION_ZOOM.gen;
-  REVISION_ZOOM.pages.forEach(dropRevisionPage);
-  scheduleRevisionPaint();
-}
-
-/** Resize pages in proportion to their paper widths and restore the anchor. During a pinch the existing bitmaps
- * scale with the pages so the browser can keep delivering events to the canvases the fingers landed on. */
-function layoutRevisionPdf(anchor) {
-  if (!revisionPdfActive()) return;
-  const box = $('#revision-pdf'),
-    fit = revisionFitWidth();
-  if (fit <= 0) return;
-  REVISION_ZOOM.fit = fit;
-  REVISION_ZOOM.height = box.clientHeight;
-  const width = fit * REVISION_ZOOM.ratio,
-    group = box.firstElementChild,
-    widest = Math.max(...REVISION_ZOOM.pages.map((item) => item.base.width));
-  if (group instanceof HTMLElement) group.style.width = width + 'px';
-  for (const item of REVISION_ZOOM.pages) {
-    const pageWidth = (width * item.base.width) / widest;
-    item.el.style.width = pageWidth + 'px';
-    item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
-  }
-  restoreRevisionAnchor(anchor);
-  REVISION_ZOOM.anchor = revisionAnchor();
-  drawRevisionZoom();
-  if (!REVISION_ZOOM.holdPaint) redrawRevisionPages();
-}
-
-/** Zoom around a pointer, a touch midpoint or the viewport center. */
-function revisionZoomTo(ratio, x, y, anchor) {
-  if (!revisionPdfActive()) return;
-  const point = anchor || revisionAnchor(x, y);
-  REVISION_ZOOM.ratio = revisionRatio(ratio);
-  layoutRevisionPdf(point);
-  if (anchor) {
-    restoreRevisionAnchor(anchor, x, y);
-    REVISION_ZOOM.anchor = revisionAnchor();
-  }
-}
-
-/** Apply the same button step as the manuscript, or restore fit width. */
-function revisionZoom(action) {
-  revisionZoomTo(action === 'fit' ? 1 : REVISION_ZOOM.ratio * (action === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP));
-}
-
-/** Obtain page geometry without allocating canvases; abandon stale PDF visits. */
-async function mountRevisionPdf(pdf, seq, docKey, id) {
-  const generation = REVISION_ZOOM.gen,
-    pages = [];
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-    const page = await pdf.getPage(pageNumber);
-    if (generation !== REVISION_ZOOM.gen || !revisionCurrent(seq, docKey, id)) return;
-    const pageElement = document.createElement('div');
-    pageElement.className = 'revision-page';
-    pageElement.dataset.page = String(pageNumber);
-    pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
-    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null });
-  }
-  const group = document.createElement('div');
-  group.className = 'revision-pages';
-  for (const item of pages) group.append(item.el);
-  $('#revision-pdf').replaceChildren(group);
-  REVISION_ZOOM.pages = pages;
-  layoutRevisionPdf(null);
-  drawRevisionZoom();
-  if (REVISION_VIEW.target && REVISION_VIEW.target.page) {
-    pages[Math.min(REVISION_VIEW.target.page, pages.length) - 1]?.el.scrollIntoView({ block: 'start' });
-    drawPinGuide();
-  }
-  REVISION_ZOOM.anchor = revisionAnchor();
-  scheduleRevisionPaint();
-}
-
-/** Coalesce scroll/layout updates and release canvases outside a viewport margin. */
-function scheduleRevisionPaint() {
-  if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
-  REVISION_ZOOM.frame = requestAnimationFrame(() => {
-    REVISION_ZOOM.frame = 0;
-    void paintRevisionPdf();
-  });
-}
-
-/** Render near pages serially with a pixel cap; canceled work never reports errors. */
-async function paintRevisionPdf() {
-  if (REVISION_ZOOM.holdPaint || !revisionPdfActive()) return;
-  if (REVISION_ZOOM.busy === REVISION_ZOOM.gen) {
-    REVISION_ZOOM.repaint = true;
-    return;
-  }
-  REVISION_ZOOM.repaint = false;
-  const generation = REVISION_ZOOM.gen;
-  REVISION_ZOOM.busy = generation;
-  try {
-    const box = $('#revision-pdf'),
-      boxRect = box.getBoundingClientRect(),
-      margin = box.clientHeight * 1.5;
-    const near = REVISION_ZOOM.pages.filter((item) => {
-      const pageRect = item.el.getBoundingClientRect();
-      const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
-      if (!keep) dropRevisionPage(item);
-      return keep;
-    });
-    near.sort(
-      (left, right) =>
-        Math.abs(left.el.getBoundingClientRect().top - boxRect.top) -
-        Math.abs(right.el.getBoundingClientRect().top - boxRect.top),
-    );
-    for (const item of near) {
-      if (REVISION_ZOOM.holdPaint || generation !== REVISION_ZOOM.gen || !revisionPdfActive()) return;
-      if (item.canvas || item.el.dataset.state === 'error') continue;
-      const pageRect = item.el.getBoundingClientRect();
-      if (pageRect.bottom < boxRect.top - margin || pageRect.top > boxRect.bottom + margin) continue;
-      const canvas = document.createElement('canvas'),
-        width = item.el.clientWidth,
-        height = item.el.clientHeight;
-      const target = canvasBackingTarget(width, height, Math.min(2, devicePixelRatio || 1), VECTOR_PIXEL_CAP);
-      canvas.width = target.bw;
-      canvas.height = target.bh;
-      item.canvas = canvas;
-      item.el.append(canvas);
-      item.el.dataset.state = 'loading';
-      const viewport = item.page.getViewport({ scale: width / item.base.width });
-      const canvasContext = canvas.getContext('2d');
-      // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
-      if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
-      const task = item.page.render({
-        canvasContext,
-        viewport,
-        transform: [target.bw / width, 0, 0, target.bh / height, 0, 0],
-      });
-      item.task = task;
-      COMPARISON_PDF.tasks.add(task);
-      try {
-        await task.promise;
-        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) item.el.dataset.state = 'ready';
-      } catch (error) {
-        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
-          item.el.dataset.state = 'error';
-          $('#revision-info').hidden = true;
-          $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
-        }
-      } finally {
-        COMPARISON_PDF.tasks.delete(task);
-        if (item.task === task) item.task = null;
-      }
-    }
-  } catch (error) {
-    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
-      $('#revision-info').hidden = true;
-      $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
-    }
-  } finally {
-    if (REVISION_ZOOM.busy === generation) {
-      REVISION_ZOOM.busy = 0;
-      if (REVISION_ZOOM.repaint) scheduleRevisionPaint();
-    }
-  }
-}
-
-/** Comparison input stays on its scroll area; detach gesture state on document exit. */
-(function revisionZoomInputs() {
-  const box = $('#revision-pdf');
-  let frame = 0,
-    pendingFactor = 1,
-    point = null;
-  let gesture = null;
-  let touch = null;
-  /** Apply the composed wheel gesture only to the current comparison. */
-  const flush = () => {
-    frame = 0;
-    const factor = pendingFactor,
-      wheelPoint = point;
-    pendingFactor = 1;
-    point = null;
-    if (wheelPoint) revisionZoomTo(REVISION_ZOOM.ratio * factor, wheelPoint[0], wheelPoint[1]);
-  };
-  REVISION_ZOOM.resetInput = () => {
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
-    pendingFactor = 1;
-    point = null;
-    gesture = null;
-    touch = null;
-    REVISION_ZOOM.holdPaint = false;
-  };
-  box.addEventListener(
-    'wheel',
-    (event) => {
-      if (!revisionPdfActive() || !(event.ctrlKey || event.metaKey)) return;
-      event.preventDefault();
-      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
-      point = [event.clientX, event.clientY];
-      if (!frame) frame = requestAnimationFrame(flush);
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'gesturestart',
-    (event) => {
-      if (!revisionPdfActive()) return;
-      event.preventDefault();
-      gesture = { ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(event.clientX, event.clientY) };
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'gesturechange',
-    (event) => {
-      if (!gesture || touch || !revisionPdfActive() || !(event.scale > 0)) return;
-      event.preventDefault();
-      revisionZoomTo(gesture.ratio * event.scale, event.clientX, event.clientY, gesture.anchor);
-    },
-    { passive: false },
-  );
-  box.addEventListener('gestureend', () => {
-    gesture = null;
-  });
-  /** Contacts on other controls do not participate in the comparison gesture. */
-  const pdfTouches = (event) =>
-    Array.from(event.touches).filter((finger) => finger.target instanceof Node && box.contains(finger.target));
-  /** Distance and midpoint of the two touches in viewport coordinates. */
-  const points = ([first, second]) => ({
-    distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
-    x: (first.clientX + second.clientX) / 2,
-    y: (first.clientY + second.clientY) / 2,
-  });
-  /** A finger landing or lifting can leave a new pair. Its current spread starts at the current zoom. */
-  const syncTouches = (event) => {
-    if (!revisionPdfActive()) return;
-    const fingers = pdfTouches(event);
-    if (fingers.length === 2) {
-      if (event.cancelable) event.preventDefault();
-      const pinch = points(fingers);
-      REVISION_ZOOM.holdPaint = true;
-      touch = { distance: pinch.distance, ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(pinch.x, pinch.y) };
-    } else {
-      touch = null;
-      if (!fingers.length && REVISION_ZOOM.holdPaint) {
-        REVISION_ZOOM.holdPaint = false;
-        redrawRevisionPages();
-      }
-    }
-  };
-  box.addEventListener('touchstart', syncTouches, { passive: false });
-  box.addEventListener('touchend', syncTouches, { passive: false });
-  box.addEventListener('touchcancel', syncTouches, { passive: false });
-  box.addEventListener(
-    'touchmove',
-    (event) => {
-      if (!touch || !revisionPdfActive()) return;
-      const fingers = pdfTouches(event);
-      if (fingers.length !== 2) return;
-      if (event.cancelable) event.preventDefault();
-      const pinch = points(fingers);
-      revisionZoomTo((touch.ratio * pinch.distance) / touch.distance, pinch.x, pinch.y, touch.anchor);
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (revisionPdfActive()) {
-        // A resize may clamp the scroll before its observer runs: the reading point read before stays until the layout
-        // handles it.
-        if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) <= 0.5 && box.clientHeight === REVISION_ZOOM.height)
-          REVISION_ZOOM.anchor = revisionAnchor();
-        scheduleRevisionPaint();
-      }
-    },
-    { passive: true },
-  );
-  const observer = new ResizeObserver(() => {
-    if (!revisionPdfActive()) return;
-    if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) > 0.5 || box.clientHeight !== REVISION_ZOOM.height)
-      resizeRevisionPdf();
-  });
-  observer.observe(box);
-})();
 
 // ------------------------------------------------ The range ladder's levels
 // What a ladder's rung applies to: the composer's selection or an edit card.
@@ -19724,7 +22840,204 @@ function lostElementTag(pin) {
     : null;
 }
 
+// ------------------------------------------------ The column a person reads on the main pane's pages
+// Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
+// finger or pen on one, or the element on one that last took the focus. The reading point a translation-pair switch
+// asks the pair place of stands at that x (pdf/view-pair-place.ts pairReadingPoint), so on a page set in two columns
+// it stands in the column being read rather than always in the left one. Kept as a fraction of the page's width, so it
+// holds across zoom, pages and documents; the side pane's pages do not count.
+
+// How far a finger or pen may travel between its press and its lift for the press to count as a tap (px): a longer
+// travel is a drag, which says nothing about where the person reads.
+const TAP_TRAVEL = 10;
+
+// The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
+let POINTED_X = null;
+// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
+// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
+// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
+// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
+// type: its tap counts while a finger rests on the screen.
+let PRESSED = null;
+
+// The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
+function mainPage(element) {
+  return element ? findClosest(element, '#doc .pg', HTMLElement) : null;
+}
+// Keeps clientX across page as the pointed x, when the page has a width and the x lies within it.
+function keepPointed(page, clientX) {
+  const rect = page.getBoundingClientRect();
+  if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) return;
+  POINTED_X = (clientX - rect.left) / rect.width;
+}
+// The pointed x (a fraction of a page's width), or null while nothing on the main pane's pages was pointed at.
+function pointedX() {
+  return POINTED_X;
+}
+// Listens for the mouse's moves, the taps and the focus on the main pane's pages (once, at boot).
+function watchPairPointer() {
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (event.pointerType !== 'mouse') return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.pointerType === 'mouse') return;
+      PRESSED =
+        event.isPrimary && mainPage(eventElement(event))
+          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
+          : null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      const pressed = PRESSED;
+      if (!pressed || pressed.pointer !== event.pointerId) return;
+      PRESSED = null;
+      if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > TAP_TRAVEL) return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { capture: true, passive: true },
+  );
+  // The browser taking the gesture over (a scroll or a pinch) cancels the press: it was no tap.
+  document.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener('focusin', (event) => {
+    const target = eventElement(event),
+      page = mainPage(target);
+    if (!target || !page) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) keepPointed(page, (rect.left + rect.right) / 2);
+  });
+}
+
+// ------------------------------------------------ The translation pair's place on the pages
+// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
+// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
+// flash on the answer's boxes as the pages arrive.
+// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
+const PAIR_FLASH_MS = 1200;
+
+// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
+// down.
+function readingHeight(area) {
+  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+}
+// How far under the PDF pane's top the reading point stands (px).
+function pairReadingDepth() {
+  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
+}
+// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
+// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
+// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
+// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
+// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
+// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
+// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
+// laid out (the changes view hides the PDF area: every box is empty).
+function pairReadingPoint() {
+  if (!META || !META.pages_build) return null;
+  const area = popoverFreeArea(),
+    middle = (area.left + area.right) / 2,
+    y = readingHeight(area),
+    pointed = pointedX();
+  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
+    const rect = pageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
+    const across = pointed === null ? middle : rect.left + pointed * rect.width,
+      x = across >= area.left && across <= area.right ? across : middle,
+      point = {
+        page: Number(pageElement.dataset.page),
+        x: (x - rect.left) / rect.width,
+        y: (y - rect.top) / rect.height,
+        depth: y - $('#left').getBoundingClientRect().top,
+        pageHeight: rect.height,
+      };
+    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
+    return point;
+  }
+  return null;
+}
+// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
+// scroll.
+function depthScrollTop(pageBox, y, depth) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    want = pdfArea.getBoundingClientRect().top + depth;
+  return Math.max(
+    0,
+    Math.min(
+      pdfArea.scrollHeight - pdfArea.clientHeight,
+      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
+    ),
+  );
+}
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
+// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
+function placeAtDepth(page, y, depth, instant) {
+  const pageBox = document.getElementById('p' + page);
+  if (!pageBox) return;
+  if (instant) {
+    endJumpForScroll();
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    return;
+  }
+  glideTo(depthScrollTop(pageBox, y, depth));
+  arrivalWatch(() => {
+    const currentBox = document.getElementById('p' + page);
+    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+  });
+}
+// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
+function clearPairFlash() {
+  document.removeEventListener('pointerdown', clearPairFlash, true);
+  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
+}
+// The main pane's box of page `page`, or null while it is not drawn.
+function mainPageBox(page) {
+  return document.getElementById('p' + page);
+}
+// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
+// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
+// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
+// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
+function flashPairBoxes(boxes, pageBox = mainPageBox) {
+  clearPairFlash();
+  let drawn = 0;
+  for (const piece of boxes) {
+    const pageElement = pageBox(piece.page);
+    if (!pageElement) continue;
+    drawn += 1;
+    const box = newBox(pageElement);
+    box.dataset.pairFlash = '';
+    boxOnFrac(box, piece.frac);
+    void box.offsetWidth;
+    box.classList.add('flash');
+    box.addEventListener('animationend', () => box.remove(), { once: true });
+    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
+  }
+  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
+}
+
 /** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
+
 const MARKDOWN_LIMITS = Object.freeze({
   nesting: 20,
   blocks: 30000,
@@ -19736,8 +23049,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
-// mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source (none under a
+// notice); while a newer source is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -19749,6 +23062,7 @@ const MARKDOWN_VIEW = {
   lines: [],
   mtime: null,
   drawn: null,
+  drawnLines: [],
   asked: null,
   at: 0,
   limit: null,
@@ -19794,9 +23108,10 @@ function setShownDocument(doc) {
   MARKDOWN_VIEW.shown = doc;
 }
 
-/** Record that the lines on screen are now the ones of the source last read. */
-function recordDrawnSource() {
+/** Record that the lines on screen are now the ones of the source last read, or none under a notice. */
+function recordDrawnSource(isNotice) {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
+  MARKDOWN_VIEW.drawnLines = isNotice ? [] : MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -19831,12 +23146,13 @@ function clearMarkdownHeadings() {
   MARKDOWN_VIEW.heads = [];
 }
 
-/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
-function prepareMarkdownColumn(doc, limit, shown) {
+/** Consume the requested reading anchor. When the place cannot be read off the column or put back in it now (measured
+ * false), it becomes the spot, marked to be put back once it can. */
+function prepareMarkdownColumn(doc, limit, measured) {
   const want = MARKDOWN_VIEW.want;
   MARKDOWN_VIEW.want = null;
   MARKDOWN_VIEW.limit = limit;
-  if (!shown) {
+  if (!measured) {
     const spot = MARKDOWN_VIEW.spot;
     if (want)
       MARKDOWN_VIEW.spot = {
@@ -19845,6 +23161,7 @@ function prepareMarkdownColumn(doc, limit, shown) {
         top: 0,
         el: null,
         line: want.line,
+        lines: want.lines,
         key: '',
         frac: 0,
         past: 0,
@@ -19935,8 +23252,9 @@ function countedTagElement(tag, context) {
 // - inside its box (hiddenBox), so no line reads in another order than its source; a box is two elements against
 // MARKDOWN_LIMITS.elements (markedBox) and one unit of work (isPauseDue). A string with none of them, nearly every one,
 // is one text node after one native test (isPlainText). The byte-order mark that starts the file is kept as on the text
-// surface (isKeptInSequence's first): line 1 is then a paragraph (the mark is no indent, no '#', no '<'), so the mark
-// is the first text drawn (the render context's bom). A marked character's box, counted on the draw's render context.
+// surface (isKeptInSequence's first) where a paragraph or the front matter opens the document: it is then the first
+// text drawn (the render context's bom). Any other first block is read without it (md-parse.mjs parseMarked). A marked
+// character's box, counted on the draw's render context.
 function markedBox(character, context) {
   if ((context.els += 2) > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
   context.marked++;
@@ -20012,9 +23330,11 @@ function mapLines(element, token, kind, context) {
 // ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
 const KATEX_VERSION = '__KATEX_VERSION__';
 // TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
-// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
+// until it has answered, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
 // final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
 const TEX_RENDERER = { state: 'none', lib: null };
+// The one load, from the first request on: whoever asks while it is out waits for the same answer.
+let TEX_LOADING = null;
 // The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
 const TEX_CLOSE = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
 // Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
@@ -20026,13 +23346,22 @@ function hasMath(tokens) {
   }
   return false;
 }
-// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
-// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
-// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
-// unreadable, so a stylesheet that does not arrive counts as no renderer.
-async function loadTexRenderer() {
-  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
-  TEX_RENDERER.state = 'off';
+// The renderer, or null when it is not to be had. One attempt per page, which every draw that asks while it is out waits
+// for: a draw answered before the load would keep its math as source characters although the renderer comes a moment
+// later (a document saved again or changed while it loads, the pane beside it).
+function loadTexRenderer() {
+  TEX_LOADING ??= fetchTexRenderer().then((lib) => {
+    TEX_RENDERER.lib = lib;
+    TEX_RENDERER.state = lib ? 'ready' : 'off';
+    return lib;
+  });
+  return TEX_LOADING;
+}
+// The module from this origin (the page imports it, never the parse worker - that one returns tokens and touches no
+// DOM, architecture.md 불변식 9) and its stylesheet, both with the bundle's version, so a cached copy never needs
+// revalidating; null when either does not come. Unstyled KaTeX markup is unreadable, so a stylesheet that does not
+// arrive counts as no renderer.
+async function fetchTexRenderer() {
   let katexModule = null;
   try {
     katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
@@ -20040,11 +23369,7 @@ async function loadTexRenderer() {
     return null;
   }
   const lib = texLibraryOf(katexModule);
-  if (!lib) return null;
-  if (!(await loadTexStyle())) return null;
-  TEX_RENDERER.lib = lib;
-  TEX_RENDERER.state = 'ready';
-  return lib;
+  return lib && (await loadTexStyle()) ? lib : null;
 }
 // Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
 function isKatexLibrary(value) {
@@ -20555,6 +23880,16 @@ function appendLabel(parent, text) {
   return true;
 }
 
+/** The words of one label. A piece of it with a place of its own (x) starts a line, which parts it from the words before;
+ * one without goes on in the same line, as a bold or slanted part of a word does. */
+function labelWords(label) {
+  return Array.from(label.childNodes, (piece) =>
+    piece instanceof Element && piece.hasAttribute('x') ? ' ' + piece.textContent : piece.textContent,
+  )
+    .join('')
+    .trim();
+}
+
 /** Read only the worker's tags and double-quoted attributes. Even a detached XML parser in
  * WebKit can trigger page policy reports for inline styles and its own malformed-input error page. */
 function diagramSvg(raw) {
@@ -20597,11 +23932,229 @@ function diagramSvg(raw) {
     }
   }
   if (stack.length || !drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')) return null;
+  // A title or description (accTitle, accDescr) comes as it was written, with the tag that ends a label's line.
+  for (const said of drawing.querySelectorAll('title,desc'))
+    said.textContent = (said.textContent || '').replace(/<br[ \t]*\/?>/gi, ' ');
   const description =
-    drawing.querySelector('title')?.textContent ||
-    Array.from(drawing.querySelectorAll('text'), (element) => element.textContent).join(' · ');
+    drawing.querySelector('title')?.textContent || Array.from(drawing.querySelectorAll('text'), labelWords).join(' · ');
   drawing.setAttribute('aria-label', description || 'Mermaid');
   return drawing;
+}
+
+/** Locate a saved selection for reading without changing the source coordinates used by editing. */
+
+/** Match the spelling used by stored source anchors. Keep punctuation and case. */
+function normalizedLine(text) {
+  return text.replace(/\s+/gu, ' ').trim();
+}
+
+/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
+function words(text) {
+  return normalizedLine(text.replace(/[*`~]/gu, ''));
+}
+
+/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
+function sourceIndex(source) {
+  let normalized, plain, body;
+  return {
+    lines: () => (normalized ??= source.map(normalizedLine)),
+    passage: (quote) => {
+      plain ??= source.map((line) => words(line) || '\0');
+      body ??= plain.join(' ');
+      return uniquePassage(plain, body, quote);
+    },
+  };
+}
+
+/** Return a range only when the complete passage occurs in one place in the document. */
+function uniquePassage(lines, body, quote) {
+  const needle = words(quote);
+  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const at = body.indexOf(needle);
+  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
+  let start = 0,
+    low = 0;
+  for (const [index, line] of lines.entries()) {
+    const end = start + line.length;
+    if (!low && end > at) low = index + 1;
+    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
+    start = end + 1;
+  }
+  return null;
+}
+
+/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
+function imageDestination(line) {
+  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
+}
+
+/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
+ * The ends can move independently when the middle of a block was edited. */
+function pairedRange(lines, anchor, length, inside) {
+  const { head, tail, head_off, tail_off } = anchor;
+  const single = length === 1 + head_off + tail_off;
+  let result = null;
+  let start = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line === head && (single || head !== tail || start < 0)) start = i;
+    if (line !== tail || start < 0 || (!single && start === i)) continue;
+    const low = start + 1 - head_off,
+      high = i + 1 + tail_off;
+    start = -1;
+    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
+    if (result) return null;
+    result = { lo: low, hi: high, context: false };
+  }
+  return result;
+}
+
+/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
+function contextLine(lines, head) {
+  const image = imageDestination(head);
+  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
+    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
+  );
+  if (!image && !seeds.length) return null;
+  let result = null;
+  for (const [index, line] of lines.entries()) {
+    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
+    if (result) return null;
+    result = { lo: index + 1, hi: index + 1, context: !image };
+  }
+  return result;
+}
+
+/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
+ * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
+function locateSourceLines(pin, source, index = sourceIndex(source)) {
+  const { lo: low, hi: high, anchor, quote } = pin;
+  if (!low || !high || high < low || !source.length) return null;
+  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
+  if (!anchor?.head || !anchor.tail) return stored;
+  const { head, tail, head_off, tail_off } = anchor;
+  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
+  if (
+    !wrapped &&
+    stored &&
+    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
+    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
+  )
+    return stored;
+  const lines = index.lines();
+  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
+  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
+  if (pair && (!wrapped || excerpt || !quote)) return pair;
+  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
+  return contextLine(lines, head);
+}
+
+/** The first two places (their first lines) where lines of text stand in source, whole and together. */
+function placesOf(source, text) {
+  const places = [];
+  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
+    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
+  return places;
+}
+
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source, want) {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  if (
+    want.lo >= 1 &&
+    want.lo - 1 + lineCount <= source.length &&
+    text.every((line, index) => source[want.lo - 1 + index] === line)
+  )
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  const [only, another] = placesOf(source, text);
+  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet) {
+  const lines = new Map();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** How many lines two versions of a source share at their start (top) and, past those, at their end (bottom). */
+function sharedEnds(before, after) {
+  const shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  return { top, bottom };
+}
+
+/** The line of each text that stands once in lines first..last of source; 0 for a text that stands there again. */
+function singlePlaces(source, first, last) {
+  const places = new Map();
+  for (let line = first; line <= last; line++) {
+    const text = source[line - 1];
+    places.set(text, places.has(text) ? 0 : line);
+  }
+  return places;
+}
+
+/** The line of a later version of a source (after) where a reader of line in this one (before) goes on reading.
+ *
+ * Unlike carriedLines it always answers, for a place on screen and not for a pin. Between the parts the versions share
+ * at both ends, a line is known again by a text that stands once in each version. Any other line - an edited one, or a
+ * '}' that stands many times - keeps its distance from the nearest line above it that is known again, but does not pass
+ * the nearest one below; so a line that was removed gives the one kept before it. O(lines). */
+function followedLine(before, after, line) {
+  const { top, bottom } = sharedEnds(before, after),
+    lastBefore = before.length - bottom,
+    lastAfter = after.length - bottom;
+  if (line <= top) return line;
+  if (line > lastBefore) return line + after.length - before.length;
+  const were = singlePlaces(before, top + 1, lastBefore),
+    are = singlePlaces(after, top + 1, lastAfter);
+  const placeOf = (at) => (were.get(before[at - 1]) && are.get(before[at - 1])) || 0;
+  let above = line,
+    below = line + 1;
+  while (above > top && !placeOf(above)) above--;
+  while (below <= lastBefore && !placeOf(below)) below++;
+  const start = above > top ? placeOf(above) : top,
+    end = below <= lastBefore ? placeOf(below) : lastAfter + 1;
+  return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
+}
+
+/** The line of the source on screen (drawn) where a reading place stands: the one it was read on, followed from the source
+ * it is counted in (lines) through what was added, removed or moved since, as its number then names other text. A place
+ * that names no source keeps its number, and line 0 is the top of any source. */
+function lineOfPlace(place, drawn) {
+  const { line, lines } = place;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+
+/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
+ * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
+ * where the same text stands more than once. Between the changes only text that stands once in both versions is known
+ * again: a line like 'enabled = true' that several sections write names none of them. */
+function carriedLines(before, after, first, last) {
+  if (first < 1 || last > before.length) return null;
+  const shift = after.length - before.length,
+    shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  const above = last <= top,
+    below = first > before.length - bottom;
+  if (above && (!below || shift === 0)) return { lo: first, hi: last };
+  if (below && !above) return { lo: first + shift, hi: last + shift };
+  const text = before.slice(first - 1, last),
+    [place, another] = placesOf(after, text);
+  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
+  return { lo: place, hi: place + last - first };
 }
 
 /** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
@@ -20720,53 +24273,90 @@ function quotedPassage(leaves, quote, pick) {
 /** Track the reading anchor through scrolling, heading jumps, redraws and reflow. */
 
 let HEADING_JUMP = null;
-// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
-// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
-// by measuring them all.
+// The elements that carry lines, in document order (line spans and blocks). Where a reader sees them (shownTop) their tops
+// never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is found by
+// halving (lineElementAt), never by measuring them all.
 function lineElements() {
   const column = $('#md');
   return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
 }
-// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
+// The code block that a line element stands in when that block scrolls inside itself, else null.
+function scrollingBlock(element) {
+  const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
+  return pre && pre.scrollHeight > pre.clientHeight ? pre : null;
+}
+// The element whose place in the column a line element has, for a place to come back to: for a line of a code block that
+// scrolls inside itself that block, which a new drawing shows from its first line again, else the element.
+function standing(element) {
+  const pre = scrollingBlock(element);
+  return (pre && findClosest(pre, '[data-lo]', HTMLElement)) || element;
+}
+// Where a line element's top is seen (viewport px): a line that a scrolling code block does not show measures as if the
+// lines ran on over what stands around it, and counts at the edge of the block behind which it is.
+function shownTop(element) {
+  const top = element.getBoundingClientRect().top,
+    box = scrollingBlock(element)?.getBoundingClientRect();
+  return box ? Math.min(Math.max(top, box.top), box.bottom) : top;
+}
+// The last of elements whose top is seen at or above y (viewport px), or null before the first. O(log n) measures.
 function lineElementAt(elements, y) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (elements[middle].getBoundingClientRect().top <= y) {
+    if (shownTop(elements[middle]) <= y) {
       at = middle;
       low = middle + 1;
     } else high = middle - 1;
   }
   return at < 0 ? null : elements[at];
 }
-// The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top.
+// The element to come back to when y (viewport px) is at the document area's top: the one there (lineElementAt), for a
+// line of a scrolling code block that block (standing).
+function placeElementAt(elements, y) {
+  const element = lineElementAt(elements, y);
+  return element && standing(element);
+}
+// The reading spot: the line span or block at the pane's top (placeElementAt), its first line and the px of it above
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
+// nothing can be measured: the line of the spot kept for the way back. null: there is none.
 function readingAnchor() {
   const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
-  const top = pane.getBoundingClientRect().top,
-    element = lineElementAt(lineElements(), top);
-  return element
-    ? {
-        line: +(element.dataset.line || element.dataset.lo || 0),
-        off: top - element.getBoundingClientRect().top,
-        top: pane.scrollTop,
-      }
-    : null;
+  if (!$('#md')) return null;
+  const elements = lineElements(),
+    top = pane.getBoundingClientRect().top,
+    element = pane.scrollTop > 0 ? placeElementAt(elements, top) : null;
+  if (!elements.length || !isColumnShown()) {
+    const spot = MARKDOWN_VIEW.spot;
+    return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
+  }
+  if (!element) return { line: 0, off: 0 };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    key: lineKey(element),
+    lines: MARKDOWN_VIEW.drawnLines,
+  };
 }
+// The line of the drawing on screen where a reading place stands (lineOfPlace).
+function lineNow(place) {
+  return lineOfPlace(place, MARKDOWN_VIEW.drawnLines);
+}
+// Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
+// (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
+// at the document's top.
 function restoreReadingAnchor(anchor) {
-  const pane = $('#left');
-  if (!anchor) {
-    return;
-  }
-  const element = lineLeaves(anchor.line, anchor.line)[0];
+  if (!anchor) return;
+  const pane = $('#left'),
+    line = lineNow(anchor),
+    element = elementForLine(line, anchor.key);
   if (!element) {
-    pane.scrollTop = anchor.top;
+    pane.scrollTop = 0;
     return;
   }
-  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
+  const into = carriesLine(element, line) ? anchor.off : 0;
+  pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
 // The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
@@ -20774,7 +24364,7 @@ function restoreReadingAnchor(anchor) {
 // the spot is read while the width stands - on each scroll's frame and after each draw (readSpot) - and put back once
 // the width has moved (keepReadingSpot): from relayout, and from the column's ResizeObserver, which runs after the
 // layout and before the paint. A scroll the reflow itself makes (an offset cut back to the new height) reads only after
-// the spot is back. Reads the spot now: the line element at the document area's top (lineElementAt) and how far down it
+// the spot is back. Reads the spot now: the line element at the document area's top (placeElementAt) and how far down it
 // the top is (frac, 0-1, and past: the px below the element's end when the top falls in the room after it - the rest of
 // a line's leading, a block's margin, which no reflow changes; el null at the very top), the column's width and the
 // pane's scroll offset (top), and whether the chosen lines (.md-sel) are on screen. A read at a width that is not the
@@ -20782,7 +24372,7 @@ function restoreReadingAnchor(anchor) {
 // keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
 // before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
 // again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
+// the column's showing makes is not the person's. Nor is anything read or put back under a notice, which draws no line.
 function readSpot(force) {
   const column = $('#md'),
     pane = $('#left');
@@ -20790,12 +24380,13 @@ function readSpot(force) {
     setReadingSpot(null);
     return;
   }
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const spot = MARKDOWN_VIEW.spot,
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
   const top = pane.getBoundingClientRect().top,
-    element = pane.scrollTop > 0 ? lineElementAt(lineElements(), top) : null,
+    element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
     into = rect ? top - rect.top : 0;
   setReadingSpot({
@@ -20804,7 +24395,8 @@ function readSpot(force) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
-    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
     off: null,
@@ -20812,16 +24404,24 @@ function readSpot(force) {
     again: false,
   });
 }
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
-// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
-function spotElement(spot) {
+// The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
+// that line (elementForLine). null: the very top.
+function spotElement(spot, line) {
   if (spot.el && spot.el.isConnected) return spot.el;
-  if (!spot.line) return null;
+  return line ? elementForLine(line, spot.key) : null;
+}
+// The kind of line element a place was read on: a line span, or a block starting on the line.
+function lineKey(element) {
+  return element.dataset.line ? 'line' : 'lo';
+}
+// The element drawn for line: of the kind it was read on (key), else the first that carries the line (lineLeaves), else
+// - no text on screen is that line: a code block's fence, or a line that is gone - the nearest one that starts before it
+// (nearestLineElement).
+function elementForLine(line, key) {
   const column = $('#md'),
-    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
-    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
-  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
+    attribute = key === 'lo' ? 'data-lo' : 'data-line',
+    element = column ? findMaybe(column, '[' + attribute + '="' + line + '"]', HTMLElement) : null;
+  return element || lineLeaves(line, line)[0] || nearestLineElement(line);
 }
 // The last line element that starts at or before line (lineElements are in document order, their first lines never
 // going back), or null when none does.
@@ -20853,23 +24453,21 @@ function keepReadingSpot() {
     column = $('#md'),
     pane = $('#left');
   if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const width = column.getBoundingClientRect().width;
   if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
   if (goOnToHeading()) {
     readSpot(true);
     return;
   } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
+  const line = lineNow(spot),
+    element = spotElement(spot, line);
   if (!element) {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
       into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
+        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
@@ -20936,24 +24534,32 @@ function isChosenSeen() {
 // spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
 // those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
 function lineLeaves(first, last) {
+  return lineLeafFinder()(first, last);
+}
+/** lineLeaves for many ranges of the column as it is now: its elements are read once, for all of them. */
+function lineLeafFinder() {
   const column = $('#md');
-  if (!column) return [];
-  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
-    const line = +(element.dataset.line || 0);
-    return line >= first && line <= last;
-  });
-  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
-    const block = element,
-      start = +(block.dataset.lo || 0),
-      end = +(block.dataset.hi || 0);
-    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
-  });
-  const out = new Set();
-  for (const element of [...lines, ...blocks]) {
-    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
-    out.add(row && column.contains(row) ? row : element);
-  }
-  return [...out];
+  if (!column) return () => [];
+  const lines = findAll(column, '[data-line]', HTMLElement).map((element) => ({
+      element,
+      line: +(element.dataset.line || 0),
+    })),
+    blocks = findAll(column, '[data-lo]', HTMLElement).map((element) => ({
+      element,
+      start: +(element.dataset.lo || 0),
+      end: +(element.dataset.hi || 0),
+    }));
+  return (first, last) => {
+    const out = new Set();
+    const add = (element) => {
+      const row = findClosest(element, 'tr[data-lo]', HTMLElement);
+      out.add(row && column.contains(row) ? row : element);
+    };
+    for (const { element, line } of lines) if (line >= first && line <= last) add(element);
+    for (const { element, start, end } of blocks)
+      if (start <= last && end >= first && !element.querySelector('[data-line],[data-lo]')) add(element);
+    return [...out];
+  };
 }
 // Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
 // under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
@@ -21078,13 +24684,16 @@ function pairDiagrams(before, after) {
 }
 
 const SOURCE_BYTES = 16 * 1024;
+// A drawing may take this long once the renderer is there, and the renderer (785 KB) this long to arrive.
+const DRAW_MS = 2000,
+  LOAD_MS = 30000;
 function renderDiagram(code) {
   if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
     return Promise.resolve({ error: 'limit' });
   return new Promise((resolve) => {
     let worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' }); // told when its code is there
     } catch {
       resolve({ error: 'unavailable' });
       return;
@@ -21094,18 +24703,35 @@ function renderDiagram(code) {
       worker.terminate();
       resolve(reply);
     };
-    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    let timer = setTimeout(() => done({ error: 'unavailable' }), LOAD_MS);
     worker.onerror = (event) => {
       event.preventDefault();
       done({ error: 'unavailable' });
     };
     worker.onmessage = ({ data }) => {
-      if (typeof data?.svg === 'string') done({ svg: data.svg });
+      if (data?.ready === true) {
+        clearTimeout(timer);
+        timer = setTimeout(() => done({ error: 'timeout' }), DRAW_MS);
+      } else if (typeof data?.svg === 'string') done({ svg: data.svg });
       else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
       else done({ error: 'unsupported' });
     };
     worker.postMessage({ code });
   });
+}
+
+// What the last programs came to, newest last: the drawing, or that there is none to draw. A document drawn again - an
+// edit elsewhere in it, a return to it - has its unchanged diagrams at once, in the height they had.
+const known = new Map();
+const KNOWN_PROGRAMS = 32;
+function rememberDiagram(program, result) {
+  if ('error' in result && (result.error === 'timeout' || result.error === 'unavailable')) return; // may go well next time
+  known.delete(program);
+  known.set(program, result);
+  for (const oldest of known.keys()) {
+    if (known.size <= KNOWN_PROGRAMS) break;
+    known.delete(oldest);
+  }
 }
 
 function diagramPanel(svg) {
@@ -21137,7 +24763,8 @@ function renderFailure(pre, reason = 'unsupported') {
 
 // Detach, rather than copy, the source while the figure is visible. Its original line nodes and
 // comparison marks come back intact, and no hidden lines enter the reading-position search.
-function showDiagram(pre, code, body) {
+// isRead: the block stands in a document that is being read, whose reading place and pin marks follow the change.
+function showDiagram(pre, code, body, isRead) {
   const tools = document.createElement('span'),
     label = document.createElement('span');
   tools.className = 'md-diagram-tools';
@@ -21155,8 +24782,8 @@ function showDiagram(pre, code, body) {
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);
   const program = code.textContent || '';
-  function change(drawn) {
-    const here = !!pre.closest('#md');
+  function change(drawn, isRead = true) {
+    const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
@@ -21174,7 +24801,7 @@ function showDiagram(pre, code, body) {
     }
   }
   sourceViews.set(pre, () => change(false));
-  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'));
+  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'), isRead);
 }
 
 // A jump to a line within a program must reveal that line even while its worker is starting.
@@ -21188,25 +24815,82 @@ function revealDiagramSource(root, low, high) {
   }
 }
 
-async function drawDiagram(pre) {
+// A document about to be shown in place of its earlier drawing (before, of source lines were) keeps the source open of
+// each diagram the reader has it open for, found again by its fence's line in the new source (lines, lineOfPlace).
+function keepOpenSources(before, node, were, lines) {
+  for (const pre of findAll(before, fence, HTMLElement)) {
+    if (!sourceViews.has(pre) || pre.dataset.diagramSource !== undefined) continue;
+    const line = lineOfPlace({ line: Number(pre.dataset.lo), lines: were }, lines),
+      now = findMaybe(node, fence + '[data-lo="' + line + '"]', HTMLElement);
+    if (now) now.dataset.preferSource = 'true';
+  }
+}
+
+// The programs of a fence: its own, or both versions of it in a comparison. None when a character that hides or reorders
+// text is in it: its source stays, where the character shows in its box.
+function programsOf(pre) {
   const code = pre.querySelector('code');
-  if (!code) return;
-  const programs = compared.get(pre) || [code.textContent || ''];
-  const body = document.createElement('span');
-  body.className = 'md-diagram-body';
-  if (code.querySelector('.cc')) return renderFailure(pre);
+  if (!code || code.querySelector('.cc')) return [];
+  return compared.get(pre) || [code.textContent || ''];
+}
+async function drawDiagram(pre) {
+  const programs = programsOf(pre),
+    results = [];
   for (const program of programs) {
     if (!pre.isConnected) return;
-    const reply = await renderDiagram(program);
-    if (!pre.isConnected) return;
-    if ('error' in reply) return renderFailure(pre, reply.error);
-    const panel = diagramPanel(reply.svg);
+    const result = known.get(program) ?? (await renderDiagram(program));
+    rememberDiagram(program, result);
+    results.push(result);
+    if ('error' in result) break;
+  }
+  if (pre.isConnected) placeDiagram(pre, results, true);
+}
+// How much drawing (characters of SVG) is put in a document while it goes on the page, in one task: some twenty diagrams
+// of a usual size. The rest come as the reader nears them, as new ones do.
+const PLACED_AT_ONCE = 256 * 1024;
+// The drawings a fence came to before, or null: one of its programs is not known (drawDiagram asks a renderer), or it has
+// none to draw.
+function knownResults(pre) {
+  const programs = programsOf(pre),
+    results = [];
+  for (const program of programs) {
+    const result = known.get(program);
+    if (!result) return null;
+    results.push(result);
+  }
+  return results.length ? results : null;
+}
+// Draws the known fences of a document being put on the page, before anyone reads it, from the reading place (line)
+// outwards until PLACED_AT_ONCE is reached: those left are still to draw.
+function placeKnownDiagrams(blocks, line) {
+  const away = (pre) => Math.max(Number(pre.dataset.lo) - line, line - Number(pre.dataset.hi), 0),
+    left = [];
+  let room = PLACED_AT_ONCE;
+  for (const pre of blocks.slice().sort((one, other) => away(one) - away(other))) {
+    const results = room > 0 ? knownResults(pre) : null;
+    if (results) {
+      placeDiagram(pre, results, false);
+      for (const result of results) if ('svg' in result) room -= result.svg.length;
+    } else left.push(pre);
+  }
+  return left;
+}
+// Puts what a fence's programs came to in the block: the drawings, or why there is none above the source.
+function placeDiagram(pre, results, isRead) {
+  const code = pre.querySelector('code');
+  if (!code) return;
+  if (!results.length) return renderFailure(pre);
+  const body = document.createElement('span');
+  body.className = 'md-diagram-body';
+  for (const result of results) {
+    if ('error' in result) return renderFailure(pre, result.error);
+    const panel = diagramPanel(result.svg);
     if (!panel) return renderFailure(pre);
     body.append(panel);
   }
   const [before, after] = findAll(body, '.md-diagram', HTMLElement);
   if (after) pairFigures(before, after);
-  showDiagram(pre, code, body);
+  showDiagram(pre, code, body, isRead);
 }
 
 let drawing = false;
@@ -21230,14 +24914,23 @@ async function drawVisible() {
   }
 }
 
+// The pane that scrolls element. An observer's margin reaches past the edge of its root alone: with the page as the root,
+// the pane still cuts at its own edge whatever is outside it.
+function scrollerOf(element) {
+  let pane = element.parentElement;
+  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  return pane;
+}
+
 // Each surface owns at most one set of off-screen fences. Disconnect the old observer
 // even when the next document has no diagrams.
 const observers = new Map();
-function prepareDiagrams(root) {
+// line: the source line the reader will stand at, 0 for the top.
+function prepareDiagrams(root, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
   observers.get(surface)?.disconnect();
   observers.delete(surface);
-  const blocks = findAll(root, fence, HTMLElement);
+  const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
   const observer = new IntersectionObserver(
     (entries) => {
@@ -21249,7 +24942,7 @@ function prepareDiagrams(root) {
       }
       void drawVisible();
     },
-    { rootMargin: '250px' },
+    { root: scrollerOf(root), rootMargin: '250px' },
   );
   observers.set(surface, observer);
   for (const pre of blocks) observer.observe(pre);
@@ -21410,6 +25103,30 @@ function limitText(limit) {
       return translate('Markdown을 읽지 못해 원문 줄로 보입니다');
   }
 }
+/** Why a Markdown text is not drawn for limit (MARKDOWN_LIMIT), as a sentence of its own: for a view that shows no source
+ * lines in its place (the rendered compare), where limitText would say that it does. */
+function limitReason(limit) {
+  switch (limit) {
+    case MARKDOWN_LIMIT.NESTING:
+      return translateTemplate('중첩이 {max}단을 넘습니다', { max: MARKDOWN_LIMITS.nesting });
+    case MARKDOWN_LIMIT.BLOCKS:
+      return translateTemplate('블록이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.blocks) });
+    case MARKDOWN_LIMIT.INLINES:
+      return translateTemplate('글 조각이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.inlines) });
+    case MARKDOWN_LIMIT.ELEMENTS:
+      return translateTemplate('그릴 요소가 너무 많습니다(한도 {max}개)', {
+        max: formatCount(MARKDOWN_LIMITS.elements),
+      });
+    case MARKDOWN_LIMIT.TIME:
+      return translateTemplate('읽는 데 {s}초가 넘게 걸립니다', { s: MARKDOWN_LIMITS.ms / 1000 });
+    case MARKDOWN_LIMIT.LOAD:
+      return translate('Markdown 파서를 불러오지 못했습니다');
+    case MARKDOWN_LIMIT.NUL:
+      return translate('원문에 NUL 문자(U+0000)가 있습니다');
+    default:
+      return translate('Markdown을 읽지 못했습니다');
+  }
+}
 // Source lines (default: those on screen, MARKDOWN_VIEW.lines) as line spans in a new div of class className -
 // span(text, line) makes the empty span of line number line - for the text surface (buildTextView), the Markdown
 // surface's line view (lineView) and the side pane's text document (split/view-source.ts). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
@@ -21555,20 +25272,47 @@ function jobAnswer(job, value) {
   if (!isRecord(value) || value.id !== job.id) return null;
   return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
 }
+// The parse workers whose code has arrived (md-parse.mjs, {ready:true}).
+const READY_WORKERS = new WeakSet();
+// The timer that ends a parse on worker, through stop: MARKDOWN_LIMITS.ms once the worker can parse. One that was just
+// started fetches its code first, and until that is here the parse waits as any read of this server does
+// (API_WAIT.READ): a slow connection, or a busy machine, is no document too hard to parse.
+function parseTimer(worker, stop) {
+  return READY_WORKERS.has(worker)
+    ? setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms)
+    : setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD }), API_WAIT.READ);
+}
+// Takes the worker's word that it can parse now, and gives the job waiting on it, if any, its time from here. false for
+// any other message.
+function noteWorkerReady(
+  worker,
+  value,
+  job,
+  stop,
+) {
+  if (!isRecord(value) || value.ready !== true) return false;
+  READY_WORKERS.add(worker);
+  if (job) {
+    clearTimeout(job.t);
+    job.t = parseTimer(worker, stop);
+  }
+  return true;
+}
 // Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs out of time
+// (parseTimer), fails to load or is taken over is stopped (terminate) and a new one starts next time.
 function parseMarkdown(text) {
   stopMarkdownParse(null);
   return new Promise((resolve) => {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
+          const job = MARKDOWN_JOB;
+          if (noteWorkerReady(started, message.data, job, stopMarkdownParse)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           MARKDOWN_JOB = null;
@@ -21587,7 +25331,7 @@ function parseMarkdown(text) {
     MARKDOWN_JOB = {
       id,
       resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stopMarkdownParse),
     };
     const question = {
       id,
@@ -21801,6 +25545,22 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. Only the codes of letters and of the printed characters markdown-it writes so (a
+// space, quotes, brackets, '\', '^', '|') are read: any other ('%23', '%25' or '%0A' in a file's name, a character that
+// hides or reorders text) stays, and an address with a scheme or a host is shown as it is asked.
+function shownAddress(raw) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  return raw
+    .replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+      try {
+        return decodeURIComponent(codes).replace(/[\p{C}\p{Z}]/gu, encodeURIComponent);
+      } catch (error) {
+        return codes;
+      }
+    })
+    .replace(/%(?:2[02]|3[CE]|5[B-E]|60|7[B-D])/gi, decodeURIComponent);
+}
 
 /** Draw a link according to the action allowed for its destination. */
 
@@ -21859,7 +25619,7 @@ function drawLink(href, context) {
   }
   // A link that does not open: a disabled link to assistive technology, reachable by Tab (the focus shows its
   // description, as a hover does), and a tap shows the description instead of picking the block (pickSelection).
-  const shown = markHiddenPlain(target.href),
+  const shown = markHiddenPlain(shownAddress(target.href)),
     inert = countedElement('span', context),
     tip =
       target.why === 'out'
@@ -22059,11 +25819,12 @@ function* drawImage(
     return box;
   }
   const fallback = countedElement('span', context),
-    shownSource = markHiddenPlain(raw);
+    address = shownAddress(raw),
+    shownSource = markHiddenPlain(address);
   fallback.className = 'md-img';
   fallback.append(translate('그림') + ': ');
   // the alt text is drawn text, as the paragraph's, its marked characters in their boxes, pausing as it does
-  yield* drawText(fallback, alt || raw, work, context);
+  yield* drawText(fallback, alt || address, work, context);
   fallback.dataset.tip =
     place.why === 'remote'
       ? translateTemplate('원격 그림은 불러오지 않습니다 · {src}', { src: shownSource })
@@ -22323,170 +26084,6 @@ function* drawInline(
   }
 }
 
-/** Locate a saved selection for reading without changing the source coordinates used by editing. */
-
-/** Match the spelling used by stored source anchors. Keep punctuation and case. */
-function normalizedLine(text) {
-  return text.replace(/\s+/gu, ' ').trim();
-}
-
-/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
-function words(text) {
-  return normalizedLine(text.replace(/[*`~]/gu, ''));
-}
-
-/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
-function sourceIndex(source) {
-  let normalized, plain, body;
-  return {
-    lines: () => (normalized ??= source.map(normalizedLine)),
-    passage: (quote) => {
-      plain ??= source.map((line) => words(line) || '\0');
-      body ??= plain.join(' ');
-      return uniquePassage(plain, body, quote);
-    },
-  };
-}
-
-/** Return a range only when the complete passage occurs in one place in the document. */
-function uniquePassage(lines, body, quote) {
-  const needle = words(quote);
-  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
-  const at = body.indexOf(needle);
-  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
-  let start = 0,
-    low = 0;
-  for (const [index, line] of lines.entries()) {
-    const end = start + line.length;
-    if (!low && end > at) low = index + 1;
-    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
-    start = end + 1;
-  }
-  return null;
-}
-
-/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
-function imageDestination(line) {
-  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
-}
-
-/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
- * The ends can move independently when the middle of a block was edited. */
-function pairedRange(lines, anchor, length, inside) {
-  const { head, tail, head_off, tail_off } = anchor;
-  const single = length === 1 + head_off + tail_off;
-  let result = null;
-  let start = -1;
-  for (const [i, line] of lines.entries()) {
-    if (line === head && (single || head !== tail || start < 0)) start = i;
-    if (line !== tail || start < 0 || (!single && start === i)) continue;
-    const low = start + 1 - head_off,
-      high = i + 1 + tail_off;
-    start = -1;
-    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
-    if (result) return null;
-    result = { lo: low, hi: high, context: false };
-  }
-  return result;
-}
-
-/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
-function contextLine(lines, head) {
-  const image = imageDestination(head);
-  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
-    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
-  );
-  if (!image && !seeds.length) return null;
-  let result = null;
-  for (const [index, line] of lines.entries()) {
-    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
-    if (result) return null;
-    result = { lo: index + 1, hi: index + 1, context: !image };
-  }
-  return result;
-}
-
-/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
- * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
-function locateSourceLines(pin, source, index = sourceIndex(source)) {
-  const { lo: low, hi: high, anchor, quote } = pin;
-  if (!low || !high || high < low || !source.length) return null;
-  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
-  if (!anchor?.head || !anchor.tail) return stored;
-  const { head, tail, head_off, tail_off } = anchor;
-  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
-  if (
-    !wrapped &&
-    stored &&
-    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
-    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
-  )
-    return stored;
-  const lines = index.lines();
-  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
-  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
-  if (pair && (!wrapped || excerpt || !quote)) return pair;
-  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
-  return contextLine(lines, head);
-}
-
-/** The first two places (their first lines) where lines of text stand in source, whole and together. */
-function placesOf(source, text) {
-  const places = [];
-  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
-    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
-  return places;
-}
-
-/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
- * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
- * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
- * vouch for. */
-function linesWhere(source, want) {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  if (
-    want.lo >= 1 &&
-    want.lo - 1 + lineCount <= source.length &&
-    text.every((line, index) => source[want.lo - 1 + index] === line)
-  )
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  const [only, another] = placesOf(source, text);
-  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
-}
-
-/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
-function snippetLines(snippet) {
-  const lines = new Map();
-  for (const row of String(snippet || '').split('\n')) {
-    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
-    if (match) lines.set(Number(match[1]), match[2] || '');
-  }
-  return lines;
-}
-
-/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
- * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
- * where the same text stands more than once. Between the changes only text that stands once in both versions is known
- * again: a line like 'enabled = true' that several sections write names none of them. */
-function carriedLines(before, after, first, last) {
-  if (first < 1 || last > before.length) return null;
-  const shift = after.length - before.length,
-    shared = Math.min(before.length, after.length);
-  let top = 0,
-    bottom = 0;
-  while (top < shared && before[top] === after[top]) top++;
-  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
-  const above = last <= top,
-    below = first > before.length - bottom;
-  if (above && (!below || shift === 0)) return { lo: first, hi: last };
-  if (below && !above) return { lo: first + shift, hi: last + shift };
-  const text = before.slice(first - 1, last),
-    [place, another] = placesOf(after, text);
-  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
-  return { lo: place, hi: place + last - first };
-}
-
 // A reading hint never owns the source coordinates. All offsets refer to the input
 // text (PDF.js compact flow, or a source line), even when markup is discarded.
 
@@ -22738,15 +26335,24 @@ function chosenPlace(chosen, first, last) {
   const before = chosenFrom.get(pick);
   return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
+// The lines of the drawing the chosen ones stand on (chosenPlace). Null when nothing is chosen in this document's text.
+function chosenLines(chosen) {
+  if (!chosen || !isMarkdownDoc() || chosen.file !== MARKDOWN_VIEW.file || isRegion(chosen)) return null;
+  return chosen.lo && chosen.hi ? chosenPlace(chosen, chosen.lo, chosen.hi) : null;
+}
+// A document about to be shown keeps the source of a diagram open where lines of its program are chosen: under the
+// drawing they would not be seen.
+function openChosenSource(node) {
+  const place = chosenLines(shownChoice());
+  if (place) revealDiagramSource(node, place.lo, place.hi);
+}
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
-  const low = chosen && chosen.lo,
-    high = chosen && chosen.hi;
+  const place = chosenLines(chosen);
   let passage = null;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const place = chosenPlace(chosen, low, high);
-    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
+  if (place) {
+    const leaves = lineLeaves(place.lo, place.hi);
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -22793,18 +26399,27 @@ function drawPinMarks() {
     review = [];
   const rows = new Map(),
     top = column.getBoundingClientRect().top;
-  const index = sourceIndex(MARKDOWN_VIEW.lines);
-  for (const pin of pins) {
-    const inReview = pinState(pin) === PIN_STATE.REVIEW;
+  const index = sourceIndex(MARKDOWN_VIEW.lines),
+    leavesOf = lineLeafFinder();
+  // Every pin's place is read before any is drawn: a badge put in between would have the browser lay the document out
+  // again for the next pin's.
+  const placed = pins.flatMap((pin) => {
     const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
     // Keep a live open pin's line tint while its server-side position catches up with a redraw.
     // A closed pin never relies on the old line number after its anchor has moved.
-    const range = found && !found.context ? found : !inReview && !pin.stale ? pin : null;
-    if (!range) continue;
-    const leaves = lineLeaves(range.lo, range.hi);
-    if (!leaves.length) continue;
-    const lost = !!pin.stale;
+    const range = found && !found.context ? found : pinState(pin) !== PIN_STATE.REVIEW && !pin.stale ? pin : null;
+    if (!range) return [];
+    const leaves = leavesOf(range.lo, range.hi);
+    if (!leaves.length) return [];
     const passage = found && !found.context ? pinPassage(pin, leaves) : null;
+    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
+    // a paragraph, list or table, so it moves no text).
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    return [{ pin, range, leaves, passage, y }];
+  });
+  for (const { pin, range, leaves, passage, y } of placed) {
+    const inReview = pinState(pin) === PIN_STATE.REVIEW,
+      lost = !!pin.stale;
     if (passage) (inReview ? review : open).push(passage);
     else
       leaves.forEach((element) => {
@@ -22812,9 +26427,7 @@ function drawPinMarks() {
         if (inReview) element.classList.add('rv');
         if (lost) element.classList.add('st');
       });
-    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
-    // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    // Pins whose first lines share a height stack down.
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');
@@ -22834,15 +26447,16 @@ function drawPinMarks() {
     badge.textContent = String(pin.id);
     badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     badge.dataset.tip =
       '#' +
       pin.id +
       ' · ' +
       lineRange(range.lo, range.hi) +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
   paintPassages('limn-md-open', open);
@@ -23118,7 +26732,7 @@ function htmlPlaceholder(token, context) {
         .find((line) => line.trim()) || '';
   const label = countedElement('span', context);
   label.className = 'md-html-l';
-  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count });
+  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count, n: count });
   let head = '';
   let taken = 0;
   for (const character of first.trim()) {
@@ -23226,7 +26840,9 @@ function* renderTokens(
   context,
 ) {
   const renderer = makeRenderer(root, context),
-    work = { n: 0 };
+    work = { n: 0 },
+    opening = tokens[0]?.map?.[0] === 0 ? tokens[0].type : ''; // what line 1 is
+  if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     let last = i;
@@ -23294,8 +26910,8 @@ function makeRenderer(root, context) {
       yield* drawInline(markdownToken, top, work, context);
       const heading = context.heads[context.heads.length - 1];
       if (heading && heading.el === top) {
-        heading.title = (top.textContent || '').trim();
-        heading.slug = headingSlug(heading.title);
+        heading.title = headingText(top).trim();
+        heading.slug = headingSlug(headingText(top, '.md-html-in,.md-pic,.md-img'));
       }
       if (top.tagName === 'P' && top.querySelectorAll('.md-pic').length === 1 && !(top.textContent || '').trim())
         top.classList.add('md-fig'); // a paragraph that is one image
@@ -23409,12 +27025,22 @@ function* drawFrontMatter(
     if (isPauseDue(work)) yield;
   }
 }
-// GitHub's heading slug: lower case, punctuation dropped, spaces to '-'. Pure.
-function headingSlug(title) {
-  return String(title)
-    .trim()
+/**
+ * The text of a drawn heading (or a part of it) as its source reads: a drawn formula is its TeX, not the glyphs, MathML
+ * and annotation KaTeX draws for it. Elements that match leftOut give nothing - for the slug a raw HTML tag and an
+ * image, which GitHub reads no text from.
+ */
+function headingText(node, leftOut = '') {
+  if (node instanceof Text) return node.data;
+  if (!(node instanceof HTMLElement) || (leftOut && node.matches(leftOut))) return '';
+  return node.dataset.tex ?? Array.from(node.childNodes, (child) => headingText(child, leftOut)).join('');
+}
+// GitHub's heading slug: lower case, spaces to '-', and everything dropped but '-' and what Ruby's \p{Word} holds -
+// letters, their combining marks, decimal digits ('²' and '½' are none) and '_' with its like. Pure.
+function headingSlug(text) {
+  return String(text)
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\s-]/gu, '')
     .replace(/\s/g, '-');
 }
 
@@ -23433,15 +27059,17 @@ function newApartParser() {
 // stopApartParse ended it. A parse still waiting is ended first.
 function parseApart(parser, text) {
   stopApartParse(parser, null);
+  const stop = (answer) => stopApartParse(parser, answer);
   return new Promise((resolve) => {
     let worker = parser.worker;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        parser.worker = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = parser.worker = started;
         worker.onmessage = (message) => {
-          const job = parser.job,
-            answer = job && jobAnswer(job, message.data);
+          const job = parser.job;
+          if (noteWorkerReady(started, message.data, job, stop)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           parser.job = null;
@@ -23449,7 +27077,7 @@ function parseApart(parser, text) {
         };
         worker.onerror = (event) => {
           event.preventDefault();
-          stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.LOAD });
+          stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
         };
       }
     } catch (error) {
@@ -23460,7 +27088,7 @@ function parseApart(parser, text) {
     parser.job = {
       id,
       resolve,
-      t: setTimeout(() => stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stop),
     };
     const question = {
       id,
@@ -23525,40 +27153,95 @@ async function buildApart(
   return root;
 }
 
-// A file's part of a source diff: its path and its patch text.
+// Comparing two sequences and two texts: what the changes view's comparisons share. Pure.
 
-/** Read the new-side line ranges of patch hunks, including the anchor of a deletion. */
-function hunkRanges(text) {
-  const out = [];
-  for (const match of String(text || '').matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = +match[1],
-      count = match[2] === undefined ? 1 : +match[2];
-    out.push([start, start + Math.max(count, 1) - 1]);
+// the most cells one block or word comparison fills; past it the blocks between the common ends are all changed
+const MAX_DIFF_CELLS = 4e6;
+// One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
+// added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
+// and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
+// A compare's work budget (COMPARE_WORK_STEPS steps), spent by commonSubsequence, blockOps and markChangedWords.
+// The longest common subsequence of left and right (same tests two items) as ops in order - {t:'eq',a,b}, {t:'del',a},
+// {t:'ins',b} - its common ends taken first, and within each gap the deletions before the insertions. Its table's cells
+// are spent from budget (when given); past MAX_DIFF_CELLS or what the budget has left the middle is all deleted and
+// inserted (never a wrong match) and the budget is spent out, so the compare pairs nothing more. Pure but for the
+// budget.
+function commonSubsequence(
+  left,
+  right,
+  same,
+  budget,
+) {
+  const ops = [];
+  let start = 0;
+  while (start < left.length && start < right.length && same(left[start], right[start])) start++;
+  let leftEnd = left.length,
+    rightEnd = right.length;
+  while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+    leftEnd--;
+    rightEnd--;
   }
-  return out;
-}
-
-function pinFileIndex(files, file) {
-  file = String(file || '');
-  let best = -1,
-    bestLength = 0;
-  files.forEach((entry, index) => {
-    const name = entry.name;
-    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
-      best = index;
-      bestLength = name.length;
+  for (let i = 0; i < start; i++) ops.push({ t: 'eq', a: i, b: i });
+  const leftGap = leftEnd - start,
+    rightGap = rightEnd - start;
+  if (budget) budget.left -= left.length + right.length; // the ends just walked
+  if (leftGap * rightGap > MAX_DIFF_CELLS || (budget && leftGap * rightGap > budget.left)) {
+    if (budget && leftGap * rightGap) budget.left = 0;
+    for (let i = start; i < leftEnd; i++) ops.push({ t: 'del', a: i, b: -1 });
+    for (let j = start; j < rightEnd; j++) ops.push({ t: 'ins', a: -1, b: j });
+  } else {
+    if (budget) budget.left -= leftGap * rightGap;
+    const rowWidth = rightGap + 1,
+      table = new Uint32Array((leftGap + 1) * rowWidth);
+    for (let i = leftGap - 1; i >= 0; i--)
+      for (let j = rightGap - 1; j >= 0; j--)
+        table[i * rowWidth + j] = same(left[start + i], right[start + j])
+          ? table[(i + 1) * rowWidth + j + 1] + 1
+          : Math.max(table[(i + 1) * rowWidth + j], table[i * rowWidth + j + 1]);
+    let leftAt = 0,
+      rightAt = 0;
+    while (leftAt < leftGap && rightAt < rightGap) {
+      if (same(left[start + leftAt], right[start + rightAt])) {
+        ops.push({ t: 'eq', a: start + leftAt, b: start + rightAt });
+        leftAt++;
+        rightAt++;
+      } else if (table[(leftAt + 1) * rowWidth + rightAt] >= table[leftAt * rowWidth + rightAt + 1]) {
+        ops.push({ t: 'del', a: start + leftAt, b: -1 });
+        leftAt++;
+      } else {
+        ops.push({ t: 'ins', a: -1, b: start + rightAt });
+        rightAt++;
+      }
     }
-  });
-  return best;
+    for (; leftAt < leftGap; leftAt++) ops.push({ t: 'del', a: start + leftAt, b: -1 });
+    for (; rightAt < rightGap; rightAt++) ops.push({ t: 'ins', a: -1, b: start + rightAt });
+  }
+  for (let k = 0; k < left.length - leftEnd; k++) ops.push({ t: 'eq', a: leftEnd + k, b: rightEnd + k });
+  return ops;
 }
-// A target without lines (a region pin's) touches none.
-function touchesPin(files, target, slack) {
-  const index = pinFileIndex(files, target.file),
-    { lo: first, hi: last } = target;
-  if (index < 0 || first == null || last == null) return false;
-  const reach = slack == null ? 5 : slack;
-  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
+// The words and marks of a text (pure): letters and digits together, every other visible character alone.
+function wordsOfText(text) {
+  return String(text).match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
 }
+// How alike two texts are, from their words (wordsOfText, found once per block however many blocks it is weighed
+// against): twice the words they share over all their words (1 for two empty texts). Pure.
+function wordLikeness(left, right) {
+  if (!left.length && !right.length) return 1;
+  const counts = new Map();
+  let shared = 0;
+  for (const word of left) counts.set(word, (counts.get(word) || 0) + 1);
+  for (const word of right) {
+    const count = counts.get(word) || 0;
+    if (count) {
+      shared++;
+      counts.set(word, count - 1);
+    }
+  }
+  return (2 * shared) / (left.length + right.length);
+}
+// the likeness above which a taken-out block and an added one of the same kind in one gap are one block changed in
+// place
+const PAIR_LIKENESS = 0.4;
 
 // ------------------------------------------------ The rendered compare of a Markdown document ([그린 비교])
 // The changes view's rendered compare (docs/handbook/viewer.md §변경 보기, ADR-0031). The document's own file on the
@@ -23586,8 +27269,6 @@ const RENDERED_COMPARE = {
   line: '',
   said: null,
 };
-// the most cells one block or word comparison fills; past it the blocks between the common ends are all changed
-const MAX_DIFF_CELLS = 4e6;
 // The most steps one compare spends matching (every subsequence's table cells) and pairing (the words of each pair of
 // blocks it weighs): past it no more blocks are paired and no more words marked - what is left is added and taken out
 // as it is, at once.
@@ -23603,9 +27284,11 @@ function isDrawnFromMarkdown() {
   return isMarkdownDoc() && !isTextDoc();
 }
 // ---------------- Blocks and their keys
-// One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
-// added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
-// and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
+// The lines of its side's source a drawn block came from; 0 when the block does not say.
+function sourceLines(block) {
+  const first = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo: first, hi: +(block.dataset.hi || block.dataset.rHi || first) };
+}
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
 function isNestedBlock(element) {
@@ -23681,8 +27364,6 @@ function compareUnits(root) {
         .filter((image) => isOwnPart(unit, image))
         .map((image) => (image.getAttribute('alt') || '').replace(/\s+/g, ' ').trim())
         .join('\u0001');
-    const firstLine = +(unit.dataset.lo || unit.dataset.rLo || 0),
-      lastLine = +(unit.dataset.hi || unit.dataset.rHi || firstLine);
     out.push({
       el: unit,
       tag,
@@ -23694,8 +27375,7 @@ function compareUnits(root) {
       box,
       grp: groupBoxes,
       alts,
-      lo: firstLine,
-      hi: lastLine,
+      ...sourceLines(unit),
     });
   }
   return out;
@@ -23882,91 +27562,10 @@ function unitReferences(unit, selector, skip) {
   return out.join(' ');
 }
 // ---------------- Comparing sequences
-// A compare's work budget (COMPARE_WORK_STEPS steps), spent by commonSubsequence, blockOps and markChangedWords.
+// A new compare's work budget (COMPARE_WORK_STEPS steps).
 function newCompareBudget() {
   return { left: COMPARE_WORK_STEPS };
 }
-// The longest common subsequence of left and right (same tests two items) as ops in order - {t:'eq',a,b}, {t:'del',a},
-// {t:'ins',b} - its common ends taken first, and within each gap the deletions before the insertions. Its table's cells
-// are spent from budget (when given); past MAX_DIFF_CELLS or what the budget has left the middle is all deleted and
-// inserted (never a wrong match) and the budget is spent out, so the compare pairs nothing more. Pure but for the
-// budget.
-function commonSubsequence(
-  left,
-  right,
-  same,
-  budget,
-) {
-  const ops = [];
-  let start = 0;
-  while (start < left.length && start < right.length && same(left[start], right[start])) start++;
-  let leftEnd = left.length,
-    rightEnd = right.length;
-  while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
-    leftEnd--;
-    rightEnd--;
-  }
-  for (let i = 0; i < start; i++) ops.push({ t: 'eq', a: i, b: i });
-  const leftGap = leftEnd - start,
-    rightGap = rightEnd - start;
-  if (budget) budget.left -= left.length + right.length; // the ends just walked
-  if (leftGap * rightGap > MAX_DIFF_CELLS || (budget && leftGap * rightGap > budget.left)) {
-    if (budget && leftGap * rightGap) budget.left = 0;
-    for (let i = start; i < leftEnd; i++) ops.push({ t: 'del', a: i, b: -1 });
-    for (let j = start; j < rightEnd; j++) ops.push({ t: 'ins', a: -1, b: j });
-  } else {
-    if (budget) budget.left -= leftGap * rightGap;
-    const rowWidth = rightGap + 1,
-      table = new Uint32Array((leftGap + 1) * rowWidth);
-    for (let i = leftGap - 1; i >= 0; i--)
-      for (let j = rightGap - 1; j >= 0; j--)
-        table[i * rowWidth + j] = same(left[start + i], right[start + j])
-          ? table[(i + 1) * rowWidth + j + 1] + 1
-          : Math.max(table[(i + 1) * rowWidth + j], table[i * rowWidth + j + 1]);
-    let leftAt = 0,
-      rightAt = 0;
-    while (leftAt < leftGap && rightAt < rightGap) {
-      if (same(left[start + leftAt], right[start + rightAt])) {
-        ops.push({ t: 'eq', a: start + leftAt, b: start + rightAt });
-        leftAt++;
-        rightAt++;
-      } else if (table[(leftAt + 1) * rowWidth + rightAt] >= table[leftAt * rowWidth + rightAt + 1]) {
-        ops.push({ t: 'del', a: start + leftAt, b: -1 });
-        leftAt++;
-      } else {
-        ops.push({ t: 'ins', a: -1, b: start + rightAt });
-        rightAt++;
-      }
-    }
-    for (; leftAt < leftGap; leftAt++) ops.push({ t: 'del', a: start + leftAt, b: -1 });
-    for (; rightAt < rightGap; rightAt++) ops.push({ t: 'ins', a: -1, b: start + rightAt });
-  }
-  for (let k = 0; k < left.length - leftEnd; k++) ops.push({ t: 'eq', a: leftEnd + k, b: rightEnd + k });
-  return ops;
-}
-// The words and marks of a text (pure): letters and digits together, every other visible character alone.
-function wordsOfText(text) {
-  return String(text).match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
-}
-// How alike two texts are, from their words (wordsOfText, found once per block however many blocks it is weighed
-// against): twice the words they share over all their words (1 for two empty texts). Pure.
-function wordLikeness(left, right) {
-  if (!left.length && !right.length) return 1;
-  const counts = new Map();
-  let shared = 0;
-  for (const word of left) counts.set(word, (counts.get(word) || 0) + 1);
-  for (const word of right) {
-    const count = counts.get(word) || 0;
-    if (count) {
-      shared++;
-      counts.set(word, count - 1);
-    }
-  }
-  return (2 * shared) / (left.length + right.length);
-}
-// the likeness above which a taken-out block and an added one of the same kind in one gap are one block changed in
-// place
-const PAIR_LIKENESS = 0.4;
 // the fewest characters a block taken out and an identical one added elsewhere need to count as one moved block
 const MOVE_MIN_CHARS = 6;
 // The block ops of two sides (pure over the units, but for the budget): commonSubsequence over the keys, then in each
@@ -24557,11 +28156,13 @@ function layColumn(
       previous = placeTakenOut(block, unit.el, oldRoot, previous, next(index), newRoot, boxes);
       return;
     }
-    // blocks moved together (a section) leave one line: the first one's, widened to their lines
+    // blocks moved together (a section), standing together where they are now too, leave one line: the first one's,
+    // widened to their lines
     const last = index > 0 ? ops[index - 1] : null;
     if (
       last &&
       last.t === 'from' &&
+      operation.b === last.b + 1 &&
       previous &&
       previous.classList.contains('mdc-ghost') &&
       parentBoxTag(unit.el, oldRoot) === parentBoxTag(oldUnits[last.a].el, oldRoot)
@@ -24768,19 +28369,22 @@ function compareSideDraw() {
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
-// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
-// live() is false.
+// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root}, or {why} and whether it may be drawn
+// when asked for again (again: the parser did not load); {root:null,why:''} once live() is false.
 async function drawSide(
   lines,
   live,
 ) {
   if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
-  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
+  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitReason(MARKDOWN_LIMIT.NUL) };
   const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
-  if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
+  if (!parsed.ok) {
+    const limit = String(parsed.limit || MARKDOWN_LIMIT.ERROR);
+    return { root: null, why: limitReason(limit), again: limit === MARKDOWN_LIMIT.LOAD };
+  }
   const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
-  return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
+  return root ? { root } : { root: null, why: live() ? limitReason(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document
 // docKey: reads both sides, draws and compares them, lays them out in one column, rings a pin's blocks when the view
@@ -24827,6 +28431,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     scope = pinDiff && pinDiff.data ? { ...(pinDiff.data.scope || {}), whole: String(pinDiff.data.diff || '') } : null;
   } catch (error) {
     if (live()) {
+      RENDERED_COMPARE.key = ''; // coming back to [그린 비교], or pressing it again, reads again
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       pane.replaceChildren(
         compareNotice(
@@ -24856,6 +28461,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
   if (!live()) return;
   if (!oldSide.root || !newSide.root) {
+    if (oldSide.again || newSide.again) RENDERED_COMPARE.key = ''; // as after a failed read of the two versions
     pane.replaceChildren(
       compareNotice(
         translateTemplate('그려 비교하지 못했습니다 — {why}', {
@@ -24918,7 +28524,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
-  const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
+  const at = ringPinBlocks(pinTarget, scope, newUnits, answer, view);
   sayCompareStatus(answer, counts, missingOld || missingNew);
   if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
@@ -25006,17 +28612,20 @@ function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
     sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
-// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
-// the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
-// changed ones first. The compare is the whole commit's (ADR-0031 D6: it has no pin-only side), so when the pin owns
-// part of it the line says so and points at [소스 diff], which shows the pin's hunks alone. Returns the change group to
-// open at (-1: none), and leaves on the pin the line the guide says (pinTarget.mdcMsg).
-/** @param side the new side GET /api/revision-source gave */
+// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks - those of the new side whose lines meet the
+// pin's own changes (the server's hunks of the pin, scope) or else its lines, and those the changes took out, which
+// only the old side has - ringed in the review colour, the changed ones first. The compare is the whole commit's
+// (ADR-0031 D6: it has no pin-only side), so when the pin owns part of it the line says so and points at [소스 diff],
+// which shows the pin's hunks alone. Returns the change group to open at (-1: none), and leaves on the pin the line the
+// guide says (pinTarget.mdcMsg).
+/** @param sides what GET /api/revision-source gave
+ * @param column the two sides laid in one (layColumn) */
 function ringPinBlocks(
   pinTarget,
   scope,
   newUnits,
-  side,
+  sides,
+  column,
 ) {
   const target = REVISION_VIEW.target;
   if (target && !pinTarget)
@@ -25026,23 +28635,26 @@ function ringPinBlocks(
   // now. A hunk counts git's lines (LF only); the blocks count the screen's (the side's lines): gitToScreenRange turns
   // one into the other
   const firstLine = pinTarget.lo || 0,
-    map = side && side.git_line_starts,
-    lineCount = side && side.lines ? side.lines.length : 0,
-    hunks = (diff) => hunkRanges(diff).map((range) => gitToScreenRange(map, lineCount, range));
+    hunks = (diff, which) => {
+      const side = sides[which];
+      return hunkRanges(diff, which).map((range) =>
+        gitToScreenRange(side && side.git_line_starts, side && side.lines ? side.lines.length : 0, range),
+      );
+    },
+    within = (block, ranges) =>
+      !!block.lo && ranges.some(([first, last]) => block.hi >= first && block.lo <= last);
   const part = !!scope && scope.mode === SCOPE_MODE.PIN,
-    ranges = part
-      ? hunks(scope.diff)
-      : scope && scope.hunks !== undefined && scope.hunks > 0
-        ? hunks(scope.whole)
-        : [[firstLine, pinTarget.hi || firstLine]];
-  const meets = newUnits.filter(
-    (unit) => unit.lo && ranges.some(([first, last]) => unit.hi >= first && unit.lo <= last) && unit.el.isConnected,
-  );
-  const changed = meets.filter((unit) => unit.el.dataset.mdc);
+    diff = part ? scope.diff : scope && scope.hunks !== undefined && scope.hunks > 0 ? scope.whole : null,
+    ranges = diff === null ? [[firstLine, pinTarget.hi || firstLine]] : hunks(diff, 'new'),
+    takenOut = diff === null ? [] : hunks(diff, 'old');
+  const meets = newUnits.filter((unit) => within(unit, ranges) && unit.el.isConnected).map((unit) => unit.el),
+    changed = meets
+      .filter((block) => block.dataset.mdc)
+      .concat(findAll(column, '[data-mdc="del"]', HTMLElement).filter((block) => within(sourceLines(block), takenOut)));
   const shown = changed.length ? changed : meets;
-  shown.forEach((unit) => {
-    unit.el.classList.add('mdc-pin');
-    unit.el.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
+  shown.forEach((block) => {
+    block.classList.add('mdc-pin');
+    block.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
   });
   pinTarget.mdcMsg =
     (changed.length
@@ -25057,10 +28669,36 @@ function ringPinBlocks(
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
-  const first = shown[0];
-  if (!first) return -1;
-  const index = RENDERED_COMPARE.stops.findIndex((group) => group.includes(first.el));
-  return index;
+  return RENDERED_COMPARE.stops.findIndex((group) => group.some((block) => shown.includes(block)));
+}
+
+/** The file names in the text of a Git patch, read back from how Git writes them. */
+
+/** Read a path back from the inside of the quotes git writes it in: an escaped quote, backslash or control character,
+ * and each byte of a character that is not ASCII. */
+function unquotedPath(quoted) {
+  const encoder = new TextEncoder(),
+    bytes = [];
+  for (const [part, escaped] of quoted.matchAll(/\\([0-7]{3}|.)|[^\\]+/gs)) {
+    if (escaped === undefined) bytes.push(...encoder.encode(part));
+    else if (escaped.length === 3) bytes.push(parseInt(escaped, 8));
+    else {
+      const control = 'abtnvfr'.indexOf(escaped); // codes 7 to 13, in this order
+      bytes.push(control < 0 ? escaped.charCodeAt(0) : control + 7);
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+/** The path on the first line of a patch that starts with `label` ('--- ', 'rename to '), without the `side` before it
+ * ('a/'); null without that line or that side ('/dev/null'). Git quotes a name that is not plain ASCII and puts a tab
+ * after one with a space. */
+function patchPath(patch, label, side = '') {
+  const at = ('\n' + patch).indexOf('\n' + label);
+  if (at < 0) return null;
+  const line = patch.slice(at + label.length).split('\n', 1)[0],
+    quoted = /^"(.*)"\t?$/.exec(line),
+    path = quoted ? unquotedPath(quoted[1]) : line.split('\t', 1)[0];
+  return path.startsWith(side) ? path.slice(side.length) : null;
 }
 
 // ------------------------------------------------ The changes view's source comparison (docs/handbook/viewer.md §변경 보기)
@@ -25068,14 +28706,19 @@ function ringPinBlocks(
 // break between two places of a file.
 
 /** A stretch of a line's text, [from, to). */
+/** A word (or a space, or a sign) of a passage: the patch line it stands in and where in that line's text. */
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
-/** The file a `diff --git` line names, or null when its path is not written plainly. */
+/** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
 function patchFileName(head) {
+  const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
+  if (quoted) return unquotedPath(quoted[1]);
+  const same = /^diff --git a\/(.+) b\/\1$/.exec(head); // a folder may itself end in ` b`: `part b/intro.tex`
+  if (same) return same[1];
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
-/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+/** Cut a patch into its files: each one's name (its number when the header does not say it) and its own text. */
 function revisionFiles(patch) {
   const starts = [];
   const fileHeader = /^diff --git .+$/gm;
@@ -25086,12 +28729,88 @@ function revisionFiles(patch) {
     text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
   }));
 }
+/** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
+ * both sides. Pure. */
+function wordsSharedOnce(before, after) {
+  const placesOnce = (words) => {
+    const places = new Map();
+    words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
+    return places;
+  };
+  const beforeOnce = placesOnce(before),
+    afterOnce = placesOnce(after),
+    chains = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
+  for (const [word, beforeAt] of beforeOnce) {
+    const afterAt = afterOnce.get(word) ?? -1;
+    if (beforeAt < 0 || afterAt < 0) continue;
+    let low = 0,
+      high = chains.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chains[middle].afterAt < afterAt) low = middle + 1;
+      else high = middle;
+    }
+    chains[low] = { beforeAt, afterAt, previous: low ? chains[low - 1] : null };
+  }
+  const pairs = [];
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.beforeAt, pair.afterAt]);
+  return pairs.reverse();
+}
+/** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
+ * sides share any word at all. Sides too long for what the budget has left are compared stretch by stretch, between the
+ * words both have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone(
+  before,
+  after,
+  budget,
+) {
+  const alone = [],
+    same = (one, other) => one.word === other.word;
+  let shared = false;
+  const compare = (left, right) => {
+    let start = 0,
+      leftEnd = left.length,
+      rightEnd = right.length;
+    while (start < leftEnd && start < rightEnd && same(left[start], right[start])) start++;
+    while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+      leftEnd--;
+      rightEnd--;
+    }
+    // what commonSubsequence spends: a walk along both sides and a cell for each pair of words between their common ends
+    if ((leftEnd - start) * (rightEnd - start) + left.length + right.length <= budget.left) {
+      for (const step of commonSubsequence(left, right, same, budget)) {
+        if (step.a < 0) alone.push(right[step.b]);
+        else if (step.b < 0) alone.push(left[step.a]);
+        else if (left[step.a].word.trim()) shared = true;
+      }
+      return;
+    }
+    shared ||= left.some(({ word }, index) => (index < start || index >= leftEnd) && !!word.trim());
+    const leftRest = left.slice(start, leftEnd),
+      rightRest = right.slice(start, rightEnd),
+      pairs = wordsSharedOnce(leftRest, rightRest);
+    if (!pairs.length) {
+      for (const entry of [...leftRest, ...rightRest]) alone.push(entry);
+      return;
+    }
+    shared = true;
+    let leftAt = 0,
+      rightAt = 0;
+    for (const [nextLeft, nextRight] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(leftAt, nextLeft), rightRest.slice(rightAt, nextRight));
+      leftAt = nextLeft + 1;
+      rightAt = nextRight + 1;
+    }
+  };
+  compare(before, after);
+  return { alone, shared };
+}
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
- * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
-function changedWords(lines) {
-  const marks = new Map(),
-    budget = { left: DIFF_WORD_STEPS };
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. The comparison steps
+ * are spent from budget. Pure but for the budget. */
+function changedWords(lines, budget = { left: DIFF_WORD_STEPS }) {
+  const marks = new Map();
   const words = (from, to) => {
     const out = [];
     for (let index = from; index < to; index++) {
@@ -25122,16 +28841,14 @@ function changedWords(lines) {
     }
     let gone = start;
     while (gone < lines.length && lines[gone].startsWith('-')) gone++;
-    let added = gone;
+    // `\ No newline at end of file` under a file's last line stands between the two sides, not in either.
+    const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
+    let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    const before = words(start, gone),
-      after = words(gone, added),
-      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
-    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
-      for (const step of steps) {
-        if (step.a < 0) mark(after[step.b]);
-        if (step.b < 0) mark(before[step.a]);
-      }
+    if (added > from) {
+      const { alone, shared } = wordsAlone(words(start, gone), words(from, added), budget);
+      if (shared) alone.forEach(mark);
+    }
     start = added;
   }
   return marks;
@@ -25192,8 +28909,386 @@ function renderRevisionDiff(patch) {
       if (oldLine !== null) oldLine++;
       return diffLine('context', number, ' ', code());
     }
-    return diffLine('meta', '', '', markHiddenHtml(text));
+    const quoted = /^((?:rename|copy) (?:from|to) )"(.*)"$/.exec(text);
+    return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
+}
+
+// The changes of a HWP or Word document, read from its patch (docs/handbook/viewer.md §변경 보기). The server writes it
+// in git's own form with one paragraph a line, so line N is paragraph N. Pure.
+
+/** A paragraph of one side: its number there and its text ('' for one that holds no text). */
+/** One paragraph across the two sides: as it was and as it is now. Null: it is not on that side. Unchanged when both
+ * sides have the same text. */
+/** Paragraphs of one side that are one paragraph of the other - one that was split, or several that were joined: the
+ * steps `from` to `to` of a place, `to` included, and each side's paragraphs among them, in order. */
+/** What the patch of one document says: the places that changed, each with the unchanged paragraphs git put around it,
+ * what git says of the file itself, and the sentences that came with the patch (that it was cut, that there is none). */
+/** The most pairs one run of changed paragraphs weighs. Past it the paragraphs pair by their order alone. */
+const MAX_WEIGHED_PAIRS = 40000;
+
+function isEmptyParagraph(paragraph) {
+  return !paragraph.text.trim();
+}
+/** Whether nothing happened to the paragraph of a step. */
+function isUnchanged(step) {
+  return !!step.was && !!step.now && step.was.text === step.now.text;
+}
+
+/** Which removed and added paragraphs of one run are one paragraph rewritten, as [removed, added] places in order: those
+ * most alike by their words. Between two such pairs, as many removed as added pair by their order, and else as many
+ * with text on both sides do. */
+function pairParagraphs(removed, added) {
+  const out = [],
+    likely = likelyPairs(removed, added);
+  let fromRemoved = 0,
+    fromAdded = 0;
+  for (const [endRemoved, endAdded] of [...likely, [removed.length, added.length]]) {
+    let left = placesBetween(fromRemoved, endRemoved),
+      right = placesBetween(fromAdded, endAdded);
+    if (left.length !== right.length) {
+      left = left.filter((at) => !isEmptyParagraph(removed[at]));
+      right = right.filter((at) => !isEmptyParagraph(added[at]));
+    }
+    if (left.length === right.length) left.forEach((at, index) => out.push([at, right[index]]));
+    if (endRemoved < removed.length && endAdded < added.length) out.push([endRemoved, endAdded]);
+    fromRemoved = endRemoved + 1;
+    fromAdded = endAdded + 1;
+  }
+  return out;
+}
+/** The whole numbers from `from` up to `to`, which is left out. */
+function placesBetween(from, to) {
+  return Array.from({ length: Math.max(0, to - from) }, (_, index) => from + index);
+}
+/** The pairs, in order on both sides, whose likeness adds up to the most, each at least PAIR_LIKENESS alike. */
+function likelyPairs(removed, added) {
+  const width = added.length + 1;
+  if (removed.length * added.length > MAX_WEIGHED_PAIRS) return [];
+  const oldWords = removed.map((paragraph) => wordsOfText(paragraph.text)),
+    newWords = added.map((paragraph) => wordsOfText(paragraph.text)),
+    likeness = (left, right) =>
+      oldWords[left].length && newWords[right].length ? wordLikeness(oldWords[left], newWords[right]) : 0;
+  const best = new Float64Array((removed.length + 1) * width),
+    alike = new Float64Array(best.length);
+  for (let left = removed.length - 1; left >= 0; left--)
+    for (let right = added.length - 1; right >= 0; right--) {
+      const at = left * width + right,
+        weight = likeness(left, right);
+      alike[at] = weight >= PAIR_LIKENESS ? weight : 0;
+      best[at] = Math.max(best[at + width], best[at + 1], alike[at] ? alike[at] + best[at + width + 1] : 0);
+    }
+  const out = [];
+  for (let left = 0, right = 0; left < removed.length && right < added.length;) {
+    const at = left * width + right;
+    if (alike[at] && best[at] === alike[at] + best[at + width + 1]) out.push([left++, right++]);
+    else if (best[at] === best[at + width]) left++;
+    else right++;
+  }
+  return out;
+}
+/** One run of removed and added paragraphs as steps, in reading order. */
+function runSteps(removed, added) {
+  const steps = [];
+  let left = 0,
+    right = 0;
+  for (const [endRemoved, endAdded] of [...pairParagraphs(removed, added), [removed.length, added.length]]) {
+    while (left < endRemoved) steps.push({ was: removed[left++], now: null });
+    while (right < endAdded) steps.push({ was: null, now: added[right++] });
+    if (left < removed.length && right < added.length) steps.push({ was: removed[left++], now: added[right++] });
+  }
+  return steps;
+}
+/** How often each word and mark stands in a text. */
+function countedWords(text) {
+  const counts = new Map();
+  for (const word of wordsOfText(text)) counts.set(word, (counts.get(word) || 0) + 1);
+  return counts;
+}
+/** Take from `left` the words of `text` when more than half of them are there. Whether it did. */
+function takeWords(left, text) {
+  const words = countedWords(text);
+  let all = 0,
+    found = 0;
+  for (const [word, count] of words) {
+    all += count;
+    found += Math.min(count, left.get(word) || 0);
+  }
+  if (found * 2 <= all) return false;
+  for (const [word, count] of words) left.set(word, Math.max(0, (left.get(word) || 0) - count));
+  return true;
+}
+/** The paragraphs of a place that were split or joined. A paragraph pairs with the one most like it (pairParagraphs), and
+ * the rest of a split one stands beside that pair as an added paragraph. It is a part when more than half of its words are
+ * ones the old text had and its rewriting has not; and the same with the sides changed for paragraphs that were joined.
+ * Empty paragraphs between the parts are among them. */
+function regroupedSteps(steps) {
+  const out = [];
+  let floor = 0;
+  steps.forEach((step, at) => {
+    if (!step.was || !step.now || isUnchanged(step) || at < floor) return;
+    for (const [whole, part, one, other] of [
+      [step.was, step.now, 'now', 'was'],
+      [step.now, step.was, 'was', 'now'],
+    ]) {
+      const left = countedWords(whole.text);
+      for (const [word, count] of countedWords(part.text)) left.set(word, (left.get(word) || 0) - count);
+      const reach = (direction) => {
+        let end = at;
+        for (let next = at + direction; next >= floor && next < steps.length; next += direction) {
+          const beside = steps[next][one];
+          if (!beside || steps[next][other]) break;
+          if (isEmptyParagraph(beside)) continue;
+          if (!takeWords(left, beside.text)) break;
+          end = next;
+        }
+        return end;
+      };
+      const from = reach(-1),
+        to = reach(1);
+      if (from === to) continue;
+      const among = steps.slice(from, to + 1);
+      out.push({
+        from,
+        to,
+        was: among.flatMap((each) => each.was || []),
+        now: among.flatMap((each) => each.now || []),
+      });
+      floor = to + 1;
+      return;
+    }
+  });
+  return out;
+}
+/** Read a document's patch. One the server cut ends inside a place: what is there of it is kept. A line outside the
+ * places and git's own head is a sentence about the patch. */
+function readParagraphPatch(patch) {
+  const places = [],
+    head = [],
+    notes = [];
+  let steps = null,
+    removed = [],
+    added = [],
+    was = 0,
+    now = 0,
+    inHead = patch.startsWith('diff --git ');
+  const endRun = () => {
+    steps?.push(...runSteps(removed, added));
+    removed = [];
+    added = [];
+  };
+  for (const line of patch.split('\n')) {
+    const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (at || !line) {
+      endRun();
+      inHead = false;
+      steps = null;
+    }
+    if (at) {
+      [was, now] = [Number(at[1]), Number(at[2])];
+      steps = [];
+      places.push(steps);
+    } else if (inHead) head.push(line);
+    else if (!steps) {
+      if (line) notes.push(line);
+    } else if (line.startsWith('-')) removed.push({ n: was++, text: line.slice(1) });
+    else if (line.startsWith('+')) added.push({ n: now++, text: line.slice(1) });
+    else if (line.startsWith(' ')) {
+      endRun();
+      const text = line.slice(1);
+      steps.push({ was: { n: was++, text }, now: { n: now++, text } });
+    }
+  }
+  endRun();
+  const about = head.join('\n'),
+    after = (label) => head.find((line) => line.startsWith(label))?.slice(label.length) ?? null,
+    pair = (from, to) => (from !== null && to !== null ? { from, to } : null);
+  return {
+    places,
+    made: after('new file mode ') !== null,
+    removed: after('deleted file mode ') !== null,
+    renamed: pair(patchPath(about, 'rename from '), patchPath(about, 'rename to ')),
+    mode: pair(after('old mode '), after('new mode ')),
+    notes,
+  };
+}
+
+// The changes of a HWP or Word document drawn for a reader (docs/handbook/viewer.md §변경 보기): each changed paragraph as
+// it was and as it is now with the changed words marked, the paragraph's number, and the nearest unchanged paragraph on
+// each side. These are sentences, so nothing here is a numbered line of code.
+
+/** comparison steps one patch may spend on its words: these paragraphs are long and few, unlike a source file's lines */
+const WORD_STEPS = 8e6;
+/** an unchanged paragraph past this width (a Hangul letter counts two) opens folded to its first lines */
+const LONG_NEIGHBOUR = 200;
+
+/** What a drawing leaves out or adds: the unchanged paragraphs around a change, those of the pin the view was opened for
+ * among them, and the way from a changed paragraph to its place on the pages. */
+
+/** One side of a change: its label, which names the paragraph's number, and its text. `way` stands at the label's end. */
+function changedSide(isNew, label, paragraph, text, way = '') {
+  return html`<div class="pd-line ${isNew ? 'review-change-after rd-add' : 'review-change-before rd-del'}" data-n="${paragraph.n}"><div class="pd-head"><strong>${label}</strong>${way}</div>${isEmptyParagraph(paragraph) ? html`<div class="pd-none">${translate('글 없음')}</div>` : html`<div class="pd-text" translate="no">${text}</div>`}</div>`;
+}
+/** Consecutive paragraphs without text that were added or taken out, as one line. */
+function emptyRun(isNew, run) {
+  const [first, last] = [run[0].n, run[run.length - 1].n];
+  return html`<div class="pd-line pd-empty ${isNew ? 'rd-add' : 'rd-del'}" data-n="${first}">${translateTemplate(isNew ? '글 없는 문단 {n}개 추가' : '글 없는 문단 {n}개 삭제', { n: run.length })} · ${translateTemplate('문단 {n}', { n: first === last ? first : first + '–' + last })}</div>`;
+}
+/** An unchanged paragraph beside a change. A long one shows its first lines until it is opened. */
+function neighbour(paragraph) {
+  const text = html`<span class="pd-at">${translateTemplate('문단 {n}', { n: paragraph.n })}</span> <span translate="no">${markHiddenHtml(paragraph.text)}</span>`,
+    width = paragraph.text.length + (paragraph.text.match(/[^\0-\u0fff]/g) || []).length;
+  return width > LONG_NEIGHBOUR
+    ? html`<details class="pd-line pd-same rd-context" data-n="${paragraph.n}"><summary><span class="pd-fold">${text}</span></summary></details>`
+    : html`<div class="pd-line pd-same rd-context" data-n="${paragraph.n}">${text}</div>`;
+}
+/** The unchanged steps of a place worth showing: the nearest one with text on each side of every change, and the pin's
+ * own paragraphs. */
+function shownNeighbours(steps, pin) {
+  const shown = new Set();
+  for (const order of [steps, [...steps].reverse()]) {
+    let seeking = false;
+    for (const step of order)
+      if (!isUnchanged(step)) seeking = true;
+      else if (step.now && !isEmptyParagraph(step.now)) {
+        if (seeking || (pin && step.now.n >= pin.lo && step.now.n <= pin.hi)) shown.add(step);
+        seeking = false;
+      }
+  }
+  return shown;
+}
+/** The label of one version's paragraph, by its number there. */
+function versionLabel(isNew, paragraph) {
+  return translate(isNew ? '이후 버전' : '이전 버전') + ' · ' + translateTemplate('문단 {n}', { n: paragraph.n });
+}
+/** The way from a paragraph of the version on the pages to its place there; '' when there is none. */
+function wayToPlace(paragraph, drawing) {
+  return drawing.reachable && !isEmptyParagraph(paragraph)
+    ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${paragraph.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
+    : '';
+}
+/** A paragraph that was split, or paragraphs that were joined: everything it was, then everything it is now, their words
+ * compared as one text. */
+function drawRegrouping({ was, now }, drawing, budget) {
+  const marks = changedWords(
+      ['@@ ', ...was.map(({ text }) => '-' + text), ...now.map(({ text }) => '+' + text)],
+      budget,
+    ),
+    side = (isNew, paragraphs, first) =>
+      html`<div class="pd-side">${paragraphs.map((paragraph, index) =>
+        isEmptyParagraph(paragraph)
+          ? emptyRun(isNew, [paragraph])
+          : changedSide(
+              isNew,
+              versionLabel(isNew, paragraph),
+              paragraph,
+              markedDiffLine(paragraph.text, marks.get(first + index)),
+              isNew ? wayToPlace(paragraph, drawing) : '',
+            ),
+      )}</div>`;
+  return html`<div class="review-change-pair">${side(false, was, 1)}${side(true, now, 1 + was.length)}</div>`;
+}
+/** One place that changed, in reading order. */
+function drawPlace(steps, drawing, budget) {
+  const parts = [],
+    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set(),
+    regroupings = new Map(regroupedSteps(steps).map((regrouping) => [regrouping.from, regrouping]));
+  for (let at = 0; at < steps.length; at++) {
+    const regrouping = regroupings.get(at);
+    if (regrouping) {
+      parts.push(drawRegrouping(regrouping, drawing, budget));
+      at = regrouping.to;
+      continue;
+    }
+    const { was, now } = steps[at];
+    if (isUnchanged(steps[at])) {
+      if (now && shown.has(steps[at])) parts.push(neighbour(now));
+      continue;
+    }
+    const way = now ? wayToPlace(now, drawing) : '';
+    if (was && now) {
+      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget);
+      parts.push(
+        html`<div class="review-change-pair">${changedSide(false, versionLabel(false, was), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, versionLabel(true, now), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
+      );
+      continue;
+    }
+    const isNew = !!now,
+      one = now || was;
+    if (!one) continue;
+    if (!isEmptyParagraph(one)) {
+      parts.push(
+        html`<div class="review-change-pair">${changedSide(isNew, translateTemplate(isNew ? '추가한 문단 {n}' : '지운 문단 {n}', { n: one.n }), one, markHiddenHtml(one.text), way)}</div>`,
+      );
+      continue;
+    }
+    const run = [one];
+    for (; at + 1 < steps.length; at++) {
+      const next = steps[at + 1],
+        more = isNew ? next.now : next.was;
+      if (!more || (isNew ? next.was : next.now) || !isEmptyParagraph(more)) break;
+      run.push(more);
+    }
+    parts.push(emptyRun(isNew, run));
+  }
+  return html`<div class="pd-place">${parts}</div>`;
+}
+/** What git says of the file itself, in sentences. */
+function fileSentences(patch) {
+  return [
+    patch.made ? translate('이 변경에서 새로 생긴 문서입니다.') : '',
+    patch.removed ? translate('이 변경에서 지워진 문서입니다.') : '',
+    patch.renamed ? translateTemplate('파일 이름이 {from}에서 {to}(으)로 바뀌었습니다.', patch.renamed) : '',
+    patch.mode ? translateTemplate('파일 권한이 {from}에서 {to}(으)로 바뀌었습니다.', patch.mode) : '',
+  ].filter(Boolean);
+}
+/** A HWP or Word document's patch as its changed paragraphs, after the sentences said about the document and the patch.
+ * A character that would hide or reorder the text is in its box (markHiddenHtml). */
+function renderParagraphDiff(patch, drawing) {
+  const read = readParagraphPatch(patch),
+    budget = { left: WORD_STEPS },
+    say = (sentence) => html`<div class="pd-note">${sentence}</div>`;
+  return html`${fileSentences(read).map(say)}${read.places.map((steps) => drawPlace(steps, drawing, budget))}${read.notes.map(say)}`;
+}
+
+/** Why the paragraphs of one version of a document could not be read (GET /api/revision-diff `unread`), as the end of a
+ * sentence. */
+function unreadReason(side) {
+  switch (side.reason) {
+    case 'document_password':
+      return translate('암호가 걸린 문서입니다.');
+    case 'document_password_or_old':
+      return translate('암호가 걸렸거나 옛 형식인 문서입니다.');
+    case 'document_distribution':
+      return translate('배포용 문서라 글이 잠겨 있습니다.');
+    case 'document_damaged':
+      return translate('파일이 손상됐거나 이 형식의 문서가 아닙니다.');
+    case 'source_too_large':
+      return side.bytes && side.limit
+        ? translateTemplate('파일이 {size}로 한도 {limit}를 넘습니다.', {
+            size: formatMebibytes(side.bytes),
+            limit: formatMebibytes(side.limit),
+          })
+        : translate('문서가 커서 읽기 한도를 넘습니다.');
+    case 'not_a_file':
+      return translate('이 경로가 파일이 아닙니다.');
+    default:
+      return translate('Git에서 파일을 꺼내지 못했습니다.');
+  }
+}
+/** The one sentence said in place of a comparison: only the formatting changed, or which version could not be read and
+ * why. '' when the answer has words to compare. */
+function withoutWords(answer) {
+  if (answer.format_only) return translate('글은 그대로이고 서식·그림·표 모양처럼 글이 아닌 것만 바뀌었습니다.');
+  const { old: before, new: after } = answer.unread || {};
+  if (before && after && before.reason === after.reason)
+    return translateTemplate('두 버전을 모두 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(after) });
+  return [
+    before ? translateTemplate('이전 버전을 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(before) }) : '',
+    after ? translateTemplate('이후 버전을 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(after) }) : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
@@ -25208,20 +29303,49 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
+let HISTORY_READ = 0; // the last read of the commit list: an earlier one's answer is dropped
+let SOURCE_READ = ''; // the source diff on its way (visit and comparison): its tab pressed again waits for that one
+/** Whether the document on screen has no comparison PDF: latexdiff compares LaTeX only. */
+function lacksComparisonPdf() {
+  return isMarkdownDoc() || isParagraphDoc();
+}
+/** A patch drawn as the document on screen is read: a HWP or Word document's as its changed paragraphs, any other's as
+ * numbered lines. A changed paragraph leads to its place on the pages only while the newest commit is shown, since the
+ * pages are never an older one's. */
+function drawPatch(patch) {
+  if (!isParagraphDoc()) return renderRevisionDiff(patch);
+  const { target, commit, rows } = REVISION_VIEW;
+  return renderParagraphDiff(patch, {
+    neighbours: true,
+    pin: target && !target.past && target.lo && target.hi ? { lo: target.lo, hi: target.hi } : null,
+    reachable: commit === rows[0]?.id,
+  });
+}
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
   setHtml(
     $('#revision-diff'),
-    renderRevisionDiff(
+    drawPatch(
       choice === 'all'
         ? REVISION_VIEW.whole
         : (REVISION_VIEW.files[index] && REVISION_VIEW.files[index].text) || REVISION_VIEW.whole,
     ),
   );
 }
+/** Show the file a person chose, the pin's lines marked in it as when the diff opened. */
+function chooseRevisionFile() {
+  renderRevisionFile();
+  if (REVISION_VIEW.target) highlightPinLines(REVISION_VIEW.target);
+}
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
+/** The sentence that follows a patch the server cut. */
+function cutSentence() {
+  return (
+    '\n\n' + translate(paragraphWords('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.'))
+  );
+}
 // The rest of the commit, folded under one control. Hidden when the pin owns the whole commit or the view is not a
 // pin's.
 function drawRevisionOther(scope) {
@@ -25232,10 +29356,7 @@ function drawRevisionOther(scope) {
   toggle.setAttribute('aria-expanded', 'false');
   setRevisionOther(
     scope && scope.mode === SCOPE_MODE.PIN
-      ? String(scope.other_diff || '') +
-          (scope.other_truncated
-            ? '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.')
-            : '')
+      ? String(scope.other_diff || '') + (scope.other_truncated ? cutSentence() : '')
       : '',
   );
   toggle.hidden = !REVISION_VIEW.other;
@@ -25250,7 +29371,7 @@ function toggleRevisionOther() {
     open = toggle.getAttribute('aria-expanded') !== 'true';
   toggle.setAttribute('aria-expanded', String(open));
   rest.hidden = !open;
-  if (open && !rest.firstChild) setHtml(rest, renderRevisionDiff(REVISION_VIEW.other));
+  if (open && !rest.firstChild) setHtml(rest, drawPatch(REVISION_VIEW.other));
 }
 // [커밋 전체 비교]: shown only for the PDF of a pin that owns part of the commit, and not after a fallback (there is
 // nothing to switch to).
@@ -25310,18 +29431,24 @@ function drawRevisionFormat() {
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
+  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
+    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
+}
+/** Reads the source diff of the range on screen beside its rendered compare, unless it is read already: the range's
+ * list painting and its last-seen count come with that answer. */
+function readRangeCounts() {
+  if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
+    loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
 }
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format) {
-  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, isMarkdownDoc(), isDrawnFromMarkdown()));
+  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, lacksComparisonPdf(), isDrawnFromMarkdown()));
   drawRevisionFormat();
   if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED && REVISION_VIEW.commit) {
     if (RENDERED_COMPARE.key !== revisionKey())
       showRenderedCompare(REVISION_VIEW.commit, REVISION_VIEW.base, REVISION_VIEW.seq, DOC);
     else $('#revision-status').textContent = RENDERED_COMPARE.line;
-    // a range's list painting and its last-seen count come with its source diff's answer: read it beside the compare
-    if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
-      loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
+    readRangeCounts();
   }
   if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && !REVISION_VIEW.base && isDrawnFromMarkdown())
     $('#revision-status').textContent = '';
@@ -25331,8 +29458,6 @@ function setRevisionFormat(format) {
     REVISION_VIEW.sourceCommit !== revisionKey()
   )
     loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
-  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
-    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
   // The comparison PDF is built only when that format is viewed - [변경 보기] and a range go straight to the source
   // diff, so neither spends a latexdiff build.
   if (REVISION_VIEW.format === DIFF_FORMAT.PDF && REVISION_VIEW.commit && REVISION_VIEW.pdfCommit !== revisionKey()) {
@@ -25362,6 +29487,7 @@ function setViewMode(mode, leaving) {
   if (!revisions) {
     clearRevisionTarget();
     clearRenderedCompare();
+    sourceOk(HISTORY_SOURCE); // its [다시 시도] reads for this view
   }
   if (revisions) loadRevisions();
   else {
@@ -25385,19 +29511,34 @@ function revisionQuery(query, doc) {
   return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
 }
 
+// What the message of a history that could not be read again is keyed by.
+const HISTORY_SOURCE = 'revisions';
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
 // answer carries its two builds (overlay): its [겹쳐 보기] takes the place of [변경 PDF] and opens first, with or
 // without history; its [소스 diff] shows only with history.
+//
+// Read again while it is open (a new build), the view keeps what is on screen until the answer comes, and after it when
+// that is still the comparison to show: its place, zoom and folds stay, and only the list is drawn anew. The commit or
+// range chosen meanwhile is the one kept, and a failure is said on the status line. A pin or an update message that
+// asks for its own commit, and another document, start the view afresh.
 async function loadRevisions() {
-  const seq = advanceRevisionVisit(),
-    docKey = DOC,
+  const docKey = DOC,
     list = $('#revision-list'),
     out = $('#revision-diff'),
     target = REVISION_VIEW.target,
-    again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
-  clearRevisionPdf();
+    again = REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0 && (!target || !!target.commit),
+    stay = again && !REVISION_VIEW.want,
+    seq = stay ? REVISION_VIEW.seq : advanceRevisionVisit(),
+    read = ++HISTORY_READ;
+  const startAfresh = () => {
+    clearRevisionPdf();
+    list.hidden = false;
+    list.textContent = '최근 변경사항을 읽는 중입니다.';
+    out.textContent = '';
+  };
+  if (!stay) startAfresh();
   if (!again) {
     // A slow or failed history read must not leave the previous document's actions on screen.
     delete $('#revision-view').dataset.format;
@@ -25410,41 +29551,59 @@ async function loadRevisions() {
     $('#revision-file-row').hidden = true;
     drawRevisionOther(null);
   }
-  list.hidden = false;
-  list.textContent = '최근 변경사항을 읽는 중입니다.';
-  out.textContent = '';
-  $('#revision-pin').hidden = !target;
-  if (target) drawPinGuide('변경사항을 읽는 중입니다.');
-  else drawPinGuideActions();
+  if (!stay) {
+    for (const box of [out, $('#revision-other')]) box.classList.toggle('pd', isParagraphDoc());
+    $('#revision-pin').hidden = !target;
+    if (target) drawPinGuide('변경사항을 읽는 중입니다.');
+    else drawPinGuideActions();
+  }
   let data;
   try {
     data = (
       await api('GET /api/revisions', {
         query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        source: HISTORY_SOURCE,
+        retry: () => {
+          if (document.body.classList.contains('revision-open')) void loadRevisions();
+        },
+        silent: !stay,
       })
     ).data;
   } catch (error) {
-    if (seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
+    // the reader is back in the manuscript: a list that did not come concerns nothing on screen
+    if (!document.body.classList.contains('revision-open')) sourceOk(HISTORY_SOURCE);
+    else if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
     return;
   }
-  if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
+  if (read !== HISTORY_READ || docKey !== DOC) return;
+  if (stay ? REVISION_VIEW.rowsDoc !== docKey : seq !== REVISION_VIEW.seq) return;
   const rows = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
+  if (stay && !rows.length) {
+    advanceRevisionVisit();
+    startAfresh();
+  }
   setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
   setRevisionOverlay(data.overlay || null);
   const isFigure = !!REVISION_VIEW.overlay;
-  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
-  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
-  // source diff
-  drawRevisionFormat();
+  if (!stay || isFigure) {
+    // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text, HWP or Word
+    // one its source diff
+    chooseRevisionFormat(
+      revisionFormatFor(REVISION_VIEW.format, isFigure, lacksComparisonPdf(), isDrawnFromMarkdown()),
+    );
+    drawRevisionFormat();
+  }
   $('#revision-controls').hidden = !REVISION_VIEW.history && !isFigure;
   $('#revision-note').hidden = !REVISION_VIEW.history;
-  $('#revision-pdf-tab').hidden = isFigure || isMarkdownDoc();
+  // a HWP or Word document's paragraphs are compared in one way: there is no form to choose
+  findElement($('#revision-controls'), '.revision-formats', HTMLElement).hidden = isParagraphDoc();
+  $('#revision-pdf-tab').hidden = isFigure || lacksComparisonPdf();
   $('#revision-overlay-tab').hidden = !isFigure;
   $('#revision-source-tab').hidden = !REVISION_VIEW.history;
   $('#revision-rendered-tab').hidden = !REVISION_VIEW.history || !isDrawnFromMarkdown();
@@ -25470,14 +29629,14 @@ async function loadRevisions() {
     list.textContent = '이 문서의 최근 변경사항이 없습니다.';
     drawRange();
     if (isFigure) setRevisionFormat(DIFF_FORMAT.OVERLAY);
-    else if (target) drawPinGuide('이 문서의 최근 12개 커밋에 변경이 없습니다.');
+    else if (target) drawPinGuide('이 문서의 최근 변경사항이 없습니다.');
     return;
   }
   list.hidden = true;
   list.textContent = '';
   // A pin's commit is picked by the server's rule over the same window (api.md §두 커밋 사이): a hash anywhere in it, a
   // PR number or the lines in its first rows.
-  if (target) {
+  if (target && !stay) {
     if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
     const pick = await pickRevisionFor(target, seq, docKey);
     if (seq !== REVISION_VIEW.seq || docKey !== DOC || REVISION_VIEW.target !== target) return;
@@ -25520,15 +29679,22 @@ async function loadRevisions() {
   // unless its end was chosen (endSet: pressed, or named by an update message); a range comes back in its source diff,
   // so a new build never starts its comparison PDF (only [변경 PDF] does). A message's range is its base and end,
   // whatever page of rows is read: thirty newer commits push its start off the first page, and the server still
-  // compares them while they are in its history window (else its refusal shows).
-  const held = !!kept && kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet;
-  if (again && (held || rows.some((row) => row.id === kept.start))) {
-    if (REVISION_VIEW.seenState === SEEN_STATE.OK && kept.mode !== RANGE_MODE.LAST)
+  // compares them while they are in its history window (else its refusal shows). A pin's commit may be a merge the list
+  // leaves out.
+  const held =
+    (kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet) ||
+    (kept.mode === RANGE_MODE.ONE && !!target && kept.start === target.commit);
+  if (again && (held || REVISION_VIEW.rows.some((row) => row.id === kept.start))) {
+    if (
+      (REVISION_VIEW.seenState === SEEN_STATE.OK || REVISION_VIEW.seenState === SEEN_STATE.PENDING) &&
+      kept.mode !== RANGE_MODE.LAST
+    )
       resolveSeen(docKey || '', rows[0].id);
-    showRange(
-      kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id },
-      REVISION_VIEW.format,
-    );
+    const range = kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id };
+    if (stay && isShown(range)) {
+      if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) readRangeCounts();
+      drawRange();
+    } else showRange(range, REVISION_VIEW.format);
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
@@ -25577,6 +29743,15 @@ function sideRows(rows) {
     for (let k = index + 1; k < parentAt; k++) out.add(rows[k].id);
   });
   return out;
+}
+// Whether a range is what the pane on screen shows already, or its comparison is on its way: not one that failed. A
+// range's comparison PDF never counts: read again, a range comes back in its source diff.
+function isShown(range) {
+  const request = rangeRequest(range, REVISION_VIEW.seen);
+  if (request.commit !== REVISION_VIEW.commit || request.base !== REVISION_VIEW.base) return false;
+  if (REVISION_VIEW.format === DIFF_FORMAT.PDF) return !request.base && REVISION_VIEW.pdfCommit === revisionKey();
+  if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) return RENDERED_COMPARE.key === revisionKey();
+  return REVISION_VIEW.format !== DIFF_FORMAT.SOURCE || REVISION_VIEW.sourceCommit === revisionKey();
 }
 // Shows a range: opens what it asks, then draws the picker - a range always in its source diff (its comparison PDF is
 // built only when [변경 PDF] is pressed, whatever format was shown), one commit as a list choice always opened (format
@@ -25690,7 +29865,8 @@ function renderCommitList() {
   }
   const active = document.activeElement,
     focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
-    refocus = focused?.dataset.commit ?? focused?.dataset.copy;
+    refocus = focused?.dataset.commit ?? focused?.dataset.copy,
+    shownBefore = findAll(list, '.rc-entry:not([hidden])', HTMLElement).length;
   // Reuse the controls by full commit ID so pending copy responses and confirmation timers retain their target.
   const copyButtons = new Map(
     findAll(list, '.rc-copy', HTMLButtonElement).map((button) => [button.dataset.copy, button]),
@@ -25756,6 +29932,12 @@ ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-mo
     const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';
     const again = findMaybe(list, `button[${attribute}="${CSS.escape(refocus)}"]`, HTMLButtonElement);
     again?.focus({ preventScroll: true });
+  } else if (focused?.id === 'revision-more') {
+    // the same button, or once it has brought the last page the first commit it brought
+    const next =
+      findMaybe(list, '#revision-more', HTMLButtonElement) ??
+      findMaybe(list, `.rc-entry[data-i="${shownBefore}"] .rc-row`, HTMLButtonElement);
+    next?.focus({ preventScroll: true });
   }
 }
 // [더 보기]: the phone's first press shows every loaded row; after that (and on a wide screen) the next page of the
@@ -25768,11 +29950,12 @@ async function moreRevisions() {
   }
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return;
   expandRevisionRows();
-  if (await moreRows(DOC || '', REVISION_PAGE)) renderCommitList();
+  if (await moreRows(DOC || '', REVISION_PAGE, () => void moreRevisions())) renderCommitList();
 }
 // Reads the next page (up to limit rows) of document docKey's window onto REVISION_VIEW.rows; whether it did. Nothing
-// when the list is another document's or was replaced meanwhile.
-async function moreRows(docKey, limit) {
+// when the list is another document's or was replaced meanwhile. A person's press gives retry: its failure is said on
+// the status line, with that retry when the server was out of reach.
+async function moreRows(docKey, limit, retry) {
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return false;
   const last = REVISION_VIEW.rows[REVISION_VIEW.rows.length - 1].id;
   let data;
@@ -25781,7 +29964,9 @@ async function moreRows(docKey, limit) {
       await api('GET /api/revisions', {
         query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        retry,
+        silent: !retry,
       })
     ).data;
   } catch (error) {
@@ -25874,6 +30059,7 @@ async function showRevision(id, format, base) {
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
+  $('#revision-list').hidden = true; // a row pressed while the list was read, or after that failed
   $('#revision-diff').textContent = '';
   $('#revision-file-row').hidden = true;
   $('#revision-warning').hidden = true;
@@ -26019,8 +30205,11 @@ function scrollOverlayTo(page) {
   });
 }
 async function loadRevisionSource(id, seq, docKey) {
-  const out = $('#revision-diff');
-  out.textContent = '소스 변경 내용을 읽는 중입니다.';
+  const asked = seq + ' ' + revisionKey(),
+    out = $('#revision-diff');
+  if (SOURCE_READ === asked) return;
+  SOURCE_READ = asked;
+  out.textContent = paragraphWords('소스 변경 내용을 읽는 중입니다.');
   $('#revision-file-row').hidden = true;
   const pinTarget = revisionPinFor(id),
     base = REVISION_VIEW.base,
@@ -26051,10 +30240,11 @@ async function loadRevisionSource(id, seq, docKey) {
       COMPARISON_SCOPE.partial = true;
       syncRevisionWhole();
     }
-    const cut = '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.');
+    const cut = cutSentence();
     const whole = pinScope
       ? pinScope.diff + (pinScope.truncated ? cut : '')
       : (answer.diff ||
+          withoutWords(answer) ||
           translate(
             base
               ? '이 범위에서 표시할 원고 텍스트 변경이 없습니다.'
@@ -26079,8 +30269,8 @@ async function loadRevisionSource(id, seq, docKey) {
     if (revisionCurrent(seq, docKey, id)) {
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       out.textContent = why
-        ? translateTemplate('소스 변경 내용을 읽지 못했습니다: {error}', { error: why })
-        : translate('소스 변경 내용을 읽지 못했습니다.');
+        ? translateTemplate(paragraphWords('소스 변경 내용을 읽지 못했습니다: {error}'), { error: why })
+        : translate(paragraphWords('소스 변경 내용을 읽지 못했습니다.'));
       // the last-seen range could not be compared: say why on its segment, and show the newest commit alone instead
       if (
         base &&
@@ -26098,11 +30288,14 @@ async function loadRevisionSource(id, seq, docKey) {
         } else drawRange();
       }
     }
+  } finally {
+    if (SOURCE_READ === asked) SOURCE_READ = '';
   }
 }
 // A range's summary on the status line (its source diff): the two ends, the commits and files in it, the merge base
 // when the base was on another line, and a warning when the range is wide enough for its comparison PDF to fail (more
-// than 60 manuscript files, or a diff cut at the server's limit). answer: the /api/revision-diff answer with base.
+// than 60 manuscript files, or a diff cut at the server's limit; a HWP or Word document has no such PDF). answer: the
+// /api/revision-diff answer with base.
 function rangeSummary(answer) {
   const files = Array.isArray(answer.files) ? answer.files : [];
   let summary = translateTemplate('{base} → {head} · 커밋 {commits}개 · 파일 {files}개', {
@@ -26113,7 +30306,8 @@ function rangeSummary(answer) {
   });
   if (answer.merge_base)
     summary += ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(answer.merge_base).slice(0, 8) });
-  if (files.length > 60 || answer.truncated) summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
+  if ((files.length > 60 || answer.truncated) && !isParagraphDoc())
+    summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
   return summary;
 }
 // ------------------------------------------------ [변경 보기] (docs/handbook/viewer.md §변경 보기)
@@ -26212,6 +30406,15 @@ async function pickRevisionFor(
   }
   return { id: recent[0].id, via: 'latest' };
 }
+/** Bring a row of the diff to the middle of the view. A changed paragraph comes with its other version, from its top when
+ * the two do not fit. */
+function bringToChange(row) {
+  requestAnimationFrame(() => {
+    const pair = row.closest('.review-change-pair'),
+      tall = !!pair && pair.getBoundingClientRect().height > window.innerHeight / 2;
+    (pair || row).scrollIntoView({ block: tall ? 'start' : 'center' });
+  });
+}
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target) {
   if (target.past) {
@@ -26219,7 +30422,7 @@ function highlightPinLines(target) {
     drawPinGuide();
     if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
       const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
-      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+      if (change) bringToChange(change);
     }
     return;
   }
@@ -26230,11 +30433,24 @@ function highlightPinLines(target) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
+  if (isPinFileUnshown(target)) {
+    drawPinGuide();
+    return;
+  }
+  // Only the pin's own file: in the whole patch the others, each under its header, have the same line numbers.
+  const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
+    whole = $('#revision-file').value === 'all' && !isParagraphDoc(), // a HWP or Word document is one file
+    numberOf = (line) =>
+      +(line.getAttribute('data-n') ?? findElement(line, '.rd-no', HTMLElement).textContent);
+  let file = whole ? -1 : fileIndex;
+  const rows = $$('#revision-diff :is(.rd-line:not(.rd-hunk),.pd-line)').filter((line) => {
+    if (whole && line.classList.contains('rd-file')) file++;
+    return fileIndex >= 0 && file === fileIndex;
+  });
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
-    const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+    const lineNumber = numberOf(line);
     if (lineNumber >= firstLine && lineNumber <= lastLine) {
       line.classList.add('rd-pin');
       if (!first) first = line;
@@ -26244,33 +30460,63 @@ function highlightPinLines(target) {
   // when only a neighbouring line changed, the guide never speaks of "the highlighted line": there is none
   target.near = !first && target.hit;
   if (!first) {
-    const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file);
-    if (fileIndex < 0) target.hit = false;
-    else {
-      let best = null,
-        bestDistance = Infinity;
-      for (const line of rows) {
-        const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
-        if (!lineNumber) continue;
-        const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = line;
-        }
+    let bestDistance = Infinity;
+    for (const line of rows) {
+      const lineNumber = numberOf(line);
+      if (!lineNumber) continue;
+      const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        first = line;
       }
-      first = best;
     }
   }
   drawPinGuide();
-  const top = first;
-  if (top) requestAnimationFrame(() => top.scrollIntoView({ block: 'center' }));
+  if (first) bringToChange(first);
 }
 // REVISION_VIEW.back remembers the manuscript document that opened [변경 보기], so [원고로] returns there.
-// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from.
+// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from. The focus
+// the closing view had goes to the button on the pin's card that opened it, else to the document (focusHold), not to
+// <body>, from which Tab starts the page anew.
 function returnToManuscript() {
-  const back = takeReturnDocument();
+  const back = takeReturnDocument(),
+    pin = REVISION_VIEW.target?.id,
+    focused = document.activeElement,
+    isLeft = !!focused && $('#revision-view').contains(focused);
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
+  if (!isLeft) return;
+  const opener = pin ? findAll($('#right'), `[data-id="${pin}"] [data-act="change"]`, HTMLElement) : [];
+  focusHold(opener.find((button) => button.getClientRects().length > 0) || $('#left'));
+}
+/** Go from changed paragraph `number`, which reads `text`, to its place on the pages, whose boxes flash as an arrival's do. The
+ * manuscript may have changed since the commit, so the place counts only while that paragraph still reads the same, on
+ * the build on screen. Otherwise the view stays and says so. */
+async function showParagraphPlace(number, text) {
+  const { seq } = REVISION_VIEW,
+    doc = DOC,
+    file = documentTreePath() || META?.main || '';
+  const { data } = await api('GET /api/snippet', {
+    query: withDocQuery(
+      '?file=' + encodeURIComponent(file) + '&lo=' + number + '&hi=' + number + '&text=1&levels=1&boxes=1',
+      doc,
+    ),
+    what: '문단 자리 찾기',
+    expect: [400],
+  });
+  if (seq !== REVISION_VIEW.seq || doc !== DOC) return;
+  const known = !isRefusal(data) && data.text === text && data.boxes_build === META?.pages_build,
+    own = known && data.levels?.find((level) => level.lo === number && level.hi === number),
+    boxes = ((own && own.boxes) || []).filter(isPiece);
+  if (!boxes.length) {
+    lineNote('지금 원고의 쪽에서 이 문단의 자리를 찾지 못했습니다', NOTICE_KIND.INFO);
+    return;
+  }
+  setViewMode(VIEW_MODE.MANUSCRIPT);
+  requestAnimationFrame(() => {
+    placeAtDepth(boxes[0].page, boxes[0].frac[1], $('#left').clientHeight / 4);
+    flashPairBoxes(boxes);
+  });
 }
 /** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id) {
@@ -26281,7 +30527,7 @@ async function showChange(id) {
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
-    const opening = switchDoc(docKey),
+    const opening = switchDoc(docKey, { retry: () => void showChange(id) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== docKey || visit !== SWITCHSEQ) return;
@@ -26448,6 +30694,7 @@ async function loadRevisionPdf(id, seq, docKey) {
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {
       clearRevisionPdf();
+      setRevisionPdfKey(''); // coming back to [변경 PDF], or pressing it again, asks again
       const data = isApiError(error) ? error.data : undefined;
       statusBox.textContent = translateTemplate('비교 PDF: {error} 소스 diff에서 변경 내용을 확인할 수 있습니다.', {
         error:
@@ -26557,7 +30804,12 @@ function sayArrival(answer) {
 // the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
 // of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
 // that comes before the draw (a document whose meta is still being read) lands at the draw.
+// The document on screen asked for while another is on its way ends that switch (endPendingSwitch).
 async function switchDocByTab(doc) {
+  if (doc === DOC) {
+    endPendingSwitch();
+    return;
+  }
   const ask = placeAsk(doc);
   if (!ask) {
     await switchDoc(doc, { keepMode: true });
@@ -26571,6 +30823,7 @@ async function switchDocByTab(doc) {
     touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, {
       keepMode: true,
+      retry: () => void switchDocByTab(doc),
       arrive: () => {
         asked = { ...visitNow(), touches };
         if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
@@ -26621,8 +30874,8 @@ function showManuscript() {
 }
 // Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
 // range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
-// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
-// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, beside the list the row was
+// pressed in (makePinRoom), flashing its boxes only when the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
 // not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
 // is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
 // nowhere, and a side with no line at all just switches.
@@ -26653,6 +30906,7 @@ async function goToSide(doc, side) {
     if (note)
       lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
   };
+  makePinRoom();
   if (doc === DOC) {
     showManuscript();
     land(false);
@@ -26945,8 +31199,10 @@ async function pollLightOnce(editing = false) {
   ) {
     markdownSurface().reading().asked = meta.src_mtime;
     markdownSurface().build();
-    // a tree image rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
-  } else if (isMarkdownDoc()) void markdownSurface().checkTreeImages();
+  } else if (isMarkdownDoc()) {
+    void markdownSurface().retryParser();
+    void markdownSurface().checkTreeImages(); // one rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
+  }
   if (applied) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
@@ -26961,8 +31217,8 @@ async function pollLightOnce(editing = false) {
   if (back) digestSoon(DIGEST_TAIL_MS);
 }
 // Reflects another document's staleness/in-progress build on its tab, and if that document's build finished in the
-// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
-// meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
+// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure once per document until [x], a
+// build of it that succeeds or the document on screen - and drops the meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
 // (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
 // it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
@@ -26995,15 +31251,17 @@ function noteOtherDocs(list) {
     if (fresh.key === DOC || was === undefined || was === fresh.build_seq) return;
     META_BY.delete(fresh.key);
     redraw = true;
-    if (fresh.last_state === BUILD_STATE.OK) checkDocUpdate(fresh.key, {});
-    else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
+    if (fresh.last_state === BUILD_STATE.OK) {
+      sourceOk(buildFailureSource(fresh.key));
+      checkDocUpdate(fresh.key, {});
+    } else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
       lineNote(
         translateTemplate(fresh.last_state === BUILD_STATE.FAIL ? '{name} 빌드 실패' : '{name} 빌드에 LaTeX 오류', {
           name: stored.name,
         }),
         fresh.last_state === BUILD_STATE.FAIL ? NOTICE_KIND.ERR : NOTICE_KIND.WARN,
         { label: '열기', tip: '그 문서로 바꿔 오류를 봅니다', fn: () => switchDoc(fresh.key) },
-        { literal: true },
+        { literal: true, source: buildFailureSource(fresh.key) },
       );
   });
   if (redraw) drawDocTabs();
@@ -27069,6 +31327,12 @@ function sameVersion(owner, answer) {
   const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
   return counted === undefined || counted === answer.src_mtime;
 }
+// What a failed read of the owner's source lines is said under: one name for the file, whichever lines were asked for.
+// The range moves on between reads, so a name with its lines would leave the message standing after the lines on screen
+// have been read.
+function sourceReads(owner) {
+  return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
+}
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
 // (wireScope), and blocks is none of them.
@@ -27102,7 +31366,7 @@ function scopeLabel(owner) {
 }
 // Range-level labels come from the server in Korean ('드래그한 줄', '문단', '환경 table', '환경 table (바깥)').
 function levelLabel(label) {
-  label = String(label || '');
+  label = paragraphWords(String(label || ''));
   if (LANG !== UI_LANG.EN) return label;
   const match = /^환경 (.+?)( \(바깥( 2)?\))?$/.exec(label);
   return match
@@ -27150,9 +31414,9 @@ function rungButtons(owner, isEdit) {
             : // a rung may name its own description (a text document's paragraphs, textLevels)
               TIP_TEXT[('tip' in rung && typeof rung.tip === 'string' && rung.tip) || rung.level] || '';
     const label = isEdit && rung.level === 'raw' ? translate('지금 범위') : levelName(rung, rungs),
-      linesText = translateTemplate('{n}줄', { n: lineCount });
+      linesText = translateTemplate(paragraphWords('{n}줄'), { n: lineCount });
     return html`<button class="${on ? 'on' : ''}" data-act="level" data-level="${rung.level}" role="radio" aria-checked="${on}" aria-label="${label + ' ' + lineRange(rung.lo, rung.hi) + ' · ' + linesText}" \
-data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(tip) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
+data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(paragraphWords(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
   });
 }
 // A rung's line count: the server's n, else its lo-hi span (a figure rung may come without n).
@@ -27197,9 +31461,9 @@ function rangeCap(owner, isEdit) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
+    ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
-  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate('{n}줄', { n: owner.hi - owner.lo + 1 })}${named}`;
+  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
 const SEGMENT_FADE = 32; // how wide a scrolling segment control's edge fade is at most (composer.css)
 // Scrolls a horizontally overflowing segment control so the selected segment is visible (vertical scroll is left
@@ -27498,6 +31762,7 @@ function refetchSnip(owner, after) {
           owner.doc,
         ),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       ended(); // before the redraw below, which may ask about the lines this answer left out
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
@@ -28133,22 +32398,50 @@ function setAssignNewTouched(value) {
 // document), so leaving the page - a reload, the back gesture past the sheet - never loses it, and this tab's next boot
 // restores it (restoreDraft). Saving clears it; a discard clears it once its undo window is over (DRAFT.holds has that
 // document's undo). Only this tab sees it. The tab owns the debounce timer and the active document's draft key; a
-// discard's undo holds its own document's key.
+// discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
+// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does, which asks
+// first.
 // A discarded draft kept until its undo note leaves: the note, the stored draft's key and the bytes it held.
 const DRAFT = {
   timer: 0,
   ready: false,
+  parked: false,
   holds: new Map(),
   key: null,
   origin: null,
 };
+// The drafts sessionStorage refused, by key: newer than what it may still hold under that key.
+const UNSTORED$1 = new Map();
+// The draft kept under key as it was written, or null.
+function readDraft(key) {
+  const unstored = UNSTORED$1.get(key);
+  if (unstored !== undefined) return unstored;
+  try {
+    return sessionStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+// Keeps value under key. An earlier version the storage took stays there when it refuses this one: a reload then
+// brings back that much.
+function writeDraft(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+    UNSTORED$1.delete(key);
+  } catch (error) {
+    UNSTORED$1.set(key, value);
+  }
+}
+// Drops the draft kept under key.
+function removeDraft(key) {
+  UNSTORED$1.delete(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch (error) {}
+}
 // Keep a discarded draft until its undo (note, on the status line) leaves, unless a newer draft replaced it first.
 function holdDraftUntil(note) {
-  let value = null;
-  try {
-    if (DRAFT.key) value = sessionStorage.getItem(DRAFT.key);
-  } catch (error) {}
-  const held = { note, key: DRAFT.key, value };
+  const held = { note, key: DRAFT.key, value: DRAFT.key ? readDraft(DRAFT.key) : null };
   if (held.key) DRAFT.holds.set(held.key, held);
   note.gone = () => {
     if (!held.key || DRAFT.holds.get(held.key) !== held) return;
@@ -28157,13 +32450,9 @@ function holdDraftUntil(note) {
       syncDraft();
       return;
     } // a restored or newer active draft wins, even with identical bytes
-    if (held.key && held.value) {
-      try {
-        if (sessionStorage.getItem(held.key) === held.value) {
-          sessionStorage.removeItem(held.key);
-          if (DRAFT.key === held.key) DRAFT.key = null;
-        }
-      } catch (error) {}
+    if (held.value && readDraft(held.key) === held.value) {
+      removeDraft(held.key);
+      if (DRAFT.key === held.key) DRAFT.key = null;
     }
   };
 }
@@ -28191,9 +32480,20 @@ function draftRecord() {
     sg: suggestCopy(SUGGEST_DRAFT),
   };
 }
-// Every edit schedules a write (no-op until the boot restore has run, so booting never overwrites the stored draft).
+// Whether a draft may be written now: not before the boot restore has run (booting never overwrites the stored draft),
+// nor between a document's parked draft and the next document. That one may take its time to answer and the document
+// left stays in use until then: a pick there now was made since (the switch ends the parked draft's own), and writing
+// goes on for it.
+function draftReady() {
+  if (DRAFT.parked && (COMPOSE.current || COMPOSE.picking)) {
+    DRAFT.parked = false;
+    DRAFT.ready = true;
+  }
+  return DRAFT.ready;
+}
+// Every edit schedules a write.
 function saveDraftSoon() {
-  if (!DRAFT.ready) return;
+  if (!draftReady()) return;
   clearTimeout(DRAFT.timer);
   DRAFT.timer = setTimeout(syncDraft, 300);
 }
@@ -28201,31 +32501,25 @@ function saveDraftSoon() {
 function syncDraft() {
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
-  if (!DRAFT.ready || !META) return;
+  if (!draftReady() || !META) return;
   const record = draftRecord();
-  try {
-    if (record) {
-      const key = draftKey(META.label, record.doc);
-      DRAFT.holds.delete(key); // a newer draft replaces a discarded one
-      sessionStorage.setItem(key, JSON.stringify(record));
-      DRAFT.key = key;
-      return;
-    }
-    const held = DRAFT.holds.get(DRAFT.key);
-    if (held && NOTICES.has(held.note.n)) return;
-    if (DRAFT.key) sessionStorage.removeItem(DRAFT.key);
-    DRAFT.key = null;
-  } catch (error) {}
+  if (record) {
+    const key = draftKey(META.label, record.doc);
+    DRAFT.holds.delete(key); // a newer draft replaces a discarded one
+    writeDraft(key, JSON.stringify(record));
+    DRAFT.key = key;
+    return;
+  }
+  endTopic(NOTICE_TOPIC.DRAFT); // saved, discarded or emptied: its [버리기] has nothing left to discard
+  const held = DRAFT.holds.get(DRAFT.key);
+  if (held && NOTICES.has(held.note.n)) return;
+  if (DRAFT.key) removeDraft(DRAFT.key);
+  DRAFT.key = null;
 }
 // Bind an in-flight pin save to the exact stored draft it sent; later documents and selections own their own records.
 function savedDraftSnapshot() {
   syncDraft();
-  if (!DRAFT.key) return null;
-  try {
-    return { doc: DOC, key: DRAFT.key, value: sessionStorage.getItem(DRAFT.key) };
-  } catch (error) {
-    return null;
-  }
+  return DRAFT.key ? { doc: DOC, key: DRAFT.key, value: readDraft(DRAFT.key) } : null;
 }
 // A returned visit may clear the original draft only while its restored selection and every unsaved field still match
 // the submitted record.
@@ -28243,27 +32537,20 @@ function restoredDraftOwns(snapshot) {
   )
     return false;
   const record = draftRecord();
-  if (!record || JSON.stringify(record) !== snapshot.value) return false;
-  try {
-    return sessionStorage.getItem(snapshot.key) === snapshot.value;
-  } catch (error) {
-    return false;
-  }
+  return !!record && JSON.stringify(record) === snapshot.value && readDraft(snapshot.key) === snapshot.value;
 }
-// A successful save may discard its parked draft only while that record is unchanged and its document is away.
+// A successful save discards its stored draft, only while that record is unchanged. One that is the composer's own again
+// (DRAFT.key) is left to it; one put away belongs to nobody, also while its document waits for the next one to open.
 function clearSavedDraft(snapshot) {
-  if (!snapshot || !snapshot.value || DOC === snapshot.doc) return;
-  try {
-    if (sessionStorage.getItem(snapshot.key) === snapshot.value) sessionStorage.removeItem(snapshot.key);
-  } catch (error) {}
+  if (!snapshot || !snapshot.value || DRAFT.key === snapshot.key) return;
+  if (readDraft(snapshot.key) === snapshot.value) removeDraft(snapshot.key);
 }
 // Open the current document's stored record and track subsequent edits under its key.
 function openStoredDraft() {
-  let stored = null,
-    raw = null;
-  const key = META ? draftKey(META.label, DOC) : null;
+  let stored = null;
+  const key = META ? draftKey(META.label, DOC) : null,
+    raw = key ? readDraft(key) : null;
   try {
-    raw = key ? sessionStorage.getItem(key) : null;
     stored = JSON.parse(raw || 'null');
   } catch (error) {
     stored = null;
@@ -28271,6 +32558,7 @@ function openStoredDraft() {
   DRAFT.origin = null;
   DRAFT.key = stored ? key : null;
   DRAFT.ready = true;
+  DRAFT.parked = false;
   return { key, raw, stored };
 }
 // Keep the identity of a restored selection so a late save can recognize it.
@@ -28278,17 +32566,30 @@ function rememberRestoredDraft(key, value, current) {
   DRAFT.origin = { key, value, current };
 }
 // Finish one document's draft before a switch; later debounce and pagehide callbacks must not write it under the next
-// document.
+// document. Called again once the next document has answered, for what was picked and written meanwhile (draftReady).
 function parkDraft() {
   syncDraft();
+  endTopic(NOTICE_TOPIC.DRAFT); // about the document left; said again when it is back
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
   DRAFT.ready = false;
+  DRAFT.parked = true;
   DRAFT.key = null;
   DRAFT.origin = null;
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
+});
+// Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). The storage is tried once more before:
+// it may have room by now. A discarded draft, waiting for its undo to end, is not asked about.
+window.addEventListener('beforeunload', (event) => {
+  syncDraft();
+  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key));
+  for (const [key, value] of kept) writeDraft(key, value);
+  if (!kept.some(([key]) => UNSTORED$1.has(key))) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 
 // ------------------------------------------------ The text fields a pin is written in
@@ -28358,7 +32659,8 @@ function composerQueue() {
 }
 
 // A pin's own fields that use the composer's text tools (pins/flow-edit.ts, pins/flow-reply.ts): the open edit card's
-// snippet after a range change and the reply box's outcome after a mention changes.
+// snippet after a range change, the card itself after a refused re-place, and the reply box's outcome after a mention
+// changes.
 let PIN_FIELDS = null;
 // Registers the edit card and the reply box; js/main.ts calls it once.
 function setPinFields(fields) {
@@ -28452,7 +32754,9 @@ function mentionQuery(field) {
   return match ? { start: pos - match[2].length - 1, q: match[2] } : null;
 }
 function mentionMatches(query, people, meLogin) {
-  query = String(query || '').toLowerCase();
+  query = String(query || '')
+    .normalize('NFC')
+    .toLowerCase();
   const rows = people
     .filter((person) => person.login !== meLogin)
     .map((person) => {
@@ -28591,7 +32895,7 @@ function mentionBadSettled(bad, text, typing) {
   if (!typing) return bad;
   const typed = typing.q,
     before = String(text || '').slice(0, typing.start);
-  return bad.filter((badWord) => badWord !== typed || before.includes('@' + typed));
+  return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
   MENTION.ta = null;
@@ -28614,16 +32918,19 @@ function mentionResolve(
   people,
   byHint,
 ) {
-  text = String(text || '');
+  // Letters composed, as the server reads the text and gives the names: a tag may be pasted decomposed (macOS).
+  text = String(text || '').normalize('NFC');
   const tokens = mentionTokens(people),
     order = [...hints],
-    hinted = new Set(order);
+    hinted = new Set(order),
+    // What one tag can need: the longest candidate and the character after it.
+    reach = Math.max(0, ...tokens.map((token) => token.t.length)) + 1;
   const hit = [],
-    bad = [],
-    low = text.toLowerCase();
+    bad = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = low.slice(i + 1);
+    // Cut first: a letter can lower-case to two, which would shift every index after it.
+    const rest = text.slice(i + 1, i + 1 + reach).toLowerCase();
     let got = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;
@@ -29318,7 +33625,7 @@ function suggestFold(
 function suggestDiffHtml(rows) {
   return html`<div class="sg-diff" translate="no">${rows.map((row) =>
     row.k === 'fold'
-      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate('{n}줄', { n: row.n })}</span></span>`
+      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</span></span>`
       : html`<span class="rd-line rd-${row.k === 'ctx' ? 'context' : row.k}"><span class="rd-no" aria-hidden="true">${row.n}</span><span class="rd-code">${row.k === 'add' ? '+' : row.k === 'del' ? '-' : ' '}${markHiddenHtml(row.t)}</span></span>`,
   )}</div>`;
 }
@@ -29360,7 +33667,7 @@ function suggestView(pin) {
   const foot =
     rows.length > SUGGEST_FOLD
       ? html`<div class="sg-foot"><button class="btn-sm btn-ghost" data-act="sg-fold" data-key="${key}" aria-expanded="${String(open)}">\
-${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate('{n}줄', { n: rows.length })}</button></div>`
+${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: rows.length })}</button></div>`
       : null;
   return html`<div class="sg-view">${suggestWarnLine(pin)}${suggestDiffHtml(suggestFold(rows, open))}${foot}</div>`;
 }
@@ -29583,7 +33890,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off];
+    const why = SUGGEST_WHY[off]?.map((text) => paragraphWords(text));
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
@@ -29842,6 +34149,7 @@ async function excerptFetch(owner, redraw) {
       const { data } = await api('GET /api/snippet', {
         query: withDocQuery('?file=' + encodeURIComponent(owner.file) + '&lo=' + from + '&hi=' + to, owner.doc),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       if (!sameVersion(owner, data)) continue; // another version's lines at these numbers are not the owner's
       excerptTake(owner, data.snippet);
@@ -29908,17 +34216,17 @@ function drawExcerpt(owner, box, isEdit, redraw) {
     }; // a character that would hide or reorder the line in its box (platform/hidden-chars.ts)
   const rows = excerptRows(owner.lo, owner.hi, owner.n_lines || owner.hi, !isEdit && SNIP_OPEN).map((row) =>
     row.kind === 'fold'
-      ? html`<div class="xp-fold">… ${translateTemplate('{n}줄', { n: row.n })}</div>`
+      ? html`<div class="xp-fold">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</div>`
       : row.kind === 'ctx'
         ? html`<button class="xp-row ctx" data-act="xp-to" data-line="${row.k}" aria-label="${translateTemplate('L{n}까지 넓히기', { n: row.k })}"><span class="ln">${row.k}</span>\
 <span class="tx">${text(row.k)}</span><span class="xp-chip add" aria-hidden="true">${lucideIcon('plus')}</span></button>`
         : html`<div class="xp-row on" data-line="${row.k}"><span class="ln">${row.k}</span><span class="tx">${text(row.k)}</span>\
-${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate('이 줄 빼기 (L{n})', { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
+${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(paragraphWords('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
   );
   const hint =
     owner.hi > owner.lo
-      ? translate('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다')
-      : translate('흐린 줄을 누르면 그 줄까지 넓어집니다');
+      ? translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
+      : translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어집니다'));
   setHtml(box, html`<div class="xp-hint">${hint}</div><div class="xp-list" translate="no">${rows}</div>`);
   if (had) {
     const target = excerptFocusTarget(
@@ -29939,7 +34247,7 @@ ${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="
     $('#c-expand').hidden = bandSize <= 5;
     $('#c-expand').textContent = SNIP_OPEN
       ? translate('원문 접기')
-      : translate('원문 펼치기') + ' · ' + translateTemplate('{n}줄', { n: bandSize });
+      : translate('원문 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: bandSize });
   }
 }
 // Sets the owner's lines by hand: first..last, the scope 'lines' and no environment; a figure pick keeps its element
@@ -30453,7 +34761,7 @@ function bannerCompare() {
       });
   const what = isRegionPick
     ? candidate.quote
-      ? String(candidate.quote).slice(0, 40)
+      ? [...String(candidate.quote)].slice(0, 40).join('')
       : translate('글자 없는 영역')
     : rung && rung.label
       ? levelLabel(rung.label)
@@ -30802,9 +35110,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate('{n}줄', { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate('드래그한 줄 {range}', { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -30829,7 +35137,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate('{n}줄', { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)
@@ -31417,7 +35726,10 @@ function mentionTokensOf(logins) {
       name = String((known && known.name) || '');
     const words = name.split(/\s+/).filter(Boolean);
     [name, login, String(login).split('@')[0]].concat(words.length > 1 ? [words[0]] : []).forEach((candidate, rank) => {
-      if ([...candidate].length >= 2) out.push({ t: candidate, lg: login, k: rank });
+      if ([...candidate].length < 2) return;
+      // The text may hold the name decomposed (macOS); it is shown as written, so both spellings are looked for.
+      for (const spelling of new Set([candidate, candidate.normalize('NFD')]))
+        out.push({ t: spelling, lg: login, k: rank });
     });
   });
   return out.sort((left, right) => right.t.length - left.t.length || left.k - right.k);
@@ -32020,6 +36332,9 @@ const CONFIRMING = new Set();
 // The pins whose [확인] waits for its undo, by id: off the review list meanwhile, but a page verdict line still counts
 // them (verdict/flow-line.ts).
 const CONFIRMING_PIN = new Map();
+// The pins whose [삭제] is out, by id: kept out of every pin snapshot meanwhile (dropPin, pins/flow-actions.ts). The
+// value: the pin as the newest snapshot read since has it, or null where that one has it no more.
+const DELETING = new Map();
 // The pins whose [영구 삭제] is out, by id: the Trash leaves them out meanwhile (purgePin, pins/flow-actions.ts).
 const PURGING = new Set();
 // This tab's own close/drop/reopen/restore already said so where it happened, so the next loadPins()'s notePinChanges
@@ -32069,7 +36384,7 @@ function card(pin) {
         html`<span class="badge" data-tip="${translateTemplate(
           '원고가 고쳐져 {n}줄 밀렸고, 핀을 찍을 때 떠 둔 첫·끝 문장으로 새 위치를 다시 찾았습니다',
           { n: moved[1].replace('+', '') },
-        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
+        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1], n: Math.abs(+moved[1]) })}</span>`,
       );
   }
   if (reading && estimatedSentence(pin))
@@ -32239,7 +36554,7 @@ function card(pin) {
   );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
-<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
+<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
@@ -32348,7 +36663,7 @@ function arcLoc(pin) {
     String(pin.file || pin.pdf || '')
       .split('/')
       .pop();
-  return html`<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
+  return html`<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
 }
 // One expandable line of an archive row: text (a close reply or a deleted pin's note) is user text (translate="no"), so
 // its Korean description tip is translated here.
@@ -32615,26 +36930,35 @@ function historyBase(pin, rows) {
 }
 
 
-function sourcePath(pin, path) {
-  return pin.rel_path ? path === pin.rel_path : path === pin.file || pin.file?.endsWith('/' + path);
+// Git names a file from the top of the repository, a pin from the manuscript folder, which can be a folder of it.
+// Answers the folder between the two ('' or 'ms/') when `path` is the pin's file, and null when it is another file.
+function manuscriptRoot(pin, path) {
+  if (path === pin.rel_path) return '';
+  if (path !== pin.file && !pin.file?.endsWith('/' + path)) return null;
+  if (!pin.rel_path) return '';
+  return path.endsWith('/' + pin.rel_path) ? path.slice(0, -pin.rel_path.length) : null;
 }
 
-// Decode exactly one file. Work on changed runs inside hunks: context is unchanged,
-// including lines immediately adjacent to an insertion. Git's zero-count starts
-// name the *previous* line. Refuse incomplete patches and inconsistent counters.
+// Decode exactly one file, its path answered from the manuscript folder as the pin's is.
+// Work on changed runs inside hunks: context is unchanged, including lines immediately
+// adjacent to an insertion. Git's zero-count starts name the *previous* line. Refuse
+// incomplete patches and inconsistent counters.
 function trackPatch(pin, diff) {
   const firstLine = pin.lo,
     lastLine = pin.hi;
   if (!firstLine || !lastLine || firstLine > lastLine || lastLine - firstLine >= 512 || !diff || diff.length > 524288)
     return null;
   const files = diff.split(/^diff --git /m).slice(1);
-  const matches = files.filter((file) => {
-    const from = /^--- a\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename from ([^\n]+)/m.exec(file)?.[1];
-    return from && sourcePath(pin, from);
+  const matches = files.flatMap((file) => {
+    const from = patchPath(file, '--- ', 'a/') ?? patchPath(file, 'rename from ');
+    const root = from ? manuscriptRoot(pin, from) : null;
+    return root === null ? [] : [{ file, root }];
   });
   if (matches.length !== 1) return null;
-  const file = matches[0];
-  const path = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  const { file, root } = matches[0];
+  const to = patchPath(file, '+++ ', 'b/') ?? patchPath(file, 'rename to ');
+  if (!to?.startsWith(root)) return null;
+  const path = to.slice(root.length);
   if (!path || path.startsWith('/') || path.split('/').some((part) => !part || part.startsWith('.'))) return null;
   const hunks = file.split(/^@@ -/m).slice(1);
   if (!hunks.length) {
@@ -32642,7 +36966,7 @@ function trackPatch(pin, diff) {
     // the revision's structured old_path/path pair before using the new path.
     if (!/^similarity index 100%\nrename from [^\n]+\nrename to [^\n]+\n?$/m.test(file) || file.includes('\n--- '))
       return null;
-    return { lo: firstLine, hi: lastLine, prior: [], path, added: [], renames: new Map() };
+    return { lo: firstLine, hi: lastLine, prior: [], path, root, added: [], renames: new Map() };
   }
   const before = new Map();
   const runs = [];
@@ -32705,7 +37029,15 @@ function trackPatch(pin, diff) {
     if (stop <= lastLine) last += run.added - run.removed;
     else if (run.oldLine <= lastLine) last = run.newLine + run.added - 1;
   }
-  return { lo: first <= last ? first : null, hi: first <= last ? last : null, prior, path, added, renames: new Map() };
+  return {
+    lo: first <= last ? first : null,
+    hi: first <= last ? last : null,
+    prior,
+    path,
+    root,
+    added,
+    renames: new Map(),
+  };
 }
 
 // Restrict the old drag to its source object before translating between frames.
@@ -33105,10 +37437,12 @@ async function readHistory(pin, current) {
   }
   const folder = track.path.slice(0, track.path.lastIndexOf('/') + 1);
   for (const file of patch.files || []) {
-    if (!file.old_path) continue;
-    track.renames.set(file.old_path, file.path);
-    if (folder && file.old_path.startsWith(folder) && file.path.startsWith(folder))
-      track.renames.set(file.old_path.slice(folder.length), file.path.slice(folder.length));
+    if (!file.old_path?.startsWith(track.root) || !file.path.startsWith(track.root)) continue;
+    const from = file.old_path.slice(track.root.length),
+      to = file.path.slice(track.root.length);
+    track.renames.set(from, to);
+    if (folder && from.startsWith(folder) && to.startsWith(folder))
+      track.renames.set(from.slice(folder.length), to.slice(folder.length));
   }
   // The range diff can consist entirely of earlier insertions. The close itself
   // can still identify the block by its label, even if two wrappers are identical.
@@ -33145,7 +37479,7 @@ async function readHistory(pin, current) {
   if (
     track.path !== pin.rel_path &&
     pin.rel_path &&
-    !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
+    !patch.files?.some((file) => file.old_path === track.root + pin.rel_path && file.path === track.root + track.path)
   )
     return null;
   if (
@@ -33625,10 +37959,12 @@ function inlinePassages(edits, inferred) {
       right = words(after);
     const gone = new Set(),
       added = new Set();
-    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
-      if (step.a < 0) added.add(step.b);
-      if (step.b < 0) gone.add(step.a);
-    }
+    const { alone } = wordsAlone(
+      left.map((word, at) => ({ word, at, changed: gone })),
+      right.map((word, at) => ({ word, at, changed: added })),
+      budget,
+    );
+    for (const { at, changed } of alone) changed.add(at);
     joinAcrossSpace(left, gone);
     joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">
@@ -33666,8 +38002,9 @@ async function inlineCommit(shown, doc) {
     : null;
 }
 
-/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
-function inlineEdits(answer, commit, pinId) {
+/** The patch of pin pinId's own edits in `commit`. A pin can own only part of the commit. Never substitute an unrelated
+ * or incomplete commit for its edits: null. */
+function inlinePatch(answer, commit, pinId) {
   const scope = answer.scope;
   if (
     answer.id !== commit ||
@@ -33681,11 +38018,17 @@ function inlineEdits(answer, commit, pinId) {
     scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
   // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
   if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
-  return inlinePairs(patch.diff, scope.hunks);
+  return { diff: patch.diff, hunks: scope.hunks, inferred: scope.source === SCOPE_SOURCE.INFERRED };
+}
+/** Pin pinId's own edits in `commit` as passages before and after, or null when they cannot be told (inlinePatch). */
+function inlineEdits(answer, commit, pinId) {
+  const patch = inlinePatch(answer, commit, pinId);
+  return patch && inlinePairs(patch.diff, patch.hunks);
 }
 
-// A reading jump and the inline preview use the same commit and pin-scope checks.
-async function readPinEdit(pin, current) {
+/** The commit of the pin's close and the server's answer about the pin's part of it; null when no commit can be named or
+ * the reader has gone on. */
+async function readPinDiff(pin, current) {
   const doc = pdoc(pin);
   const commit = await inlineCommit(reviewClose(pin), doc);
   if (!current() || !commit) return null;
@@ -33694,9 +38037,28 @@ async function readPinEdit(pin, current) {
     silent: true,
     wait: 5000,
   });
-  if (!current()) return null;
-  const edits = inlineEdits(data, commit, pin.id);
-  return edits && { edits, inferred: data.scope?.source === SCOPE_SOURCE.INFERRED };
+  return current() ? { data, commit } : null;
+}
+// A reading jump and the inline preview use the same commit and pin-scope checks.
+async function readPinEdit(pin, current) {
+  const found = await readPinDiff(pin, current),
+    edits = found && inlineEdits(found.data, found.commit, pin.id);
+  return edits && { edits, inferred: found.data.scope?.source === SCOPE_SOURCE.INFERRED };
+}
+/** What a card shows of the pin's change; null when it cannot be told. A HWP or Word document's is drawn as the changes
+ * view draws it, a paragraph at a time, or says why there are no words to compare. */
+function cardChange(answer, commit, pin) {
+  const patch = inlinePatch(answer, commit, pin.id);
+  if (!numbersParagraphs(docKindOf(pdoc(pin)))) {
+    const edits = patch && inlinePairs(patch.diff, patch.hunks);
+    return edits && inlinePassages(edits, patch.inferred);
+  }
+  const why = withoutWords(answer);
+  if (why) return html`<div role="status">${why}</div>`;
+  return (
+    patch &&
+    html`${patch.inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${renderParagraphDiff(patch.diff, { neighbours: false })}`
+  );
 }
 
 /** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
@@ -33706,7 +38068,7 @@ async function showInlineChange(container, pin) {
     doc = pdoc(pin);
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
-  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
+  status.textContent = translate(paragraphWords('소스 변경 내용을 읽는 중입니다.', docKindOf(doc)));
   container.replaceChildren(status);
   function current() {
     const active = findAnyPin(shown.id);
@@ -33720,8 +38082,8 @@ async function showInlineChange(container, pin) {
   }
   let preview;
   try {
-    const change = await readPinEdit(pin, () => !!current());
-    if (change) preview = inlinePassages(change.edits, change.inferred);
+    const found = await readPinDiff(pin, () => !!current());
+    preview = found && cardChange(found.data, found.commit, pin);
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }
@@ -34041,6 +38403,30 @@ async function readPassage(pin, place) {
   else sayUnknown();
 }
 
+// A write to a pin is given up without an answer after a save's wait (platform/api.ts API_WAIT.SAVE), and an answer can
+// be lost on the way back. The server may have done it all the same, and only the list read after it says so. The delete
+// has the same rule in its own order (flow-actions.ts dropPin), an edit and a reply find theirs in the pin they retry on.
+/**
+ * Read the lists again with reload after a write to pin id: act is the last part of its path and error what it failed
+ * with, null for one that was answered. Returns whether a write without an answer was done all the same - shown says,
+ * from the new lists, that the pin is as asked. Then its failure goes from the screen, and the lists did not announce
+ * the change as somebody else's. A refusal is an answer: it was not done.
+ */
+async function reloadAfterWrite(
+  id,
+  act,
+  error,
+  reload,
+  shown,
+) {
+  const lost = !!error && !isApiError(error);
+  if (lost) markMine(id);
+  await reload();
+  if (!lost || !shown()) return false;
+  sourceOk('POST /api/pins/' + id + '/' + act);
+  return true;
+}
+
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
 // there. Resolves with whether it was restored: a message whose action this is stays until then (noticeAct); a failure
 // says itself where it can be seen (bannerNote: the status line while the panel is closed). settled runs once the
@@ -34050,7 +38436,9 @@ async function restoreDroppedPin(
   reload,
   settled,
 ) {
-  let ok = false;
+  let ok = false,
+    failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 되살림', { id }));
   try {
     await api('POST /api/pins/{id}/restore', {
       id,
@@ -34062,11 +38450,14 @@ async function restoreDroppedPin(
     });
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 되살림', { id }));
-  } catch (error) {}
+    said();
+  } catch (error) {
+    failure = error;
+  }
   if (settled) settled();
-  await reload();
-  return ok;
+  const done = await reloadAfterWrite(id, 'restore', failure, reload, () => !!findAnyPin(id));
+  if (done) said();
+  return ok || done;
 }
 
 // ------------------------------------------------ The pin list's scroll
@@ -34086,15 +38477,35 @@ async function restoreDroppedPin(
 // it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
 // list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
 // to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
-// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
-// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
-// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
-// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
-// cards may stand at other heights than the ones they replace.
+// changes, so then every card is drawn again and sorted anew (lazyAgain). A draw makes new cards: one drawn from the
+// same markup as the skipped card before it is skipped at that card's height (drawCards), and any other is drawn once.
+// A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes near: the
+// browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new elements, which
+// that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its cards may stand
+// at other heights than the ones they replace.
 let LAZY_IO = null,
   LAZY_ROOT = null,
   LAZY_WIDTH = 0,
+  LAZY_LOOK = '',
   LAZY_HEIGHT = -1;
+// What each card in the list was drawn from.
+const CARD_MARKUP = new WeakMap();
+/** Draw a section's rows into its box, a card far from the view standing where the same card stood before: the browser
+ * need not lay it out to learn its height. Not after the list's width or the page's layout classes changed.
+ * @param cards the markup of each card in rows, by pin number */
+function drawCards(box, rows, cards) {
+  const heights = new Map();
+  if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
+    for (const card of findAll(box, '.pin.card.lazy', HTMLElement))
+      heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
+  setHtml(box, rows);
+  for (const card of findAll(box, '.pin.card', HTMLElement)) {
+    const markup = cards.get(Number(card.dataset.id)) || '',
+      height = markup && heights.get(markup);
+    CARD_MARKUP.set(card, markup);
+    if (height) skipCard(card, height);
+  }
+}
 // After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
 // a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
 // left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
@@ -34110,6 +38521,7 @@ function lazyCards(keep) {
   }
   const list = $('#list');
   LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
+  LAZY_LOOK = document.body.className;
   lazyWatch();
 }
 // Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
@@ -34131,6 +38543,7 @@ function lazyWatch() {
 // further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
 // at), being edited or holding the reply box.
 function lazySort(entries) {
+  const far = []; // every style is read before a card is changed
   for (const entry of entries) {
     const card = entry.target;
     // LAZY_IO observes the list's cards (lazyWatch), all HTML.
@@ -34147,22 +38560,25 @@ function lazySort(entries) {
     )
       continue;
     const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
-    card.style.setProperty(
-      '--card-h',
+    const height =
       entry.boundingClientRect.height -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        parseFloat(style.borderTopWidth) -
-        parseFloat(style.borderBottomWidth) +
-        'px',
-    );
-    card.classList.add('lazy');
+      parseFloat(style.paddingTop) -
+      parseFloat(style.paddingBottom) -
+      parseFloat(style.borderTopWidth) -
+      parseFloat(style.borderBottomWidth);
+    far.push({ card, height: height + 'px' });
   }
+  for (const { card, height } of far) skipCard(card, height);
+}
+/** Leave a card for the browser to skip, at the height its content has. */
+function skipCard(card, height) {
+  card.style.setProperty('--card-h', height);
+  card.classList.add('lazy');
 }
 // Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
 // they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
 // is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+// fallback face. The fonts PDF.js adds are not the list's.
 function lazyAgain() {
   const keep = listKeep();
   $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
@@ -34304,6 +38720,23 @@ const SENDING = new Set();
 // reply is recognised whatever became of its stored copy: another tab sent or dropped it, or the browser refuses storage.
 const KNOWN = new Map();
 
+/** A reply to pin `id` between [보내기] and the end of its sending. `send` ends its undo and sends it at once. `sent`
+ * gives the pin's revision after the reply, or null where the server did not say that it took it. */
+// In the order in which they were written.
+const WAITING_REPLIES = new Set();
+/**
+ * Send the replies to pin `id` that wait behind their undo, and wait for each one that is on its way: what this person
+ * does to the pin next comes after what they wrote. Answers the revision that `seen` has become by these replies. A
+ * change by someone else is not counted, so that a write based on the answer is still refused for it.
+ */
+async function sendWaitingReplies(id, seen) {
+  let revision = seen;
+  for (const reply of Array.from(WAITING_REPLIES).filter((waiting) => waiting.id === id)) {
+    reply.send();
+    if ((await reply.sent) === revision + 1) revision++;
+  }
+  return revision;
+}
 /** The stored value as an unsent reply, or null for anything else. */
 function unsentReply(stored) {
   if (!isRecord(stored)) return null;
@@ -34774,7 +39207,8 @@ function openMarkReview(id, keyboard, actions, piece) {
   );
   document.body.append(panel);
   const size = new ResizeObserver(placeMarkReview);
-  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  // The document's own size changes with a zoom that scrolls nothing, which moves the mark all the same.
+  for (const target of [panel, $('#left'), $('#doc'), $('#sel-mode')]) size.observe(target);
   signal.addEventListener('abort', () => size.disconnect());
   $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
@@ -34825,7 +39259,7 @@ function recordedReviewEdit(answer, commit, pin) {
   const lines = patch.diff.split('\n');
   const index = lines.findIndex((line) => line.startsWith('@@ '));
   const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(lines[index] || '');
-  const path = /^\+\+\+ b\/(.+)$/.exec(lines[index - 1] || '')?.[1];
+  const path = patchPath(lines[index - 1] || '', '+++ ', 'b/');
   if (!header || !path || !(change.file === path || change.file.endsWith('/' + path))) return null;
   let start = Number(header[1]);
   let trailing = false;
@@ -34957,7 +39391,7 @@ function orderPins(list, order) {
 // (sec: 'open', 'review') whose card has left gets an empty slot where its pin stands in that order, under its day's
 // line, which stays while the row does if the pin was that day's only card (drawOffers puts the row in the slot). In
 // the server's order the row follows the card drawn before it.
-function cardRows(list, section) {
+function cardRows(list, section, cards = new Map()) {
   const now = Date.now(),
     slots = new Map();
   let day = '';
@@ -34975,7 +39409,10 @@ function cardRows(list, section) {
       over = dayText && dayText !== day ? html`<div class="day-line"><span>${dayText}</span></div>` : '';
     if (dayText) day = dayText;
     const slot = slots.get(pin);
-    return html`${over}${slot ? html`<div class="nt-slot" data-slot="${slot}"></div>` : card(pin)}`;
+    if (slot) return html`${over}<div class="nt-slot" data-slot="${slot}"></div>`;
+    const drawn = card(pin);
+    cards.set(pin.id, drawn.text);
+    return html`${over}${drawn}`;
   })}`;
 }
 // Where a notice's undo row goes in a list section's box when the list drew no slot for it (the row came after that
@@ -35715,7 +40152,11 @@ function notePinChanges(
         return {
           msg:
             ms.length === 1
-              ? translateTemplate('#{id} 줄 {delta} 이동', { id: ms[0].id, delta: ms[0].delta })
+              ? translateTemplate('#{id} 줄 {delta} 이동', {
+                  id: ms[0].id,
+                  delta: ms[0].delta,
+                  n: Math.abs(+ms[0].delta),
+                })
               : translateTemplate('핀 {n}개 줄 이동', { n: group.moves.length }) +
                 ' — ' +
                 ms.map((x) => '#' + x.id + ' ' + x.delta).join(', '),
@@ -35802,10 +40243,13 @@ function noteReviewChanges(previous, listed) {
 // ------------------------------------------------ The edit card, drawn
 // The open edit card (EDITOR.current) drawn from what it holds now - its kind, its range, its suggestion, its save
 // button - and whether it holds changes not saved yet. pins/flow-edit.ts opens, saves and closes it.
-/** Reflect the editor's shared request lifetime on whichever card is currently visible. */
+/** Reflect the editor's shared request lifetime on whichever card is currently visible. The button is held, not disabled
+ * (components.css): disabled, it would drop the focus of the key that pressed it. */
 function syncEditSaveButton() {
-  const button = EDITOR.current && EDITOR.current.el.querySelector('.b-esave');
-  if (button instanceof HTMLButtonElement) button.disabled = EDITOR.saving;
+  const button = EDITOR.current && findMaybe(EDITOR.current.el, '.b-esave', HTMLElement);
+  if (!button) return;
+  if (EDITOR.saving) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
 }
 // Does the edit field have unsaved changes (whether it's safe to close the edit when switching documents)?
 /**
@@ -35853,7 +40297,7 @@ function renderEdit() {
     setCap(
       caption,
       card.region
-        ? html`<span class="e-range loc" tabindex="0" data-copy="${card.name + ' 쪽 ' + card.page}">${translateTemplate('쪽 {page} · 영역', { page: card.page })}</span>`
+        ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${card.name + ' 쪽 ' + card.page}">${translateTemplate('쪽 {page} · 영역', { page: card.page })}</span>`
         : rangeCap(card, true),
     );
   if (ladder instanceof HTMLElement) drawLadder(ladder, card, true);
@@ -35907,7 +40351,9 @@ function markBadgeSides() {
 // that moment passed over, Tab from #3 would go past #4 and #5 to #6, whose scroll then shows the two it passed. No
 // stop: a badge under the overlay panel (it runs the pages' height), one at the last page's foot the pages end before
 // bringing above the sheet, every badge with the sheet pulled up to the document bar. A scroll moves a badge and the
-// room it can go to alike, so it moves no stop. A badge whose centre a cover is over now (or one out of view with
+// room it can go to alike, so it moves no stop. A badge off the view's side, on a page zoomed wider than the view, is
+// judged where a sideways scroll brings it (markSlide): off to the side it has no cover in its columns, and brought in
+// by the browser alone it came to stand under one. A badge whose centre a cover is over now (or one out of view with
 // nowhere to show) is hidden (MARK_HIDDEN): a script's focus or the person's scroll can leave the focus on it, and its
 // description does not show (platform/tooltip.ts showTip) - one standing over it goes. The boxes are compared, not
 // hit-tested: a hit test per badge is too slow for a pass that a scroll pays every frame with many badges on screen;
@@ -35982,13 +40428,54 @@ function markShift(
   }
   return best;
 }
-function markCoverSkip() {
+// How far the pages scroll sideways (px, left negative) to bring the badge's box into the view's columns, MARK_EDGE px
+// clear of their ends where there is room, the scroll kept within [minSlide, maxSlide]: 0 for a badge that stands in them
+// already. The columns of a cover that runs the view's height (the overlay panel) are not among them. Pure.
+function markSlide(
+  badge,
+  view,
+  covers,
+  minSlide,
+  maxSlide,
+) {
+  if (badge.left >= view.left && badge.right <= view.right) return 0;
+  let { left, right } = view;
+  for (const cover of covers) {
+    if (cover.top > view.top || cover.bottom < view.bottom) continue;
+    if (cover.left > left) right = Math.min(right, cover.left);
+    else left = Math.max(left, cover.right);
+  }
+  const margin = Math.max(0, Math.min(MARK_EDGE, (right - left - (badge.right - badge.left)) / 2));
+  const slide = badge.left < left + margin ? badge.left - left - margin : Math.max(0, badge.right - right + margin);
+  return Math.min(maxSlide, Math.max(minSlide, slide));
+}
+/** What the pages can still scroll, up and to the left negative. */
+function markReach() {
   const pane = $('#left');
-  if (!pane) return;
+  return {
+    left: -pane.scrollLeft,
+    right: pane.scrollWidth - pane.clientWidth - pane.scrollLeft,
+    up: -pane.scrollTop,
+    down: pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+  };
+}
+/** How far the pages scroll sideways (markSlide) and down (markShift) to bring a badge to where it shows; down is null
+ * where they cannot. Pure. */
+function markWay(
+  badge,
+  view,
+  covers,
+  reach,
+) {
+  const slide = markSlide(badge, view, covers, reach.left, reach.right),
+    slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
+  return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
+}
+function markCoverSkip() {
+  if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
-    minScroll = -pane.scrollTop,
-    maxScroll = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+    reach = markReach();
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
@@ -35996,7 +40483,7 @@ function markCoverSkip() {
     const centerX = rect.left + rect.width / 2,
       centerY = rect.top + rect.height / 2;
     // a stop while the pages can bring it to where it shows, whether in view or not
-    const stop = markShift(rect, view, covers, minScroll, maxScroll) === null ? -1 : 0;
+    const stop = markWay(rect, view, covers, reach).shift === null ? -1 : 0;
     return {
       stop,
       hid:
@@ -36020,23 +40507,17 @@ function markCoverSkip() {
       break;
     }
 }
-// Scrolls the pages to bring a badge to where it shows (markShift), when they can. It shows something, so a jump on its
+// Scrolls the pages to bring a badge to where it shows (markWay), when they can. It shows something, so a jump on its
 // way ends first (endJumpForScroll): its settling would glide the pages back.
 function markReveal(badge) {
   const pane = $('#left'),
     view = markView(),
     rect = badge.getBoundingClientRect();
   if (!rect.width) return;
-  const shift = markShift(
-    rect,
-    view,
-    markCoverBoxes(view),
-    -pane.scrollTop,
-    pane.scrollHeight - pane.clientHeight - pane.scrollTop,
-  );
-  if (!shift) return;
+  const { slide, shift } = markWay(rect, view, markCoverBoxes(view), markReach());
+  if (shift === null || !(shift || slide)) return;
   endJumpForScroll();
-  pane.scrollBy({ top: shift, behavior: 'instant' });
+  pane.scrollBy({ left: slide, top: shift, behavior: 'instant' });
 }
 // Tab and Shift+Tab bring the badge they reach to where it shows. The browser scrolls a focused control into the pages'
 // box only, and on the tablet's or the phone's sheet, under its status line or its closed bar, that can be out of
@@ -36189,7 +40670,10 @@ async function loadPins() {
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
-    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
+    // A pin whose [삭제] is out is off the lists already: a snapshot from before the server heard of it does not bring it
+    // back for a moment, on its card or as its page's verdict.
+    const listed = rows.filter((pin) => !DELETING.has(pin.id));
+    lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
@@ -36198,6 +40682,7 @@ async function loadPins() {
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
+  for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
   LIST_READERS.forEach((read) => read());
   return true;
@@ -36316,8 +40801,34 @@ function findPins() {
     ),
   );
 }
-/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
+// A redraw waiting for a syllable to end (composingInCard), and how long typing must rest before it runs: the next
+// syllable starts in the same key press or the one after, and a redraw there would cut that one.
+let DRAW_WAITS = false;
+const DRAW_REST_MS = 500;
+/** Whether an input method is composing in the list's reply or edit card, or the key that ended its composition still
+ * holds the field (imeHeldIn). A redraw takes the card off the page and puts it back, which ends the composition: the
+ * syllable stays cut and its next letter starts another. */
+function composingInCard() {
+  const field = imeOpen() ? document.activeElement : imeHeldIn();
+  return (
+    field instanceof Element &&
+    !!field.closest('#list') &&
+    (!!REPLY?.el.contains(field) || !!EDITOR.current?.el.contains(field))
+  );
+}
+/** Run the redraw that waited, unless a syllable is being composed again. */
+function drawWaited() {
+  if (DRAW_WAITS && !composingInCard()) drawPins();
+}
+IME_ON_FREE.push(() => setTimeout(drawWaited, DRAW_REST_MS));
+document.addEventListener('compositionend', () => {
+  if (DRAW_WAITS) setTimeout(drawWaited, DRAW_REST_MS);
+});
+/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. Waits
+ * while a syllable is being composed in that editor. */
 function drawPins() {
+  DRAW_WAITS = composingInCard();
+  if (DRAW_WAITS) return;
   dropStaleReview();
   findPins();
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
@@ -36382,11 +40893,14 @@ function drawPins() {
   $('#empty').hidden = openShown.length > 0 || OPEN_ALL.length > 0 || REVIEW_ALL.length > 0 || !!EDITOR.current;
   // Empty list: the header's count already says it - a separate '아직 없습니다.' line is never added too. Only a note
   // that another document has pins is left.
-  setHtml(
+  const openCards = new Map(),
+    reviewCards = new Map();
+  drawCards(
     $('#pins'),
     openFound.length
-      ? cardRows(openFound, 'open')
+      ? cardRows(openFound, 'open', openCards)
       : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openCards,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -36412,7 +40926,7 @@ function drawPins() {
   );
   // result rows while the section picks (pins/view-review-pick.ts)
   if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
-    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
+    drawCards($('#review-pins'), cardRows(reviewFound, 'review', reviewCards), reviewCards);
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
@@ -36477,34 +40991,57 @@ function setListOrder(order) {
   drawPins();
   listScroller().scrollTop += control.getBoundingClientRect().top - y;
 }
-// A focus on a card's control (its number, a button) goes back to the same control of the same card once the lists are
-// drawn again (a poll, someone's change, the list read after a [지우기] whose focus went to the card beside): drawn
-// anew, it would fall to the page and the next Tab start over. Text fields keep theirs above; a card gone leaves the
-// focus where it fell, and a focus that is somewhere again (a notice's, drawOffers) stays there.
+/** Where the focus was in the pin lists before a redraw, and what finds a place for it in the new drawing. */
+/** The focus in the lists before they are drawn again - a poll, someone's change, a card's own action - or null when it
+ * is elsewhere. The result rows keep theirs themselves (findRowFocus). */
 function cardFocusKeep() {
   const focused = focusedElement(),
-    cardElement = focused ? findClosest(focused, '#list .pin[data-id]', HTMLElement) : null;
-  const act = focused && focused.dataset ? focused.dataset.act || '' : '';
-  if (!focused || !cardElement || !act || focused.matches('textarea,input')) return null;
+    box = focused ? findClosest(focused, '#pins,#review-pins,#done-list', HTMLElement) : null;
+  if (!focused || !box) return null;
+  const doing = (act) => (act ? '[data-act="' + CSS.escape(act) + '"]' : ''),
+    row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
+    form = findClosest(focused, '.edit,.reply-box', HTMLElement),
+    own = form ? doing(focused.dataset.act) : '';
+  if (!row && !form) return null;
+  const controls = form ? 'button' + doing(form.matches('.edit') ? 'edit' : 'reply-open') : doing(focused.dataset.act);
   return {
     el: focused,
-    id: cardElement.dataset.id || '',
-    act,
-    i: [...cardElement.querySelectorAll('[data-act="' + CSS.escape(act) + '"]')].indexOf(focused),
+    box,
+    id: row?.dataset.id || '',
+    form,
+    own,
+    at: form && own ? findAll(form, own, HTMLElement).indexOf(focused) : 0,
+    controls,
+    i: form || !row || !controls ? 0 : findAll(row, controls, HTMLElement).indexOf(focused),
+    beside: cardNeighbour(focused),
   };
 }
+/**
+ * Give a focus that fell with the old drawing (cardFocusKeep) its place in the new one: the same control of the same
+ * card, and of its edit card or reply box while that is open. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
+ * button that went with its press leaves the card's number, a card that left the section the number of the card beside,
+ * and with none left the tab of the list. After a click the focus stays where it fell, as the next key is as likely
+ * meant for the pages. A focus that is somewhere again (a field's above, a notice's) stays there.
+ */
 function cardFocusBack(kept) {
-  const focused = document.activeElement;
-  if (!kept || (focused && focused !== document.body)) return;
-  if (document.contains(kept.el)) {
-    kept.el.focus({ preventScroll: true });
-    return;
-  } // the edit card or the reply, put back in its slot
-  const cardElement = document.querySelector('#list .pin[data-id="' + CSS.escape(kept.id) + '"]'),
-    same = cardElement ? cardElement.querySelectorAll('[data-act="' + CSS.escape(kept.act) + '"]') : null;
-  const found = same && (same[Math.max(0, kept.i)] || same[0]),
-    target = found instanceof HTMLElement ? found : null;
-  if (target) target.focus({ preventScroll: true });
+  const fell = () => !document.activeElement || document.activeElement === document.body,
+    byPointer = document.documentElement.dataset.input === 'pointer';
+  if (!kept || !fell()) return;
+  if (document.contains(kept.el)) kept.el.focus({ preventScroll: true });
+  if (fell() && kept.form && kept.own && document.contains(kept.form)) {
+    const again = findAll(kept.form, kept.own, HTMLElement);
+    (again[kept.at] || again[0])?.focus({ preventScroll: true });
+  }
+  if (!fell() || (kept.form && byPointer)) return;
+  const row = kept.id
+      ? findMaybe(kept.box, ':is(.pin.card,.arc-row)[data-id="' + CSS.escape(kept.id) + '"]', HTMLElement)
+      : null,
+    same = row && kept.controls ? findAll(row, kept.controls, HTMLElement) : [];
+  (same[kept.i] || same[0])?.focus({ preventScroll: true });
+  if (!fell() || byPointer) return;
+  if (row) focusCard(Number(kept.id));
+  else if (kept.beside !== null) focusCard(kept.beside);
+  if (fell()) findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus({ preventScroll: true });
 }
 // Location estimation (.est, dashed) is judged by the server and carried as est in /api/pins (pin_est - comparing the
 // manuscript fingerprint of the build the pin was placed on with the current build). The viewer does not judge it by
@@ -36631,13 +41168,14 @@ function marks() {
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     const tip =
       '#' +
       pin.id +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)')) +
       (sentence
         ? ' · ' + translate('문맥으로 추정한 문장')
         : rangeOnly
@@ -36779,15 +41317,16 @@ function gotoPinRef(id, focus) {
     if (focus) focusCard(id);
   });
 }
-// The pin id beside the card that holds the control - the next card in its section, else the one before - or null:
-// where the focus goes when that card leaves by a keyboard press ([삭제], [지우기]).
+// The pin id beside the card or done row that holds the control - the next one in its section, else the one before - or
+// null: where the focus goes when that card leaves (cardFocusBack).
 function cardNeighbour(control) {
-  const cardElement = control.closest('.pin.card');
+  const cards = '.pin.card,.arc-row',
+    cardElement = control.closest(cards);
   if (!cardElement) return null;
   let next = cardElement.nextElementSibling;
-  while (next && !next.matches('.pin.card')) next = next.nextElementSibling;
+  while (next && !next.matches(cards)) next = next.nextElementSibling;
   let previous = cardElement.previousElementSibling;
-  while (previous && !previous.matches('.pin.card')) previous = previous.previousElementSibling;
+  while (previous && !previous.matches(cards)) previous = previous.previousElementSibling;
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
@@ -36838,7 +41377,7 @@ function jumpPin(id) {
     }
     if (reviewed) {
       const docKey = pdoc(reviewed),
-        opening = switchDoc(docKey),
+        opening = switchDoc(docKey, { retry: () => jumpPin(id) }),
         visit = SWITCHSEQ;
       opening.then(() => {
         if (DOC === docKey && visit === SWITCHSEQ) jumpPin(id);
@@ -36915,10 +41454,19 @@ function watchPinPlacement() {
       if (cover) coverResize.observe(cover, { box: 'border-box' });
     }
   }
-  document.fonts.addEventListener('loadingdone', (event) => {
-    if (!$$('#list .pin.card.lazy').length) return;
+  // How many of the faces the list is set in are in; the fonts PDF.js adds are not the list's.
+  const listFacesIn = () => {
     const listFonts = getComputedStyle($('#list')).fontFamily;
-    if (event.fontfaces.some((face) => listFonts.includes(face.family.replace(/^["']|["']$/g, '')))) lazyAgain();
+    return [...PAGE_FONTS].filter(
+      (face) => face.status === 'loaded' && listFonts.includes(face.family.replace(/^["']|["']$/g, '')),
+    ).length;
+  };
+  let knownFaces = listFacesIn();
+  onFontsIn(() => {
+    const facesIn = listFacesIn(),
+      cameIn = facesIn !== knownFaces;
+    knownFaces = facesIn;
+    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
@@ -37060,7 +41608,11 @@ async function closeConflict() {
   if (await loadPinsNow())
     bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
-/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+/**
+ * Close a pin on the revision its card showed. A reply this person wrote to it just before goes first: after the close
+ * it would open the pin again. A retry keeps the original card revision even if a reload already shows a reopened or
+ * newly claimed pin.
+ */
 async function closePin(id, original) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
@@ -37068,7 +41620,26 @@ async function closePin(id, original) {
     await loadPins();
     return;
   }
-  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
+  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login, offered: new Set() },
+    attempt = { ...first, baseRev: await sendWaitingReplies(id, first.baseRev) };
+  let failure = null;
+  /** Say once that the pin is closed, on `revision`, with the undo that opens that revision again. */
+  const said = (state, revision) => {
+    if (attempt.offered.has(revision)) return;
+    attempt.offered.add(revision);
+    markMine(id);
+    undoNote(
+      NOTICE_PLACE.ROW,
+      translateTemplate(
+        state === PIN_STATE.REVIEW
+          ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
+          : '핀 #{id} 완료',
+        { id },
+      ),
+      { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
+      { pin: id, sec: 'open', prev: cardBefore, rec: record },
+    );
+  };
   try {
     const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
@@ -37084,21 +41655,16 @@ async function closePin(id, original) {
     } else {
       const revision = closeRevision(id, data.pin, attempt);
       if (revision === undefined) return closeConflict();
-      markMine(id);
-      undoNote(
-        NOTICE_PLACE.ROW,
-        translateTemplate(
-          data.state === PIN_STATE.REVIEW
-            ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
-            : '핀 #{id} 완료',
-          { id },
-        ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
-        { pin: id, sec: 'open', prev: cardBefore, rec: record },
-      );
+      said(data.state, revision);
     }
-  } catch (error) {}
-  await loadPins();
+  } catch (error) {
+    failure = error;
+  }
+  const closed = () => closeRevision(id, findAnyPin(id), attempt),
+    done = await reloadAfterWrite(id, 'close', failure, loadPins, () => closed() !== undefined),
+    now = findAnyPin(id),
+    revision = closed();
+  if (done && now && revision !== undefined) said(pinState(now), revision);
 }
 // The warning for a confirm answered 409 'conflict', chosen by the pin that 409 carries: still awaiting review means it
 // was closed again - look at the new result, then confirm; any other state (a person closed it straight to done) has
@@ -37158,8 +41724,11 @@ function confirmPin(id, guide, anchor) {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    async () => {
+    async (leaving) => {
+      let failure = null;
       try {
+        // A reply written before the confirm goes first. A page that is being left has already sent it, and cannot wait.
+        if (!leaving) await sendWaitingReplies(id, 0);
         const fresh = CONFIRMING_PIN.get(id);
         if (fresh && !sameReviewClose(shown, fresh)) {
           confirmConflict(id, fresh);
@@ -37188,10 +41757,14 @@ function confirmPin(id, guide, anchor) {
           );
         else markMine(id);
       } catch (error) {
+        failure = error;
       } finally {
         CONFIRMING.delete(id);
         CONFIRMING_PIN.delete(id);
-        await loadPins();
+        await reloadAfterWrite(id, 'confirm', failure, loadPins, () => {
+          const now = findAnyPin(id);
+          return !!now && pinState(now) === PIN_STATE.DONE;
+        });
       }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
@@ -37226,7 +41799,10 @@ function confirmPin(id, guide, anchor) {
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id, revision) {
-  let ok = false;
+  let ok = false,
+    sent = false,
+    failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
   try {
     const { data } = await api('GET /api/pins/{id}', {
       id,
@@ -37244,6 +41820,7 @@ async function reopenPin(id, revision) {
       await closeConflict();
       return false;
     }
+    sent = true;
     const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
       id,
       body: { base_rev: revision },
@@ -37263,10 +41840,16 @@ async function reopenPin(id, revision) {
     }
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
-  } catch (error) {}
-  await loadPins();
-  return ok;
+    said();
+  } catch (error) {
+    if (sent) failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'reopen', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && now.rev === revision + 1 && pinState(now) === PIN_STATE.OPEN;
+  });
+  if (done) said();
+  return ok || done;
 }
 // [삭제] (a verdict pin's card: [지우기]) takes the pin off the list at once (no confirmation) and leaves a row in its
 // place with [되돌리기] for NOTICE_MS; it waits in the Trash. A failure puts the card back. undoSave = the save chip's
@@ -37281,11 +41864,11 @@ async function dropPin(
   options,
 ) {
   const was = OPEN_ALL,
-    applied = PINS_APPLIED_SEQ,
     cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = was.find((pin) => pin.id === id) || null;
   let ok = false,
     lost = false;
+  if (id !== null) DELETING.set(id, record);
   setOpenAll(OPEN_ALL.filter((pin) => pin.id !== id));
   setPins(PINS.filter((pin) => pin.id !== id));
   if (EDITOR.current && EDITOR.current.id === id) setEditorCurrent(null);
@@ -37306,28 +41889,33 @@ async function dropPin(
         }),
     });
     ok = true;
+    if (id !== null) DELETING.set(id, null); // deleted: only a list applied from here on can bring it back
   } catch (error) {
     lost = !isApiError(error);
-    if (PINS_APPLIED_SEQ === applied) {
-      const old = was.find((pin) => pin.id === id);
-      if (old && !OPEN_ALL.some((pin) => pin.id === id)) {
-        const next = was.slice(was.indexOf(old) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
-        const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
-        setOpenAll([...OPEN_ALL.slice(0, at), old, ...OPEN_ALL.slice(at)]);
-        setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
-        drawPins();
-        marks();
-      }
+    // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
+    const latest = id !== null && DELETING.get(id);
+    if (id !== null) DELETING.delete(id);
+    if (record && latest && pinState(latest) === PIN_STATE.OPEN) {
+      const next = was.slice(was.indexOf(record) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
+      const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
+      setOpenAll([...OPEN_ALL.slice(0, at), latest, ...OPEN_ALL.slice(at)]);
+      setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
+      drawPins();
+      marks();
     }
   }
   await loadPins();
+  const relisted = id !== null && !!DELETING.get(id);
+  if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
+  // A list still had it although it was deleted: somebody restored it since, or that list was an old one.
+  if (ok && relisted) await loadPins();
   // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
     ok = true;
     sourceOk(source);
   }
-  if (ok) {
+  if (ok && !(relisted && findAnyPin(id))) {
     markMine(id);
     if (undoSave) quietNote(translateTemplate('핀 #{id} 저장을 되돌렸습니다', { id }));
     else if (options && options.say) options.say();
@@ -37350,6 +41938,7 @@ function purgePin(id) {
   drawPins();
   const pendingPurge = deferred(
     async () => {
+      let failure = null;
       try {
         await api('POST /api/pins/{id}/purge', {
           id,
@@ -37357,9 +41946,11 @@ function purgePin(id) {
           where: NOTICE_HOST.TRASH,
           keepalive: true,
         });
-      } catch (error) {}
+      } catch (error) {
+        failure = error;
+      }
       PURGING.delete(id);
-      await loadPins();
+      await reloadAfterWrite(id, 'purge', failure, loadPins, () => !DROPPED.some((dropped) => dropped.id === id));
     },
     () => {
       PURGING.delete(id);
@@ -37423,6 +42014,8 @@ async function trashRestore(id) {
 }
 // [풀기]: the in-progress mark goes. Silent - the badge goes with it.
 async function unclaimPin(id) {
+  let failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
   try {
     await api('POST /api/pins/{id}/unclaim', {
       id,
@@ -37431,9 +42024,15 @@ async function unclaimPin(id) {
       retry: () => unclaimPin(id),
     });
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
-  } catch (error) {}
-  await loadPins();
+    said();
+  } catch (error) {
+    failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'unclaim', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && !claimActive(now);
+  });
+  if (done) said();
 }
 
 // ------------------------ Browser notifications (docs/handbook/viewer.md §브라우저 알림) - only while the tab is alive
@@ -37508,11 +42107,11 @@ function pickNotifications(events, me, cursor) {
   });
   return Array.from(by.values()).sort((earlier, later) => earlier.seq - later.seq);
 }
+/** The title and the body a notification of an event shows: which pin, who did what, and the first line of its excerpt,
+ * cut at 80 characters (code points, so never inside an emoji). */
 function notifyText(event) {
   const name = who(event.by) || translate('누군가'),
-    excerpt = String(event.excerpt || '')
-      .split('\n')[0]
-      .slice(0, 80),
+    excerpt = [...String(event.excerpt || '').split('\n')[0]].slice(0, 80).join(''),
     values = { name: name, text: excerpt };
   const body =
     {
@@ -37800,7 +42399,7 @@ function takeLinkHash() {
 async function openPinFromLink(doc, pin, restore) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;
@@ -37930,7 +42529,7 @@ function showOffer() {
   } else if (offer.status === 'current') {
     displayUpdate(
       translateTemplate('최신 버전입니다. {time} 확인', {
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
       }),
     );
   } else if (offer.status === 'unavailable') {
@@ -38504,7 +43103,8 @@ function rebaseOnLanded(session, pin) {
 // did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
 // next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
 // that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). failed: why the
+// last write or [지우기] failed, as the popover says it (popoverState), '' from the next one's start. id 0: the
 // popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
 // verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
 // onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
@@ -38530,10 +43130,12 @@ const DETACHED_SESSIONS = new Map();
 // The verdict pin the last save on a page line made when a key made it (0: a click did): its line says 'Enter 이유 쓰기'.
 let LAST_KEY_SAVE = 0;
 
-// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
-// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore takes the pin out again.
-const WITHDRAWN_PINS = new Set();
+// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again, the card's
+// [지우기]: withdrawPin) while a reason for them may still be on its way: its failure, or its finding the pin gone, is no
+// news to them - nothing is said, and a draft kept for one waits for its undo. A failed withdrawal or a restore,
+// whoever's and from wherever, takes the pin out again. The value: the lists were seen without the pin
+// (forgetRestoredPins).
+const WITHDRAWN_PINS = new Map();
 
 function isReasonOpenOn(page) {
   const session = REASON_SESSION;
@@ -38543,6 +43145,27 @@ function isReasonOpenOn(page) {
 // The pin a reason session is for, from the lists, or undefined.
 function findReasonPin(id) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
+}
+
+// The withdrawals nothing was heard of: the answer was lost and no list was read after it either. Until one is, the
+// verdict is like any other (its failed reason is said); the next list tells whether it went. The value: the number of
+// the list on screen when the withdrawal failed (pins/flow-list.ts PINS_APPLIED_SEQ).
+const UNHEARD_WITHDRAWALS = new Map();
+
+// Before the lines are drawn from list number `applied`: a withdrawn pin that left the lists and is in them again was
+// restored - by the notice's [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is
+// on its way out. A withdrawal nothing was heard of is settled by the first list since: the pin it no longer has went
+// by this person's hand.
+function forgetRestoredPins(applied) {
+  for (const [id, before] of UNHEARD_WITHDRAWALS) {
+    if (before === applied) continue;
+    UNHEARD_WITHDRAWALS.delete(id);
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+  }
+  for (const [id, left] of WITHDRAWN_PINS) {
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+    else if (left) WITHDRAWN_PINS.delete(id);
+  }
 }
 
 // Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
@@ -38568,8 +43191,15 @@ function setReasonSession(value) {
   return value;
 }
 
+// The page each kept draft's verdict was about when this tab last knew it, by draft key: once the verdict is taken back
+// elsewhere no list says it, and the draft waits on that page (keepLostDrafts).
+const DRAFT_PAGES = new Map();
+
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
+// Its page is remembered only once the lists have shown its pin: right after its save they do not have it yet, which is
+// no taking back (keepLostDrafts).
 function keepDraft(session, folded) {
+  if (session.id && session.listed) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
@@ -38900,6 +43530,10 @@ function pageLineSlot(page, doc) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES = new Map();
 
+// The verdict pin a save out on a line has made (pageLineSlot), while the list is still read again: the line's kept
+// draft is that pin's already, and a reason popover opened now is for it (openPendingReason).
+const SAVED_LINES = new Map();
+
 /** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
 
 /** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
@@ -38929,7 +43563,8 @@ const TAKEN_BACK_HOLD = new Map();
 const JUST_SAVED = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
+// line, until the next press on that line, another document or build, or a list that shows the verdict it was for
+// (endSaveError). The document and build it was for come with it, and the status line's messages about it.
 const LINE_SAVE_ERROR = new Map();
 
 const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
@@ -40215,9 +44850,8 @@ function restoreReasonFocus(held) {
   if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
 }
 
-// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine). A phone's line comes
-// whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
+// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음'), else on what focusLine takes
+// without one. A phone's line comes whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
 // (sinkLaterRows), so it is settled in that place first.
 function showDraftLine(page) {
   if (IS_BESIDE_PAGES) {
@@ -40237,15 +44871,13 @@ function showDraftLine(page) {
   }
   requestAnimationFrame(() => {
     if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
-    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
-    if (mark) mark.focus({ preventScroll: true });
-    else if (!focusLine(page)) searchToPage();
+    if (!focusLine(page)) searchToPage();
   });
 }
 
 // Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
-// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
+// its own page: on the line's reason control ('초안 있음', the saved reason, [이유 추가] - the first of them the line
+// shows now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
 // control back (focusLine). Closed by moving on with the focus inside, the focus goes to the PDF area.
 function closeReasonPopover(back) {
   const session = REASON_SESSION,
@@ -40260,7 +44892,13 @@ function closeReasonPopover(back) {
   if (!session || !focusLine(session.page)) searchToPage();
 }
 
-// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
+// The control of a line that opens its reason: its draft's mark ('초안 있음') where it has one, before the saved reason,
+// which comes first on the line and opens the popover too; else that reason or [이유 추가]. Null when it has none.
+function reasonControl(line) {
+  return findMaybe(line, '.pv-draft', HTMLElement) || findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement);
+}
+
+// Puts the focus on page `page`'s line: its reason control (reasonControl), else its pressed word, else its first word. Returns whether
 // it did: a floating line may hold the reason control back (sinkLaterRows), and then nothing of the line takes the focus.
 // The caller's searchToPage is the place for it: Enter opens the reading page's reason from the PDF area too, and on the
 // pressed word it would take the verdict back.
@@ -40268,7 +44906,7 @@ function focusLine(page) {
   const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
   if (!line) return false;
   const control =
-    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
+    reasonControl(line) ||
     findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
     findMaybe(line, '.vd-b', HTMLElement);
   if (!control) return false;
@@ -40299,12 +44937,14 @@ function targetNameOn(doc, page, id) {
 }
 
 // ---------------- The popover and the line's reason
-// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
-// reason, '저장 안 됨' when it is not written yet, nothing when empty.
+// What the popover says of its draft: '저장 중…' while it writes, nothing when empty, why its last write or [지우기]
+// failed ('저장 실패 · 서버에 닿지 않습니다') until the next one, '저장됨' with a check when its text is the saved reason,
+// '저장 안 됨' when it is not written yet.
 function popoverState(session) {
   if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
   const text = session.text.trim();
   if (!text) return { text: '', cls: '' };
+  if (session.failed) return { text: session.failed, cls: 'err' };
   return text === session.saved || text === session.base.trim()
     ? { text: translate('저장됨'), cls: 'ok' }
     : { text: translate('저장 안 됨'), cls: 'warn' };
@@ -40328,7 +44968,8 @@ function popoverHint(session, focused) {
 // saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
 // [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
 // long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
-// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
+// empty when there is nothing to say. The state is read out as it changes, but not a failure: the status line's alert has
+// just read that one (lineNote). The field is drawn empty; its text is put in after drawing (fillReasonField),
 // never as markup a redraw could put back under the caret or an input method.
 function reasonPopoverHtml(page) {
   const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
@@ -40362,7 +45003,7 @@ function reasonPopoverHtml(page) {
 <textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
 placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
 <div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
-<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
+<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}"${state.cls === 'err' ? '' : html` aria-live="polite"`}>${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
 <span class="pv-pop-acts">${
     replacesWholeNote(session) && session.base.trim()
       ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
@@ -40501,6 +45142,7 @@ function commitReason(session, text, said) {
     const key = reasonDraftKey(session.doc, session.id),
       kin = waitForKinWrites(session);
     let sent = text;
+    session.failed = '';
     const go =
       kin || session.via.some((part) => part.tried.length)
         ? (kin || Promise.resolve())
@@ -40813,8 +45455,8 @@ function retryReason(session) {
 // changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
 // status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
 // - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
-// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
-// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
+// CONFLICT_RETRIES times. A write whose answer is lost - also one given up after a save's wait (API_WAIT.SAVE) - or a 5xx
+// is kept with what it made of the note (the session's tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
 // was written.
 const CONFLICT_RETRIES = 3;
 
@@ -40832,8 +45474,10 @@ async function writeReason(session, text, said) {
     pin = undefined;
   }
   if (!pin || pin.dropped_at) {
-    if (!WITHDRAWN_PINS.has(session.id))
+    if (!WITHDRAWN_PINS.has(session.id)) {
       lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id: session.id }), NOTICE_KIND.WARN);
+      loadPins().catch(() => {}); // its line lets the verdict go and keeps the draft (keepLostDrafts)
+    }
     return false;
   }
   rebaseOnLanded(session, pin); // its own lost write, landed, is the note it changes now
@@ -40917,8 +45561,8 @@ async function writeReason(session, text, said) {
 // meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
 // before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
 // its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
-// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
-// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
+// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The popover says it
+// too (noteReasonFailure). The reason for a pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
 function sayReasonFailed(session, text, error, why0) {
   const statusCode = error && typeof error.status === 'number' ? error.status : 0,
     again = !why0 && (!statusCode || statusCode >= 500);
@@ -40935,16 +45579,30 @@ function sayReasonFailed(session, text, error, why0) {
     (statusCode
       ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
       : translate('서버에 닿지 않습니다'));
-  const notice = lineNote(
+  const notice = noteReasonFailure(
+    session,
+    translateTemplate('저장 실패 · {why}', { why }),
     translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
-    NOTICE_KIND.ERR,
     again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
-    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
   );
   if (again && notice) RETRY_NOTICES.set(session, notice);
   else RETRY_NOTICES.delete(session);
   if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
 } // the line marks the draft it keeps
+
+// Says a failed write or [지우기] of a session's reason: `state` in its popover, until its next one (the session's failed,
+// popoverState) - a phone hides the status line while the field has the focus -, and `line` on the status line with
+// `act`, in place of the last failure of that pin's reason. Read out once, by the line's alert - also when the same
+// words stand there already, which lineNote keeps without a word: the person pressed again and waits to hear of it.
+// Returns the line's message.
+function noteReasonFailure(session, state, line, act) {
+  session.failed = state;
+  const source = 'POST /api/pins/' + session.id + '/edit reason',
+    standing = sourceEntry(source),
+    notice = lineNote(line, NOTICE_KIND.ERR, act, { source, literal: true });
+  if (notice && notice === standing) announce(noticeText(notice), true);
+  return notice;
+}
 
 // A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
 // is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
@@ -41032,6 +45690,7 @@ function createReasonSession(
     saved: null,
     tried: [],
     clearTried: false,
+    failed: '',
     escArm: '',
   };
 }
@@ -41074,35 +45733,69 @@ function keepLostReason(session) {
   const field = findReasonField(),
     had = !!field && document.activeElement === field;
   setReasonSession(null);
-  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id)) {
-    dropDraft(session.doc, session.id);
-    putDraft(session.doc, 'p' + session.page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
-      translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        id: session.id,
-        p: josa(session.id, '이', '가'),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-  }
+  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id))
+    leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
-    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+    PENDING_REFOCUS = session.page;
   }
 }
 
-// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
-// (PENDING_REFOCUS).
-let PENDING_REFOCUS = null;
+// Text typed for verdict pin id, taken back elsewhere, waits as the draft of page `page` of document doc - under one
+// that waits there already - and the status line says so.
+function leaveDraftOnPage(doc, page, id, typed) {
+  const joined = joinDrafts(getDraft(doc, 'p' + page), typed);
+  dropDraft(doc, id);
+  putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  lineNote(
+    translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+      id,
+      p: josa(id, '이', '가'),
+      target: targetNameOn(doc, page, id),
+    }),
+    NOTICE_KIND.WARN,
+    null,
+    { literal: true },
+  );
+}
+
+// Before the lines are drawn: a draft kept without a popover - folded, or left by a write that failed or found its pin
+// gone - whose verdict left the lists goes the way of one being typed (keepLostReason): no line would mark it, and no
+// later verdict would take it. One this person took back stays for the [되돌리기] that brings its verdict back; one
+// whose write is still out, or whose confirm waits for its undo, is looked at again on the next drawing.
+function keepLostDrafts() {
+  const doc = DOC,
+    drafts = readAllDrafts(),
+    prefix = (doc || '') + ':';
+  for (const key of Object.keys(drafts)) {
+    const id = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : 0;
+    if (!id || (REASON_SESSION && REASON_SESSION.id === id)) continue;
+    const pin = findReasonPin(id);
+    if (pin) {
+      const target = pageTargetOf(pin, META ? META.kind : undefined);
+      if (target) DRAFT_PAGES.set(key, target.page);
+      continue;
+    }
+    const page = DRAFT_PAGES.get(key),
+      draft = parseDraft(drafts[key]);
+    if (!page || !draft || WITHDRAWN_PINS.has(id) || CONFIRMING.has(id) || REASON_WRITES.has(key)) continue;
+    DRAFT_PAGES.delete(key);
+    const moved = draftMovedOff(key, draft);
+    if (moved.text.trim()) leaveDraftOnPage(doc, page, id, moved);
+    else dropDraft(doc, id);
+  }
+}
+
+// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to the reason control of the line of
+// page PENDING_REFOCUS (0: none owed) - never to one of its words, which the Enter of a person still typing would press.
+let PENDING_REFOCUS = 0;
 
 function refocusAfterLines() {
-  const owed = PENDING_REFOCUS;
-  if (!owed) return;
-  PENDING_REFOCUS = null;
-  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
+  const page = PENDING_REFOCUS;
+  if (!page) return;
+  PENDING_REFOCUS = 0;
+  const line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement),
+    control = line && reasonControl(line);
   if (control) control.focus({ preventScroll: true });
 }
 
@@ -41213,15 +45906,15 @@ function leaveReason() {
 
 // The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
 // bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
-// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
-// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
+// line); a failed save leaves the text as the page's draft ('초안 있음'), said, and that message is returned. (Its text
+// written meanwhile on a verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
 function settleDetachedReason(slot, id, key) {
   const session = DETACHED_SESSIONS.get(slot);
-  if (!session) return;
+  if (!session) return null;
   DETACHED_SESSIONS.delete(slot);
-  if (!session.text.trim()) return;
-  if (!id) {
-    lineNote(
+  if (!session.text.trim()) return null;
+  if (!id)
+    return lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: reasonTargetName(session),
       }),
@@ -41229,11 +45922,33 @@ function settleDetachedReason(slot, id, key) {
       null,
       { literal: true },
     );
-    return;
-  }
   moveDraft(session.doc, 'p' + session.page, id);
   Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
   commitReason(session, session.text.trim(), true);
+  return null;
+}
+
+// Verdict pin id's reason is being written by a popover the person moved on from, and is asked for again on page
+// `page`: that same session opens - its field waits for the write, and closes once the reason is saved - and true is
+// returned. A session made from the kept draft instead would not know of the write and would add its text to the note a
+// second time. A write whose reason goes to another verdict by now (onto) is left to settleWriteOnto.
+function reopenWritingReason(page, id) {
+  const out = REASON_WRITES.get(reasonDraftKey(DOC, id));
+  if (!out || out.r.onto) return false;
+  const session = out.r;
+  if (REASON_SESSION !== session) leaveReason();
+  setReasonSession(Object.assign(session, { page, visit: captureVisit(), seen: readingPageWithLine() === page }));
+  out.w.then((ok) => {
+    if (REASON_SESSION !== session) return;
+    if (!ok || session.text.trim() !== session.saved) {
+      verdictLineRenderer().drawPageVerdicts();
+      return;
+    }
+    const had = isReasonField(document.activeElement);
+    closeReasonPopover(had);
+    if (had) setKeyGuard(true); // they came back to type: a digit typed on is no verdict key
+  });
+  return true;
 }
 
 // Opens the popover on page `page`'s line for its current verdict - the person's own open one ([이유 추가], Enter, its
@@ -41265,7 +45980,7 @@ function openReason(page, focus) {
       );
     return;
   }
-  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page))) {
+  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page)) && !reopenWritingReason(page, cur.id)) {
     leaveReason();
     if (!getDraft(DOC, cur.id)) moveDraft(DOC, 'p' + page, cur.id); // a page's draft goes to the verdict it now has
     const note = String(cur.note || ''),
@@ -41300,7 +46015,9 @@ function openReason(page, focus) {
 // Enter while page `page`'s save is still out (a fast typist: a key, then Enter at once): the Enter is the intent to
 // write, so the popover opens now with the focus, bound to that pending verdict (id 0) - every key after it is text in
 // the field, digits included, never a verdict key - and takes the verdict's number when the save answers
-// (followSaveWithReason). A save that fails leaves the text as the page's draft (keepUnboundReason).
+// (followSaveWithReason). Once it has answered and only the list is still out, the popover is that verdict's from the
+// start (SAVED_LINES), with the draft that moved to it. A save that fails leaves the text as the page's draft
+// (keepUnboundReason).
 function openPendingReason(page) {
   const slot = pageLineSlot(page),
     key = SAVING_LINES.get(slot) || '';
@@ -41311,10 +46028,11 @@ function openPendingReason(page) {
   leaveReason();
   const det = DETACHED_SESSIONS.get(slot);
   DETACHED_SESSIONS.delete(slot); // moved away from earlier: the same popover, with its Enter
-  const draft = getDraft(DOC, 'p' + page),
+  const id = SAVED_LINES.get(slot) || 0,
+    draft = getDraft(DOC, id || 'p' + page),
     session = det
       ? Object.assign(det, { visit: captureVisit(), seen: readingPageWithLine() === page })
-      : createReasonSession(page, 0, key, draft ? draft.text : '', '', -1, 'add');
+      : createReasonSession(page, id, key, draft ? draft.text : '', '', -1, 'add');
   if (!det && draft) session.via = draft.from;
   setReasonSession(session);
   setKeyGuard(false);
@@ -41327,16 +46045,17 @@ function openPendingReason(page) {
 // 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
 // (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
 // verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
-// where it is.
+// where it is. The message is returned, null when none was needed.
 function keepUnboundReason(page) {
   const session = REASON_SESSION;
-  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
+  if (!session || session.id || session.page !== page || session.doc !== DOC) return null;
   const pop = document.querySelector('#doc .pv-pop'),
     had = !!pop && pop.contains(document.activeElement);
   setReasonSession(null);
+  let notice = null;
   if (session.text.trim()) {
     putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
+    notice = lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: pageTargetShort(page),
       }),
@@ -41346,9 +46065,10 @@ function keepUnboundReason(page) {
     );
   }
   verdictLineRenderer().drawPageVerdicts();
-  if (!had) return;
+  if (!had) return notice;
   setKeyGuard(true);
   if (!focusLine(page)) searchToPage();
+  return notice;
 }
 
 // [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
@@ -41454,8 +46174,9 @@ function foldReason() {
 // [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
 // offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
 // whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
-// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
-// note changed elsewhere meanwhile is not cleared (keepConflict).
+// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx -, and the
+// popover in its state), and a note changed elsewhere meanwhile is not cleared (keepConflict). A request is given up
+// after a save's wait (API_WAIT.SAVE).
 async function clearReason() {
   const session = REASON_SESSION;
   if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
@@ -41492,12 +46213,11 @@ async function clearReason() {
       const x = isApiError(error) ? error : null,
         statusCode = x ? x.status : 0;
       if (!statusCode) session.clearTried = true;
-      lineNote(
-        translateTemplate('이유 지우기 실패 · {why} — {target}', {
-          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
-          target,
-        }),
-        NOTICE_KIND.ERR,
+      const why = x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다');
+      noteReasonFailure(
+        session,
+        translateTemplate('지우기 실패 · {why}', { why }),
+        translateTemplate('이유 지우기 실패 · {why} — {target}', { why, target }),
         !statusCode || statusCode >= 500
           ? {
               label: '다시 시도',
@@ -41506,11 +46226,11 @@ async function clearReason() {
               },
             }
           : null,
-        { source: 'POST ' + url + ' reason', literal: true },
       );
       return 'fail';
     }
   };
+  session.failed = '';
   const clearing = go();
   session.writing = clearing.then((x) => x === 'ok');
   keepDraft(session);
@@ -41582,6 +46302,269 @@ function leaveReasonOffPage(page) {
   if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
 }
 
+/** Scroll keys pressed where nothing scrolls by them: the document on screen takes them (viewer.md §문서의 스크롤 키). */
+
+/** The changes view's scrollers; one is on screen at a time, and on a narrow screen the body around them may scroll. */
+const CHANGES_SCROLLERS = [
+  '#revision-pdf',
+  '#revision-overlay',
+  '#revision-rendered',
+  '#revision-diff',
+  '#revision-source',
+  '#revision-body',
+];
+/** The buttons of the bars around the document: its tabs, the views, the tools. */
+const BAR_BUTTONS = '#doc-nav button,#section-strip button,#revision-controls button,.panel-reopen,.outline-close';
+/** What the last press of the pointer landed on, or null before the first. */
+let pressed = null;
+/** Told that the person's key scrolls the pages (listenToScrollKeys). */
+let onPages = () => {};
+
+/** Whether an element has more than it shows and scrolls it up and down. */
+function scrollsDown(element) {
+  return element.scrollHeight > element.clientHeight + 1 && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY);
+}
+/** The scroller of the document on screen: the changes' while they are open, else the pages'; null when it has no more
+ * than it shows. */
+function documentScroller() {
+  if (!document.body.classList.contains('revision-open')) return scrollsDown($('#left')) ? $('#left') : null;
+  return (
+    CHANGES_SCROLLERS.map((selector) => findMaybe(document, selector, HTMLElement)).find(
+      (scroller) =>
+        !!scroller && scroller.getClientRects().length > 0 && scrollsDown(scroller),
+    ) || null
+  );
+}
+/** The nearest scroller around an element: the one a browser scrolls by a key that goes to that element. */
+function scrollerAround(from) {
+  for (let at = from?.isConnected ? from : null; at && at !== document.body; at = at.parentElement)
+    if (at.getClientRects().length > 0 && scrollsDown(at)) return at;
+  return null;
+}
+/** Give the document's scroller the focus before the key's own default, so that the browser scrolls it by its own steps.
+ * A browser gives a scroll key to what has the focus, else to the last press (not Firefox), else to the window, which
+ * does not scroll here: no key moved a document that had just been opened, nor one chosen by its tab, whose button
+ * keeps the focus. Space presses a button, a key in a field is the field's, and a dialog or a list laid over the
+ * document keeps its keys. */
+function scrollDocumentByKey(event) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || imeKey(event)) return;
+  if (!SCROLL_KEYS.has(event.key) || (event.shiftKey && event.key !== ' ')) return;
+  if (findMaybe(document, 'dialog[open]', HTMLElement) || typingNow()) return;
+  const focused = document.activeElement === document.body ? null : document.activeElement;
+  if (focused && (event.key === ' ' || !focused.matches(BAR_BUTTONS))) return;
+  const scroller = documentScroller(),
+    own = scrollerAround(focused || pressed);
+  if (!scroller || (own && own !== scroller)) return;
+  if (scroller === $('#left')) {
+    searchToPage();
+    onPages();
+  } else focusHold(scroller);
+}
+
+/** Register the rule. After the other key listeners, so that a key one of them took is left alone. They read the key by
+ * where it was pressed, so a bar's button is no scroll of the pages to them: handOnPages is called when this rule makes
+ * it one, before the pages move. */
+function listenToScrollKeys(handOnPages) {
+  onPages = handOnPages;
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      pressed = event.target instanceof Element ? event.target : null;
+    },
+    true,
+  );
+  window.addEventListener('keydown', scrollDocumentByKey);
+}
+
+// ------------------------------------------------ PDF-area-only zoom - docs/handbook/viewer.md §PDF 영역 전용 확대
+// Browser zoom would also enlarge the sidebar and tool bar, so zoom input over the PDF area is intercepted to change
+// only the pages' scale (PAGE_SCALE).
+// - Desktop: Ctrl(Cmd)+wheel over #left, anchored to the pointer. A trackpad pinch also arrives as a wheel event with
+//   ctrlKey set, in Chrome and Firefox.
+// - Safari trackpad pinch: gesturestart/gesturechange (the event's scale).
+// - Keyboard Ctrl(Cmd) + = / + / - / 0 -> zoom in/out/fit width (never intercepted while an input field has focus -
+//   see the key handler).
+// - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
+//   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
+//   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
+// - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
+//   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
+//   there).
+// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key.
+function zoomKey(event) {
+  const key = event.key,
+    code = event.code;
+  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
+  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
+  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
+  return null;
+}
+(function () {
+  const pdfArea = $('#left');
+  let pendingFactor = 1,
+    wheelPoint = null,
+    wheelFrame = 0,
+    gestureStart = null,
+    pinchStart = null;
+  const flush = () => {
+    wheelFrame = 0;
+    if (pendingFactor === 1 || !wheelPoint) return;
+    const factor = pendingFactor;
+    pendingFactor = 1;
+    zoomTo(PAGE_SCALE * factor, wheelPoint[0], wheelPoint[1]);
+  };
+  pdfArea.addEventListener(
+    'wheel',
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey) || isMarkdownDoc()) return;
+      event.preventDefault(); // a Markdown document's text zooms with the browser
+      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
+      wheelPoint = [event.clientX, event.clientY];
+      if (!wheelFrame) wheelFrame = requestAnimationFrame(flush);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gesturestart',
+    (event) => {
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+      if (!pinchStart) gestureStart = { k: PAGE_SCALE };
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gesturechange',
+    (event) => {
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+      if (gestureStart && !pinchStart && event.scale > 0)
+        zoomTo(gestureStart.k * event.scale, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gestureend',
+    (event) => {
+      gestureStart = null;
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+    },
+    { passive: false },
+  );
+  const midpointOf = (first, second) => [
+    (first.clientX + second.clientX) / 2,
+    (first.clientY + second.clientY) / 2,
+  ];
+  const fingerDistance = (first, second) =>
+    Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
+  // Whether each finger down, by its identifier, landed on the PDF area. It is noted as a finger lands: the element under
+  // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
+  // is on the PDF as before. One whose own landing was not reported is told by what is under it at the next landing.
+  const landedOnPdf = new Map();
+  window.addEventListener(
+    'touchstart',
+    (event) => {
+      const before = new Map(landedOnPdf);
+      for (const finger of event.changedTouches) before.delete(finger.identifier); // an identifier comes back
+      landedOnPdf.clear();
+      for (const finger of event.touches) {
+        const onPdf = finger.target instanceof Node && pdfArea.contains(finger.target);
+        landedOnPdf.set(finger.identifier, before.get(finger.identifier) ?? onPdf);
+      }
+    },
+    { capture: true, passive: true },
+  );
+  // The fingers that landed on the PDF area and are still down.
+  const pdfFingers = (event) =>
+    Array.from(event.touches).filter((finger) => landedOnPdf.get(finger.identifier));
+  let pinchFrame = 0,
+    last = null;
+  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
+  let lone = null;
+  const LONE_SLOP = 20;
+  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
+  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
+  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
+  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
+  const followLone = (event, finger) => {
+    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
+    const byX = finger.clientX - lone.x,
+      byY = finger.clientY - lone.y;
+    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
+    event.preventDefault();
+    if (lone.followed) {
+      pdfArea.scrollLeft -= byX;
+      pdfArea.scrollTop -= byY;
+    }
+    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
+  };
+  // A pinch by these two fingers starts from the spread and the scale of now.
+  const startPinch = (first, second) => {
+    const midpoint = midpointOf(first, second);
+    pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
+    last = { d: pinchStart.d, m: midpoint };
+  };
+  const apply = () => {
+    pinchFrame = 0;
+    if (!pinchStart || !last) return;
+    setScale((pinchStart.k * last.d) / pinchStart.d);
+    markZoomed();
+    zoomRestore(pinchStart.a, last.m[0], last.m[1]);
+  };
+  pdfArea.addEventListener(
+    'touchstart',
+    (event) => {
+      if (isMarkdownDoc()) {
+        pinchStart = null;
+        return;
+      }
+      const fingers = pdfFingers(event);
+      const [first] = fingers;
+      lone =
+        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
+      if (fingers.length !== 2) {
+        if (fingers.length > 2) pinchStart = null;
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+      cancelDrag();
+      cancelLongPress();
+      startPinch(fingers[0], fingers[1]);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'touchmove',
+    (event) => {
+      const fingers = pdfFingers(event);
+      if (fingers.length === 1) followLone(event, fingers[0]);
+      if (!pinchStart || fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const [first, second] = fingers;
+      last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
+      if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
+    },
+    { passive: false },
+  );
+  // A finger lifts: with one left the pinch is over, and a third one's lift leaves two that zoom on.
+  const end = (event) => {
+    const fingers = pdfFingers(event);
+    if (!pinchStart && fingers.length === 2 && !isMarkdownDoc()) startPinch(fingers[0], fingers[1]);
+    if (pinchStart && fingers.length < 2) {
+      if (pinchFrame) {
+        cancelAnimationFrame(pinchFrame);
+        apply();
+      }
+      pinchStart = null;
+      last = null;
+    }
+  };
+  pdfArea.addEventListener('touchend', end);
+  pdfArea.addEventListener('touchcancel', end);
+})();
+
 /** Keep the reading position in sync with scrolling and interrupt heading jumps on user input. */
 
 /** Track scroll position and cancel a heading jump when the reader takes control. */
@@ -41623,20 +46606,32 @@ let PENDING_HEADING = null;
 // ends that switch (NAVGEN). While a back layer holds the entry on top (a sheet on a phone, layout/input.ts) no entry
 // is added, as a tab switch adds none; the layer's entry must stay the top one. Followed again while the switch it
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
-// switch: it only names the heading to go to.
+// switch: it only names the heading to go to. A link followed as a sheet closes waits until the sheet's entry has gone
+// (afterLayerEntry).
 function goToDocLink(link) {
   const docKey = String(link.dataset.doc || ''),
-    id = String(link.dataset.anchor || ''),
-    entry = docInfo(docKey);
+    id = String(link.dataset.anchor || '');
+  if (docKey === DOC || switchPending(docKey)) {
+    openLinked(docKey, id);
+    return;
+  }
+  if (!docInfo(docKey)) return;
+  afterLayerEntry(() => {
+    if (!BACK && docKey !== DOC && !switchPending(docKey))
+      window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+    openLinked(docKey, id);
+  });
+}
+// Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
+// entry is there already.
+function openLinked(docKey, id) {
+  const entry = docInfo(docKey);
   if (!entry) return;
   if (docKey === DOC) {
     if (id) goToSlug(id);
     return;
   }
-  if (!switchPending(docKey)) {
-    if (!BACK) window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-    void switchDoc(docKey);
-  }
+  if (!switchPending(docKey)) void switchDoc(docKey, { retry: () => openLinked(docKey, id) });
   PENDING_HEADING = rendersInBrowser(entry.kind)
     ? { doc: docKey, id: showsSourceLines(entry.kind) ? '' : id, seq: SWITCHSEQ }
     : null;
@@ -41985,7 +46980,8 @@ function pickSelection(tapTarget) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let startLines = linesAt(range.startContainer),
+    let start = range.startContainer,
+      startLines = linesAt(start),
       endLines = linesAt(range.endContainer);
     if (!startLines || !endLines) return false;
     // A selection that ends before any character of its last line (a triple click ends at the start of the next block)
@@ -41996,6 +46992,16 @@ function pickSelection(tapTarget) {
     if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
       const before = endLines.lo - 1;
       endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
+    }
+    // Nor does one that starts past everything its first line shows: a drag from a line's first letter starts, in
+    // Safari, at the end of the line before. It starts at the next line that it takes something of.
+    if (endLines.lo > startLines.hi && takesNothingOfStart(range)) {
+      const next = lineAfter(start),
+        nextLines = next ? linesAt(next) : null;
+      if (next && nextLines && nextLines.lo <= endLines.lo) {
+        start = next;
+        startLines = nextLines;
+      }
     }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
@@ -42009,7 +47015,7 @@ function pickSelection(tapTarget) {
     const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
-      blockAt(range.startContainer),
+      blockAt(start),
       blockAt(range.endContainer),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
@@ -42151,16 +47157,44 @@ function showInertTip(element) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-// Whether the range takes no visible character of the line (or block) its end is in.
+// The line (or block) element a point stands in.
+function lineHost(node) {
+  const element = node instanceof Element ? node : node.parentElement;
+  return element && (element.closest('[data-line]') || element.closest('[data-lo]'));
+}
+// Whether part, a range inside host, shows nothing: no visible character, and nothing that is drawn without one.
+function showsNothing(part, host) {
+  if (part.toString().trim()) return false;
+  return !Array.from(host.querySelectorAll('img,svg,canvas,hr')).some((drawn) => part.intersectsNode(drawn));
+}
+// Whether the range takes nothing of the line (or block) its end is in.
 function takesNothingOfEnd(range) {
-  const element = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
-  if (!element) return false;
-  const host = element.closest('[data-line]') || element.closest('[data-lo]');
+  const host = lineHost(range.endContainer);
   if (!host) return false;
   const head = document.createRange();
   head.setStart(host, 0);
   head.setEnd(range.endContainer, range.endOffset);
-  return !head.toString().trim();
+  return showsNothing(head, host);
+}
+// Whether the range takes nothing of the line (or block) its start is in.
+function takesNothingOfStart(range) {
+  const host = lineHost(range.startContainer);
+  if (!host) return false;
+  const tail = document.createRange();
+  tail.setStart(range.startContainer, range.startOffset);
+  tail.setEnd(host, host.childNodes.length);
+  return showsNothing(tail, host);
+}
+// The first line (or block without lines of its own) after the one node stands in; undefined after the last.
+function lineAfter(node) {
+  const host = lineHost(node);
+  return lineElements().find(
+    (element) =>
+      !!host &&
+      !!(host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      !host.contains(element) &&
+      !element.querySelector('[data-line],[data-lo]'),
+  );
 }
 /** Register the mouse and touch handlers that turn picks in the document into source ranges. */
 function listenToMarkdownSelection() {
@@ -42350,23 +47384,40 @@ async function buildMarkdownDoc() {
   showDocumentNode(root);
   compareRedrawnSource(docKey || '', before, MARKDOWN_VIEW.lines);
 }
+// The document stands as its lines because the parser's code did not come: asks for it again, with nothing to parse, and
+// draws the document once it is there. The lines stay as they are until then, and a parse in flight goes first. Each
+// light poll calls it (documents/flow-polling.ts).
+async function retryMarkdownParser() {
+  const isWaiting = () => MARKDOWN_VIEW.limit === MARKDOWN_LIMIT.LOAD && MARKDOWN_VIEW.shown === DOC && isMarkdownDoc();
+  if (MARKDOWN_JOB || !isWaiting()) return;
+  const answer = await parseMarkdown('');
+  if (answer?.ok && isWaiting()) void buildMarkdownDoc();
+}
 // Puts node in #doc, keeping the reading spot (the source line at the pane's top, and how far down it), then the marks,
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
 // and marked to be put back on that line's new element once the column is shown, at whatever width (keepReadingSpot).
+// The same around a notice, which has no line to read the spot off or to put it back on: the document drawn after it -
+// once a read that failed is answered - is at the spot read before.
 function showDocumentNode(node) {
-  const shown = isColumnShown(),
-    want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
-    anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const isNotice = node.classList.contains('md-note'),
+    isMeasured = isColumnShown() && !isNotice && MARKDOWN_VIEW.drawnLines.length > 0;
+  if (isNotice) refreshMovedSpot();
+  const want = prepareMarkdownColumn(DOC, node.dataset.limit || null, isMeasured),
+    anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
+  if (MARKDOWN_VIEW.shown === DOC) keepOpenSources($('#doc'), node, MARKDOWN_VIEW.drawnLines, MARKDOWN_VIEW.lines);
   $('#doc').replaceChildren(node);
-  recordDrawnSource();
+  recordDrawnSource(isNotice);
   preparePictures(node);
-  prepareDiagrams(node);
+  openChosenSource(node);
+  const place = isMeasured ? anchor : MARKDOWN_VIEW.spot;
+  prepareDiagrams(node, place ? lineOfPlace(place, MARKDOWN_VIEW.lines) : 0);
   setShownDocument(DOC);
   fitWideFormulas();
-  restoreReadingAnchor(anchor);
+  if (isMeasured) restoreReadingAnchor(anchor);
+  else keepReadingSpot();
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
@@ -42728,7 +47779,6 @@ async function savePin(verdict) {
       save: true,
       source: SAVE_SOURCE,
       expect: [409],
-      wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
     try {
@@ -43377,9 +48427,9 @@ function openDraftDoc() {
   restoreDraft();
 }
 // Boot: brings back this tab's draft for the document on screen and says so on the status line with [버리기], until the
-// next press elsewhere. A full restore redraws the box and opens a collapsed panel or sheet (not remembered); a
-// note-only one leaves the note in the note field for the next pick. [버리기] is the usual discard (a full draft gets
-// its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
+// next press elsewhere or the draft's own end (NOTICE_TOPIC.DRAFT). A full restore redraws the box and opens a
+// collapsed panel or sheet (not remembered); a note-only one leaves the note in the note field for the next pick.
+// [버리기] is the usual discard (a full draft gets its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
 // reading the pins (a Markdown document is drawn before they come) is newer than the kept one and stays: only the kept
 // note comes into it, when its field is still empty, and the kept selection and suggested edit are dropped.
 function restoreDraft() {
@@ -43446,7 +48496,7 @@ function restoreDraft() {
         }
       },
     },
-    { life: NOTICE_LIFE.CLICK },
+    { life: NOTICE_LIFE.CLICK, topic: NOTICE_TOPIC.DRAFT },
   );
 }
 
@@ -43456,7 +48506,7 @@ function restoreDraft() {
 // panel. A queued pin is not on the server yet, so it is drawn apart from a saved pin's mark: a dotted frame with no
 // number (it has none yet), its badge a clock - or, held back because its place could not be found again, a warning
 // triangle in the warning colour. The panel's section lists every record with its place, words, note and state, and two
-// actions: [버리기] (its undo on the status line, since the row is gone) and [다시 찍기] (the record leaves the queue
+// actions: [버리기] (its undo in the row's place) and [다시 찍기] (the record leaves the queue
 // and its note waits in the composer for the next drag, the draft's own behaviour, composer/flow-draft.ts). Nothing
 // here writes to the server.
 /** A record just dropped ([버리기]) or taken back ([다시 찍기], redo: its note text is in the composer), standing as
@@ -43543,18 +48593,20 @@ function offUiPlace(rec) {
     ? translateTemplate('{page}쪽', { page: rec.page })
     : '';
 }
-// A one-line excerpt of text: its white space folded, cut at limit characters with an ellipsis. Pure.
+// A one-line excerpt of text: its white space folded, cut at limit characters (code points) with an ellipsis. Pure.
 function offUiClip(text, limit) {
   const folded = String(text == null ? '' : text)
     .replace(/\s+/g, ' ')
     .trim();
-  return folded.length > limit ? folded.slice(0, limit - 1) + '…' : folded;
+  const letters = [...folded];
+  return letters.length > limit ? letters.slice(0, limit - 1).join('') + '…' : folded;
 }
 
 /** Draws the queue anew from every queued record.
  * @param all every queued record, oldest first (offline/flow.ts offAll) */
 function offlineUiSync(all) {
   OFFUI.all = Array.isArray(all) ? all : [];
+  endKeptOffers(new Set(OFFUI.all.map((rec) => rec.id)));
   offUiDraw();
 }
 // The view of the queue for the document and build on screen.
@@ -43564,8 +48616,10 @@ function offUiView() {
 }
 // Draws the marks and the panel's section for the document and build on screen.
 function offUiDraw() {
-  const rows = offUiView();
+  const rows = offUiView(),
+    focused = noticeFocus();
   offUiMarks(rows);
+  drawChips(focused); // the undo of a pin just kept stood on a mark that was drawn anew
   offUiList(rows);
 }
 
@@ -43768,12 +48822,16 @@ const OFF_READS = [
 // before which none is tried again; failSaid - that failure was said this visit. holder: the server said it counts a
 // build's hold per holder (meta's hold_holder); me: this browser's name among those holders, once read or made
 // (offHolderId).
-// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running;
+// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running; late: a
+// pin was kept since that send read the queue; sent: the records whose pins this visit's sends found on the server or
+// wrote there;
 // prep: [오프라인으로 받기] is running; saidStale: the stored reads' age was said this visit; db: the opened store.
 const OFF = {
   n: 0,
   held: 0,
   flushing: false,
+  late: false,
+  sent: new Set(),
   prep: false,
   saidStale: false,
   boot: true,
@@ -43791,8 +48849,8 @@ const OFF = {
   holder: false,
   me: '',
 };
-// This browser's queue, opened once per page. A browser that refuses IndexedDB (a private window) answers null, and
-// every caller below falls back to saying the pin could not be kept rather than losing it quietly.
+// This browser's queue, opened once and again after it was closed. A browser that refuses IndexedDB (a private window)
+// answers null, and every caller below falls back to saying the pin could not be kept rather than losing it quietly.
 function offDb() {
   if (OFF.db) return Promise.resolve(OFF.db);
   return new Promise((resolve) => {
@@ -43817,6 +48875,10 @@ function offDb() {
         try {
           db.close();
         } catch (error) {}
+        if (OFF.db === db) OFF.db = null;
+      };
+      // The browser closed it itself (the site's data cleared, its storage process gone): the next call opens it again.
+      db.onclose = () => {
         if (OFF.db === db) OFF.db = null;
       };
       OFF.db = db;
@@ -43992,21 +49054,61 @@ async function offWroteKeep(rest) {
   if (kept.length !== ids.length)
     await offIn(OFF_STATE, 'readwrite', (store) => store.put({ key: OFF_WROTE, ids: kept }));
 }
-/** Whether this record is still queued - another tab of this browser may have written and dropped it. */
-function offHas(id) {
-  return offQueue('readonly', (store) => store.getKey(id)).then((key) => key !== null && key !== undefined);
+/** Write a record the send has changed back, only while it is still queued: undone here, or written and dropped by
+ * another tab of this browser while its request was out, it must not come back. Looked up and written in one
+ * transaction. Answers whether it was still queued. */
+async function offMark(rec) {
+  let queued = false;
+  await offQueue('readwrite', (store) => {
+    const request = store.openCursor(rec.id);
+    request.addEventListener('success', () => {
+      if (!request.result) return;
+      queued = true;
+      request.result.update(rec);
+    });
+    return request;
+  });
+  return queued;
 }
-// Writes a record back into the queue, under its own key.
+// Writes a record into the queue under its own key, also one that has left it (a dropped record's undo).
 function offPut(rec) {
   return offQueue('readwrite', (store) => store.put(rec));
 }
-// Drops a record from the queue.
-function offDel(id) {
-  return offQueue('readwrite', (store) => store.delete(id));
+/** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
+ * and dropped in one transaction, so it is never dropped while its write goes out. Answers 'taken'; 'sent' when its
+ * write was tried; 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
+ * back in the list, or another tab of this browser dealt with it; or 'refused' when the browser did not let the queue
+ * be read or changed, which leaves the record in it. */
+async function offTakeBack(id) {
+  const answer = { found: OFF.sent.has(id) ? 'sent' : 'refused' };
+  const done = await offQueue('readwrite', (store) => {
+    const request = store.openCursor(id);
+    request.addEventListener('success', () => {
+      if (!request.result && answer.found === 'refused') answer.found = 'gone';
+      const record = request.result?.value;
+      if (!request.result || !isRecord(record)) return;
+      if (record.sent) {
+        answer.found = 'sent';
+        return;
+      }
+      answer.found = 'taken';
+      request.result.delete();
+    });
+    return request;
+  });
+  // A drop whose transaction did not commit is rolled back (offIn): the record is still in the queue.
+  return answer.found === 'taken' && done === null ? 'refused' : answer.found;
 }
-// Reads the queue and lets the status line say how many wait and how many of those lost their place.
+/** Drop a record from the queue. Answers whether it is out of it: false when the browser refused the write. */
+function offDel(id) {
+  return offQueue('readwrite', (store) => store.delete(id)).then((done) => done !== null);
+}
+/** Read the queue and let the status line say how many wait and how many of those lost their place. A queue that
+ * cannot be read says nothing about what waits: the count and the rows stay as they were read last. */
 async function offlineSync() {
-  const all = await offAll();
+  const records = await offRecords();
+  if (!records) return;
+  const all = records.filter(isQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -44424,12 +49526,14 @@ async function offlinePrepare() {
             n: all.length + lost,
             m: bad,
           })
-        : held
-          ? translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개 · PDF의 자리를 7일간 지킵니다', {
-              d: docs,
-              n: kept,
-            })
-          : translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개', { d: docs, n: kept }),
+        : [
+            translate('오프라인 준비됨'),
+            translateTemplate('문서 {n}개', { n: docs }),
+            translateTemplate('파일 {n}개', { n: kept }),
+            held ? translate('PDF의 자리를 7일간 지킵니다') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
       bad ? NOTICE_KIND.WARN : NOTICE_KIND.OK,
       null,
       { life: bad ? NOTICE_LIFE.CLICK : NOTICE_LIFE.TIMER },
@@ -44983,7 +50087,9 @@ async function offlineQuote(page, rect) {
 // drag's is; PDF.js gives each item where its baseline starts, measured from the bottom, and how wide and tall it is.
 // An item counts when its run crosses the box and the middle of its line is inside it. Judged by where the item
 // starts alone, a line that begins at the margin and runs through the box would be left out - which is most lines, so
-// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis). Pure.
+// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis),
+// counted in code points as it counts them: a letter of two UTF-16 units, as a formula's italics are, is never cut in
+// half - the server refuses a body that holds half of one. Pure.
 // items are PDF.js text content items (types/pdfjs.d.ts PdfTextItem); one that is not an object with a list of numbers
 // for its transform - a marked content item has none - is passed over.
 function quoteIn(
@@ -45002,7 +50108,8 @@ function quoteIn(
     if (x + width >= rect.x0 && x <= rect.x1 && middle >= rect.y0 && middle <= rect.y1) out.push(item.str);
   });
   const quote = out.join(' ').replace(/\s+/g, ' ').trim();
-  return quote.length > 160 ? quote.slice(0, 159) + '…' : quote;
+  const letters = [...quote];
+  return letters.length > 160 ? letters.slice(0, 159).join('') + '…' : quote;
 }
 // A drag whose pick could not be sent: the box stays and the composer opens on a selection with no lines - the same
 // shape a view-only PDF's region selection has (isRegion), so the range ladder, the source snippet, a suggested edit
@@ -45157,24 +50264,51 @@ async function offlineQueueSave(
     return false;
   }
   await offlineSync();
+  // On the mark just drawn, as a saved pin's undo; a pin with no mark on a page has it by its lines, or on the status
+  // line, which already says that kept pins go out later.
   undoNote(
-    NOTICE_PLACE.LINE,
-    translateTemplate('쌓아 둠 · 오프라인 핀 {n}개 — 연결되면 반영합니다', { n: OFF.n }),
+    NOTICE_PLACE.CHIP,
+    translate('핀을 쌓아 두었습니다'),
     {
       label: '되돌리기',
+      tip: TIP_TEXT.undo,
       wait: true,
       fn: async () => {
-        await offDel(id);
+        const found = await offTakeBack(id);
         await offlineSync();
-        return true;
+        if (found !== 'taken')
+          lineNote(
+            {
+              sent: '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요',
+              gone: '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+              refused: '되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다',
+            }[found],
+            NOTICE_KIND.WARN,
+            null,
+            { life: NOTICE_LIFE.CLICK },
+          );
+        return found === 'taken';
       },
     },
-    { literal: true },
+    { kept: id, label: translate('쌓아 둠'), anchor: rec.lines ? underPickedLines() : undefined },
   );
-  // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
-  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload.
-  if (!offlineNow()) void offlineFlush();
+  // A selection picked while cut off is kept even once the connection is back (it still has no lines).
+  offlineSendAdded();
   return true;
+}
+/** The place right under the lines picked in the Markdown or text document on screen, for a message about them; none
+ * when no line is picked there. */
+function underPickedLines() {
+  const lines = $$('#md .md-sel').map((line) => line.getBoundingClientRect());
+  const last = lines[lines.length - 1];
+  return last && new DOMRect(last.left, last.bottom + 4, last.width, 0);
+}
+/** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
+ * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the
+ * record was in it. While cut off the reconnection sends it. */
+function offlineSendAdded() {
+  if (OFF.flushing) OFF.late = true;
+  else if (!offlineNow()) void offlineFlush();
 }
 
 // ---------------- Sending the queue
@@ -45343,6 +50477,7 @@ async function offlineFlush() {
   // writes.
   if (OFF.flushing || offlineNow() || viewerBlocked()) return;
   OFF.flushing = true;
+  OFF.late = false;
   const all = await offAll();
   if (!all.length) {
     OFF.flushing = false;
@@ -45366,6 +50501,14 @@ async function offlineFlush() {
   }
   const saved = [],
     claimed = new Set(await offWrote());
+  // The pin of a record is on the server: noted as one this queue wrote, and the record leaves the queue.
+  const landed = async (rec, id) => {
+    claimed.add(id);
+    await offWroteAdd(id);
+    saved.push(id);
+    OFF.sent.add(rec.id);
+    await offDel(rec.id);
+  };
   let held = 0,
     failed = 0;
   try {
@@ -45388,16 +50531,12 @@ async function offlineFlush() {
           continue;
         }
         if (!isRefusal(answer)) {
-          claimed.add(answer.id);
-          await offWroteAdd(answer.id);
-          saved.push(answer.id);
-          await offDel(rec.id);
+          await landed(rec, answer.id);
           continue;
         }
         // Only an explicit idem_unknown allows another placement and a fresh send.
-        if (!(await offHas(rec.id))) continue;
         rec.sent = false;
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
       }
       // Every record is placed afresh. A drag is asked of pick, on the build it was drawn on; the lines of a Markdown
       // or text document are looked for in its source as it reads now. The lines a pick once answered are never
@@ -45414,8 +50553,7 @@ async function offlineFlush() {
         if (!place) {
           rec.held = true;
           rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
       } else {
@@ -45423,8 +50561,7 @@ async function offlineFlush() {
         if (!box) {
           rec.held = true;
           rec.why = translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         const pickRequest = {
@@ -45451,8 +50588,7 @@ async function offlineFlush() {
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
           rec.held = true;
           rec.why = errText(picked) || translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         place = picked;
@@ -45467,10 +50603,9 @@ async function offlineFlush() {
       // to the looking below, and an attempt marked here with no boundary would let any older look-alike answer for it,
       // as a pin written here but not recorded would let a twin's pin do.
       if (keyed) {
-        if (!(await offHas(rec.id))) continue;
         rec.sent = true;
         rec.top = topPinId();
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
         try {
           const { data } = await api('POST /api/pin', {
             body: offlineBody(rec, place),
@@ -45482,10 +50617,7 @@ async function offlineFlush() {
             failed++;
             continue;
           }
-          claimed.add(data.id);
-          await offWroteAdd(data.id);
-          saved.push(data.id);
-          await offDel(rec.id);
+          await landed(rec, data.id);
         } catch (error) {
           const refused = isApiError(error) ? error : null,
             status = refused ? refused.status : 0;
@@ -45493,8 +50625,7 @@ async function offlineFlush() {
             rec.sent = false;
             rec.held = true;
             rec.why = errText(refused.data) || 'HTTP ' + status;
-            await offPut(rec);
-            held++;
+            if (await offMark(rec)) held++;
           } else failed++;
         }
         continue;
@@ -45506,16 +50637,10 @@ async function offlineFlush() {
         // Its pin number, not the record's.
         const was = offlineLanded(rec, place, claimed);
         if (was) {
-          claimed.add(was);
-          await offWroteAdd(was);
-          saved.push(was);
-          await offDel(rec.id);
+          await landed(rec, was);
           continue;
         }
       }
-      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
-      // that is no longer there has been dealt with, and writing it again would make the pin twice.
-      if (!(await offHas(rec.id))) continue;
       // The attempt is recorded before it is made: a tab closed mid-request never reaches the lines below, and the
       // record has to stay matchable or its pin is written twice. The mark comes off again only for an answer that
       // says the request was turned away before anything was written - a refusal of the request itself (4xx: a field
@@ -45523,9 +50648,11 @@ async function offlineFlush() {
       // answer at all, a 5xx the server returned after its write went through, a gateway's 502 or 504 over a request
       // that did reach it. Those keep the mark and are looked for in the list instead.
       rec.sent = true;
-      rec.top = topPinId();
       // The pins that existed before this write, as savePin notes for its own.
-      await offPut(rec);
+      rec.top = topPinId();
+      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
+      // that is no longer there has been dealt with, and writing it again would make the pin twice.
+      if (!(await offMark(rec))) continue;
       try {
         const { data } = await api('POST /api/pin', {
           body: offlineBody(rec, place),
@@ -45537,10 +50664,7 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        claimed.add(data.id);
-        await offWroteAdd(data.id);
-        saved.push(data.id);
-        await offDel(rec.id);
+        await landed(rec, data.id);
       } catch (error) {
         const refused = isApiError(error) ? error : null;
         const status = refused ? refused.status : 0;
@@ -45549,17 +50673,13 @@ async function offlineFlush() {
           rec.sent = false;
           rec.held = true;
           rec.why = errText(refused.data) || 'HTTP ' + status;
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         await loadPins();
         const late = offlineLanded(rec, place, claimed);
         if (late) {
-          claimed.add(late);
-          await offWroteAdd(late);
-          saved.push(late);
-          await offDel(rec.id);
+          await landed(rec, late);
           continue;
         }
         failed++;
@@ -45604,6 +50724,8 @@ async function offlineFlush() {
       },
       { literal: true },
     );
+  // The pins kept while this one ran.
+  if (OFF.late) void offlineFlush();
 }
 
 // Boot: the worker is registered, the queue is counted, and a queue waiting on a live connection is sent right away.
@@ -45649,12 +50771,16 @@ function offUiGo(rec) {
     mark.classList.add('flash');
   }
 }
-// [버리기]: the record goes now and is never sent. Its undo row stands in its place (offUiUndoRow) and puts the record
+// [버리기]: the record goes now and is never sent - unless the browser refuses the queue: then it stays, and the line
+// says so. Its undo row stands in its place (offUiUndoRow) and puts the record
 // back as it was - its key is its id, so it takes its place in the order again.
 async function offUiDrop(rec, button) {
   if (offUiBusy()) return;
   const had = document.activeElement === button;
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('버리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   offUiUndoStart(rec, false, '');
   await offlineSync();
   announce(translate('쌓인 핀을 버렸습니다'));
@@ -45663,7 +50789,8 @@ async function offUiDrop(rec, button) {
 // [다시 찍기]: the record leaves the queue and its note, @-tags, kind and assignee go into the composer, where they
 // wait for the next drag (or join the selection already open). A note already being written is not overwritten: the
 // person saves or discards it first. Another document's record switches to that document first - its draft is that
-// document's. A record that may already be a pin on the server (sent, no answer) is not taken back.
+// document's. A record that may already be a pin on the server (sent, no answer) is not taken back, and one
+// the browser does not let go stays in the queue alone: its note in the composer too would make a second pin.
 async function offUiRedo(rec, button) {
   if (offUiBusy()) return;
   const docName = rec.doc || DEFAULT_DOC,
@@ -45682,7 +50809,12 @@ async function offUiRedo(rec, button) {
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
     if (!docInfo(docName)) return;
-    await switchDoc(docName);
+    await switchDoc(docName, {
+      retry: () => {
+        const still = offUiRec(rec.id); // it may have been sent since
+        if (still) void offUiRedo(still, button);
+      },
+    });
     if ((DOC || DEFAULT_DOC) !== docName) return;
   }
   const note = $('#note'),
@@ -45693,7 +50825,10 @@ async function offUiRedo(rec, button) {
     });
     return;
   }
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('다시 찍지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   note.value = text;
   note._mentions = (rec.mentions || []).length ? new Set(rec.mentions) : null;
   setKind(rec.kind_req === REQUEST_KIND.QUESTION ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX);
@@ -45712,6 +50847,10 @@ async function offUiRedo(rec, button) {
   // The page it was on, beside the panel.
   if (LAYOUT === LAYOUT_MODE.WIDE && typeof rec.page === 'number' && Number.isInteger(rec.page) && !isMarkdownDoc())
     arrivePage(rec.page);
+}
+/** Say that the browser refused a change of the queue: the record is still in it and goes out with the next send. */
+function offUiRefused(text) {
+  lineNote(text, NOTICE_KIND.ERR, null, {});
 }
 // While the queue is being sent a record may be on its way: it is neither dropped nor taken back until that is over.
 function offUiBusy() {
@@ -45766,7 +50905,7 @@ function offUiUndoEnd(id) {
 }
 // [되돌리기]: the record goes back into the queue as it was. A take-back's note leaves the composer with it - unless it
 // is no longer the same note there (written on, or already saved with a drag): then the record would make a second pin,
-// so it is not put back and the line says why.
+// so it is not put back and the line says why. While connected the record is then sent, as one just kept is.
 async function offUiUndo(id) {
   const undo = OFFUI.undos.get(id);
   if (!undo || undo.busy) return;
@@ -45804,7 +50943,7 @@ async function offUiUndo(id) {
   OFFUI.undos.delete(id);
   await offlineSync();
   if (!ok) {
-    lineNote('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다', NOTICE_KIND.ERR, null, {});
+    offUiRefused('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
     return;
   }
   if (isInRow) {
@@ -45815,6 +50954,7 @@ async function offUiUndo(id) {
     );
     if (button) button.focus({ preventScroll: true });
   }
+  offlineSendAdded();
 }
 // Puts the focus on a record's undo row's [되돌리기].
 function offUiFocusUndo(id) {
@@ -46738,11 +51878,6 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
   return width;
 }
 
-// The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds it,
-// often while the page still starts, and the listeners on it go with it: no font that came after that was heard of
-// (watchVerdictFonts).
-const PAGE_FONTS = document.fonts;
-
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
@@ -46992,18 +52127,6 @@ function measureInsetRight() {
   return inset;
 }
 
-// Fits the lines again (refitForFonts) each time the web fonts that began to load are in: those on their way as the page
-// starts, and later ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts
-// begin to load and never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
-// FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had.
-function watchVerdictFonts() {
-  const fitOnceIn = () => {
-    PAGE_FONTS.ready.then(refitForFonts);
-  };
-  PAGE_FONTS.addEventListener('loading', fitOnceIn);
-  fitOnceIn();
-}
-
 // Digits typed into a focused field are text. Update the reading line's key marks after focus moves.
 document.addEventListener('focusin', () => stickSoon());
 
@@ -47095,6 +52218,334 @@ function watchVerdictFold() {
     },
     true,
   );
+}
+
+// A save on page `page`'s line made verdict pin id (savePageVerdict) in place of verdict pin previousId (the line's
+// current one before it, 0 for none). A popover open on that line follows it: its draft moves to the new verdict -
+// never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
+// one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
+// one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
+// elsewhere that was open when the word was pressed (`open`), or one whose write is out, moves on; one opened on another
+// page since the press is being typed in and stays. No save opens one: after a click the line offers [이유 추가]; after a
+// key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
+// ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
+// reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
+// nothing. A reason ends on one verdict: while the previous verdict's reason write is out (REASON_WRITES) its draft
+// does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
+// and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
+// a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
+function followSaveWithReason(
+  page,
+  id,
+  key,
+  byKey,
+  previousId,
+  open,
+) {
+  rememberReasonSave(id, byKey);
+  moveReasonOnto(page, id, key, previousId, open);
+}
+
+// What followSaveWithReason does with the reasons of the line. By itself for a save that was said to have failed and
+// that the list shows after all (flow-line.ts endSaveError): `open` is null, as nothing is left to move on from.
+function moveReasonOnto(page, id, key, previousId, open) {
+  const session = REASON_SESSION;
+  if (session && isReasonOpenOn(page) && !session.writing) {
+    const own = ownReasonText(session),
+      dirty = hasUnsavedReason(session) && !!own.trim(),
+      from = session.id;
+    // The draft it moves is a part moved off the verdict it leaves, with that verdict's lost writes, as moveDraft makes
+    // it - another session's write of it may still land there (moving on, then the draft opened again on that verdict
+    // and moved here) - and keeps the parts it came with (not when others' lines were left out of it: their places
+    // changed).
+    if (dirty) {
+      const fromKey = from || 'p' + page;
+      session.via = [
+        ...(own === session.text ? session.via : []),
+        ...(from ? [movedPart(reasonDraftKey(session.doc, from), { text: own, tried: session.tried })] : []),
+      ];
+      session.text = own;
+      dropDraft(session.doc, fromKey);
+      putDraft(DOC, id, own, '', -1, { mode: 'add', from: session.via });
+    } else if (from) {
+      session.text = '';
+      session.via = [];
+    } // an unbound popover keeps what is typed
+    Object.assign(session, {
+      id,
+      key,
+      base: '',
+      mode: 'add',
+      rev: -1,
+      conflict: null,
+      from: dirty ? from : 0,
+      saved: null,
+      tried: [],
+      clearTried: false,
+      failed: '',
+      listed: false,
+      escArm: '',
+    });
+    if (session.saveWhenBound) {
+      session.saveWhenBound = false;
+      const field = findReasonField();
+      if (field) setTimeout(() => saveReason(field), 0);
+    } // its Enter came before the number
+    return;
+  }
+  // its popover was moved away from: settleDetachedReason writes it; the open one stays
+  if (DETACHED_SESSIONS.has(pageLineSlot(page))) return;
+  const outWrite = previousId ? REASON_WRITES.get(reasonDraftKey(DOC, previousId)) : null;
+  if (outWrite) {
+    const writer = outWrite.r;
+    writer.onto = id;
+    outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
+  } // its write settles first
+  else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
+  if (REASON_SESSION === open || isReasonOpenOn(page)) leaveReason();
+}
+
+// The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
+// stamped lines others added under it ('(추가 HH:MM) …') as the saved note held them. (A new reason's text is the
+// field's, as typed.)
+function ownReasonText(session) {
+  return ownText(session.mode, session.text, session.base);
+}
+
+// The write of a reason session, out while its line's verdict changed to its `onto` (followSaveWithReason), settled -
+// ok: it was written. Its reason ends on one verdict. Written - or, its answer lost or a 5xx, found landed when the pin
+// is read again (hasLanded) - it stays on the session's verdict, now an earlier one, and the status line says so
+// ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은 #16 보류'). Not landed (also refused, or the pin gone), its draft
+// moves to the new verdict - or to the page's draft, when that verdict is no longer the line's or already has a draft
+// or a popover - its failure and that [다시 시도] go, and the status line says where it went with [보기] - remembering
+// the pins the draft came from before (from), as every move does, and this verdict while its write may land yet. A read
+// that fails decides nothing: the status line says so with [다시 시도], which reads again. (writeReason and
+// sayReasonFailed say nothing of such a write themselves.)
+async function settleWriteOnto(session, ok, page) {
+  const to = session.onto,
+    doc = session.doc,
+    src = 'POST /api/pins/' + session.id + '/edit reason';
+  if (!to) return;
+  const target = targetNameOn(doc, page, session.id),
+    saved = () => {
+      session.onto = 0;
+      saySavedOn(doc, page, session.id, session.key);
+    };
+  if (ok) {
+    if (session.text.trim()) saved();
+    else session.onto = 0;
+    return;
+  } // nothing of it was left to write: a pin it came from had it (commitReason)
+  let pin = undefined;
+  try {
+    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
+  } catch (error) {
+    const x = isApiError(error) ? error : null;
+    if (!x || !x.status || x.status >= 500) {
+      lineNote(
+        translateTemplate('이유 저장 실패 · {why} — {target}', { why: translate('서버에 닿지 않습니다'), target }),
+        NOTICE_KIND.ERR,
+        { label: '다시 시도', fn: () => settleWriteOnto(session, false, page) },
+        { source: src, literal: true },
+      );
+      return;
+    }
+    pin = null;
+  }
+  const live = pin && !pin.dropped_at ? pin : null,
+    got = live ? [...session.tried].reverse().find((attempt) => hasLanded(attempt, live)) : null;
+  RETRY_NOTICES.delete(session); // its [다시 시도] goes either way (sourceOk)
+  if (got) {
+    session.saved = got.text;
+    session.tried = [];
+    dropDraft(doc, session.id);
+    sourceOk(src);
+    takeWrittenText(doc, session.id, session.key, got.text, session);
+    saved();
+    if (doc === DOC) loadPins().catch(() => {});
+    return;
+  }
+  // Not landed - yet: one sent against the rev the pin still has may still be on its way. The draft keeps it as a part
+  // moved off this verdict with that evidence, so a write of it on the new verdict fences it off first
+  // (checkLostWrites).
+  const can =
+    pin && !pin.dropped_at
+      ? session.tried.filter((attempt) => attempt.rev >= (typeof pin.rev === 'number' ? pin.rev : 0))
+      : [];
+  session.onto = 0;
+  session.tried = [];
+  sourceOk(src);
+  const x = getDraft(doc, session.id) || {
+    text: session.text,
+    base: session.base,
+    mode: session.mode,
+    tried: [],
+    from: session.via,
+  };
+  const moved = draftMovedOff(can.length ? reasonDraftKey(doc, session.id) : '', { ...x, tried: can }),
+    text = moved.text,
+    via = moved.from;
+  dropDraft(doc, session.id);
+  if (!text.trim()) return;
+  const open = !!REASON_SESSION && REASON_SESSION.doc === doc && REASON_SESSION.page === page,
+    cur = currentVerdictOn(doc, page); // it moves with the pins it came from
+  if (cur && cur.id === to && !open && !getDraft(doc, to))
+    putDraft(doc, to, text, '', -1, { mode: 'add', folded: true, from: via });
+  else {
+    const joined = joinDrafts(getDraft(doc, 'p' + page), { text, from: via });
+    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  }
+  lineNote(
+    translateTemplate(
+      '판정 #{id} 이유는 저장되지 않아 지금 판정의 초안으로 옮겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}',
+      {
+        id: session.id,
+        target,
+      },
+    ),
+    NOTICE_KIND.WARN,
+    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
+    { literal: true, source: 'reason-onto' },
+  );
+  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
+}
+
+// A take-back of verdict pin id about page `page` of document doc failed (cancelVerdictPin): the verdict is back. Its
+// reason popover left with it (kept: that session, or null) and comes back with its text while nothing took its place:
+// no other popover open (a newer session: another page's, the earlier verdict's the line showed meanwhile, a new
+// verdict's, also one still waiting for its verdict's number), the same document and visit, and the verdict is its
+// line's current one again (a save out on the line then moves it to the new verdict, followSaveWithReason - unless its
+// own write is out too). Otherwise what was typed - kept as the verdict's draft when it left (cancelVerdictPin) - is
+// never let go without a word (placeFailedCancelDraft).
+function bringBackReason(id, page, doc, kept) {
+  const cur = currentVerdictOn(doc, page),
+    back = !!cur && cur.id === id;
+  // opened again meanwhile (its line's '초안 있음' came back with it)
+  if (REASON_SESSION && REASON_SESSION.id === id) return;
+  if (
+    kept &&
+    back &&
+    !REASON_SESSION &&
+    doc === DOC &&
+    currentVisit(kept.visit) &&
+    !(kept.writing && SAVING_LINES.has(pageLineSlot(page, doc)))
+  ) {
+    setReasonSession(kept);
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  placeFailedCancelDraft(id, page, doc, !!kept);
+}
+
+// Where the draft of verdict pin id, back but perhaps no longer current (its take-back failed, or a [되돌리기] restored
+// it under a newer verdict), waits - decided once nothing can still change it: a write of its reason that is out
+// settles first (REASON_WRITES: written, there is nothing left to keep; failed, it is the draft again), and a save out
+// on its line answers first (FAILED_CANCEL_WAITS, settleFailedCancelDraft: that save decides whether the verdict is
+// still its line's current one). When the verdict is its line's current one it waits there as its draft; when a newer
+// verdict was saved on the line it would wait on no line (a line marks its current verdict's draft only), so it becomes
+// the page's draft, which goes to the verdict it is opened on (openReason; joined under a page's draft waiting there
+// already), and remembers that all of it was moved off that verdict, with the verdict's lost writes, and the parts it
+// came with (from): a [다시 시도] of the old write that lands later takes it away, also after it moved on again
+// (takeWrittenText), and a write of it elsewhere first settles those lost writes (checkLostWrites). Either way the line
+// marks it '초안 있음' and the status line says so with [보기] (its line in view, the focus on the mark, showDraftLine)
+// - a warning after the take-back's own failure, which stands first with its [다시 시도]. shown: a popover was
+// displaced. A draft kept for the verdict without one (folded, or a failed write) moves the same way and is said too;
+// one that stays on its verdict's line, where it was before, is not.
+const FAILED_CANCEL_WAITS = new Map();
+
+function placeFailedCancelDraft(id, page, doc, shown) {
+  const outWrite = REASON_WRITES.get(reasonDraftKey(doc, id));
+  if (outWrite) {
+    outWrite.w.then(() => placeFailedCancelDraft(id, page, doc, shown));
+    return;
+  }
+  const slot = pageLineSlot(page, doc);
+  if (SAVING_LINES.has(slot)) {
+    const waiting = FAILED_CANCEL_WAITS.get(slot);
+    FAILED_CANCEL_WAITS.set(slot, { id, page, doc, shown: shown || (!!waiting && waiting.id === id && waiting.shown) });
+    return;
+  }
+  if (REASON_SESSION && REASON_SESSION.id === id) return;
+  const cur = currentVerdictOn(doc, page),
+    back = !!cur && cur.id === id,
+    draft = getDraft(doc, id);
+  if (!draft || (back && !shown)) return;
+  if (!back) {
+    const moved = draftMovedOff(reasonDraftKey(doc, id), draft);
+    dropDraft(doc, id);
+    if (!moved.text.trim()) return;
+    const joined = joinDrafts(getDraft(doc, 'p' + page), moved);
+    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  }
+  const target = targetNameOn(doc, page, id);
+  lineNote(
+    back
+      ? translateTemplate('판정 #{id} 이유는 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
+          id,
+          target,
+        })
+      : translateTemplate('판정 #{id} 이유는 이 쪽의 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
+          id,
+          target,
+        }),
+    NOTICE_KIND.WARN,
+    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
+    { literal: true, source: 'reason-uncancel' },
+  );
+  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
+}
+
+// The save on line `slot` answered (savePageVerdict, after it bound or kept a popover waiting for it): a failed
+// take-back's draft that waited for it is placed now.
+function settleFailedCancelDraft(slot) {
+  const waiting = FAILED_CANCEL_WAITS.get(slot);
+  if (!waiting) return;
+  FAILED_CANCEL_WAITS.delete(slot);
+  placeFailedCancelDraft(waiting.id, waiting.page, waiting.doc, waiting.shown);
+}
+
+// [되돌리기] brought verdict pin id back (a cancel's, the save chip's): its kept draft opens again on its line, without
+// the focus - only while it is that line's current verdict (a newer verdict of someone else's keeps the line;
+// afterVerdictRestore announces it).
+function reviveReason(id) {
+  const draft = getDraft(DOC, id),
+    pin = findReasonPin(id);
+  if (!draft || !pin || (REASON_SESSION && REASON_SESSION.id === id)) return;
+  const target = pageTargetOf(pin, META ? META.kind : undefined);
+  if (!target) return;
+  const cur = currentLineVerdict(target.page);
+  if (!cur || cur.id !== id) return;
+  // A reason being written on another page stays as it is, and where the popover cannot show (the panel beside the
+  // pages shows the reading page alone) none opens: the draft stays this verdict's, marked on its line or summary.
+  // Opened, it would write the other page's half text and take its field, and its own session would write on the next
+  // verdict saved anywhere.
+  if (
+    (REASON_SESSION && REASON_SESSION.page !== target.page) ||
+    (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
+  ) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  if (reopenWritingReason(target.page, id)) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  leaveReason();
+  const session = createReasonSession(
+    target.page,
+    id,
+    verdictOf(pin) || '',
+    draft.text,
+    draft.base,
+    draft.rev,
+    draft.mode,
+  );
+  session.tried = draft.tried;
+  session.via = draft.from;
+  session.listed = true;
+  noteReasonConflict(session, pin);
+  setReasonSession(session);
+  verdictLineRenderer().drawPageVerdicts();
 }
 
 // One page's line: its state - '판정 없음', or the newest verdict pin about its target with its state, its number and
@@ -47446,6 +52897,35 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
+/**
+ * Whether the server's list shows what a save without an answer was for: `current`, its line's verdict now, is this
+ * person's, of that word, and newer than what the line had when it was sent. It is not offered for an undo as that
+ * save's own - another window's press looks the same -, but the page has the verdict that was pressed.
+ */
+function showsSavedVerdict(press, current) {
+  return (
+    serverPinsCurrent() &&
+    !!current &&
+    current.id > press.previousId &&
+    verdictOf(current) === press.key &&
+    isMe(current.author)
+  );
+}
+
+/**
+ * The failed save of `press` on page `page` is on its line after all, as verdict pin id (showsSavedVerdict): the failure
+ * goes, from the line and from the status line. Beside the saved verdict it asked for another press, and that press
+ * takes the verdict back. The reason typed for the verdict it replaced goes to it, as when a save answers.
+ */
+function endSaveError(page, press, id) {
+  const failure = LINE_SAVE_ERROR.get(page);
+  if (!failure) return; // its answer is still waited for: the save itself does both (flow-save.ts)
+  LINE_SAVE_ERROR.delete(page);
+  PAGE_SAVE_KEYS.delete(page);
+  failure.notices.forEach((notice) => endNotice(notice, true));
+  moveReasonOnto(page, id, press.key, press.previousId, null);
+}
+
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
@@ -47471,14 +52951,18 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
+    forgetRestoredPins(PINS_APPLIED_SEQ);
     syncReasonSession();
+    keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
+      const current = map.get(page)?.[0];
+      if (current && showsSavedVerdict(press, current)) endSaveError(page, press, current.id);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+        (serverPinsCurrent() && (current?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }
@@ -47724,313 +53208,24 @@ function moveFocusOffPage(readingPage, was) {
   if (page !== readingPage && (page === was || !isInAreaView(active))) searchToPage();
 }
 
-// A save on page `page`'s line made verdict pin id (savePageVerdict) in place of verdict pin previousId (the line's
-// current one before it, 0 for none). A popover open on that line follows it: its draft moves to the new verdict -
-// never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
-// one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
-// one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
-// elsewhere, or one whose write is out, moves on. No save opens one: after a click the line offers [이유 추가]; after a
-// key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
-// ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
-// reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
-// nothing. A reason ends on one verdict: while the previous verdict's reason write is out (REASON_WRITES) its draft
-// does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
-// and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
-// a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
-function followSaveWithReason(page, id, key, byKey, previousId) {
-  const session = REASON_SESSION;
-  rememberReasonSave(id, byKey);
-  if (session && isReasonOpenOn(page) && !session.writing) {
-    const own = ownReasonText(session),
-      dirty = hasUnsavedReason(session) && !!own.trim(),
-      from = session.id;
-    // The draft it moves is a part moved off the verdict it leaves, with that verdict's lost writes, as moveDraft makes
-    // it - another session's write of it may still land there (moving on, then the draft opened again on that verdict
-    // and moved here) - and keeps the parts it came with (not when others' lines were left out of it: their places
-    // changed).
-    if (dirty) {
-      const fromKey = from || 'p' + page;
-      session.via = [
-        ...(own === session.text ? session.via : []),
-        ...(from ? [movedPart(reasonDraftKey(session.doc, from), { text: own, tried: session.tried })] : []),
-      ];
-      session.text = own;
-      dropDraft(session.doc, fromKey);
-      putDraft(DOC, id, own, '', -1, { mode: 'add', from: session.via });
-    } else if (from) {
-      session.text = '';
-      session.via = [];
-    } // an unbound popover keeps what is typed
-    Object.assign(session, {
-      id,
-      key,
-      base: '',
-      mode: 'add',
-      rev: -1,
-      conflict: null,
-      from: dirty ? from : 0,
-      saved: null,
-      tried: [],
-      clearTried: false,
-      listed: false,
-      escArm: '',
-    });
-    if (session.saveWhenBound) {
-      session.saveWhenBound = false;
-      const field = findReasonField();
-      if (field) setTimeout(() => saveReason(field), 0);
-    } // its Enter came before the number
-    return;
+// This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
+// elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
+// when the verdict is as it was. When its answer is lost and the list cannot be read either, the next list tells which it
+// was (UNHEARD_WITHDRAWALS). A [다시 시도] without its own `again` comes the same way.
+async function withdrawPin(
+  id,
+  undoSave,
+  again = () => withdrawPin(id, undoSave),
+  options,
+) {
+  const applied = PINS_APPLIED_SEQ;
+  WITHDRAWN_PINS.set(id, false);
+  const ok = await dropPin(id, undoSave, again, options);
+  if (!ok) {
+    WITHDRAWN_PINS.delete(id);
+    if (PINS_APPLIED_SEQ === applied) UNHEARD_WITHDRAWALS.set(id, applied);
   }
-  // its popover was moved away from: settleDetachedReason writes it; the open one stays
-  if (DETACHED_SESSIONS.has(pageLineSlot(page))) return;
-  const outWrite = previousId ? REASON_WRITES.get(reasonDraftKey(DOC, previousId)) : null;
-  if (outWrite) {
-    const writer = outWrite.r;
-    writer.onto = id;
-    outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
-  } // its write settles first
-  else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
-  leaveReason();
-}
-
-// The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
-// stamped lines others added under it ('(추가 HH:MM) …') as the saved note held them. (A new reason's text is the
-// field's, as typed.)
-function ownReasonText(session) {
-  return ownText(session.mode, session.text, session.base);
-}
-
-// The write of a reason session, out while its line's verdict changed to its `onto` (followSaveWithReason), settled -
-// ok: it was written. Its reason ends on one verdict. Written - or, its answer lost or a 5xx, found landed when the pin
-// is read again (hasLanded) - it stays on the session's verdict, now an earlier one, and the status line says so
-// ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은 #16 보류'). Not landed (also refused, or the pin gone), its draft
-// moves to the new verdict - or to the page's draft, when that verdict is no longer the line's or already has a draft
-// or a popover - its failure and that [다시 시도] go, and the status line says where it went with [보기] - remembering
-// the pins the draft came from before (from), as every move does, and this verdict while its write may land yet. A read
-// that fails decides nothing: the status line says so with [다시 시도], which reads again. (writeReason and
-// sayReasonFailed say nothing of such a write themselves.)
-async function settleWriteOnto(session, ok, page) {
-  const to = session.onto,
-    doc = session.doc,
-    src = 'POST /api/pins/' + session.id + '/edit reason';
-  if (!to) return;
-  const target = targetNameOn(doc, page, session.id),
-    saved = () => {
-      session.onto = 0;
-      saySavedOn(doc, page, session.id, session.key);
-    };
-  if (ok) {
-    if (session.text.trim()) saved();
-    else session.onto = 0;
-    return;
-  } // nothing of it was left to write: a pin it came from had it (commitReason)
-  let pin = undefined;
-  try {
-    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
-  } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!x || !x.status || x.status >= 500) {
-      lineNote(
-        translateTemplate('이유 저장 실패 · {why} — {target}', { why: translate('서버에 닿지 않습니다'), target }),
-        NOTICE_KIND.ERR,
-        { label: '다시 시도', fn: () => settleWriteOnto(session, false, page) },
-        { source: src, literal: true },
-      );
-      return;
-    }
-    pin = null;
-  }
-  const live = pin && !pin.dropped_at ? pin : null,
-    got = live ? [...session.tried].reverse().find((attempt) => hasLanded(attempt, live)) : null;
-  RETRY_NOTICES.delete(session); // its [다시 시도] goes either way (sourceOk)
-  if (got) {
-    session.saved = got.text;
-    session.tried = [];
-    dropDraft(doc, session.id);
-    sourceOk(src);
-    takeWrittenText(doc, session.id, session.key, got.text, session);
-    saved();
-    if (doc === DOC) loadPins().catch(() => {});
-    return;
-  }
-  // Not landed - yet: one sent against the rev the pin still has may still be on its way. The draft keeps it as a part
-  // moved off this verdict with that evidence, so a write of it on the new verdict fences it off first
-  // (checkLostWrites).
-  const can =
-    pin && !pin.dropped_at
-      ? session.tried.filter((attempt) => attempt.rev >= (typeof pin.rev === 'number' ? pin.rev : 0))
-      : [];
-  session.onto = 0;
-  session.tried = [];
-  sourceOk(src);
-  const x = getDraft(doc, session.id) || {
-    text: session.text,
-    base: session.base,
-    mode: session.mode,
-    tried: [],
-    from: session.via,
-  };
-  const moved = draftMovedOff(can.length ? reasonDraftKey(doc, session.id) : '', { ...x, tried: can }),
-    text = moved.text,
-    via = moved.from;
-  dropDraft(doc, session.id);
-  if (!text.trim()) return;
-  const open = !!REASON_SESSION && REASON_SESSION.doc === doc && REASON_SESSION.page === page,
-    cur = currentVerdictOn(doc, page); // it moves with the pins it came from
-  if (cur && cur.id === to && !open && !getDraft(doc, to))
-    putDraft(doc, to, text, '', -1, { mode: 'add', folded: true, from: via });
-  else {
-    const joined = joinDrafts(getDraft(doc, 'p' + page), { text, from: via });
-    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
-  }
-  lineNote(
-    translateTemplate(
-      '판정 #{id} 이유는 저장되지 않아 지금 판정의 초안으로 옮겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}',
-      {
-        id: session.id,
-        target,
-      },
-    ),
-    NOTICE_KIND.WARN,
-    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
-    { literal: true, source: 'reason-onto' },
-  );
-  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
-}
-
-// A take-back of verdict pin id about page `page` of document doc failed (cancelVerdictPin): the verdict is back. Its
-// reason popover left with it (kept: that session, or null) and comes back with its text while nothing took its place:
-// no other popover open (a newer session: another page's, the earlier verdict's the line showed meanwhile, a new
-// verdict's, also one still waiting for its verdict's number), the same document and visit, and the verdict is its
-// line's current one again (a save out on the line then moves it to the new verdict, followSaveWithReason - unless its
-// own write is out too). Otherwise what was typed - kept as the verdict's draft when it left (cancelVerdictPin) - is
-// never let go without a word (placeFailedCancelDraft).
-function bringBackReason(id, page, doc, kept) {
-  const cur = currentVerdictOn(doc, page),
-    back = !!cur && cur.id === id;
-  // opened again meanwhile (its line's '초안 있음' came back with it)
-  if (REASON_SESSION && REASON_SESSION.id === id) return;
-  if (
-    kept &&
-    back &&
-    !REASON_SESSION &&
-    doc === DOC &&
-    currentVisit(kept.visit) &&
-    !(kept.writing && SAVING_LINES.has(pageLineSlot(page, doc)))
-  ) {
-    setReasonSession(kept);
-    verdictLineRenderer().drawPageVerdicts();
-    return;
-  }
-  placeFailedCancelDraft(id, page, doc, !!kept);
-}
-
-// Where the draft of verdict pin id, back but perhaps no longer current (its take-back failed, or a [되돌리기] restored
-// it under a newer verdict), waits - decided once nothing can still change it: a write of its reason that is out
-// settles first (REASON_WRITES: written, there is nothing left to keep; failed, it is the draft again), and a save out
-// on its line answers first (FAILED_CANCEL_WAITS, settleFailedCancelDraft: that save decides whether the verdict is
-// still its line's current one). When the verdict is its line's current one it waits there as its draft; when a newer
-// verdict was saved on the line it would wait on no line (a line marks its current verdict's draft only), so it becomes
-// the page's draft, which goes to the verdict it is opened on (openReason; joined under a page's draft waiting there
-// already), and remembers that all of it was moved off that verdict, with the verdict's lost writes, and the parts it
-// came with (from): a [다시 시도] of the old write that lands later takes it away, also after it moved on again
-// (takeWrittenText), and a write of it elsewhere first settles those lost writes (checkLostWrites). Either way the line
-// marks it '초안 있음' and the status line says so with [보기] (its line in view, the focus on the mark, showDraftLine)
-// - a warning after the take-back's own failure, which stands first with its [다시 시도]. shown: a popover was
-// displaced. A draft kept for the verdict without one (folded, or a failed write) moves the same way and is said too;
-// one that stays on its verdict's line, where it was before, is not.
-const FAILED_CANCEL_WAITS = new Map();
-
-function placeFailedCancelDraft(id, page, doc, shown) {
-  const outWrite = REASON_WRITES.get(reasonDraftKey(doc, id));
-  if (outWrite) {
-    outWrite.w.then(() => placeFailedCancelDraft(id, page, doc, shown));
-    return;
-  }
-  const slot = pageLineSlot(page, doc);
-  if (SAVING_LINES.has(slot)) {
-    const waiting = FAILED_CANCEL_WAITS.get(slot);
-    FAILED_CANCEL_WAITS.set(slot, { id, page, doc, shown: shown || (!!waiting && waiting.id === id && waiting.shown) });
-    return;
-  }
-  if (REASON_SESSION && REASON_SESSION.id === id) return;
-  const cur = currentVerdictOn(doc, page),
-    back = !!cur && cur.id === id,
-    draft = getDraft(doc, id);
-  if (!draft || (back && !shown)) return;
-  if (!back) {
-    const moved = draftMovedOff(reasonDraftKey(doc, id), draft);
-    dropDraft(doc, id);
-    if (!moved.text.trim()) return;
-    const joined = joinDrafts(getDraft(doc, 'p' + page), moved);
-    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
-  }
-  const target = targetNameOn(doc, page, id);
-  lineNote(
-    back
-      ? translateTemplate('판정 #{id} 이유는 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
-          id,
-          target,
-        })
-      : translateTemplate('판정 #{id} 이유는 이 쪽의 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
-          id,
-          target,
-        }),
-    NOTICE_KIND.WARN,
-    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
-    { literal: true, source: 'reason-uncancel' },
-  );
-  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
-}
-
-// The save on line `slot` answered (savePageVerdict, after it bound or kept a popover waiting for it): a failed
-// take-back's draft that waited for it is placed now.
-function settleFailedCancelDraft(slot) {
-  const waiting = FAILED_CANCEL_WAITS.get(slot);
-  if (!waiting) return;
-  FAILED_CANCEL_WAITS.delete(slot);
-  placeFailedCancelDraft(waiting.id, waiting.page, waiting.doc, waiting.shown);
-}
-
-// [되돌리기] brought verdict pin id back (a cancel's, the save chip's): its kept draft opens again on its line, without
-// the focus - only while it is that line's current verdict (a newer verdict of someone else's keeps the line;
-// afterVerdictRestore announces it).
-function reviveReason(id) {
-  const draft = getDraft(DOC, id),
-    pin = findReasonPin(id);
-  if (!draft || !pin || (REASON_SESSION && REASON_SESSION.id === id)) return;
-  const target = pageTargetOf(pin, META ? META.kind : undefined);
-  if (!target) return;
-  const cur = currentLineVerdict(target.page);
-  if (!cur || cur.id !== id) return;
-  // A reason being written on another page stays as it is, and where the popover cannot show (the panel beside the
-  // pages shows the reading page alone) none opens: the draft stays this verdict's, marked on its line or summary.
-  // Opened, it would write the other page's half text and take its field, and its own session would write on the next
-  // verdict saved anywhere.
-  if (
-    (REASON_SESSION && REASON_SESSION.page !== target.page) ||
-    (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
-  ) {
-    verdictLineRenderer().drawPageVerdicts();
-    return;
-  }
-  leaveReason();
-  const session = createReasonSession(
-    target.page,
-    id,
-    verdictOf(pin) || '',
-    draft.text,
-    draft.base,
-    draft.rev,
-    draft.mode,
-  );
-  session.tried = draft.tried;
-  session.via = draft.from;
-  session.listed = true;
-  noteReasonConflict(session, pin);
-  setReasonSession(session);
-  verdictLineRenderer().drawPageVerdicts();
+  return ok;
 }
 
 // The undo of a verdict pin's save (D10): the pin goes again - a withdrawn request - and the composer does not come
@@ -48052,9 +53247,7 @@ function verdictUndo(id) {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.add(id);
-    const ok = await dropPin(id, true, undo);
-    if (!ok) WITHDRAWN_PINS.delete(id);
+    const ok = await withdrawPin(id, true, undo);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
       setReasonSession(null);
       drawPageVerdicts();
@@ -48075,7 +53268,6 @@ function verdictUndo(id) {
           tip: TIP_TEXT.undo,
           wait: true,
           fn: async () => {
-            WITHDRAWN_PINS.delete(id);
             const back = await restorePin(id);
             if (back) afterVerdictRestore(id);
             return back;
@@ -48111,6 +53303,7 @@ function holdCancel(slot, ms) {
 // opens over that line - its kept draft, which no line would mark on a verdict that is not current, becomes the page's
 // draft, said with [보기] (placeFailedCancelDraft).
 function afterVerdictRestore(id) {
+  WITHDRAWN_PINS.delete(id); // also when no list was read without it (forgetRestoredPins)
   const pin = findAnyPin(id),
     target = pin ? pageTargetOf(pin, META ? META.kind : undefined) : null,
     cur = target ? (pageVerdictPins().get(target.page) || [])[0] : null;
@@ -48147,6 +53340,17 @@ function undoFromLine(control) {
   if (NOTICES.has(offer.n)) noticeAct(offer.n);
   drawPageVerdicts();
   if (!focusLine(page)) searchToPage();
+}
+
+// The status line's [되돌리기] of a take-back has gone: page `page`'s line lets its own go with it, and [이유 추가] comes
+// back in its place (components.css). A focus that was on it goes to the line's way to the reason, or to the PDF area
+// where there is none - never to a verdict's word, on which a late Enter would save a verdict instead of undoing.
+function endLineUndo(page) {
+  const focused = document.activeElement,
+    had = !!focused && !!focused.closest('.pv[data-page="' + page + '"] [data-act="pv-undo"]');
+  drawPageVerdicts();
+  const now = document.activeElement;
+  if (had && now && now.closest('[data-act="pv-save"]')) searchToPage();
 }
 
 // [판정 취소] on page `page`'s line - or its pressed word pressed again (pressPageVerdict): verdict pin id goes to the
@@ -48193,7 +53397,6 @@ async function cancelVerdictPin(id, page, had, byKey) {
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.add(id);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -48212,14 +53415,13 @@ async function cancelVerdictPin(id, page, had, byKey) {
         wait: true,
         fn: async () => {
           holdCancel(slot, CANCEL_ANSWER_WAIT);
-          WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
           holdCancel(slot, CANCEL_HOLD_MS);
           if (ok) afterVerdictRestore(id);
           return ok;
         },
       },
-      { life: NOTICE_LIFE.TIMER, undo: true, literal: true },
+      { life: NOTICE_LIFE.TIMER, undo: true, literal: true, onEnd: () => endLineUndo(page) },
     );
     // [이유 추가] steps out while the line offers the undo (components.css): a focus on it goes to the [되돌리기]
     // beside it.
@@ -48228,7 +53430,6 @@ async function cancelVerdictPin(id, page, had, byKey) {
     if (notice) {
       LINE_UNDO_OFFERS.set(slot, { id, n: notice.n, until: byKey ? 0 : Date.now() + CANCEL_HOLD_MS });
       drawPageVerdicts();
-      setTimeout(() => drawPageVerdicts(), NOTICE_MS + NOTICE_HOLD_MAX + 50);
       const active = document.activeElement,
         undoButton = findMaybe(document, '#doc .pv[data-page="' + page + '"] [data-act="pv-undo"]', HTMLElement);
       if (onAdd && undoButton && (active === focused || active === document.body || !active))
@@ -48253,15 +53454,12 @@ async function cancelVerdictPin(id, page, had, byKey) {
     });
   }, CANCEL_ANSWER_WAIT);
   try {
-    ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
+    ok = await withdrawPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
     if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
   }
-  if (!ok) {
-    WITHDRAWN_PINS.delete(id);
-    bringBackReason(id, page, kept ? kept.doc : doc, kept);
-  }
+  if (!ok) bringBackReason(id, page, kept ? kept.doc : doc, kept);
   // A keyboard press stays on its own page: the line's [되돌리기], else its line (never the PDF area, from which Tab
   // would go to the first page's line). A digit key's take-back takes the focus there from wherever it was - the
   // outline, a card - as a key save does, unless the person moved it meanwhile: left in the outline, Enter would press
@@ -48477,7 +53675,8 @@ function pageSaveContext(page) {
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said; an answer that does
+// not come within the wait of the composer's same request (API_WAIT.PICK, API_WAIT.SAVE) is lost. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
@@ -48501,12 +53700,13 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  const fail = (text) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
+  const fail = (text, notice) => {
+    if (here())
+      LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notices: notice ? [notice] : [] });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why) => {
-    lineNote(
+    const notice = lineNote(
       translateTemplate('판정 저장 실패 · {why} — {target}', { why, target: context.target }),
       NOTICE_KIND.ERR,
       null,
@@ -48515,7 +53715,7 @@ async function savePageVerdict(
         literal: true,
       },
     );
-    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
+    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why, notice);
   };
   const samePress = (next) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
@@ -48561,7 +53761,8 @@ async function savePageVerdict(
   };
   let saved = false,
     hasServerList = false,
-    got = 0;
+    got = 0,
+    listed = 0; // the verdict the list shows for a save whose answer was lost (showsSavedVerdict)
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
   // so Enter there opens it - on the pressed word Enter would take the verdict back - unless the person put the focus
@@ -48580,7 +53781,8 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0, // the verdict a save replaces: a draft kept for it moves on
+    openBefore = REASON_SESSION; // the reason popover this press moves on from, when it is another page's
   // What has the focus on this line may step out of it while the save is out: a take-back's [되돌리기] goes with its offer
   // (below), and a floating stacked line holds its way to the reason back beside the save's words (components.css). The
   // line would then put the focus on another of its controls, as if the person had moved it, and the save would not hand
@@ -48620,6 +53822,7 @@ async function savePageVerdict(
         },
         what: '판정 저장',
         silent: true,
+        wait: API_WAIT.PICK,
       })
     ).data;
     if (!sameLogin()) return;
@@ -48630,10 +53833,13 @@ async function savePageVerdict(
     }
     const body = pageVerdictBody(answer, context.kind);
     if (!body) {
-      lineNote('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다', NOTICE_KIND.WARN, null, {
-        source: 'page-verdict',
-      });
-      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'));
+      const notice = lineNote(
+        '이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'page-verdict' },
+      );
+      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'), notice);
       return;
     }
     Object.assign(body, {
@@ -48661,7 +53867,11 @@ async function savePageVerdict(
       }
       let data;
       try {
-        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        const sent = await api('POST /api/pin', {
+          body: { ...body, idem },
+          what: '판정 저장',
+          silent: true,
+        });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
       } catch (error) {
@@ -48705,6 +53915,7 @@ async function savePageVerdict(
     const { id } = result;
     saved = true;
     got = id;
+    SAVED_LINES.set(slot, id);
     sourceOk('page-verdict');
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const chip = undoNote(
@@ -48722,31 +53933,42 @@ async function savePageVerdict(
       },
     );
     // the reason popover: a draft on this line moves to the new verdict
-    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
+    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId, openBefore);
     hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!saved && sameLogin())
+    const x = isApiError(error) ? error : null,
+      unanswered = !x || !x.status || x.status >= 500;
+    // The list may have shown the verdict while the answer was still waited for: nothing failed.
+    const current = currentVerdictOn(context.doc, page);
+    if (!saved && unanswered && sameLogin() && attempt && current && showsSavedVerdict(attempt, current))
+      listed = current.id;
+    if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
+    SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
-    if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
+    const verdictId = saved ? got : listed;
+    if (verdictId) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read), else, the save failed, its text kept as the page's draft.
+    // (the list still being read), else, the save failed, its text kept as the page's draft. A verdict that only the
+    // list shows takes every reason of the line now, as an answer would have had it (above).
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId);
-    else if (!saved && here()) keepUnboundReason(page);
+    if (verdictId && here() && (listed || waitingPopover))
+      followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
-    settleDetachedReason(slot, saved ? got : 0, key);
+    const left = settleDetachedReason(slot, verdictId, key);
+    // What they said of the failure goes with it (endSaveError).
+    if (here()) for (const notice of [kept, left]) if (notice) LINE_SAVE_ERROR.get(page)?.notices.push(notice);
     drawPageVerdicts();
     if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(
@@ -48754,14 +53976,14 @@ async function savePageVerdict(
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
         HTMLElement,
       );
-      if (!reasonOpen || !saved) refocusLineWord(page, key);
+      if (!reasonOpen || !verdictId) refocusLineWord(page, key);
       else if (!focusLine(page)) searchToPage(); // the line holds it back: Enter opens the reason from the pages too
       // never left on nothing: the line's own control
-      if (saved && document.activeElement === document.body && !focusLine(page)) searchToPage();
+      if (verdictId && document.activeElement === document.body && !focusLine(page)) searchToPage();
       // The focus the save moved there raises no description box: the press's own description of the pressed word
       // stands over the words for a few seconds (showPressedHint), and on a one-row line the two boxes would overlap. A
       // focus the person moves raises it.
-      if (saved) hideTip();
+      if (verdictId) hideTip();
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);
@@ -49383,7 +54605,8 @@ $('#left').addEventListener(
 
 // A scrolling key is the person's hand on the pages only where it scrolls them: on the PDF area, on a control in it (a
 // line's word lets the arrows through) or on nothing - not in a text field, and not Space on a button, which it
-// presses. ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
+// presses. One pressed on a bar's button is told of by the rule that gives it to the pages (layout/input-scroll-keys.ts).
+// ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
 // take for the person's own scroll, or a digit pressed while it glides would save on a page passed.
 window.addEventListener(
   'keydown',
@@ -50013,8 +55236,8 @@ function confirmTicked() {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    () => {
-      sendConfirms(items);
+    (leaving) => {
+      sendConfirms(items, leaving);
     },
     () => undoConfirms(items, where),
   );
@@ -50135,14 +55358,12 @@ function sendOneConfirm({ pin, shown }) {
         : { out: CONFIRM_OUTCOME.REFUSED, why: translate('닫기 기록을 식별할 수 없습니다') },
     );
   }
-  const stop = new AbortController(),
-    bound = setTimeout(() => stop.abort(), CONFIRM_SEND_MS);
   return api('POST /api/pins/{id}/confirm', {
     id: pin.id,
     silent: true,
     expect: [409],
     keepalive: true,
-    signal: stop.signal,
+    wait: CONFIRM_SEND_MS,
     body,
   })
     .then(
@@ -50150,20 +55371,25 @@ function sendOneConfirm({ pin, shown }) {
       (error) => confirmOutcome(null, isApiError(error) ? error : null),
     )
     .then((outcome) => {
-      clearTimeout(bound);
       CONFIRMING.delete(pin.id);
       CONFIRMING_PIN.delete(pin.id);
       if (outcome.out === CONFIRM_OUTCOME.OK) markMine(pin.id);
       return outcome;
     });
 }
-// Sends the confirms of items all at once (sendOneConfirm: every request starts in this call, so a page being closed
-// sends them all) and, once each is answered or given up, says what came of them: all done is said quietly; anything
+// Sends the confirms of items all at once (sendOneConfirm: none waits for another's answer) and, once each is answered or given up, says what came of them: all done is said quietly; anything
 // refused is one banner on top of the review section that names each pin with why (confirmsBanner). The list is read
 // again alongside, not before: a read the network holds would keep the banner and its [다시 시도] unsaid.
-/** Start every request before yielding and offer retry only for choices without an answer. */
-async function sendConfirms(items) {
-  const outs = await Promise.all(items.map(sendOneConfirm));
+/** Send each confirm after the replies this person wrote to its pin before it, whatever the others wait for, and offer
+ * retry only for choices without an answer. A page that is being left has sent those replies already and cannot wait:
+ * every request starts before this yields. */
+async function sendConfirms(items, leaving = false) {
+  const outs = await Promise.all(
+    items.map(async (item) => {
+      if (!leaving) await sendWaitingReplies(item.pin.id, 0);
+      return sendOneConfirm(item);
+    }),
+  );
   loadPins();
   const said = confirmsBanner(items.map((item, index) => ({ id: item.pin.id, ...outs[index] })));
   if (!said) {
@@ -50256,7 +55482,8 @@ document.addEventListener('change', tickChangedBox);
 // Sending is deferred behind an undo in the card, where the box was (deferredNote). From [보내기] until the server has
 // answered, this browser keeps the reply (state-unsent.ts): a page closed meanwhile loses nothing, and the next one
 // says what was not sent (flow-unsent.ts).
-// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, whether the reply reopened it, and its state.
+// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, the pin with the reply, whether the reply
+// reopened it, and its state.
 // After the deferred send: a note only when the server's decision differs from the preview (the pin changed state while
 // the undo was up, e.g. someone else's reply reopened it first). Worded from the response, not from the guess.
 function replyServerNote(id, predicted, data) {
@@ -50470,7 +55697,18 @@ function sendReply() {
       : pinState(pin) === PIN_STATE.DONE
         ? 'done'
         : 'open';
-  const post = async () => {
+  // What this person does next to the pin waits for the reply (sendWaitingReplies): until its answer, or its end.
+  let answered = () => undefined;
+  const waitingReply = {
+    id,
+    send: () => pendingSend.run(),
+    sent: new Promise((resolve) => (answered = resolve)),
+  };
+  const ended = () => {
+    answered(null);
+    WAITING_REPLIES.delete(waitingReply);
+  };
+  const deliver = async () => {
     markMine(id);
     let answer = null;
     try {
@@ -50481,7 +55719,6 @@ function sendReply() {
           what: '답글',
           silent: true,
           keepalive: true,
-          wait: API_WAIT.SAVE,
         })
       ).data; // null where the answer was cut off
     } catch (error) {
@@ -50500,11 +55737,17 @@ function sendReply() {
     }
     if (answer.ok) forgetReply(kept);
     else releaseReply(kept);
+    const revision = answer.pin?.rev ?? null,
+      editing = EDITOR.current;
+    answered(revision);
+    // The reply alone raised the revision: an edit card that is open on the pin is not out of date by it.
+    if (editing?.id === id && editing.base_rev === (revision ?? 0) - 1) editing.base_rev++;
     const note = replyServerNote(id, reopens, answer);
     if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
     await loadPins();
     if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
   };
+  const post = () => deliver().finally(ended);
   const pendingSend = deferred(
     (leaving) => {
       if (!again || leaving) return void post();
@@ -50522,13 +55765,18 @@ function sendReply() {
       void loadServerPins().then((listed) => {
         if (sent) return; // the post answers for the reply
         waiting.cancel();
-        if (settleArrived(kept)) return;
-        if (listed) void post();
-        else back(translate(NOT_SENT));
+        const arrived = settleArrived(kept);
+        if (!arrived && listed) return void post();
+        ended();
+        if (!arrived) back(translate(NOT_SENT));
       });
     },
-    () => back(null),
+    () => {
+      ended();
+      back(null);
+    },
   );
+  WAITING_REPLIES.add(waitingReply);
   const cutOff = API_OUT || offlineNow();
   const note = deferredNote(
     pendingSend,
@@ -50585,6 +55833,63 @@ async function offerUnsentReplies(keys = [...unsentReplies().keys()]) {
 // A dirty edit card survives document switches, so only replacement or cancellation revokes its pending response.
 function editorOwns(card) {
   return EDITOR.current === card;
+}
+/** What an open card's fields are compared with to tell what the person changed: the pin as stored. */
+function cardBaseline(pin, mentions) {
+  return {
+    lo: pin.lo,
+    hi: pin.hi,
+    scope: pin.scope || null,
+    note: pin.note || '',
+    mentions,
+    kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
+    assignee: assigneeOf(pin),
+  };
+}
+/** Whether the card's note or the people picked in it differ from what the card was compared with last. */
+function noteChanged(card) {
+  const field = editNote(card);
+  return (
+    field.value !== card.orig.note || JSON.stringify(mentionHints(field)) !== JSON.stringify(card.orig.mentions || [])
+  );
+}
+/** Take the stored pin into a card whose save, or whose re-place, it refused. The note, kind, assignee and suggestion the person changed
+ * stay; what they left alone, and the place, follow the pin, so that saving again writes only their own changes. A note
+ * both sides changed stays too, with the stored one in `theirs` until the person chooses (editTheirs). Answers whether
+ * the pin already says all that the card does: a save whose answer was lost is refused like a rival's. */
+function takeStored(card, pin) {
+  const field = editNote(card),
+    was = card.orig,
+    note = pin.note || '',
+    placed =
+      (card.lo === was.lo && card.hi === was.hi && card.scope === was.scope) ||
+      (card.lo === pin.lo && card.hi === pin.hi && card.scope === (pin.scope || null));
+  let mentions = (pin.mentions || []).filter((login) => note.includes('@' + peopleName(login)));
+  if (!noteChanged(card)) {
+    field.value = note;
+    field._mentions = new Set(pin.mentions || []);
+    mentions = mentionHints(field);
+    autoGrow(field);
+    mentionPreview(field);
+  } else if (note !== was.note && note !== field.value) {
+    card.theirs = note;
+    card.overwrite = false;
+  }
+  const stored = cardBaseline(pin, mentions);
+  if (card.kind_req === was.kind_req) card.kind_req = stored.kind_req;
+  if (card.assignee === was.assignee) card.assignee = stored.assignee;
+  if (suggestForEdit(card.sg, suggestOff(card, editDocKind(card))) === undefined) card.sg = suggestOfPin(pin);
+  else card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
+  Object.assign(card, {
+    base_rev: pin.rev,
+    lo: pin.lo,
+    hi: pin.hi,
+    scope: pin.scope || null,
+    file: pin.file,
+    pinEl: pin.el || null,
+    orig: stored,
+  });
+  return placed && !editDirty();
 }
 /** Capture editable card values independently of its mutable range, mention hints, and controls - the suggested edit's
  * switch, text and base among them. */
@@ -50660,15 +55965,7 @@ placeholder="이 줄들을 바꿀 글 (비우면 이 줄들을 지웁니다)" da
     levels: [],
     n_lines: null,
     snippet: '',
-    orig: {
-      lo: pin.lo,
-      hi: pin.hi,
-      scope: pin.scope || null,
-      note: pin.note || '',
-      mentions: mentionHints(noteField),
-      kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-      assignee: assigneeOf(pin),
-    },
+    orig: cardBaseline(pin, mentionHints(noteField)),
     assignee: assigneeOf(pin),
     doc: pdoc(pin),
     region: isRegion(pin),
@@ -50714,6 +56011,7 @@ async function editSnip(withLevels) {
         card.doc,
       ),
       what: '원문 읽기',
+      ...(onLines(card) && { source: sourceReads(card) }),
       expect: [400],
     });
     if (EDITOR.current !== card) return;
@@ -50755,9 +56053,11 @@ function cancelEdit() {
 // lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. On 409
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
-// latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
-// card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A saved edit is silent (the
-// card shows it; read out only). Always reloads the pins. A viewer role and a save already under way send nothing.
+// latest stored range and a warning banner says only the note can still be changed. The next save then leaves the
+// suggested edit out while there is anything else to send, and the card stays open with it (suggestKept). On any other
+// 409 (a rival edit) the card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A saved
+// edit is silent (the card shows it; read out only). Always reloads the pins. A viewer role and a save already under way
+// send nothing.
 /**
  * Submit one edit revision, including hint-only changes; later input keeps the card open against the successful
  * response's baseline.
@@ -50767,11 +56067,7 @@ async function saveEdit() {
   if (!card || EDITOR.saving || viewerBlocked()) return;
   const note = editNote(card).value,
     body = { base_rev: card.base_rev };
-  if (
-    note !== card.orig.note ||
-    JSON.stringify(mentionHints(editNote(card))) !== JSON.stringify(card.orig.mentions || [])
-  )
-    body.note = note;
+  if (noteChanged(card)) body.note = note;
   // A rival edit changed the note since the card opened (theirs, shown in the banner): the card's note is not saved
   // over it until the person chooses [내 메모로 덮어쓰기] - otherwise a second [저장] would write over an agent's
   // addition unseen.
@@ -50800,13 +56096,17 @@ async function saveEdit() {
     }
   }
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
-  if (suggestion !== undefined) body.suggest = suggestion;
+  // A closed pin refuses a suggested edit and all that is sent with it, so the rest goes without it. Alone it is sent
+  // again: the pin may be open by now, and only the server knows.
+  const unsent = suggestion !== undefined && !!card.noteOnly && Object.keys(body).length > 1;
+  if (suggestion !== undefined && !unsent) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
     cancelEdit();
     return;
   }
   const fields = editFields(card),
     hints = mentionHints(editNote(card));
+  let reopened = false;
   setEditorSaving(true);
   syncEditSaveButton();
   try {
@@ -50823,92 +56123,48 @@ async function saveEdit() {
         editSuggestRefused(card, data);
         return;
       }
-      if (isRefusal(data) && data.error === PIN_STATE.DONE) {
+      const closed = isRefusal(data) && data.error === PIN_STATE.DONE;
+      if (editorOwns(card)) {
+        const untouched = editFields(card) === fields;
+        if (takeStored(card, data.pin) && untouched) {
+          setEditorCurrent(null);
+          quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));
+          await loadPins();
+          return;
+        }
+        card.noteOnly = closed;
+        editSnip(true);
+      }
+      if (closed && suggestion !== undefined) suggestKept(card.id);
+      else if (closed)
         bannerNote(
           NOTICE_HOST.LIST,
           translateTemplate('핀 #{id} 은 이미 닫혀 범위를 바꿀 수 없습니다 — 메모만 고칠 수 있습니다', { id: card.id }),
           NOTICE_KIND.WARN,
         );
-        if (editorOwns(card)) {
-          const pin = data.pin;
-          card.base_rev = pin.rev;
-          card.lo = pin.lo;
-          card.hi = pin.hi;
-          card.scope = pin.scope || null;
-          card.file = pin.file;
-          card.pinEl = pin.el || null;
-          card.orig = {
-            lo: pin.lo,
-            hi: pin.hi,
-            scope: pin.scope || null,
-            note: pin.note || '',
-            mentions: (pin.mentions || []).filter((login) =>
-              (pin.note || '').includes('@' + peopleName(login)),
-            ),
-            kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-            assignee: assigneeOf(pin),
-          };
-          editSnip(true);
-        }
-        await loadPins();
-        return;
-      }
-      const pin = data.pin,
-        theirs = String(pin.note || ''),
-        changed = theirs !== card.orig.note && body.note !== undefined;
-      if (changed && editorOwns(card)) {
-        card.theirs = theirs;
-        card.overwrite = false;
-      }
-      if (changed) editTheirs(card);
+      else if (editorOwns(card) && card.theirs != null && !card.overwrite) editTheirs(card);
       else
         bannerNote(
           NOTICE_HOST.LIST,
           '다른 쪽(에이전트나 자동 줄 맞춤)이 이 핀을 먼저 바꿨습니다 — 최신 위치를 불러왔습니다',
           NOTICE_KIND.WARN,
         );
-      if (editorOwns(card)) {
-        // a suggestion being changed is kept; else the stored one is taken
-        const keep = suggestForEdit(card.sg, suggestOff(card, editDocKind(card))) !== undefined;
-        card.base_rev = pin.rev;
-        card.lo = pin.lo;
-        card.hi = pin.hi;
-        card.scope = pin.scope || null;
-        card.file = pin.file;
-        card.pinEl = pin.el || null;
-        if (keep) card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
-        else card.sg = suggestOfPin(pin);
-        card.orig = {
-          lo: pin.lo,
-          hi: pin.hi,
-          scope: pin.scope || null,
-          note: pin.note || '',
-          mentions: (pin.mentions || []).filter((login) => (pin.note || '').includes('@' + peopleName(login))),
-          kind_req: card.orig.kind_req,
-          assignee: assigneeOf(pin),
-        };
-        editSnip(true);
-      }
       await loadPins();
       return;
     }
     if (editorOwns(card)) {
       card.theirs = null;
       card.overwrite = false;
-      if (editFields(card) === fields) setEditorCurrent(null);
+      if (editFields(card) === fields && !unsent) setEditorCurrent(null);
       else {
         const pin = data.pin;
         card.base_rev = pin.rev;
-        card.orig = {
-          lo: pin.lo,
-          hi: pin.hi,
-          scope: pin.scope || null,
-          note: pin.note || '',
-          mentions: hints.slice(),
-          kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-          assignee: assigneeOf(pin),
-        };
+        card.pinEl = pin.el || null;
+        card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
+        card.noteOnly = pinState(pin) !== PIN_STATE.OPEN;
+        reopened = unsent && !card.noteOnly;
+        if (unsent && card.noteOnly) suggestKept(card.id);
       }
     }
     quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));
@@ -50918,6 +56174,20 @@ async function saveEdit() {
     setEditorSaving(false);
     syncEditSaveButton();
   }
+  // what was left out for a closed pin that turned out to be open again
+  if (reopened && editorOwns(card)) await saveEdit();
+}
+/** Say on the list's banner that pin `id` was closed meanwhile and did not take the card's suggested edit: a closed pin
+ * takes a note but no suggestion. The card keeps the text, which can be saved once the pin is open again. */
+function suggestKept(id) {
+  bannerNote(
+    NOTICE_HOST.LIST,
+    translateTemplate(
+      '핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다 — 메모만 고칠 수 있습니다. 제안은 핀을 다시 연 뒤 저장하세요',
+      { id },
+    ),
+    NOTICE_KIND.WARN,
+  );
 }
 // A rival edit wrote another note while the card was open (card.theirs): the banner shows that note whole and offers
 // [내 메모로 덮어쓰기]; the card keeps the person's text, and [저장] alone does not write over theirs.
@@ -51050,7 +56320,7 @@ async function startRepick() {
   if (!EDITOR.current) return;
   if (EDITOR.current.doc && EDITOR.current.doc !== DOC) {
     const editing = EDITOR.current,
-      opening = switchDoc(editing.doc),
+      opening = switchDoc(editing.doc, { retry: () => void startRepick() }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== editing.doc || EDITOR.current !== editing || visit !== SWITCHSEQ) return;
@@ -51073,12 +56343,14 @@ async function startRepick() {
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
 // region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
 // manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
-// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
-// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
-// pin. Does nothing without a candidate.
+// another place. On any other 409 a warning banner on top of the panel says why, and it brings an editor open on that pin
+// up to the stored pin as a refused save of its own does (takeStored: a note both sides changed is asked about before it
+// is written over), and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with
+// the stored pin. Does nothing without a candidate, nor while this re-place is already being saved: a second press would
+// name the revision the first one is changing, and be refused as if somebody else had changed the pin.
 async function applyRepick() {
   const repick = REPICK;
-  if (!repick || !repick.cand) return;
+  if (!repick || !repick.cand || repick.saving) return;
   const candidate = repick.cand,
     rung = levelOf(candidate, candidate.default_level),
     level = rung || candidate;
@@ -51115,6 +56387,7 @@ async function applyRepick() {
   // The revision this save is against: an open edit card for that pin keeps the current one, and a re-place a badge
   // drag began has none, so it carries the pin's own (docs/adr/0051-pin-badge-drag-reposition.md D6).
   const base = EDITOR.current && EDITOR.current.id === repick.id ? EDITOR.current.base_rev : repick.base_rev;
+  repick.saving = true;
   try {
     const { status, data } = await api('POST /api/pins/{id}/edit', {
       id: repick.id,
@@ -51138,7 +56411,10 @@ async function applyRepick() {
           : '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다',
         NOTICE_KIND.WARN,
       );
-      if (EDITOR.current === editing && editing && data.pin) editing.base_rev = data.pin.rev;
+      if (EDITOR.current === editing && editing && data.pin && editing.id === data.pin.id) {
+        pinFields().takeStored(editing, data.pin);
+        pinFields().snipEdit(true);
+      }
       if (currentVisit(visit) && REPICK === repick) cancelRepick();
       await composerPins().load();
       return;
@@ -51171,203 +56447,17 @@ async function applyRepick() {
       }),
     );
     await composerPins().load();
-  } catch (error) {}
-}
-
-// ------------------------------------------------ The column a person reads on the main pane's pages
-// Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
-// finger or pen on one, or the element on one that last took the focus. The reading point a translation-pair switch
-// asks the pair place of stands at that x (pdf/view-pair-place.ts pairReadingPoint), so on a page set in two columns
-// it stands in the column being read rather than always in the left one. Kept as a fraction of the page's width, so it
-// holds across zoom, pages and documents; the side pane's pages do not count.
-
-// How far a finger or pen may travel between its press and its lift for the press to count as a tap (px): a longer
-// travel is a drag, which says nothing about where the person reads.
-const TAP_TRAVEL = 10;
-
-// The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
-let POINTED_X = null;
-// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
-// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
-// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
-// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
-// type: its tap counts while a finger rests on the screen.
-let PRESSED = null;
-
-// The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
-function mainPage(element) {
-  return element ? findClosest(element, '#doc .pg', HTMLElement) : null;
-}
-// Keeps clientX across page as the pointed x, when the page has a width and the x lies within it.
-function keepPointed(page, clientX) {
-  const rect = page.getBoundingClientRect();
-  if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) return;
-  POINTED_X = (clientX - rect.left) / rect.width;
-}
-// The pointed x (a fraction of a page's width), or null while nothing on the main pane's pages was pointed at.
-function pointedX() {
-  return POINTED_X;
-}
-// Listens for the mouse's moves, the taps and the focus on the main pane's pages (once, at boot).
-function watchPairPointer() {
-  document.addEventListener(
-    'pointermove',
-    (event) => {
-      if (event.pointerType !== 'mouse') return;
-      const page = mainPage(eventElement(event));
-      if (page) keepPointed(page, event.clientX);
-    },
-    { passive: true },
-  );
-  document.addEventListener(
-    'pointerdown',
-    (event) => {
-      if (event.pointerType === 'mouse') return;
-      PRESSED =
-        event.isPrimary && mainPage(eventElement(event))
-          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
-          : null;
-    },
-    { capture: true, passive: true },
-  );
-  document.addEventListener(
-    'pointerup',
-    (event) => {
-      const pressed = PRESSED;
-      if (!pressed || pressed.pointer !== event.pointerId) return;
-      PRESSED = null;
-      if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > TAP_TRAVEL) return;
-      const page = mainPage(eventElement(event));
-      if (page) keepPointed(page, event.clientX);
-    },
-    { capture: true, passive: true },
-  );
-  // The browser taking the gesture over (a scroll or a pinch) cancels the press: it was no tap.
-  document.addEventListener(
-    'pointercancel',
-    (event) => {
-      if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
-    },
-    { capture: true, passive: true },
-  );
-  document.addEventListener('focusin', (event) => {
-    const target = eventElement(event),
-      page = mainPage(target);
-    if (!target || !page) return;
-    const rect = target.getBoundingClientRect();
-    if (rect.width > 0 || rect.height > 0) keepPointed(page, (rect.left + rect.right) / 2);
-  });
-}
-
-// ------------------------------------------------ The translation pair's place on the pages
-// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
-// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
-// flash on the answer's boxes as the pages arrive.
-// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
-const PAIR_FLASH_MS = 1200;
-
-// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
-// down.
-function readingHeight(area) {
-  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
-}
-// How far under the PDF pane's top the reading point stands (px).
-function pairReadingDepth() {
-  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
-}
-// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
-// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
-// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
-// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
-// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
-// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
-// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
-// laid out (the changes view hides the PDF area: every box is empty).
-function pairReadingPoint() {
-  if (!META || !META.pages_build) return null;
-  const area = popoverFreeArea(),
-    middle = (area.left + area.right) / 2,
-    y = readingHeight(area),
-    pointed = pointedX();
-  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
-    const rect = pageElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
-    const across = pointed === null ? middle : rect.left + pointed * rect.width,
-      x = across >= area.left && across <= area.right ? across : middle,
-      point = {
-        page: Number(pageElement.dataset.page),
-        x: (x - rect.left) / rect.width,
-        y: (y - rect.top) / rect.height,
-        depth: y - $('#left').getBoundingClientRect().top,
-        pageHeight: rect.height,
-      };
-    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
-    return point;
+  } catch (error) {
+  } finally {
+    repick.saving = false;
   }
-  return null;
 }
-// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
-// scroll.
-function depthScrollTop(pageBox, y, depth) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    want = pdfArea.getBoundingClientRect().top + depth;
-  return Math.max(
-    0,
-    Math.min(
-      pdfArea.scrollHeight - pdfArea.clientHeight,
-      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
-    ),
-  );
-}
-// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
-// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
-// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
-// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
-function placeAtDepth(page, y, depth, instant) {
-  const pageBox = document.getElementById('p' + page);
-  if (!pageBox) return;
-  if (instant) {
-    endJumpForScroll();
-    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
-    return;
-  }
-  glideTo(depthScrollTop(pageBox, y, depth));
-  arrivalWatch(() => {
-    const currentBox = document.getElementById('p' + page);
-    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
-  });
-}
-// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
-function clearPairFlash() {
-  document.removeEventListener('pointerdown', clearPairFlash, true);
-  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
-}
-// The main pane's box of page `page`, or null while it is not drawn.
-function mainPageBox(page) {
-  return document.getElementById('p' + page);
-}
-// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
-// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
-// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
-// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
-function flashPairBoxes(boxes, pageBox = mainPageBox) {
-  clearPairFlash();
-  let drawn = 0;
-  for (const piece of boxes) {
-    const pageElement = pageBox(piece.page);
-    if (!pageElement) continue;
-    drawn += 1;
-    const box = newBox(pageElement);
-    box.dataset.pairFlash = '';
-    boxOnFrac(box, piece.frac);
-    void box.offsetWidth;
-    box.classList.add('flash');
-    box.addEventListener('animationend', () => box.remove(), { once: true });
-    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
-  }
-  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
+/** After each pin list: a re-place ends with its pin - deleted, or closed with no edit card left that keeps it. The list
+ * has said what became of the pin; its banner would go on offering a place for it. */
+function endGoneRepick() {
+  const repick = REPICK;
+  if (!repick || repick.saving || OPEN_ALL.some((pin) => pin.id === repick.id)) return;
+  if (!EDITOR.current || EDITOR.current.id !== repick.id) cancelRepick();
 }
 
 // ------------------------------------------------ Side by side: reading its document
@@ -51439,11 +56529,12 @@ function splitShare(value) {
 
 // The way the two panes stand: SPLIT_ORIENT.ROW side by side, SPLIT_ORIENT.STACK one under the other.
 // A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
-// document's line at the top and the px of it above the top.
+// document's line at the top and the px of it above the top, with the source the line is counted in (lines) while this
+// page holds the spot: the text is found again by it in a newer source (lineOfPlace).
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
 // or drawn again is a new one: an answer of an older visit is dropped), its turn (each document chosen, each opening
 // and closing is a new one: a swap still waiting on the main pane's switch gives way to it), the meta of a PDF
-// document (null for a document drawn from its source), the pages' scale (CSS px per point) and whether it is the
+// document (null for a document drawn from its source), the source lines of the drawing in the pane (lines), the pages' scale (CSS px per point) and whether it is the
 // fitted one (fit: it follows the pane's width), and the pane's share of the document area.
 const SPLIT = {
   open: false,
@@ -51452,6 +56543,7 @@ const SPLIT = {
   visit: 0,
   turn: 0,
   meta: null,
+  lines: [],
   scale: 0,
   fit: true,
   share: SPLIT_SHARE.start,
@@ -51477,6 +56569,9 @@ function nextSplitVisit() {
 function setSplitMeta(meta) {
   SPLIT.meta = meta;
 }
+function setSplitLines(lines) {
+  SPLIT.lines = lines;
+}
 function setSplitScale(scale, fit) {
   SPLIT.scale = scale;
   SPLIT.fit = fit;
@@ -51485,7 +56580,7 @@ function setSplitShare(share) {
   SPLIT.share = share;
 }
 // The reading spot the side pane last had in each document this tab showed there, kept in sessionStorage
-// (splitDocView) so a reload opens it there again. The main pane's own spots (VIEW_BY) are apart.
+// (splitDocView) so a reload opens it there again, a source document by its line's number alone. The main pane's own spots (VIEW_BY) are apart.
 const SIDE_SPOTS = new Map();
 function sideSpot(doc) {
   return SIDE_SPOTS.get(doc) || null;
@@ -51493,7 +56588,8 @@ function sideSpot(doc) {
 function keepSideSpot(doc, spot) {
   SIDE_SPOTS.set(doc, spot);
   try {
-    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries())));
+    const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
+    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
   } catch (error) {}
 }
 // Reads the spots kept by an earlier load of this tab: a spot of another shape is left out.
@@ -51729,10 +56825,10 @@ function applyOrientation() {
 
 // ------------------------------------------------ Side by side: a PDF document's pages
 // A LaTeX, view-only or figure document in the side pane is its build's page images (GET /pages/<build>/<page>, the
-// images the main pane shows before PDF.js draws), each page box its own paper width times one scale, as the page
-// surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for the pane's width
-// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). Search draws boxes over the images
-// without making them editable or adding a text layer (flow-search.ts).
+// images the main pane shows before PDF.js draws), each page box the width it is drawn from (drawnWidths) times one
+// scale, as the page surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for
+// the pane's width (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). Search draws boxes over the
+// images without making them editable or adding a text layer (flow-search.ts).
 
 // The address of a page's image in meta's build of document doc, as pageSrc() writes the main pane's.
 function sidePageSrc(meta, page, doc) {
@@ -51744,9 +56840,13 @@ function sidePageSrc(meta, page, doc) {
     doc,
   );
 }
-// The widest page of meta in points; 612 (a letter page) without pages, so that nothing divides by zero.
+// The width in points each page of meta is drawn from, as the page surface draws them (drawnWidths).
+function sideWidths(meta) {
+  return drawnWidths(meta.pages, isFigureKind(meta.kind));
+}
+// The widest of them; 612 (a letter page) without pages, so that nothing divides by zero.
 function sideWidest(meta) {
-  const widest = meta.pages.reduce((most, page) => Math.max(most, page.pt_w || 0), 0);
+  const widest = sideWidths(meta).reduce((most, width) => Math.max(most, width || 0), 0);
   return widest > 0 ? widest : 612;
 }
 // The pane's room for a page: its inner width in whole px.
@@ -51767,16 +56867,17 @@ function sideBoundedScale(meta, scale) {
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
   return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
 }
-// Draws meta's pages of document doc in the pane, at the fitted scale, and puts the pane's top at spot (or the top).
+// Draws meta's pages of document doc in the pane, at its scale, and puts the pane's top at spot (or the top).
 function drawSidePages(meta, doc, spot) {
   const column = document.createElement('div');
   column.className = 'sp-pages';
+  const widths = sideWidths(meta);
   meta.pages.forEach((page, index) => {
     const box = document.createElement('div'),
       img = document.createElement('img');
     box.className = 'sp-pg';
     box.dataset.page = String(index + 1);
-    box.dataset.ptw = String(page.pt_w);
+    box.dataset.ptw = String(widths[index]);
     box.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -51787,28 +56888,32 @@ function drawSidePages(meta, doc, spot) {
     column.appendChild(box);
   });
   $('#split-body').replaceChildren(column);
+  standSidePages(meta, spot);
+}
+/** Fit the scale to the pane's width, or hold a chosen one within the new bounds, give the pages their widths and put the
+ * pane's top at spot (or the top). Behind the changes view the pane has no width to fit to: its scale and pages wait for
+ * the pane to show again (sideResized). */
+function standSidePages(meta, spot) {
+  if (!sideRoom()) return;
   if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
   else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
   sizeSidePages();
   placePageSpot(spot);
   drawSidePage();
 }
+/** Ask again for the page pictures that did not come. The browser never does, and the pane draws the same build once. */
+function retrySidePictures() {
+  for (const img of findAll($('#split-body'), '.sp-pg img', HTMLImageElement))
+    if (img.complete && !img.naturalWidth) img.setAttribute('src', img.src);
+}
 // Gives every page box its width at the pane's scale.
 function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
     box.style.width = pageWidth(Number(box.dataset.ptw) || 612, SPLIT.scale) + 'px';
 }
-// The pane's width changed: a fitted scale is fitted again, a chosen one held within the new bounds; the top stays at
-// the page and place it was at.
-function refitSidePages() {
-  const meta = SPLIT.meta;
-  if (!meta || !findMaybe($('#split-body'), '.sp-pg', HTMLElement)) return;
-  const spot = readPageSpot(),
-    scale = SPLIT.fit ? sideOpenScale(meta) : sideBoundedScale(meta, SPLIT.scale);
-  if (scale === SPLIT.scale) return;
-  setSplitScale(scale, SPLIT.fit);
-  sizeSidePages();
-  placePageSpot(spot);
+// The pane's width changed, or the pane shows again: its pages, when any are drawn, stand at spot in the new width.
+function refitSidePages(spot) {
+  if (SPLIT.meta && findMaybe($('#split-body'), '.sp-pg', HTMLElement)) standSidePages(SPLIT.meta, spot);
 }
 // Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
 // top; the scale is a chosen one from then on.
@@ -52074,6 +57179,13 @@ const SIDE_PARSER = newApartParser();
 function stopSideParse() {
   stopApartParse(SIDE_PARSER, null);
 }
+// Asks for the parser's code again while the pane shows a document's lines for want of it, with nothing to parse: whether
+// it came. false too while an earlier question waits, or once a newer draw or the pane's close ended this one.
+async function sideParserCame() {
+  if (SIDE_PARSER.job || !findMaybe($('#split-body'), '.sp-md[data-limit="' + MARKDOWN_LIMIT.LOAD + '"]', HTMLElement))
+    return false;
+  return !!(await parseApart(SIDE_PARSER, ''))?.ok;
+}
 // Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
 // live() turned false on the way (a newer draw).
 async function buildSideSource(doc, lines, text, live) {
@@ -52114,6 +57226,7 @@ async function sideLines(lines, limit, live) {
   root.lang = '';
   root.style.setProperty('--gut', String(String(lines.length).length + 1));
   if (limit) {
+    root.dataset.limit = limit;
     const head = document.createElement('div');
     head.className = 'md-limit';
     head.setAttribute('role', 'status');
@@ -52140,7 +57253,8 @@ function sideNotice(text) {
 function sideLineElements() {
   return findAll($('#split-body'), '[data-line],[data-lo]', HTMLElement);
 }
-// The source line at the pane's top and the px of its element above the top; line 0 before any line.
+// The source line at the pane's top, the px of its element above the top and the source it is counted in; line 0 before
+// any line.
 function readLineSpot() {
   const body = $('#split-body'),
     top = body.getBoundingClientRect().top,
@@ -52157,22 +57271,28 @@ function readLineSpot() {
   }
   if (at < 0 || body.scrollTop <= 0) return { line: 0, off: 0 };
   const element = elements[at];
-  return { line: +(element.dataset.line || element.dataset.lo || 0), off: top - element.getBoundingClientRect().top };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    lines: SPLIT.lines,
+  };
 }
-// Scrolls the pane so that spot's line is at its top, as far into it as it was; the top of the document for line 0.
-// A line no element starts on goes to the last element that starts before it.
+// Scrolls the pane so that spot's line - the same text in the source drawn now (lineOfPlace) - is at its top, as far
+// into it as it was; the top of the document for line 0. A line no element starts on goes to the last element that
+// starts before it.
 function placeLineSpot(spot) {
   const body = $('#split-body');
   if (!spot || !spot.line) {
     body.scrollTop = 0;
     return;
   }
+  const line = lineOfPlace(spot, SPLIT.lines);
   let element =
-    findMaybe(body, '[data-line="' + spot.line + '"]', HTMLElement) ||
-    findMaybe(body, '[data-lo="' + spot.line + '"]', HTMLElement);
+    findMaybe(body, '[data-line="' + line + '"]', HTMLElement) ||
+    findMaybe(body, '[data-lo="' + line + '"]', HTMLElement);
   if (!element)
     for (const candidate of sideLineElements()) {
-      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > spot.line) break;
+      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > line) break;
       element = candidate;
     }
   if (!element) return;
@@ -52246,9 +57366,14 @@ function closeSideSearch(back) {
   if (back) $('#split-search-open').focus({ preventScroll: true });
 }
 
-/** A new document, another build, the Changes view or closing the pane retires the entire side search. */
+/** A new document, another build, the Changes view or closing the pane retires the entire side search. The focus in it,
+ * or on the magnifier that goes with it, stays in the pane: a hidden control hands it to the page, whose keys are the
+ * main pane's. */
 function releaseSideSearch() {
+  const focused = document.activeElement,
+    focusInside = focused === $('#split-search-open') || $('#split-search').contains(focused);
   closeSideSearch(false);
+  if (focusInside) $('#split-body').focus({ preventScroll: true });
 }
 
 /** Fold a sheet that can cover the field or its hits. A panel beside the documents can stay open. */
@@ -52307,15 +57432,19 @@ let SIDE_READING = null,
   SIDE_DRAWN = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
-// Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
-// lent is never taken for the side document's own.
-let SWAPPING = false;
+// The swap waiting for the main pane to show its document, or null: that document, the pane's turn it was pressed in and
+// what takes the view it lent back. [⇄] pressed again meanwhile does nothing. Once the person has moved on - another
+// document in either pane, a step through the history - it hands nothing over any more: a new press takes its loan back
+// first, so that the lent view is never taken for the document's own.
+let SWAPPING = null;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
-// a redraw or a close would take that for the person's spot).
+// a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
+// measured, and the spot is the one it had as it was covered.
 function currentSideSpot() {
   if (!SPLIT.doc) return null;
   const body = $('#split-body');
+  if (!body.getClientRects().length) return sideSpot(SPLIT.doc);
   if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
   return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
@@ -52337,10 +57466,12 @@ function noteStamp(doc) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-/** Retire the previous visit's search, then draw the document at its latest reading spot if the
- * visit is still current. A failure leaves an explanation in place of the pages. */
-async function drawSideDoc(doc, visit, at) {
+/** Retire the previous visit's search, then draw the document if the visit is still current: at the pane's spot as the
+ * drawing goes in, or - with a notice in its place - at the one kept for the document (sideSpot). A failure leaves an
+ * explanation in place of the pages. */
+async function drawSideDoc(doc, visit) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
+    at = () => currentSideSpot() || sideSpot(doc),
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
@@ -52356,14 +57487,18 @@ async function drawSideDoc(doc, visit, at) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
-      prepareDiagrams(root);
+      const line = spot && typeof spot.line === 'number' ? spot : null;
+      prepareDiagrams(root, line ? lineOfPlace(line, lines) : 0);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
-      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+      placeLineSpot(line);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
@@ -52387,9 +57522,11 @@ async function drawSideDoc(doc, visit, at) {
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
-function openSideDoc(doc, spot) {
+/** Show doc at spot, or without one where the pane last had it, preserving the departing document's place and stopping
+ * its pending parse. The spot is kept at once, so a first read that fails or gives way to a newer build does not lose it. */
+function openSideDoc(doc, spot = null) {
   keepCurrentSideSpot();
+  if (spot) keepSideSpot(doc, spot);
   stopSideParse();
   setSplitDoc(doc);
   drawTabHints();
@@ -52403,7 +57540,7 @@ function openSideDoc(doc, spot) {
   $('#split-page').textContent = '';
   setSideHash(doc);
   SIDE_DRAWN = null;
-  return drawSideDoc(doc, SPLIT.visit, () => spot);
+  return drawSideDoc(doc, SPLIT.visit);
 }
 // The document the pane showed last on this device, kept in pinPrefs.splitDoc.
 function rememberedSideDoc() {
@@ -52433,7 +57570,7 @@ function openSplit(doc) {
   relayout();
   restoreAnchor(anchor);
   savePrefs({ splitDoc: side });
-  void openSideDoc(side, sideSpot(side));
+  void openSideDoc(side);
 }
 /** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
@@ -52469,29 +57606,24 @@ function toggleSplit() {
 function chooseSideDoc(doc) {
   if (!SPLIT.open || !docInfo(doc) || doc === SPLIT.doc) return;
   savePrefs({ splitDoc: doc });
-  void openSideDoc(doc, sideSpot(doc));
+  void openSideDoc(doc);
 }
 // A side spot as the main pane keeps a view (KeptView): a page spot without a scale, so the main pane fits the page
 // to its own width; a line spot in the layout on screen.
 function asKeptView(spot) {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
-// line at its top (a Markdown or text document's top while no line stands above the pane's top). While the changes
-// view hides it: the spot it keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot). Null for none (the
+// line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
+// keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot, readingAnchor). Null for none (the
 // document not drawn yet).
 function mainSpotNow() {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
-    if (!shown) {
-      const spot = MARKDOWN_VIEW.spot;
-      return spot && spot.doc === DOC ? { line: spot.line, off: 0 } : null;
-    }
-    if (MARKDOWN_VIEW.shown !== DOC) return null;
-    const anchor = readingAnchor();
-    return anchor ? { line: anchor.line, off: anchor.off } : { line: 0, off: 0 };
+    const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -52499,41 +57631,55 @@ function mainSpotNow() {
 // [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
-// view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
-// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. One document in both panes: the two spots trade.
+// view the main pane kept for the side's document too (unless a view was kept for it since). A side document still being
+// read has no spot of its own yet, and goes over at the one kept for it (sideSpot). A document chosen in the
+// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
+// pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
+// document whose kept one it has drawn. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
     side = SPLIT.doc,
-    sideHere = currentSideSpot(),
+    sideHere = currentSideSpot() || sideSpot(side),
     mainHere = mainSpotNow();
   if (side === main) {
     swapSpots(sideHere, mainHere);
     return;
   }
-  if (SWAPPING) return;
+  if (SWAPPING) {
+    if (SWAPPING.turn === SPLIT.turn && switchPending(SWAPPING.side)) return;
+    SWAPPING.takeBack();
+  }
   const before = keptView(side),
     turn = SPLIT.turn,
-    lent = sideHere ? asKeptView(sideHere) : null;
-  if (lent) keepView(side, lent);
-  SWAPPING = true;
-  let switched = false;
-  try {
-    switched = await switchDoc(side);
-  } finally {
-    SWAPPING = false;
-  }
-  if (!switched) {
-    // nothing kept a view of the side document since: the one lent goes back
-    if (lent && keptView(side) === lent) {
+    lent = sideHere ? asKeptView(sideHere) : null,
+    takeBack = () => {
+      if (!lent || keptView(side) !== lent) return; // a view kept since stays
       if (before) keepView(side, before);
       else forgetView(side);
+    },
+    swap = { side, turn, takeBack };
+  if (lent) keepView(side, lent);
+  SWAPPING = swap;
+  let arrived = false;
+  try {
+    await switchDoc(side, {
+      arrive: () => {
+        arrived = true;
+        SWAPPING = null;
+        if (SPLIT.turn !== turn) return; // moved on since: what the person did stays
+        savePrefs({ splitDoc: main });
+        void openSideDoc(main, mainHere);
+      },
+      // [다시 시도] is this press again, or the document alone once the pane shows another
+      retry: () => void (SPLIT.turn === turn ? swapPanes() : switchDoc(side)),
+    });
+  } finally {
+    if (!arrived) {
+      if (SWAPPING === swap) SWAPPING = null;
+      takeBack();
     }
-    return;
   }
-  if (DOC !== side || !SPLIT.open || SPLIT.turn !== turn) return; // moved on since: what the person did stays
-  savePrefs({ splitDoc: main });
-  await openSideDoc(main, mainHere);
 }
 // One document in both panes: the main pane goes to the side's spot and the side to the main's. While the changes view
 // hides the main pane, only the side moves: the main pane's way back stays its own.
@@ -52541,7 +57687,7 @@ function swapSpots(sideHere, mainHere) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
@@ -52564,16 +57710,24 @@ function followMainPane() {
   if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
-// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
-// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
-// failed shows none), unless it is being read already.
+// the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already. For the one it shows, only the page pictures that did not come
+// are asked for again.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
   followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
-  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit(), () => currentSideSpot() || sideSpot(doc));
+  if (stamp === null || stamp === SIDE_READING) return;
+  if (stamp === SIDE_DRAWN) {
+    retrySidePictures();
+    void retrySideParser(doc, SPLIT.visit);
+  } else void drawSideDoc(doc, nextSplitVisit());
+}
+// The side document stands as its lines because the parser's code did not come: asks for it again and draws the document
+// once it is there, as the main pane does (markdown/view.ts retryMarkdownParser). The lines stay until then.
+async function retrySideParser(doc, visit) {
+  if ((await sideParserCame()) && SPLIT.open && SPLIT.visit === visit) void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
@@ -52586,18 +57740,15 @@ function shownSideDoc() {
 function standSplitPanes() {
   if (multiDoc()) applyOrientation();
 }
-// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
-// reflowed already, goes back to the line it was at.
+// The pane's width changed, or the changes view uncovered it, maybe with a drawing made meanwhile: a PDF document's pages
+// fit again; a document drawn from its source, which reflowed already, goes back to its line. Either stands at the kept
+// spot, which every scroll keeps.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
   fitSplitHead();
-  if (!drawnFromSource(SPLIT.doc)) {
-    refitSidePages();
-    drawSidePage();
-    return;
-  }
   const spot = sideSpot(SPLIT.doc);
-  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+  if (!drawnFromSource(SPLIT.doc)) refitSidePages(spot && typeof spot.page === 'number' ? spot : null);
+  else if (spot && typeof spot.line === 'number') placeLineSpot(spot);
 }
 // The pane scrolled: its page indicator and its kept spot follow.
 function sideScrolled() {
@@ -52823,6 +57974,7 @@ function startGripDrag(event, pending) {
     share = SPLIT.share;
   return {
     pointer: event.pointerId,
+    buttons: namesButtons(event),
     pending,
     crossedThreshold: (move) => Math.abs(move[axis] - start) >= 8,
     shareAt: (move) => share - (move[axis] - start) / distance,
@@ -52841,6 +57993,14 @@ function listenToSplitGrip() {
   };
   const move = (event) => {
     if (dragging?.pointer !== event.pointerId) return;
+    // Its release never came: the share stays where the hand left it, and the next press goes to what is under it. Such a
+    // move comes to the window alone (letHandleGo in layout/input.ts).
+    if (releaseLost(dragging.buttons, event)) {
+      for (const control of controls)
+        if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
+      end(event);
+      return;
+    }
     if (dragging.pending) {
       if (!dragging.crossedThreshold(event)) return;
       dragging.pending = false;
@@ -52873,16 +58033,17 @@ function listenToSplitGrip() {
         control.setPointerCapture(event.pointerId);
       } catch (_) {}
     });
-    control.addEventListener('pointermove', move);
     control.addEventListener('pointerup', end);
     control.addEventListener('pointercancel', end);
   }
+  window.addEventListener('pointermove', move);
   // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
   swap.addEventListener('click', (event) => {
     if (suppressSwap && event.detail) event.stopPropagation();
   });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
+    if (withModifier(event)) return;
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',
@@ -52926,12 +58087,13 @@ function listenToSplit() {
   });
   launch.observe($('#grip'));
   launch.observe($('#pdf-center'));
+  // Closed or behind the changes view the pane has no width. Showing it again is a change even at the width it had.
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
-    if (!now || now === width) return;
+    if (now === width) return;
     width = now;
-    sideResized();
+    if (now) sideResized();
   }).observe($('#split-body'));
 }
 
@@ -52946,8 +58108,9 @@ function listenToSplit() {
 
 // The source the side pane's pair-place note is said under: the next press's note takes its place.
 const SIDE_PAIR_SOURCE = 'split-pair';
-// Whether a press of [짝 자리로] waits for its answer: another press asks nothing until it comes.
-let SIDE_PAIR_ASKING = false;
+// The visits of the press of [짝 자리로] that waits for its answer - the main pane's switch count and the side pane's
+// visit -, or null: another press asks nothing until it comes, unless one of the two has moved on, which drops it.
+let SIDE_PAIR_ASKING = null;
 
 // The side pane's box of page `page`, or null when the pane draws none.
 function sidePageBox(page) {
@@ -52975,8 +58138,8 @@ function placeSidePair(page, y, boxes) {
 }
 // [짝 자리로]: asks where the main pane's reading point stands in its linked partner (askPlaceAtPoint, on the build the
 // main pane shows) and moves the side pane to that place (placeOnPage). Nothing is asked unless the side pane shows
-// that partner's pages, the connection holds (offlineNow), no press waits and a page of a build stands under the
-// reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
+// that partner's pages, the connection holds (offlineNow), no press of these visits waits and a page of a build stands
+// under the reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
 // visit: another document chosen, the pane closed and a redraw for a new build each start a new one) and the main
 // pane's (its document and switch count) -, the link is still on, and it gives a place on a page (not level none, no
 // to.place_error) measured on the build the side pane shows. An answer that gives no place, or none on a page, leaves
@@ -52984,14 +58147,16 @@ function placeSidePair(page, y, boxes) {
 // came to the start once it is put; any other answer is dropped unsaid, as is a request that fails.
 async function moveSideToPair() {
   const side = SPLIT.doc;
-  if (SIDE_PAIR_ASKING || !SPLIT.open || !side || !META || offlineNow()) return;
+  if (!SPLIT.open || !side || !META || offlineNow()) return;
+  if (SIDE_PAIR_ASKING?.switchCount === SWITCHSEQ && SIDE_PAIR_ASKING.visit === SPLIT.visit) return;
   if (linkedPartner(docInfo(DOC)) !== side || drawnFromSource(side) || !SPLIT.meta || !sidePageBox(1)) return;
   const point = pairReadingPoint(),
     main = DOC,
     switchCount = SWITCHSEQ,
     visit = SPLIT.visit;
   if (!point || !main) return;
-  SIDE_PAIR_ASKING = true;
+  const asking = { switchCount, visit };
+  SIDE_PAIR_ASKING = asking;
   markSidePairBusy(true);
   let answer;
   try {
@@ -52999,8 +58164,10 @@ async function moveSideToPair() {
   } catch (error) {
     return; // silent, as a tab switch's: the side pane stays where it is
   } finally {
-    SIDE_PAIR_ASKING = false;
-    markSidePairBusy(false);
+    if (SIDE_PAIR_ASKING === asking) {
+      SIDE_PAIR_ASKING = null;
+      markSidePairBusy(false);
+    }
   }
   if (!SPLIT.open || SPLIT.doc !== side || SPLIT.visit !== visit || DOC !== main || SWITCHSEQ !== switchCount) return;
   const to = answer.to,
@@ -53096,6 +58263,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });
@@ -53129,6 +58300,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,
@@ -53245,8 +58417,9 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
-setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
+setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
   badge: verdictBadge,
   target: verdictTarget,
@@ -53269,12 +58442,13 @@ window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
 watchReferences();
+watchReaderActivity();
 watchPairPointer();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);
@@ -53385,7 +58559,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
@@ -53703,6 +58877,12 @@ document.addEventListener('click', (event) => {
     case 'rev-back':
       returnToManuscript();
       break;
+    case 'paragraph-place':
+      void showParagraphPlace(
+        Number(control.dataset.n),
+        control.closest('.pd-line')?.querySelector('.pd-text')?.textContent || '',
+      );
+      break;
     case 'outline':
       toggleOutline();
       break;
@@ -53837,12 +59017,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      dropPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;
@@ -53986,7 +59163,7 @@ document.addEventListener('click', (event) => {
 $('#doc-select').addEventListener('change', (event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
-$('#revision-file').addEventListener('change', renderRevisionFile);
+$('#revision-file').addEventListener('change', chooseRevisionFile);
 $('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
@@ -54066,9 +59243,12 @@ document.addEventListener('keydown', (event) => {
         target.tagName === 'INPUT' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable);
-  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser inside an input
-  // field.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && !isMarkdownDoc()) {
+  // The page's shortcuts are for the page: never inside an input field, nor behind an open dialog, which covers the page
+  // until it is closed (every dialog here is modal).
+  const onPage = !inField && !document.querySelector('dialog[open]');
+  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser off the page:
+  // it enlarges a dialog's text.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && onPage && !isMarkdownDoc()) {
     const zoomAction = zoomKey(event); // a Markdown document's text zooms with the browser
     if (zoomAction) {
       if (document.body.classList.contains('revision-open')) {
@@ -54080,9 +59260,8 @@ document.addEventListener('keydown', (event) => {
     }
   }
   // Document switching (multiple documents): Ctrl+PgUp/PgDn is previous/next, Alt+1...9 is that index (event.code -
-  // Option+digit on Mac produces a different character). The selector uses default keyboard handling. Global shortcuts
-  // are never used inside an input field.
-  if (multiDoc() && !inField) {
+  // Option+digit on Mac produces a different character). The selector uses default keyboard handling.
+  if (multiDoc() && onPage) {
     if (event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault();
       closePageList(false);
@@ -54101,16 +59280,21 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
-  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이) - not
-  // inside a text field.
+  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이).
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
-    !inField &&
+    onPage &&
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
+    return;
+  }
+  // A save key held down is one press: while the place is still being found the next press takes the queued save back
+  // (composer/view-save.ts), and the key's repeats would do that. Enter repeats on [핀 저장] as clicks.
+  if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
+    event.preventDefault();
     return;
   }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -54122,7 +59306,7 @@ document.addEventListener('keydown', (event) => {
         (target.closest && target.closest('#composer') && !$('#composer').hidden && !inField))
     ) {
       event.preventDefault();
-      if (!viewerBlocked()) savePin();
+      if (!event.repeat && !viewerBlocked()) savePin();
     } else if (
       target &&
       target.classList &&
@@ -54137,13 +59321,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
-    event.key === 'Enter' &&
+    (event.key === 'Enter' || event.key === ' ') &&
     target &&
     target.dataset &&
     target.dataset.copy !== undefined &&
     !inField &&
     !(target instanceof HTMLButtonElement)
   ) {
+    event.preventDefault();
     copyText(target.dataset.copy, target);
     return;
   }
@@ -54271,6 +59456,62 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
+// What the message of a first read that is asked again is keyed by, whichever document it was for.
+const FIRST_META_SOURCE = 'first-meta';
+/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs, and the message then stays
+ * until openFirstDocument has a document; without it the message is that document's own, gone once its meta is read. */
+async function readFirstMeta(again) {
+  setDoc(initialDoc());
+  const answer = await api('GET /api/meta', {
+    query: withDocQuery(''),
+    what: '화면 정보 읽기',
+    where: NOTICE_HOST.LINE,
+    source: again ? FIRST_META_SOURCE : undefined,
+    retry: again,
+  });
+  return answer.data;
+}
+// How long a first read without an answer waits to be sent again: the light poll's pace, which only a started viewer has.
+const FIRST_META_AGAIN_MS = 5000;
+/** Reads the first document's meta into META, again until the server answers, and answers whether that gave one: false
+ * is a refusal (4xx), which would only be repeated. No answer, or a 5xx - a proxy's word that the server behind it is
+ * away -, is asked again: after FIRST_META_AGAIN_MS, or at once when the reader presses [다시 시도], the browser says
+ * that the network is back, or the tab is looked at again. Until then the page has no document and none of its polls,
+ * so nothing else would bring it back. The message stays, said once (lineNote), until an answer comes. A document the
+ * reader opened meanwhile (switchDoc) stays: the viewer starts with that one. */
+async function openFirstDocument() {
+  let again = () => {};
+  while (!META) {
+    try {
+      const meta = await readFirstMeta(() => again());
+      if (!META) setMeta(meta);
+      break;
+    } catch (error) {
+      if (isApiError(error) && error.status < 500) return false;
+    }
+    dropLeftLayer(); // no layer is up while the page waits for its document
+    await new Promise((resolve) => {
+      const heard = new AbortController(),
+        timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);
+      again = () => {
+        clearTimeout(timer);
+        heard.abort();
+        resolve();
+      };
+      window.addEventListener('online', () => again(), { signal: heard.signal });
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (!document.hidden) again();
+        },
+        { signal: heard.signal },
+      );
+    });
+  }
+  sourceOk(FIRST_META_SOURCE);
+  return true;
+}
 // Starts the viewer: language, theme and layout, the document list and meta, pages, pins, this tab's kept draft, the
 // first-visit hint (touch or mouse), polling and notifications, then a pin link from the hash (#doc=&pin=) if there was
 // one.
@@ -54284,14 +59525,18 @@ async function boot() {
   // There's no keyboard shortcut on a touch device - "핀 저장 Ctrl+Enter" would just get clipped at phone width.
   setHtml($('#btn-save'), saveButtonLabel());
   await offlineAskDown(); // a page the worker answered from its copy starts from the stored reads (offline/flow.ts)
-  await loadDocs();
-  setDoc(initialDoc());
-  try {
-    setMeta(
-      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
-    );
-  } catch (error) {
+  const listed = await loadDocs();
+  if (!(await openFirstDocument())) {
+    dropLeftLayer(); // no layer comes back on a page with no document
     return;
+  }
+  // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
+  // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
+  // names another. Where that one cannot be read, the document already here stays.
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc) {
+    try {
+      setMeta(await readFirstMeta());
+    } catch (error) {}
   }
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
@@ -54312,8 +59557,9 @@ async function boot() {
   buildDoc();
   if (!hadWidth) autoFitWidth();
   bootVector();
-  const pinsLoaded = await loadPins();
+  // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
@@ -54358,6 +59604,13 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+// The last key listener: a key any other one took is left alone. What a wheel over the pages ends, such a key ends too.
+listenToScrollKeys(() => {
+  HAND_ON_PAGES();
+  dropOutlinePick();
+  stopHeadingJump();
+});
 boot();

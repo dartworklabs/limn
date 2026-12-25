@@ -11,9 +11,13 @@ process gets:
   GIT_CONFIG_* and the rest would point git at another repository or add configuration the manuscript does not have,
   and GIT_ASKPASS would start a prompt. Kept are the ssh transport settings (GIT_SSH_COMMAND, GIT_SSH,
   GIT_SSH_VARIANT): the systemd unit sets GIT_SSH_COMMAND to make ssh fail instead of prompting, and an operator may
-  name a deploy key there. Everything else - HOME, PATH, SSH_AUTH_SOCK, the locale, proxy settings - passes unchanged.
+  name a deploy key there. Everything else - HOME, PATH, SSH_AUTH_SOCK, the locale, proxy settings - passes unchanged;
+- PLAIN_OUTPUT, the display settings its output is read with. git still reads the account's and the repository's
+  configuration (credentials, remotes, safe.directory), and a person's colour or prefix settings there would otherwise
+  change the patches and history rows Limn reads.
 
 run_git() is the one call for commands whose whole output is read; open_git() starts one whose output is streamed;
+git_until() runs one that may take minutes and has to end with the server;
 git_command() and git_env() are for limn.revisions.core' bounded reader, which runs git and the comparison-build sandbox
 through the same pipe loop. Credential helpers configured in git keep working; only prompts are off.
 
@@ -26,16 +30,37 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from limn.platform.effects import is_reading
-from limn.platform.process import end_group
+from limn.platform.process import end_group, ends_with_limn
 
 GIT_TIMEOUT = 30  # seconds - one git call (a history read, a diff, a --git-pull fetch)
 
 # GIT_* variables of the server's environment that reach git: the ssh transport the operator chose.
 KEPT_GIT_VARS = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "GIT_SSH_VARIANT"})
+
+# The configuration that decides how git spells a commit, a patch and a file name, as every reader of git's output here
+# (and the viewer, which splits a patch into its files) expects it. core.quotePath is off because git's default writes a
+# name outside ASCII as octal escapes.
+PLAIN_OUTPUT = (
+    "color.diff=false",
+    "core.quotePath=false",
+    "diff.dstPrefix=b/",  # read by git 2.45 and later, as diff.srcPrefix; an older one ignores both
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.submodule=short",
+    "diff.suppressBlankEmpty=false",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.diffMerges=separate",  # what -m means: git's own default, a merge against each parent (git 2.32 and later)
+    "log.follow=false",
+    "log.showRoot=true",
+    "log.showSignature=false",
+)
 
 
 def git_env(
@@ -61,11 +86,11 @@ def git_env(
 
 
 def git_command(args: Sequence[str]) -> list[str]:
-    """["git", *args]. Raises TypeError for a single string: a command line is a list, never parsed by a shell or
-    split on spaces (a str is a Sequence[str] of its characters, so the type alone does not stop it)."""
+    """git with PLAIN_OUTPUT, then args. Raises TypeError for a single string: a command line is a list, never parsed
+    by a shell or split on spaces (a str is a Sequence[str] of its characters, so the type alone does not stop it)."""
     if isinstance(args, str):
         raise TypeError("git arguments are a list, not a string: %r" % args)
-    return ["git", *args]
+    return ["git", *(part for setting in PLAIN_OUTPUT for part in ("-c", setting)), *args]
 
 
 def run_git(
@@ -85,9 +110,11 @@ def run_git(
     An isolated operation can supply its own base environ instead of inheriting os.environ. Both pass through git_env
     before launch, including its read-scope restrictions.
 
-    read_only gives git the read-only environment outside a read scope too (git_env), and reads its output as UTF-8
-    whatever the locale, a byte that is not UTF-8 kept as a surrogate escape, so a file name or a line of history in
-    another encoding never raises."""
+    Both outputs are read as UTF-8 whatever the locale, and bytes that are not (a commit message an importer stored in
+    another encoding) never raise: each reads as U+FFFD, so the text can go into an answer. read_only gives git the
+    read-only environment outside a read scope too (git_env) and keeps such a byte as a surrogate escape, and a CR as
+    it is, instead: its callers name files by what they read and count lines as git does. Elsewhere CRLF and a lone CR
+    read as LF."""
     command = git_command(args)
     process = subprocess.Popen(
         command,
@@ -95,9 +122,6 @@ def run_git(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8" if read_only else None,
-        errors="surrogateescape" if read_only else None,
         env=git_env(environ=environ, extra=extra_env, read_only=read_only),
         start_new_session=True,
     )
@@ -109,13 +133,18 @@ def run_git(
     except BaseException:
         end_group(process)
         raise
-    return subprocess.CompletedProcess(command, process.returncode, out, err)
+    if read_only:
+        texts = [data.decode("utf-8", "surrogateescape") for data in (out, err)]
+    else:
+        texts = [data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n") for data in (out, err)]
+    return subprocess.CompletedProcess(command, process.returncode, *texts)
 
 
 def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> tuple[int | None, str, str]:
     """Run trusted Git arguments without a shell or prompt and return (returncode, stdout, stderr).
 
-    Preserve output for any exit status; normalize timeout and startup failure to (None, "", "").
+    Preserve output for any exit status, bytes that are not UTF-8 as U+FFFD (run_git); normalize timeout and startup
+    failure to (None, "", "").
     Callers own argument construction and repository scope; invalid argument types still raise TypeError.
     """
     try:
@@ -134,6 +163,44 @@ def read_git(args: Sequence[str], cwd: Path | str, timeout: float) -> tuple[int 
         return r.returncode, r.stdout, r.stderr
     except (subprocess.TimeoutExpired, OSError):
         return None, "", ""
+
+
+def git_until(
+    stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float, silence: float
+) -> int | None:
+    """Run `git <args>` in cwd, for as long as timeout seconds, for a caller that is told to stop by `stop`: its exit
+    status, or None when it ran out of time, wrote nothing to stderr for `silence` seconds, could not start, or `stop`
+    was set first. git is then killed with every process it started, and it does not outlive Limn either
+    (limn.platform.process.ends_with_limn). A command is asked to say how far it is (`--progress`), or is taken for one
+    that hangs. What it prints is discarded."""
+    try:
+        with (
+            tempfile.TemporaryFile() as said,
+            ends_with_limn(
+                lambda: subprocess.Popen(
+                    git_command(args),
+                    cwd=str(cwd),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=said,
+                    env=git_env(),
+                    start_new_session=True,
+                    text=True,
+                )
+            ) as process,
+        ):
+            heard = time.monotonic()
+            deadline, length = heard + timeout, 0
+            while process.poll() is None:
+                now, before, length = time.monotonic(), length, os.fstat(said.fileno()).st_size
+                if length != before:
+                    heard = now
+                if now >= min(deadline, heard + silence) or stop.wait(0.2):
+                    end_group(process)
+                    return None
+            return process.returncode
+    except OSError:
+        return None
 
 
 def open_git(args: Sequence[str], cwd: Path | str) -> subprocess.Popen[bytes]:

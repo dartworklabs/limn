@@ -107,6 +107,10 @@ class Docker:
             return None
         return done.stdout.strip() if done.returncode == 0 else None
 
+    def answers(self) -> bool:
+        """Whether a daemon replies."""
+        return self.ask("version", "--format", "{{.Server.Version}}") is not None
+
     def image_id(self, image: str) -> str | None:
         """The id of an image on this machine, or None when it is not here."""
         return self.ask("image", "inspect", "--format", "{{.Id}}", image) or None
@@ -264,6 +268,23 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
     return tex
 
 
+@dataclass(frozen=True)
+class ImageHere:
+    """What Docker offers on this machine: whether it answers, and whether the image asked about is made."""
+
+    answers: bool
+    image_present: bool
+
+
+def container_tex() -> ImageHere:
+    """Look for Limn's own TeX image without starting or making anything. It may take ASK_S twice."""
+    found = shutil.which("docker")
+    docker = Docker(os.path.abspath(found)) if found else None
+    if docker is None or not docker.answers():
+        return ImageHere(answers=False, image_present=False)
+    return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
+
+
 def start_tex(
     mode: TexMode, image: str | None, state: Path, builds: Sequence[Path]
 ) -> TexContainers | None | StartupRefused:
@@ -279,7 +300,7 @@ def start_tex(
     asks = mode == "docker" or (mode == "auto" and shutil.which("latexmk") is None)
     if not builds or not asks:
         docker = None
-    answers = docker is not None and docker.ask("version", "--format", "{{.Server.Version}}") is not None
+    answers = docker is not None and docker.answers()
     name = image or image_name()
     image_id = docker.image_id(name) if docker is not None and answers else None
     machine = Machine(

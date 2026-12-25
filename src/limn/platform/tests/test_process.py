@@ -32,7 +32,7 @@ def kill_group(process: subprocess.Popen[str]) -> None:
         process.wait(5)
 
 
-def written_pid(process: subprocess.Popen[str], folder: str, within: float = 10.0) -> int:
+def written_pid(process: subprocess.Popen[str] | subprocess.Popen[bytes], folder: str, within: float = 10.0) -> int:
     """The pid the child wrote to folder/pid, once the file holds a whole line. Fails the test when the child exits
     first or nothing whole is written within `within` seconds, rather than waiting forever."""
     path = Path(folder) / "pid"
@@ -129,3 +129,22 @@ class EndGroup(unittest.TestCase):
             written_pid(p, folder)
             self.assertEqual(end_group(p, 5.0), ("", ""))
             self.assertIsNotNone(p.returncode)
+
+    def test_the_output_of_a_process_not_in_text_mode_is_text_too(self):
+        """A process whose pipes give bytes ends the same way, and what it wrote is returned as text."""
+        with tempfile.TemporaryDirectory() as folder:
+            code = (
+                "import os, sys, time\n"
+                "sys.stdout.buffer.write(b'a\\xffb'); sys.stdout.flush()\n"
+                "open(%r, 'w').write(str(os.getpid()) + '\\n'); time.sleep(30)\n" % str(Path(folder) / "pid")
+            )
+            p = subprocess.Popen(
+                [sys.executable, "-c", code],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            self.addCleanup(end_group, p)
+            written_pid(p, folder)
+            self.assertEqual(end_group(p, 5.0), ("a\ufffdb", ""))

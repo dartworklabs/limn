@@ -44,6 +44,7 @@ function revealPageRow(list){LOG.push(['revealPageRow',list.id]);}
 function tipCutTitles(list){LOG.push(['tipCutTitles',list.id]);}
 const MARKDOWN_VIEW={doc:'a',shown:'a',mtime:5,asked:null,at:12,lines:['x','y','z'],want:null};
 function buildMarkdownDoc(){LOG.push(['markdownBuild',MARKDOWN_VIEW.asked]);}
+function retryMarkdownParser(){return Promise.resolve();} // nothing to do: the document here was drawn
 function checkTreeImages(){LOG.push(['checkTreeImages']); return Promise.resolve(0);}
 function readingAnchor(){LOG.push(['readingAnchor']); return {line:3,off:4,top:5};}
 function markdownPositionLabel(...a){LOG.push(['positionLabel',...a]); return {name:'N',pages:'12/3',label:'L'};}
@@ -351,7 +352,7 @@ class ReadingPosition(unittest.TestCase):
             {
                 "log": [["readingAnchor"]],
                 "kept": {"line": 3, "off": 4, "lay": "wide"},
-                "want": {"line": 6, "off": 2, "top": 0},
+                "want": {"line": 6, "off": 2},
             },
         )
 
@@ -561,9 +562,12 @@ class LeavingWork(unittest.TestCase):
         self.assertNotIn(["cancelEdit"], got)
 
     def test_a_failed_read_of_the_document_brings_the_draft_back(self):
-        """A document with no kept meta whose read fails: the parked draft comes back, and nothing is shown."""
+        """A document with no kept meta whose read fails: the parked draft comes back, the address names the document still
+        on screen, and nothing is shown."""
         got = self.switch("function api(){return Promise.reject(new Error('no'));}", then="await switchDoc('c')")
-        self.assertEqual(got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"]])
+        self.assertEqual(
+            got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"], ["setHash"]]
+        )
 
     def test_a_reload_asks_the_reply_box_and_the_edit_card_what_would_be_lost(self):
         """reloadForUpdate reads the open reply box's field, then asks the edit card - a reply being written stops the
@@ -824,6 +828,7 @@ class QueuedPins(unittest.TestCase):
         node_or_skip(self)
 
     def test_the_status_input_counts_the_queued_and_held_pins(self):
+        """statusInput takes both counts from the queue, also before any document's meta has come."""
         got = run(
             r"""
             const OFF={n:3,held:1}; const LINE=[],SHOWN_BUILD={cur:null,error:null,unchanged:null};
@@ -831,6 +836,7 @@ class QueuedPins(unittest.TestCase):
             function versionOutdated(){return false;} function $(){return {hidden:true};}
             function buildsFromSource(){return false;} function isViewer(){return false;}
             """,
+            extract_js_fn("noPdfYet"),
             extract_js_fn("statusInput"),
             "const input=statusInput(); console.log(JSON.stringify([input.queued,input.held]));",
         )

@@ -56,6 +56,25 @@ class ChangedWords(unittest.TestCase):
         """In a patch it reads `--- old`, as the line that names a file's old side does."""
         self.assertEqual(self.marked("--- old item", "+-- new item"), ["old", "new"])
 
+    def test_the_last_line_of_a_file_without_a_final_line_end_is_compared_too(self):
+        """Git says so on a line of its own under the text, between the removed lines and the added ones."""
+        no_end = "\\ No newline at end of file"
+        self.assertEqual(self.marked("-one two", no_end, "+one six", no_end), ["two", "", "six", ""])
+        self.assertEqual(self.marked("-one two", no_end, "+one six"), ["two", "", "six"])
+        self.assertEqual(self.marked("-one two", "+one six", no_end), ["two", "six", ""])
+
+    def test_a_long_paragraph_marks_only_its_changed_words(self):
+        """A paragraph is one line in many manuscripts: however long, two words changed far apart are two marks a side."""
+        words = " ".join("the rate of the w%d is a w%d," % (i, i % 40) for i in range(300)).split(" ")
+        edited = [*words]
+        edited[1], edited[-3] = "load", "was"
+        self.assertEqual(self.marked("-" + " ".join(words), "+" + " ".join(edited)), ["rate|is", "load|was"])
+
+    def test_a_passage_too_long_to_compare_is_not_marked_and_leaves_the_next_one_its_marks(self):
+        """Nothing in it says which of its words are the same; the passage after it is compared as ever."""
+        rows = ["-" + "a b c " * 700, "+" + "c a d " * 700, " kept", "-The rate is 10 a day.", "+One rate is 12 a day."]
+        self.assertEqual(self.marked(*rows), ["", "", "", "The|10", "One|12"])
+
     def test_a_long_rewrite_is_drawn_without_marks_rather_than_compared_for_seconds(self):
         rows = [sign + " ".join("w%d" % (i * step % 2999) for i in range(3000)) for sign, step in (("-", 7), ("+", 11))]
         started = time.monotonic()
@@ -85,7 +104,8 @@ class DrawnPatch(unittest.TestCase):
         )
         self.assertEqual(re.findall(r"<mark>(.*?)</mark>", drawn), ["old", "new"])
 
-    def test_what_only_git_says_stays_and_an_unreadable_path_gives_a_file_its_number(self):
+    def test_what_only_git_says_stays_and_a_file_without_a_name_is_given_its_number(self):
+        """The name is read from the header as git writes it: plain, or in quotes with each byte of 한 escaped."""
         patch = "\n".join(
             [
                 "diff --git a/a.tex b/b.tex",
@@ -94,16 +114,29 @@ class DrawnPatch(unittest.TestCase):
                 "rename to b.tex",
                 r'diff --git "a/\355\225\234.tex" "b/\355\225\234.tex"',
                 "new file mode 100644",
+                r'diff --git "a/\355\225\234.tex" b/c.tex',
+                r'rename from "\355\225\234.tex"',
+                "rename to c.tex",
+                "diff --git unnamed",
                 "",
             ]
         )
         drawn, names = evaluate(
             self, "[String(renderRevisionDiff(args[0])), revisionFiles(args[0]).map(f=>f.name)]", patch
         )
-        for said in ("rename from a.tex", "rename to b.tex", "new file mode 100644"):
+        for said in ("rename from a.tex", "rename to b.tex", "new file mode 100644", "rename from 한.tex"):
             self.assertIn(said, drawn)
         self.assertNotIn("similarity index", drawn)
-        self.assertEqual(names, ["b.tex", "파일 2"])
+        self.assertEqual(names, ["b.tex", "한.tex", "c.tex", "파일 4"])
+
+    def test_a_folder_whose_name_ends_in_b_stays_in_the_file_name(self):
+        """`part b/intro.tex` holds the ` b/` that parts the header's two sides."""
+        patch = "diff --git a/part b/intro.tex b/part b/intro.tex\ndiff --git a/intro.tex b/intro.tex\n"
+        drawn, names = evaluate(
+            self, "[String(renderRevisionDiff(args[0])), revisionFiles(args[0]).map(f=>f.name)]", patch
+        )
+        self.assertEqual(names, ["part b/intro.tex", "intro.tex"])
+        self.assertIn(">part b/intro.tex<", drawn)
 
 
 if __name__ == "__main__":

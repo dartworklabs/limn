@@ -1,10 +1,14 @@
-/** One untrusted Markdown fence per dedicated worker. The caller terminates stalled work and validates the returned SVG. */
+/** One untrusted Markdown fence per dedicated worker. The worker says {ready: true} once its code has arrived, then
+ * answers the fence. The caller terminates stalled work and validates the returned SVG. */
 import { preprocess } from '@mermaid-js/core/preprocess';
 import { flowchart } from '@mermaid-js/diagram-flowchart';
 import { sequence } from '@mermaid-js/diagram-sequence';
 import mermaid from '@mermaid-js/mermaid-base';
 
 const MAX_BYTES = 16 * 1024;
+// The one tag a label may hold: Mermaid ends the line there and draws no HTML for it. Only on one line of the source - a
+// sequence diagram ends a statement at the line's end and would draw the first half of a broken tag as text.
+const LINE_BREAK = /<br[ \t]*\/?>/gi;
 const statements = new Set([
   'Document',
   'Header',
@@ -45,8 +49,8 @@ async function draw(data) {
   const pre = preprocess(code);
   if (pre.frontMatter || pre.directives.length || pre.diagnostics.length || code.includes('%%{'))
     return { error: 'unsupported' };
-  // Exclude HTML and Markdown links/images even when the renderer would display them as plain text.
-  if (/<[!?/]?[a-z][^<>]*>|\]\s*\(|\b(?:https?:\/\/|mailto:|javascript:|data:)/i.test(code))
+  // Exclude other HTML and Markdown links/images even when the renderer would display them as plain text.
+  if (/<[!?/]?[a-z][^<>]*>|\]\s*\(|\b(?:https?:\/\/|mailto:|javascript:|data:)/i.test(code.replace(LINE_BREAK, ' ')))
     return { error: 'unsupported' };
   await mermaid.registerPlugins([flowchart, sequence]);
   mermaid.initialize({
@@ -93,3 +97,5 @@ self.addEventListener(
   },
   { once: true },
 );
+// Only a page that knows the word is told: one opened before an update takes any first reply for the drawing's.
+if (self.name === 'ready') self.postMessage({ ready: true });

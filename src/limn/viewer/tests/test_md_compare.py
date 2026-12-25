@@ -2,8 +2,8 @@
 common subsequence of two block lists, which blocks are one block changed in place, which moved, and the format a
 document's changes open in.
 
-The production part js/revisions/view-rendered-compare.ts runs under node whole, as the page serves it, so every constant the rules read is
-the served one. Units are plain objects with the fields compareUnits gives (tag, key, text, pics, lo, hi). The browser
+The production parts js/revisions/rules-sequence.ts and js/revisions/view-rendered-compare.ts run under node whole, as the page serves them, so
+every constant the rules read is the served one. Units are plain objects with the fields compareUnits gives (tag, key, text, pics, lo, hi). The browser
 behaviour - drawing both sides, the marks, the layouts, a pin's blocks - is test_viewer_md_compare.py.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_md_compare.py
@@ -18,11 +18,15 @@ from helpers_js import module_code, module_text
 
 
 def served() -> str:
-    """js/revisions/view-rendered-compare.ts exactly as the page's script serves it (its types, import and export statements taken out), after
-    revisionFormatFor (revisions/flow.ts) and newApartParser (markdown/flow-apart.ts), which its state calls as it loads."""
-    part = module_code(module_text(VIEWER / "js" / "revisions" / "view-rendered-compare.ts"))
-    assert part in HTML  # the build joins the modules' code byte for byte (tools/build_viewer.mjs)
-    return extract_js_fn("revisionFormatFor") + "\n" + extract_js_fn("newApartParser") + "\n" + part
+    """The two parts exactly as the page's script serves them (their types, import and export statements taken out), after
+    revisionFormatFor (revisions/flow.ts) and newApartParser (markdown/flow-apart.ts), which the second's state calls as it loads."""
+    parts = [
+        module_code(module_text(VIEWER / "js" / "revisions" / name))
+        for name in ("rules-sequence.ts", "view-rendered-compare.ts")
+    ]
+    for part in parts:
+        assert part in HTML  # the build joins the modules' code byte for byte (tools/build_viewer.mjs)
+    return "\n".join([extract_js_fn("revisionFormatFor"), extract_js_fn("newApartParser"), *parts])
 
 
 def unit(tag, text, pics="", refs="", shape=None, box="", alts="", grp=None):

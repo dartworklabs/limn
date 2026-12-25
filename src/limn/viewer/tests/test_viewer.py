@@ -877,7 +877,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
-                ".ref-card .ref-head",  # a citation's card stays at its link: nothing to drag
+                ".ref-card .ref-crop",  # one finger scrolls a card's picture; two zoom it (input-card-zoom.ts)
                 ".ref-head",
                 ".ref-resize",
                 "body.selmode .pg",
@@ -902,7 +902,7 @@ class FrontendMobileStructure(unittest.TestCase):
         for ev in ("pointermove", "pointerup", "pointercancel"):
             self.assertIn("window.addEventListener('%s'" % ev, HTML)
         self.assertIn(sq("if(mouse||SELMODE)"), SCRIPT_SQ)  # mouse still drags like before, regardless of mode
-        self.assertIn(sq("if(!event.isPrimary){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
+        self.assertIn(sq("if(!leads){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
         self.assertNotIn(
             sq("window.addEventListener('mouseup',event=>{if(!DRAG)"), SCRIPT_SQ
         )  # no old mouse-only path remains
@@ -1081,7 +1081,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 r"""
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
-            function scheduleVectorDraw(){}
+            function drawOpenedDocument(){}
             function pageMarks(){return {draw(){}};}
             const translationSources=[];
             function pageSelection(){return {syncSelectionTranslation(){
@@ -1170,15 +1170,18 @@ class FrontendZoom(unittest.TestCase):
         for ev in ("gesturestart", "gesturechange", "gestureend", "touchstart", "touchmove", "touchend", "touchcancel"):
             self.assertIn(sq("pdfArea.addEventListener('%s'" % ev), SCRIPT_SQ)
         blk = sq(js_call("pdfArea.addEventListener('touchstart'"))
-        self.assertIn("event.touches.length!==2", blk)
+        self.assertIn("fingers.length!==2", blk)
         self.assertIn("cancelDrag();cancelLongPress();", blk)  # a pinch discards the in-progress selection/long-press
         self.assertIn("{passive:false}", blk)
 
     def test_keyboard_zoom_skips_inputs(self):
-        """Only modifier shortcuts outside fields reach the visible PDF's controller."""
+        """Only modifier shortcuts outside fields and dialogs reach the visible PDF's controller."""
         body = sq(js_listener_body("document", "keydown", "inField"))
+        self.assertLess(
+            body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), body.index("zoomKey(event)")
+        )
         self.assertIn(
-            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&!inField&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
+            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&onPage&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
             body,
         )
         self.assertIn("event.preventDefault();zoomVisiblePdf(zoomAction)", body)
@@ -2007,7 +2010,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^:is\(\.mark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,\.qmark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2151,6 +2154,23 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertIn("(나)", extract_js_fn("messageHtml"))
         self.assertIn("(나)", extract_js_fn("whoWhen"))  # the first comment's and every timeline entry's head
 
+    def test_an_avatar_shows_the_whole_first_letter_of_a_name(self):
+        """An avatar without a photo shows the name's first letter (domain.md: 이름 첫 글자), whole: a letter beyond
+        U+FFFF is two UTF-16 units, and half of one draws as a replacement mark."""
+        names = ["alice", "서준", "𠮷田", "😀 Kim", " bob"]
+        js = [
+            js_esc(),
+            js_icons(),
+            "function who(a){return a.name;}",
+            extract_js_fn("isAgent"),
+            extract_js_fn("avatar"),
+        ]
+        js.append(
+            "console.log(JSON.stringify(%s.map(name=>"
+            "/av-l\">(.*?)</.exec(String(avatar({login:'alice@example.com',name})))[1])));" % json.dumps(names)
+        )
+        self.assertEqual(json.loads(run_node("\n".join(js))), ["A", "서", "𠮷", "😀", "B"])
+
     def test_touch_targets_in_archive_rows(self):
         """On touch an archive row's [원래 요청], its reply line and the reply count each answer the 44px hit (--hit)."""
         coarse = self.css[self.css.index("@media (pointer:coarse){") :]
@@ -2189,16 +2209,13 @@ class FrontendSemanticAudit(unittest.TestCase):
 
     def test_change_view_on_fold_and_phone(self):
         """On a fold the changes view yields the overlay panel's width; on touch the file picker and the build-warning
-        toggle answer 44px; a nearby-only change never claims a highlighted line."""
+        toggle answer 44px."""
         # [변경 보기] phone/fold QA (2026-09-25): on a fold (the overlay panel, body.mid-overlay), the pin panel floats on top,
         # hiding the right half of the diff and the [원고로] button — only the change view yields space
         # equal to the panel width. Commit picking / build-warning expand are 44px on touch.
         self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}", self.css)
         self.assertIn("#revision-file-row select{min-height:var(--control-h-touch)}", self.css)
         self.assertIn("#revision-warning summary{line-height:var(--control-h-touch)}", self.css)
-        # if the pin's range line isn't in the diff and only nearby lines changed, don't say "the highlighted line is the pin's range" (there is no highlighted line).
-        self.assertIn(sq("target.near=!first&&target.hit"), sq(extract_js_fn("highlightPinLines")))
-        self.assertIn(sq("target.near?'핀 범위 줄 자체는 바뀌지 않았고", True), sq(extract_js_fn("drawPinGuide")))
 
     def test_references_share_one_link_style_and_pending_looks_pending(self):
         # one consistent link style (QA 2026-09-24): #number, line range, page N, and in-text #12 all share
@@ -2775,6 +2792,8 @@ class FrontendDocs(unittest.TestCase):
         js = "\n".join(
             [
                 js_source_diff(),
+                "function isParagraphDoc(){return false;}",
+                extract_js_fn("drawPatch"),
                 extract_js_fn("renderRevisionFile"),
                 r"""
             const REVISION_VIEW={whole:'+from first\n+from second',files:[
@@ -2823,8 +2842,10 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_switch_shortcuts_skip_input_fields(self):
+        """The keys that switch documents are read only on the page: outside an input field and any open dialog."""
         body = sq(js_listener_body("document", "keydown", "inField"))
-        i = body.index("if(multiDoc()&&!inField){")
+        i = body.index("if(multiDoc()&&onPage){")
+        self.assertLess(body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), i)
         self.assertIn("event.key==='PageUp'||event.key==='PageDown'", body[i:])
         self.assertIn("/^Digit[1-9]$/.test(event.code||'')", body[i:])
         self.assertLess(
@@ -3575,9 +3596,12 @@ class FrontendFigure(unittest.TestCase):
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
                             "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
-                            " function splitPane(){return {docsNoted(){}};}"
+                            " function splitPane(){return {docsNoted(){}};} function sourceOk(){}"
                             " function forgetPlace(){} function touchPair(){} function refreshPair(){}",
-                            *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
+                            *[
+                                extract_js_fn(n)
+                                for n in ("buildsFromSource", "buildFailureSource", "pollBuildOnce", "noteOtherDocs")
+                            ],
                             r"""
                         (async()=>{
                           BUILD.asked=true; REPLY={data:{state:'ok',seq:1,elapsed_s:3}}; await pollBuildOnce();
@@ -4971,7 +4995,7 @@ class FrontendThread(unittest.TestCase):
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
         self.assertIn(
-            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,})"),
             sq(send),
         )
         self.assertIn(
@@ -5468,6 +5492,20 @@ class FrontendMentions(unittest.TestCase):
         self.assertNotIn("mention", out[2])  # letters right after a name make it a different word
         self.assertIn('class="mention me"', out[3])  # case-insensitive (same as the server)
 
+    def test_a_tag_written_decomposed_is_found_and_shown_as_written(self):
+        """A name typed or pasted with its letters decomposed (NFD, as macOS gives file names) finds its person in the
+        @-list, shows as the tag it is without changing the text, and is not called unknown while it is typed."""
+        out = self.run_js(
+            extract_js_fn("mentionBadSettled")
+            + r"""
+            PEOPLE.push({login:'sj@example.com',name:'김서준'});
+            const nfd='김서준'.normalize('NFD'), typed='@'+'홍길'.normalize('NFD');
+            console.log(JSON.stringify([mentionMatches('김서'.normalize('NFD'),PEOPLE,null).map(p=>p.login),
+              String(fmtText('@'+nfd+' 확인',['sj@example.com'])).includes('>@'+nfd+'</span> 확인'),
+              mentionBadSettled(mentionScan(typed).bad,typed,{start:0,q:typed.slice(1)})]));"""
+        )
+        self.assertEqual(out, [["sj@example.com"], True, []])
+
     def test_highlight_skips_an_at_that_follows_any_letter(self):
         """fmtText() wraps only the '@name' the server resolves: an '@' right after a letter of any script ('é', '김',
         an astral '𠀀' written as two UTF-16 units) continues a word, as in resolve_mentions(). It used to check only
@@ -5894,6 +5932,14 @@ class FrontendNotify(unittest.TestCase):
         self.assertEqual(out[2], [])
         self.assertEqual(out[3], {"title": "핀 #5 · DEMO-B", "body": "Bob Park님이 불렀습니다: "})
         self.assertEqual(out[4], {"title": "핀 #6 · 본문", "body": "검토 대기: 답했다"})
+
+    def test_a_notification_does_not_cut_its_excerpt_inside_an_emoji(self):
+        """An emoji is two UTF-16 units. One that lies across the excerpt's end is shown whole, not as a broken half."""
+        js = self.harness("""
+            const S={login:'s@example.com',name:'Bob Park'};
+            console.log(JSON.stringify(notifyText({type:'replied',pin:5,by:S,excerpt:'가'.repeat(79)+'😀나'}).body.toWellFormed()));
+            """)
+        self.assertEqual(json.loads(run_node(js)), "Bob Park님 답글: " + "가" * 79 + "😀")
 
     def test_cursor_prevents_refire_across_reloads_and_tabs(self):
         js = self.harness(r"""
@@ -6331,7 +6377,8 @@ class SectionStrip(unittest.TestCase):
     """Exercise the section strip anchor and scroll fraction calculations."""
 
     def run_js(self, body):
-        out = run_node(extract_js_fn("outlineIndexAt") + "\n" + extract_js_fn("destinationFraction") + "\n" + body)
+        names = ("outlineIndexAt", "viewportPoint", "destinationTop", "destinationLeft", "destinationFraction")
+        out = run_node("\n".join([*map(extract_js_fn, names), body]))
         if out is None:
             self.skipTest("node is not installed")
         return json.loads(out)
@@ -6470,8 +6517,9 @@ class SectionStrip(unittest.TestCase):
 
     def test_dest_top_to_fraction(self):
         js = (
-            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],792),destinationFraction([{},{name:'XYZ'},72,396,0],792),"
-            "destinationFraction([{},{name:'Fit'}],792),destinationFraction([{},{name:'XYZ'},0,null,0],792),destinationFraction([{},{name:'XYZ'},0,900,0],792)]))"
+            "const V={width:612,height:792,transform:[1,0,0,-1,0,792]};"
+            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],V),destinationFraction([{},{name:'XYZ'},72,396,0],V),"
+            "destinationFraction([{},{name:'Fit'}],V),destinationFraction([{},{name:'XYZ'},0,null,0],V),destinationFraction([{},{name:'XYZ'},0,900,0],V)]))"
         )
         self.assertEqual(self.run_js(js), [0, 0.5, 0, 0, 0])
 

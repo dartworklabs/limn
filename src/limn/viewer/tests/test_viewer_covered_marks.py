@@ -17,7 +17,8 @@ the browser to the pages' edge, under the sheet, where its focus and description
 as seen - the topmost element at its centre, a press area drawn past its element's box aside (the status line's and the
 bar's reach 44px over the pages) - forwards and backwards, with the status line up, zoomed in, the sheet at its three heights
 and dragged to the top; and a focused badge a cover comes over loses its description and keeps the focus, or is brought out
-again when the cover is the sheet a key opened.
+again when the cover is the sheet a key opened. On a page zoomed wider than the view, a badge off its side is judged and
+brought in where the sideways scroll puts it, clear of what covers those columns (in Safari's engine too).
 """
 
 from helpers import add_pin
@@ -203,8 +204,8 @@ class CoveredMarks(BrowserBase):
         self.assertLessEqual(took["median"], 4.0, took)
 
 
-class CoveredMarksSeen(BrowserBase):
-    """In Chromium: every badge a Tab walk rests on is seen, whatever covers the pages' edges."""
+class SixtyBadges(BrowserBase):
+    """Pages with badges at every height, and the walks over them."""
 
     def setUp(self):
         """Sixty open pins, three across and ten down each of the two pages, so badges stand at every height: under the
@@ -276,10 +277,11 @@ class CoveredMarksSeen(BrowserBase):
         self.assertEqual([m for m in met if not m["seen"]], [])
         self.assertGreaterEqual(len({m["id"] for m in met}), least, met)
 
-    def tab_onto_the_line(self, page):
+    def tab_onto_the_line(self, page, off_side=False):
         """With the pages at their top, take the first badge of the left column standing below the status line and scroll
-        the pages down until its centre is on the line's; put the focus on the badge before it without a scroll and press
-        Tab: that badge's pin id, and the badge Tab rests on, as SEEN reads it, else None."""
+        the pages down until its centre is on the line's (off_side: and to their right end, which takes that column out of
+        the view); put the focus on the badge before it without a scroll and press Tab: that badge's pin id, and the badge
+        Tab rests on, as SEEN reads it, else None."""
         page.evaluate("document.querySelector('#left').scrollTop = 0")
         settle(page)
         k = page.evaluate(
@@ -294,6 +296,14 @@ class CoveredMarksSeen(BrowserBase):
             "id => document.querySelector('.mark button.mark-jump[data-id=\"' + id + '\"]').focus({preventScroll: true})",
             self.ids[k - 1],
         )
+        if off_side:
+            page.evaluate("document.querySelector('#left').scrollLeft = 1e6")
+            settle(page)
+            right = page.evaluate(
+                "id => document.querySelector('.mark button.mark-jump[data-id=\"' + id + '\"]').getBoundingClientRect().right",
+                self.ids[k],
+            )
+            self.assertLess(right, 0)
         page.keyboard.press("Tab")
         return self.ids[k], page.evaluate(SEEN)
 
@@ -302,6 +312,35 @@ class CoveredMarksSeen(BrowserBase):
         for _ in range(steps):
             page.evaluate("document.querySelector('[data-act=zoom-in]').click()")
             settle(page)
+
+
+class BadgeOffTheSide(SixtyBadges):
+    """In Chromium: Tab onto a badge that stands off the pages' side."""
+
+    def test_tab_brings_a_badge_from_the_pages_side_to_above_the_line(self):
+        """The phone (320 x 720) zoomed in until the page is wider than the view, scrolled to its right end: Tab onto a
+        badge off the left side at the height of the status line on the closed sheet brings it in clear of the line. Off
+        the side it has no cover in its columns, and the browser alone scrolled it sideways to under the line."""
+        page = self.open_device(touch(320, 720))
+        self.zoom_in(page)
+        bid, s = self.tab_onto_the_line(page, off_side=True)
+        self.assertEqual((s["id"], s["seen"], s["clear"]), (bid, True, True), s)
+
+
+class BadgeOffTheSideFirefox(BadgeOffTheSide):
+    """The same Tab in Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
+
+class BadgeOffTheSideWebKit(BadgeOffTheSide):
+    """The same Tab in Safari's engine, whose own scroll left the badge under the line."""
+
+    BROWSER_ENGINE = "webkit"
+
+
+class CoveredMarksSeen(SixtyBadges):
+    """In Chromium: every badge a Tab walk rests on is seen, whatever covers the pages' edges."""
 
     def test_every_badge_tab_rests_on_is_seen_with_the_status_line_up(self):
         """With the status line up - the first visit's line on the tablet's closed sheet - and zoomed in: on the tablet

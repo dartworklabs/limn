@@ -6,7 +6,8 @@
 // Everything is drawn from the last GET /api/access answer (access/state.ts ACCESS); nothing here sends a request.
 import { Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
-import { $, findMaybe } from '../platform/dom.ts';
+import { $, findAll, findMaybe } from '../platform/dom.ts';
+import { roveSegment } from '../platform/segments.ts';
 import { META } from '../app/state.ts';
 import { ROLE } from '../app/rules-tables.ts';
 import {
@@ -161,15 +162,16 @@ function unmanagedBand(view: AccessView) {
           ? html`<small class="acc-band-s" translate="no">--allow ${allow.join(', ')}</small>`
           : view.args.members_only
             ? html`<small class="acc-band-s">${translate('--members-only 로 멤버만 들어옵니다')}</small>`
-            : html`<small class="acc-band-s">${translate('지금은 테일넷의 누구나 들어옵니다')}</small>`
+            : html`<small class="acc-band-s">${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다')}</small>`
       }
     </p>
     <button class="btn-sm btn-default acc-band-b" data-act="access-manage">${translate('화면 관리로 전환')}</button>
   </div>`;
 }
-/** Why the last change was refused, inside the screen: a banner would stand behind the modal dialog. */
-function noteLine() {
-  return NOTE ? html`<p class="acc-err errline flush" role="alert">${NOTE}</p>` : null;
+/** A message inside the screen - why the last change was refused, or why the lists are away -, or nothing for '': a banner
+ * would stand behind the modal dialog. */
+function errorLine(text: string) {
+  return text ? html`<p class="acc-err errline flush" role="alert">${text}</p>` : null;
 }
 /** The line that says how the instance decides admission now. */
 function statusLine(view: AccessView) {
@@ -250,14 +252,14 @@ function summaryLine(transition: AccessTransition) {
 /** The transition view: two columns side by side (stacked in compact), the checkboxes in the right one. */
 function transitionColumns(transition: AccessTransition, everyone: boolean) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
+    ${errorLine(NOTE)}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
     <p class="acc-note">
       ${translate('전환하면 이 목록이 입장을 정합니다 — [전환 뒤 들어오는 사람]에서 계속 들어올 사람을 고르세요')}
     </p>
     ${
       everyone
         ? html`<p class="acc-note">
-            ${translate('지금은 테일넷의 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
+            ${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
           </p>`
         : null
     }
@@ -302,7 +304,8 @@ function offLine(member: AccessMember) {
  * that names nobody who could get in (empty, or only logins no person could hold) - no one at all. The server says which (after_everyone), so the empty list is never read as
  * "nobody" by mistake. */
 function offAfterRows(view: AccessView, preview: AccessOffPreview) {
-  if (preview.after_everyone) return html`<p class="acc-every">${translate('신원 헤더가 확인한 테일넷의 모두')}</p>`;
+  if (preview.after_everyone)
+    return html`<p class="acc-every">${translate('테일넷이나 인증 프록시로 로그인한 모두')}</p>`;
   if (!preview.admitted_after.length)
     return html`<p class="acc-every">${translate('아무도 들어오지 못합니다 — 목록에 들어올 수 있는 로그인이 없습니다')}</p>`;
   return loginRows(preview.admitted_after, view.members).map(offLine);
@@ -344,14 +347,14 @@ function offSummary(preview: AccessOffPreview) {
  * press, and where it holds the press is not offered at all: the server would refuse it (409 locks_out_owner). */
 function offColumns(view: AccessView, preview: AccessOffPreview) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
+    ${errorLine(NOTE)}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
     <p class="acc-note">
       ${translate('끄면 이 멤버 목록이 아니라 이 실행이 받은 --allow·--members-only 가 다시 입장을 정합니다')}
     </p>
     ${
       preview.after_everyone
         ? html`<p class="acc-note">
-            ${translate('이 실행에는 목록이 없어, 끄면 신원 헤더가 확인한 테일넷의 모두가 들어옵니다')}
+            ${translate('이 실행에는 목록이 없어, 끄면 테일넷이나 인증 프록시로 로그인한 모두가 들어옵니다')}
           </p>`
         : null
     }
@@ -449,13 +452,16 @@ function tailnetSection(view: AccessView) {
  * could be let in; or, when the owner pressed [화면 관리로 전환] or [접근 관리 끄기], that direction's comparison. An
  * instance still running on --allow draws its members to read and nothing that changes them, since every such press
  * would be refused (409 not_managed): the band's switch is its one action. After a write whose read-back failed, no
- * list is drawn at all: it would be the world before the write. */
+ * list is drawn at all: it would be the world before the write. [다시 시도] reads it again. */
 function screenBody(view: AccessView): Html {
-  if (STALE) return html`${noteLine()}${resultBlock()}`;
+  if (STALE)
+    return html`${errorLine(NOTE)}${errorLine(STALE)}
+      <div><button class="btn-sm btn-secondary" data-act="access-again">${translate('다시 시도')}</button></div>
+      ${resultBlock()}`;
   if (!view.managed && TRANSITION_OPEN && view.transition)
     return transitionColumns(view.transition, view.unmanaged_admits_everyone);
   if (view.managed && OFF_OPEN && view.off_preview) return offColumns(view, view.off_preview);
-  return html`${noteLine()}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
+  return html`${errorLine(NOTE)}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
     <section class="acc-sec">
       <h3 class="acc-h">
         ${translate('이 인스턴스의 멤버')}
@@ -471,13 +477,15 @@ function drawShell(view: AccessView) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** Draws the screen from the last answer; nothing to draw before the first read. */
+/** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
-  if (body) setHtml(body, screenBody(view));
+  if (!body) return;
+  setHtml(body, screenBody(view));
+  findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
 export { drawAccess };

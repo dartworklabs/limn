@@ -326,6 +326,44 @@ class TimelineFixture(BrowserBase):
         return page.locator('#right .pin[data-id="%d"]' % pid)
 
 
+class DoneRows(TimelineFixture):
+    """A done pin's row: its closing words on one line until they are pressed."""
+
+    def test_closing_words_that_do_not_fit_end_in_an_ellipsis(self):
+        """On a phone and on a desktop a long close reply is cut with '…' - on a phone it ended inside a letter - and a
+        press shows it whole. The row of a touch screen is a finger high."""
+        pid = self.pin()
+        said = "겹치는 두 문장을 하나로 합치고 뒤 문단의 첫 문장을 그에 맞춰 고쳤습니다. " * 4
+        ps.APP.pin_lifecycle.close_pin(
+            pid,
+            post_authority(ps.APP.pin_lifecycle.context().store, actor(ALICE), "close", pid),
+            CloseRequest(reply=said),
+        )
+        for name, device in (("desktop", DESKTOP), ("phone", PHONE)):
+            with self.subTest(screen=name):
+                page = self.show(0, device)
+                page.locator("#sheet-tabs [data-sec=done]").click()
+                settle(page)
+                words = page.locator("#done-list .arc-reply")
+                shown = words.screenshot()
+                words.evaluate("e => {e.style.textOverflow = 'clip';}")
+                self.assertNotEqual(words.screenshot(), shown, "no ellipsis was drawn")
+                words.evaluate("e => {e.style.textOverflow = '';}")
+                height = words.bounding_box()["height"]
+                if name == "phone":
+                    self.assertEqual(height, 44)
+                words.click()
+                settle(page)
+                self.assertTrue(
+                    words.evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight")
+                )
+                lines = words.evaluate(
+                    "e => e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)"
+                )
+                self.assertGreater(lines, 2)
+                self.assertLess(words.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)"), 30)
+
+
 class CommentCards(TimelineFixture):
     """A card's first comment: a reply's head on its own line, the author out of the card's head."""
 

@@ -11,23 +11,39 @@ DOC_NAME_MAX=40
 # here first means a clear error at `limn add`/`limn doc add` time instead of a systemd Restart loop.
 join_semi() { local IFS=';'; printf '%s' "$*"; } # join_semi <items...> -> string joined by ';'
 valid_doc_key() { # [a-z0-9-]{1,24}
-    [[ "$1" =~ ^[a-z0-9-]+$ ]] || return 1
+    matches_ascii "$1" '^[a-z0-9-]+$' || return 1
     local len=${#1}
     ((len >= 1 && len <= 24))
 }
 
-# doc_parse_kv <spec> — on success fills the DOC_KEY/DOC_NAME/DOC_PATH globals. On failure, die.
-doc_parse_kv() {
-    local spec=$1 rest
-    [[ "$spec" == *=* ]] || die "--doc must be in the form <key>=<display name>:<path>: $spec"
-    DOC_KEY=${spec%%=*}
-    rest=${spec#*=}
-    valid_doc_key "$DOC_KEY" || die "--doc key must match [a-z0-9-]{1,24}: $DOC_KEY"
-    [[ "$rest" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
+# doc_split <entry of DOCS> — fills the DOC_KEY/DOC_NAME/DOC_PATH globals with what <key>=<display name>:<path> holds, judging
+# nothing. For the commands that only read a config: a document an older limn registered against a rule of today is still
+# listed, and can be removed.
+doc_split() {
+    local rest=${1#*=}
+    DOC_KEY=${1%%=*}
     DOC_NAME=${rest%%:*}
     DOC_PATH=${rest#*:}
-    [[ -n "$DOC_NAME" ]] || die "--doc $DOC_KEY: display name is empty"
-    ((${#DOC_NAME} <= DOC_NAME_MAX)) || die "--doc $DOC_KEY: display name must be ${DOC_NAME_MAX} characters or fewer: $DOC_NAME"
+}
+
+# blank_name <name> — is there nothing left of the name once the server has taken out the white space (str.split)? Which characters
+# of Unicode that is, bash knows only in part, and in some locales not at all.
+blank_name() {
+    ! matches_ascii "$1" '[!-~]' || return 1
+    "$PYTHON" -S -X utf8 -c 'import sys; sys.exit(bool(sys.argv[1].split()))' "$1"
+}
+
+# doc_parse_kv <spec> — doc_split for a document that is to be served: dies when the form, the key or the name breaks a rule.
+doc_parse_kv() {
+    local spec=$1
+    # The DOCS line is split on ';', so with one in a name or a path nothing could read the config again.
+    [[ "$spec" != *';'* ]] || die "--doc: the display name and the path cannot contain ';' (the DOCS separator): $spec"
+    [[ "$spec" == *=* ]] || die "--doc must be in the form <key>=<display name>:<path>: $spec"
+    doc_split "$spec"
+    valid_doc_key "$DOC_KEY" || die "--doc key must match [a-z0-9-]{1,24}: $DOC_KEY"
+    [[ "${spec#*=}" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
+    ! blank_name "$DOC_NAME" || die "--doc $DOC_KEY: display name is empty"
+    (($(char_count "$DOC_NAME") <= DOC_NAME_MAX)) || die "--doc $DOC_KEY: display name must be ${DOC_NAME_MAX} characters or fewer: $DOC_NAME"
     [[ -n "$DOC_PATH" ]] || die "--doc $DOC_KEY: path is empty"
 }
 
@@ -93,17 +109,34 @@ physical_file() {
     return 1
 }
 
-# awaiting_path <path> — the path of a file that does not exist yet, as Python's Path.resolve() gives it: its deepest
-# existing folder by `pwd -P`, then the rest of the path as given. Printed; fails when that folder cannot be entered.
+# awaiting_path <path> — the path of a file that need not exist yet, as Python's Path.resolve() gives it: links followed, also
+# those to something that is missing, `.` and `..` taken out also after a folder that is missing. Printed; fails when a folder on
+# the way cannot be entered or the links do not end (more than 40, the kernel's limit).
 awaiting_path() {
-    local dir=$1 rest=""
-    while [[ ! -d "$dir" ]]; do
-        rest="/$(basename "$dir")$rest"
-        dir=$(dirname "$dir")
+    local dir="" rest=$1/ part to links=0 # the root is an empty dir
+    [[ "$1" == /* ]] || dir=$(pwd -P)
+    while [[ -n "$rest" ]]; do
+        part=${rest%%/*}
+        rest=${rest#*/}
+        case "$part" in
+            "" | .) ;;
+            ..) dir=${dir%/*} ;;
+            *)
+                dir="$dir/$part"
+                if [[ -d "$dir" ]]; then
+                    dir=$(cd "$dir" && pwd -P) || return 1
+                    [[ "$dir" != / ]] || dir=""
+                elif [[ -L "$dir" ]]; then
+                    ((++links <= 40)) || return 1
+                    to=$(readlink "$dir") || return 1
+                    dir=${dir%/*}
+                    [[ "$to" != /* ]] || dir=""
+                    rest="$to/$rest"
+                fi
+                ;;
+        esac
     done
-    dir=$(cd "$dir" && pwd -P) || return 1
-    [[ "$dir" != / ]] || dir=""
-    printf '%s%s' "$dir" "$rest"
+    printf '%s' "${dir:-/}"
 }
 
 # dot_part <absolute manuscript path> <absolute path> — the first part of path below the manuscript whose name starts
@@ -169,8 +202,9 @@ doc_check_path() {
         # The kind by name_suffix, as serve_documents.parse_doc_arg reads it (a figure map by its exact-case suffix).
         if [[ "$main" != *.limnmap.json ]]; then
             case "$(name_suffix "$main")" in
-                .tex | .typ | .pdf | .md) ;;
-                *) doc_is_text "$main" || die "--doc $key: only .tex (LaTeX), .typ (Typst), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (${DOC_TEXT_SUFFIXES}) are accepted: $main" ;;
+                .tex | .typ | .pdf | .md | .hwp | .hwpx | .docx) ;;
+                .doc) die "--doc $key: the old Word format (.doc) is not accepted; save it as .docx in Word: $main" ;;
+                *) doc_is_text "$main" || die "--doc $key: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (${DOC_TEXT_SUFFIXES}) are accepted: $main" ;;
             esac
         fi
     fi
@@ -236,7 +270,7 @@ doc_keys() { # doc_keys <DOCS string> -> comma-joined key list ("main" = single 
     local specs=() spec out=""
     IFS=';' read -ra specs <<< "$d"
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ -z "$out" ]] || out+=","
         out+="$DOC_KEY"
     done
@@ -280,9 +314,9 @@ file_mtime() { stat_fmt %Y %m "$1"; }
 # detect_main_for_round <round dir> — uses the same candidates as detect_main, but if there are several
 # (e.g. a leftover prior manuscript with its own \documentclass still sitting in the same round
 # folder), picks the file with the most recent git commit time (falls back to mtime if the file is
-# outside git or untracked). If even the times tie, doesn't guess — dies, showing the candidate list
-# and pointing to --doc. If there are zero candidates, fails as-is (treated as a non-standard layout,
-# and the caller falls back to the old detection). A failed scanner returns 2, which must stop registration.
+# outside git or untracked). If even the times tie, doesn't guess — says so, showing the candidate list
+# and pointing to --doc, and returns 3. A failed scanner returns 2. Both must stop registration. If there are zero
+# candidates, returns 1 (treated as a non-standard layout, and the caller falls back to the old detection).
 detect_main_for_round() {
     local d=$1 cands=() f complete=0
     # Process substitution hides the exit status. An empty record marks a scan that completed successfully.
@@ -319,7 +353,8 @@ detect_main_for_round() {
     if ((tie == 1)); then
         local names=() nf
         for nf in "${cands[@]}"; do names+=("$(basename "$nf")"); done
-        die "multiple \\documentclass candidates in $(basename "$d")/ (even git commit/modification times tie) — could not choose automatically. Specify with --doc: $(IFS=,; printf '%s' "${names[*]}")"
+        printf 'limn: %s\n' "multiple \\documentclass candidates in $(basename "$d")/ (even git commit/modification times tie) — could not choose automatically. Specify with --doc: $(IFS=,; printf '%s' "${names[*]}")" >&2
+        return 3
     fi
     printf '%s' "$(basename "${cands[$best_i]}")"
 }
@@ -336,10 +371,11 @@ detect_docs_layout() {
     mdir="$ms/manuscript"
     [[ -d "$mdir" ]] || return 1
     round=$(detect_round "$mdir") || return 1
-    main=$(detect_main_for_round "$mdir/$round") || {
-        [[ $? != 2 ]] || die "automatic main .tex detection failed in $mdir/$round"
-        return 1
-    }
+    main=$(detect_main_for_round "$mdir/$round") || case $? in
+        1) return 1 ;;
+        3) exit 1 ;; # a tie, and it has said so: another file at the top of the folder would be a guess too
+        *) die "automatic main .tex detection failed in $mdir/$round" ;;
+    esac
     DETECTED_DOCS+=("ms=본문:manuscript::$round/$main")
     case "$stage" in
         auto)
@@ -367,7 +403,7 @@ doc_kind_of() {
     local specs=() spec
     IFS=';' read -ra specs <<< "$1"
     for spec in ${specs[@]+"${specs[@]}"}; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ "$DOC_KEY" == "$2" ]] || continue
         if [[ "$DOC_PATH" == *.limnmap.json ]]; then printf figure; else printf other; fi
         return 0
@@ -476,7 +512,7 @@ doc_latex_kind_of() {
     kind=$(doc_kind_of "$1" "$2") || return 1
     IFS=';' read -ra specs <<< "$1"
     for spec in ${specs[@]+"${specs[@]}"}; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ "$DOC_KEY" == "$2" ]] || continue
         if [[ "$kind" != figure && "$(name_suffix "${DOC_PATH##*::}")" == .tex ]]; then printf tex; else printf other; fi
         return 0
@@ -536,11 +572,19 @@ pairs_without() {
     join_semi "${kept[@]+"${kept[@]}"}"
 }
 
+# load_to_change <name> — load, for a command that goes on to rewrite the config: from here to write_conf_docs no other command
+# writes one, so the second of two at once starts from what the first one wrote. Dies when there is no config.
+load_to_change() {
+    with_lock
+    load "$1" || die "no config found: $1"
+}
+
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
 # the config file (C_FILE — usually the symlink in home, followed to the source) with DOCS in MAIN's place. DOC_BUILDS
 # and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 write_conf_docs() {
     rewrite_conf "$1" doc "" "$2"
+    unlock # the restart that may follow waits for the server
 }
 
 # rewrite_conf <name> <command> <MAIN> <DOCS> — rewrites the config file (C_FILE, followed to the source) from the
@@ -548,11 +592,11 @@ write_conf_docs() {
 # and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 rewrite_conf() {
     # shellcheck disable=SC2153 # C_FILE is filled in by load
-    local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE
-    {
+    local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE text
+    text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
-        printf '# limn@%s — updated by `limn %s` on %s. See README for the format and keys.\n' "$n" "$by" "$(date +%F)"
+        printf '# limn@%s — updated by `limn %s` on %s. Format and keys: https://github.com/dartworklabs/limn/blob/main/docs/handbook/instances.md\n' "$n" "$by" "$(date +%F)"
         printf '# Not sourced by the shell — do not put shell syntax in values.\n'
         emit LABEL "$C_LABEL"
         emit ACCENT "$C_ACCENT"
@@ -567,7 +611,8 @@ rewrite_conf() {
         emit GIT_PULL "$C_GIT_PULL"
         emit EXTRA_ARGS "$C_EXTRA_ARGS"
         emit_access
-    } > "$f" || die "could not write the config: $f"
+    ) || die "could not write the config: $f"
+    save_conf "$f" "$text" || die "could not write the config: $f"
 }
 
 # Restart hint or --restart handling — shared by doc add/remove.
@@ -580,6 +625,7 @@ doc_restart_or_hint() {
         wait_ready "$n" "$C_PORT" || rc=$?
         case $rc in
             0) say "restarted → 127.0.0.1:$C_PORT 200" ;;
+            2) die "the unit failed: journalctl --user -u $(unit_of "$n") -n 50" ;;
             3) warn "restarted → 127.0.0.1:$C_PORT answers 401: $(refused_hint "$n" "$READY_HOW")" ;;
             *) warn "not responding after restart — limn status $n" ;;
         esac
@@ -591,6 +637,7 @@ doc_restart_or_hint() {
 cmd_doc_list() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     load "$n" || die "no config found: $n"
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"
@@ -600,7 +647,7 @@ cmd_doc_list() {
     IFS=';' read -ra specs <<< "$C_DOCS"
     printf '%-10s %-24s %s\n' KEY NAME PATH
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         build=$(doc_build_of "$C_DOC_BUILDS" "$DOC_KEY") || build=""
         printf '%-10s %-24s %s%s\n' "$DOC_KEY" "$DOC_NAME" "$DOC_PATH" "${build:+  (build: $build)}"
     done
@@ -613,8 +660,8 @@ cmd_doc_suggest() { # read-only — prints only the DOCS string that would be au
     local manuscript="" stage=auto
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --manuscript) manuscript=${2:-}; shift 2 ;;
-            --stage) stage=${2:-}; shift 2 ;;
+            --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
+            --stage) need_value "$@"; stage=$2; shift 2 ;;
             *) die "unknown argument: $1" ;;
         esac
     done
@@ -636,15 +683,17 @@ cmd_doc_add() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --doc)
-                newdocs+=("${2:-}")
-                doc_parse_kv "${2:-}"
+                need_value "$@"
+                newdocs+=("$2")
+                doc_parse_kv "$2"
                 last=$DOC_KEY
                 shift 2
                 ;;
             --build)
+                need_value "$@"
                 [[ -n "$last" ]] || die "--build <path> follows the --doc of the figure document it belongs to"
                 [[ "$built" != *" $last "* ]] || die "--doc $last: one --build per document"
-                newbuilds+=("$last=${2:-}")
+                newbuilds+=("$last=$2")
                 built="$built$last "
                 shift 2
                 ;;
@@ -654,7 +703,7 @@ cmd_doc_add() {
         esac
     done
     ((${#newdocs[@]} > 0)) || die "at least one --doc <key>=<display name>:<path> is required"
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     local specs=()
     if [[ -n "$C_DOCS" ]]; then
@@ -710,19 +759,21 @@ cmd_doc_remove() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a single-document instance has no document to remove"
     local specs=() spec kept=() found=0
     IFS=';' read -ra specs <<< "$C_DOCS"
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         if [[ "$DOC_KEY" == "$key" ]]; then found=1; else kept+=("$spec"); fi
     done
     ((found == 1)) || die "key not found: $key ($(doc_keys "$C_DOCS"))"
     ((${#kept[@]} > 0)) || die "cannot remove the last document — to remove the whole instance, use limn remove $n"
     C_DOC_BUILDS=$(doc_builds_without "$C_DOC_BUILDS" "$key")
+    # What is wrong with the documents that stay does not keep this one in: with two files gone, neither could be removed.
+    local why=""
     await_maps_of "$C_DOC_BUILDS"
-    validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}"
+    why=$(validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}" 2>&1) || why=${why#limn: }
     local docs_str dropped
     docs_str=$(join_semi "${kept[@]}")
     dropped=$(pairs_with "$C_PAIRS" "$key")
@@ -730,6 +781,11 @@ cmd_doc_remove() {
     write_conf_docs "$n" "$docs_str"
     say "removed from DOCS: $key"
     [[ -z "$dropped" ]] || say "pair $dropped removed too (a pair names two documents of DOCS)"
+    if [[ -n "$why" ]]; then
+        [[ "$restart" == 0 ]] || die "not restarted, because the server could not start again: $why"
+        warn "the server cannot start again until this is fixed: $why"
+        return 0 # and no advice to restart it: that would only stop the one that runs
+    fi
     doc_restart_or_hint "$n" "$restart"
 }
 
@@ -752,7 +808,7 @@ cmd_doc_build() {
         esac
     done
     [[ "$path" != --clear || "$ignore" == 0 ]] || die "--ignore-claims goes with setting a build command: --clear serves no new document"
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a build command belongs to a figure document added with limn doc add"
     local rest
     rest=$(doc_builds_without "$C_DOC_BUILDS" "$key")
@@ -802,7 +858,7 @@ cmd_doc_pair() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a pair names two documents of DOCS"
     local pairs_str
     pairs_str=$(join_semi ${C_PAIRS:+"$C_PAIRS"} "$source=$translation")
@@ -827,7 +883,7 @@ cmd_doc_unpair() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     local dropped
     dropped=$(pairs_with "$C_PAIRS" "$key")
     [[ -n "$dropped" ]] || die "the document $key is in no pair (PAIRS: ${C_PAIRS:-none})"

@@ -24,6 +24,7 @@ import {
   setDoc,
   setMeta,
   knownMeta,
+  META,
   META_BY,
   DOC,
   VIEW_BY,
@@ -40,7 +41,7 @@ import {
 import { switchLang, takeLanguageMenu, i18nStart, translate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
 import { setTheme, applyTheme, savePrefs, prefs } from './platform/prefs.ts';
-import { copyText, setRequestFallback, api } from './platform/api.ts';
+import { copyText, setRequestFallback, api, isApiError } from './platform/api.ts';
 import {
   bannerNote,
   noticeAct,
@@ -49,6 +50,7 @@ import {
   setNoticeFocus,
   setNoticePanel,
   setNoticeStatusLine,
+  sourceOk,
   digestBegin,
   DIGEST,
   digestSoon,
@@ -69,7 +71,7 @@ import { drawPinGuideActions } from './revisions/view-pin-guide.ts';
 import {
   moreRevisions,
   pressRevisionRow,
-  renderRevisionFile,
+  chooseRevisionFile,
   returnToManuscript,
   setRevisionFormat,
   setRevisionRange,
@@ -77,6 +79,7 @@ import {
   setRevisionWhole,
   setViewMode,
   showChange,
+  showParagraphPlace,
   loadRevisions,
   showRevision,
   toggleRevisionCommits,
@@ -120,8 +123,10 @@ import {
   setStatusSig,
   placeStatus,
 } from './documents/view-status.ts';
+import { dropLeftLayer } from './layout/flow-back.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
-import { arrivalLetGo } from './layout/flow-scroll.ts';
+import { HAND_ON_PAGES, arrivalLetGo } from './layout/flow-scroll.ts';
+import { listenToScrollKeys } from './layout/input-scroll-keys.ts';
 import {
   actualSize,
   fitToWidth,
@@ -176,9 +181,9 @@ import { watchReadingScroll } from './markdown/input-navigation.ts';
 import { goToAnchor, goToDocLink } from './markdown/flow-links.ts';
 import { toggleHtmlRun } from './markdown/view-html.ts';
 import { MARKDOWN_VIEW } from './markdown/state.ts';
-import { buildMarkdownDoc } from './markdown/view.ts';
+import { buildMarkdownDoc, retryMarkdownParser } from './markdown/view.ts';
 import { checkTreeImages } from './markdown/flow-image-refresh.ts';
-import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading } from './markdown/view-reading.ts';
+import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading, stopHeadingJump } from './markdown/view-reading.ts';
 import { markdownPositionLabel, showMarkdownHint, updateMarkdownStrip } from './markdown/view-outline.ts';
 import { showLines } from './markdown/view-marks.ts';
 import { stepChangeGroup } from './revisions/view-rendered-compare.ts';
@@ -221,9 +226,9 @@ import './offline/input.ts';
 import { READING_LINE_PAGE } from './verdict/state-lines.ts';
 import { stickSoon, setVerdictLineRenderer } from './verdict/state-line-renderer.ts';
 import { watchVerdictFold } from './verdict/input-typing-fold.ts';
-import { cancelLineVerdict, undoFromLine, verdictUndo } from './verdict/flow-cancel.ts';
+import { cancelLineVerdict, undoFromLine, verdictUndo, withdrawPin } from './verdict/flow-cancel.ts';
 import { verdictPress } from './verdict/flow-save.ts';
-import { watchVerdictFonts } from './verdict/view-line-fit.ts';
+import { refitForFonts } from './verdict/view-line-fit.ts';
 import { sizeLinesAtScale } from './verdict/view-line-fit.ts';
 import { renderVerdictRow, figureVerdictBody, figureVerdictRoot, verdictDropped } from './verdict/flow-words.ts';
 import {
@@ -265,7 +270,7 @@ import { FIND } from './pins/state-find.ts';
 import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-review-pick.ts';
 import {
   watchPinPlacement,
-  cardNeighbour,
+  afterPins,
   drawPins,
   currentSection,
   focusCard,
@@ -291,10 +296,17 @@ import { reviewAt, openMarkReview, dismissMarkReview } from './pins/view-mark-re
 import { showInlineChange, toggleCardChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
 import { offerUnsentReplies } from './pins/flow-unsent.ts';
-import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
+import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip, takeStored } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
 import { setPinVerdicts } from './pins/state-seams.ts';
-import { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick } from './composer/flow-repick.ts';
+import {
+  applyRepick,
+  badgeMovePin,
+  endGoneRepick,
+  repickFromBadge,
+  restartRepick,
+  startRepick,
+} from './composer/flow-repick.ts';
 import { downloadPdf, hideBuildErr, showBuildErr, syncBuildErrChip } from './documents/flow-rebuild.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
 import { $, $$, eventElement, findClosest, findElement, focusedElement } from './platform/dom.ts';
@@ -305,8 +317,10 @@ import { useLevel } from './documents/rules.ts';
 import { cycleDoc, pressLagRow, pressPairSwitch, showPairPlace, switchDocByTab } from './documents/flow-pair.ts';
 import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
+import { onFontsIn } from './platform/fonts.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
+import { watchReaderActivity } from './pdf/flow-printed-references.ts';
 import { dismissReference, watchReferences } from './pdf/view-reference.ts';
 import { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
 import { watchPairPointer } from './pdf/input-pair-point.ts';
@@ -380,6 +394,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });
@@ -413,6 +431,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,
@@ -529,8 +548,9 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
-setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
+setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
   badge: verdictBadge,
   target: verdictTarget,
@@ -553,12 +573,13 @@ window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
 watchReferences();
+watchReaderActivity();
 watchPairPointer();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);
@@ -669,7 +690,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
@@ -987,6 +1008,12 @@ document.addEventListener('click', (event) => {
     case 'rev-back':
       returnToManuscript();
       break;
+    case 'paragraph-place':
+      void showParagraphPlace(
+        Number(control.dataset.n),
+        control.closest('.pd-line')?.querySelector('.pd-text')?.textContent || '',
+      );
+      break;
     case 'outline':
       toggleOutline();
       break;
@@ -1121,12 +1148,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      dropPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;
@@ -1270,7 +1294,7 @@ document.addEventListener('click', (event) => {
 $('#doc-select').addEventListener('change', (event: Event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
-$('#revision-file').addEventListener('change', renderRevisionFile);
+$('#revision-file').addEventListener('change', chooseRevisionFile);
 $('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
@@ -1350,9 +1374,12 @@ document.addEventListener('keydown', (event) => {
         target.tagName === 'INPUT' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable);
-  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser inside an input
-  // field.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && !isMarkdownDoc()) {
+  // The page's shortcuts are for the page: never inside an input field, nor behind an open dialog, which covers the page
+  // until it is closed (every dialog here is modal).
+  const onPage = !inField && !document.querySelector('dialog[open]');
+  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser off the page:
+  // it enlarges a dialog's text.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && onPage && !isMarkdownDoc()) {
     const zoomAction = zoomKey(event); // a Markdown document's text zooms with the browser
     if (zoomAction) {
       if (document.body.classList.contains('revision-open')) {
@@ -1364,9 +1391,8 @@ document.addEventListener('keydown', (event) => {
     }
   }
   // Document switching (multiple documents): Ctrl+PgUp/PgDn is previous/next, Alt+1...9 is that index (event.code -
-  // Option+digit on Mac produces a different character). The selector uses default keyboard handling. Global shortcuts
-  // are never used inside an input field.
-  if (multiDoc() && !inField) {
+  // Option+digit on Mac produces a different character). The selector uses default keyboard handling.
+  if (multiDoc() && onPage) {
     if (event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault();
       closePageList(false);
@@ -1385,16 +1411,21 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
-  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이) - not
-  // inside a text field.
+  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이).
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
-    !inField &&
+    onPage &&
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
+    return;
+  }
+  // A save key held down is one press: while the place is still being found the next press takes the queued save back
+  // (composer/view-save.ts), and the key's repeats would do that. Enter repeats on [핀 저장] as clicks.
+  if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
+    event.preventDefault();
     return;
   }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -1406,7 +1437,7 @@ document.addEventListener('keydown', (event) => {
         (target.closest && target.closest('#composer') && !$('#composer').hidden && !inField))
     ) {
       event.preventDefault();
-      if (!viewerBlocked()) savePin();
+      if (!event.repeat && !viewerBlocked()) savePin();
     } else if (
       target &&
       target.classList &&
@@ -1421,13 +1452,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
-    event.key === 'Enter' &&
+    (event.key === 'Enter' || event.key === ' ') &&
     target &&
     target.dataset &&
     target.dataset.copy !== undefined &&
     !inField &&
     !(target instanceof HTMLButtonElement)
   ) {
+    event.preventDefault();
     copyText(target.dataset.copy, target);
     return;
   }
@@ -1555,6 +1587,62 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
+// What the message of a first read that is asked again is keyed by, whichever document it was for.
+const FIRST_META_SOURCE = 'first-meta';
+/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs, and the message then stays
+ * until openFirstDocument has a document; without it the message is that document's own, gone once its meta is read. */
+async function readFirstMeta(again?: () => void): Promise<Meta> {
+  setDoc(initialDoc());
+  const answer = await api('GET /api/meta', {
+    query: withDocQuery(''),
+    what: '화면 정보 읽기',
+    where: NOTICE_HOST.LINE,
+    source: again ? FIRST_META_SOURCE : undefined,
+    retry: again,
+  });
+  return answer.data;
+}
+// How long a first read without an answer waits to be sent again: the light poll's pace, which only a started viewer has.
+const FIRST_META_AGAIN_MS = 5000;
+/** Reads the first document's meta into META, again until the server answers, and answers whether that gave one: false
+ * is a refusal (4xx), which would only be repeated. No answer, or a 5xx - a proxy's word that the server behind it is
+ * away -, is asked again: after FIRST_META_AGAIN_MS, or at once when the reader presses [다시 시도], the browser says
+ * that the network is back, or the tab is looked at again. Until then the page has no document and none of its polls,
+ * so nothing else would bring it back. The message stays, said once (lineNote), until an answer comes. A document the
+ * reader opened meanwhile (switchDoc) stays: the viewer starts with that one. */
+async function openFirstDocument(): Promise<boolean> {
+  let again = () => {};
+  while (!META) {
+    try {
+      const meta = await readFirstMeta(() => again());
+      if (!META) setMeta(meta);
+      break;
+    } catch (error) {
+      if (isApiError(error) && error.status < 500) return false;
+    }
+    dropLeftLayer(); // no layer is up while the page waits for its document
+    await new Promise<void>((resolve) => {
+      const heard = new AbortController(),
+        timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);
+      again = () => {
+        clearTimeout(timer);
+        heard.abort();
+        resolve();
+      };
+      window.addEventListener('online', () => again(), { signal: heard.signal });
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (!document.hidden) again();
+        },
+        { signal: heard.signal },
+      );
+    });
+  }
+  sourceOk(FIRST_META_SOURCE);
+  return true;
+}
 // Starts the viewer: language, theme and layout, the document list and meta, pages, pins, this tab's kept draft, the
 // first-visit hint (touch or mouse), polling and notifications, then a pin link from the hash (#doc=&pin=) if there was
 // one.
@@ -1568,14 +1656,18 @@ async function boot() {
   // There's no keyboard shortcut on a touch device - "핀 저장 Ctrl+Enter" would just get clipped at phone width.
   setHtml($('#btn-save'), saveButtonLabel());
   await offlineAskDown(); // a page the worker answered from its copy starts from the stored reads (offline/flow.ts)
-  await loadDocs();
-  setDoc(initialDoc());
-  try {
-    setMeta(
-      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
-    );
-  } catch (error) {
+  const listed = await loadDocs();
+  if (!(await openFirstDocument())) {
+    dropLeftLayer(); // no layer comes back on a page with no document
     return;
+  }
+  // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
+  // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
+  // names another. Where that one cannot be read, the document already here stays.
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc) {
+    try {
+      setMeta(await readFirstMeta());
+    } catch (error) {}
   }
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
@@ -1596,8 +1688,9 @@ async function boot() {
   buildDoc();
   if (!hadWidth) autoFitWidth();
   bootVector();
-  const pinsLoaded = await loadPins();
+  // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
@@ -1642,6 +1735,13 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+// The last key listener: a key any other one took is left alone. What a wheel over the pages ends, such a key ends too.
+listenToScrollKeys(() => {
+  HAND_ON_PAGES();
+  dropOutlinePick();
+  stopHeadingJump();
+});
 boot();

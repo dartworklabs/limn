@@ -13,6 +13,7 @@ import argparse
 import ast
 import dataclasses
 import errno
+import io
 import ipaddress
 import os
 import shutil
@@ -376,6 +377,15 @@ class Port(unittest.TestCase):
             )
         self.assertIsNone(startup.probe_port("127.0.0.1", port))
 
+    def test_probe_refuses_a_number_that_is_no_port(self):
+        """A --port outside 1-65535 is one line naming the number, not the socket module's OverflowError."""
+        for port in (-5, 65536, 70000):
+            with self.subTest(port=port):
+                self.assertEqual(
+                    startup.probe_port("127.0.0.1", port),
+                    StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port),
+                )
+
     def test_no_free_port_is_a_refusal(self):
         """Every port of the range answers: the refusal names the range."""
         with mock.patch.object(startup.socket, "socket") as sock:
@@ -435,6 +445,12 @@ class Documents(unittest.TestCase):
         self.assertEqual(
             startup_documents.pick_documents(self.ms, [], "main.tex"), RunDocuments(None, self.ms / "main.tex")
         )
+
+    def test_an_empty_data_home_is_the_usual_one(self):
+        """`XDG_DATA_HOME= limn serve` kept its pins below the folder it was started in."""
+        usual = Path.home() / ".local/share"
+        self.assertEqual([startup.data_home(env) for env in ({}, {"XDG_DATA_HOME": ""})], [usual, usual])
+        self.assertEqual(startup.data_home({"XDG_DATA_HOME": "/d"}), Path("/d"))
 
     def test_state_dir(self):
         """--state-dir resolved, else the per-manuscript slug under the data home."""
@@ -689,6 +705,40 @@ class DocBuildArgs(unittest.TestCase):
             self.assertIn("figures.limnmap.json", refused.message)
 
 
+class UnusableStateFolder(unittest.TestCase):
+    """A --state-dir that cannot be made or written stops the start with one line that names it and the OS's reason."""
+
+    def setUp(self):
+        """A manuscript and the folder the state folders are put in."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / "main.tex").write_text(TEX, encoding="utf-8")
+
+    def test_a_folder_that_cannot_be_made_is_refused(self):
+        """The state folder's place is taken by a file, or lies under one."""
+        taken = self.root / "taken"
+        taken.write_text("a file\n", encoding="utf-8")
+        for state in (taken, taken / "state"):
+            with self.subTest(state=state.name):
+                argv = ["--manuscript", str(self.root), "--state-dir", str(state), "--no-build"]
+                got = ps.configure_run(ps.build_arg_parser().parse_args(argv), DEFAULT_ACCESS)
+                assert isinstance(got, StartupRefused), got
+                self.assertEqual(got.status, 1)
+                self.assertTrue(got.message.startswith("limn serve: cannot use the state folder %s: " % state))
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only directory")
+    def test_a_folder_that_cannot_be_written_is_refused(self):
+        """The folder is there but its lock file cannot be made."""
+        state = self.root / "state"
+        state.mkdir(mode=0o500)
+        self.addCleanup(state.chmod, 0o700)
+        self.assertEqual(
+            ps.hold_state(state),
+            StartupRefused("limn serve: cannot use the state folder %s: Permission denied" % state),
+        )
+
+
 class ManuscriptThroughALink(unittest.TestCase):
     """--manuscript given through a link (macOS's /var -> /private/var, a linked projects folder) is registered as the
     folder it leads to, and so is every document's folder and main file: the changes view places a pin and its
@@ -852,6 +902,20 @@ class DocumentClaims(unittest.TestCase):
 
 class Parser(unittest.TestCase):
     """serve_parser(): the command line takes the server's description, version and --float-envs default."""
+
+    def test_a_resolution_and_a_build_limit_are_positive_numbers(self):
+        """--dpi 0 started a server whose pages never came: every read of the document answered 500. It, a negative one
+        and a build limit no build can meet are usage errors, before anything is written."""
+        for option in ("--dpi", "--build-timeout"):
+            for value in ("0", "-150", "1.5"):
+                with (
+                    self.subTest(option=option, value=value),
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as said,
+                    self.assertRaises(SystemExit),
+                ):
+                    parse(option, value)
+                self.assertIn("%s: must be a positive integer" % option, said.getvalue())
+        self.assertEqual((parse("--dpi", "200").dpi, parse("--build-timeout", "60").build_timeout), (200, 60))
 
     def test_given_values_reach_help_version_and_defaults(self):
         """What the composition root passes is what `limn serve --help` / --version show and --float-envs defaults to."""
@@ -1064,7 +1128,7 @@ class DocArgs(unittest.TestCase):
         (self.ms / "sub" / "rr").mkdir(parents=True)
         (self.ms / "sub" / "rr" / "rr.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (self.ms / "sub" / "review.pdf").write_bytes(MINI_PDF)
-        (self.ms / "notes.docx").write_text("x")
+        (self.ms / "notes.xlsx").write_text("x")
         (Path(self.tmp.name) / "outside.tex").write_text(FIXTURE_TEX)
         self.paths = RunPaths(self.ms, self.ms / "main.tex", Path(self.tmp.name) / "st")
 
@@ -1141,10 +1205,10 @@ class DocArgs(unittest.TestCase):
                 "--doc rr: 파일이 없습니다: %s" % (rr / "none.tex"),
             ),
             (
-                "rr=답변서:notes.docx",
-                DocKindUnknown("rr", ms / "notes.docx"),
-                "--doc rr: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
-                % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.docx"),
+                "rr=답변서:notes.xlsx",
+                DocKindUnknown("rr", ms / "notes.xlsx"),
+                "--doc rr: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.xlsx"),
             ),
             (
                 "rv=코멘트:sub::review.pdf",

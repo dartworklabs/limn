@@ -25,12 +25,13 @@ import {
   setZoomed,
   COMPOSE,
   EDITOR,
+  hasChangesView,
 } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { savePrefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { drawDocTabs, hashDoc, hashPin, multiDoc, setHash, drawDocsMenu } from './view-tabs.ts';
+import { drawDocTabs, hashDoc, hashPin, hashSide, multiDoc, setHash, drawDocsMenu } from './view-tabs.ts';
 import { drawMeta } from './view-meta.ts';
 import { BUILD, processNextBuild, resetBuildForDoc } from './flow-build.ts';
 import { checkDocUpdate } from './flow-updates.ts';
@@ -40,7 +41,7 @@ import { refreshDoc } from './flow-rebuild.ts';
 import { NOTICE_HOST, isRecord } from '../platform/tables.ts';
 import { $, findMaybe, searchToPage, findAll, findElement } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
-import { DOC_KIND, LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
+import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery, pdoc } from './state.ts';
 import {
   changesView,
@@ -337,10 +338,13 @@ function drawNavigationView() {
   roveSegment($('#ns-view')); // the group's one Tab stop is the view now chosen (platform/segments.ts)
 }
 // A document's kept view (VIEW_BY, saveView): a Markdown or text document's reading line (line, off), or a PDF's top
-// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in.
+// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in. lines
+// is the source the reading line is counted in (ReadingPlace.lines), so that a document edited while the reader was
+// elsewhere opens at the same text; sessionStorage keeps the number alone (saveViews).
 interface KeptLineView {
   line: number;
   off: number;
+  lines?: readonly string[];
   lay: string | null;
   page?: undefined;
   frac?: undefined;
@@ -367,7 +371,7 @@ function saveView() {
   if (!DOC || !META) return;
   if (isMarkdownDoc()) {
     const anchor = markdownSurface().reading().shown === DOC ? markdownSurface().readingAnchor() : null;
-    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lay: LAYOUT });
+    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lines: anchor.lines, lay: LAYOUT });
     saveViews();
     return;
   } // its reading line
@@ -400,7 +404,8 @@ function forgetView(doc: string) {
 function saveViews() {
   if (multiDoc()) {
     try {
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries())));
+      const numbersAlone = (field: string, value: unknown) => (field === 'lines' ? undefined : value);
+      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
@@ -470,7 +475,7 @@ function restoreView(view: KeptView | undefined) {
   if (!view) return;
   if (isMarkdownDoc()) {
     markdownSurface().reading().want =
-      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, top: 0 } : null;
+      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, lines: view.lines } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });
@@ -487,12 +492,20 @@ function restoreView(view: KeptView | undefined) {
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
 // draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
 // destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
-// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box. retry is what [다시 시도]
+// does: the same switch with its arrival, unless the caller goes on after the switch itself - it then gives its whole
+// press, or the retry would open the document and forget what it was opened for.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc: string | undefined,
-  { keepMode = false, arrive }: { keepMode?: boolean; arrive?: () => void } = {},
+  {
+    keepMode = false,
+    arrive,
+    retry = () => {
+      void switchDoc(doc, { keepMode, arrive });
+    },
+  }: { keepMode?: boolean; arrive?: () => void; retry?: () => void } = {},
 ): Promise<boolean> {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
@@ -521,13 +534,14 @@ async function switchDoc(
           query: withDocQuery('', doc),
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
-          retry: () => {
-            switchDoc(doc, { keepMode });
-          },
+          retry,
         })
       ).data;
     } catch (error) {
-      if (seq === SWITCHSEQ) documentWork().restoreDraft();
+      if (seq === SWITCHSEQ) {
+        documentWork().restoreDraft();
+        if (DOC) setHash(DOC); // a link's new entry, or the one back or forward went to, names the document that failed
+      }
       return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
@@ -537,7 +551,9 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
-    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    // The old PDF was still interactive during the read. What was picked and written there meanwhile is its draft, and
+    // its pick and translation must end before DOC changes.
+    documentWork().parkDraft();
     endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
@@ -553,7 +569,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
@@ -591,6 +607,15 @@ let SWITCH_TO: { k: string; seq: number; nav: number } | null = null;
 function switchPending(doc: string) {
   const pending = SWITCH_TO;
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
+}
+// Ends the switch that still waits for its document's meta, if one does: the reader stays on the document on screen, whose
+// draft and address come back as they do when the other document cannot be opened, and the late answer opens nothing.
+function endPendingSwitch() {
+  if (!SWITCH_TO || !switchPending(SWITCH_TO.k)) return;
+  SWITCH_TO = null;
+  setSwitchseq(SWITCHSEQ + 1);
+  documentWork().restoreDraft();
+  if (DOC) setHash(DOC);
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
 // background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
@@ -639,14 +664,19 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows. A link to a pin is left to the pins' own listener, which opens the pin's
-// document itself (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before
-// that listener reads it.
+// with the side document the pane shows. With its document on screen already no switch writes it, and an entry from
+// before the pane opened, or a side document that is none of the instance's, would leave the address without the one
+// shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
+// (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
+// reads it. An address that names no document of the instance, or only one for the side pane, names the ones on screen
+// again.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc !== DOC && docInfo(doc)) {
+    if (!switchPending(doc)) switchDoc(doc, { keepMode: true });
+  } else if ((doc || hashSide()) && DOC && docInfo(DOC)) setHash(DOC);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -654,7 +684,7 @@ function viaDoc(id: number, then: (id: number) => void) {
   const pin = OPEN_ALL.find((x) => x.id === id);
   if (!pin || pdoc(pin) === DOC || !docInfo(pdoc(pin))) return false;
   const doc = pdoc(pin),
-    opening = switchDoc(doc),
+    opening = switchDoc(doc, { retry: () => then(id) }),
     visit = SWITCHSEQ;
   opening.then(() => {
     if (DOC === doc && visit === SWITCHSEQ) then(id);
@@ -676,6 +706,7 @@ export {
   saveView,
   switchDoc,
   switchPending,
+  endPendingSwitch,
   viaDoc,
 };
 export type { KeptView };

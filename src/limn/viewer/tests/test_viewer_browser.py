@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -1540,6 +1541,90 @@ class ScopedViewer(RevisionPins):
         self.assertEqual(page.get_attribute("#revision-other-toggle", "aria-expanded"), "false")
         self.assertFalse(self.visible(page, "#revision-other"))
         self.assertNotIn("blueberries", page.inner_text("#revision-diff"))
+
+
+class ChangedFiles(RevisionPins):
+    """What Git's history says of a closed pin's own file."""
+
+    def close(self, pid: int, ref: str, *changes: dict) -> None:
+        """Close pin pid as the agent does, with ref as its reference and the changes it records."""
+        ps.APP.pin_lifecycle.close_pin(
+            pid,
+            post_authority(ps.APP.pin_lifecycle.context().store, dict(LOCAL_ACTOR), "close", pid),
+            CloseRequest(reply="done", ref=ref, changes=changes),
+        )
+
+    def part(self, name: str) -> Path:
+        """A second manuscript file of twenty numbered lines, committed."""
+        path = self.main.parent / name
+        path.write_text("".join("Line %d.\n" % n for n in range(1, 21)), encoding="utf-8")
+        self.commit("add a part")
+        return path
+
+    def reword(self, path: Path, line: int) -> str:
+        """Commit path with that line reworded; the commit."""
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Line %d.\n" % line, "Line %d, reworded.\n" % line), encoding="utf-8")
+        return self.commit("reword line %d" % line)
+
+    def test_a_closed_pins_lines_are_followed_through_later_commits(self):
+        """What its number goes to: the place the lines have now. The manuscript is a folder of its repository, and git
+        writes a name that is not plain ASCII in quotes, each byte escaped."""
+        for name in ("plain.tex", "한글 장.tex"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                fixed = self.reword(path, 8)
+                change = lifecycle_input.CloseChange(str(path.resolve()), 8, 8).record()
+                self.close(pid, fixed[:8], change)
+                path.write_text("One.\nTwo.\nThree.\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+                self.commit("three lines above")
+                page = self._page = self.open(0, lang="ko", **DEVICES["desktop"])
+                place = page.evaluate("id=>historyLines(findAnyPin(id)).then(at=>at&&[at.lo,at.hi])", pid)
+                self.assertEqual(place, [11, 11])
+
+    def test_the_commit_that_changed_a_pins_lines_is_found_in_a_file_with_any_name(self):
+        """[View changes] of a pin closed without a commit: the change of its lines, not the newest change of another
+        file, and the file under its own name."""
+        for name in ("plain.tex", "한글 장.tex"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                changed = self.reword(path, 8)
+                self.write(NEW.replace("Filler two.", "Filler two, again."))
+                self.commit("another file, later")
+                self.close(pid, "-")
+                page = self.open_change("desktop", "ko", pid)
+                self.assertEqual(page.evaluate("[REVISION_VIEW.commit,REVISION_VIEW.target.via]"), [changed, "lines"])
+                self.assertEqual(page.inner_text("#revision-diff .rd-file .rd-code"), "ms/" + name)
+                self.assertIn("reworded", page.inner_text("#revision-diff .rd-add"))
+
+    def test_a_line_of_another_file_is_never_marked_as_the_pins(self):
+        """The commit a reference names may leave the pin's file alone: a macro changed for it, say."""
+        path = self.part("macros.tex")
+        pid = add_pin({"file": str(self.main), "lo": 8, "hi": 8, "page": 1, "note": "main"}, A).record["id"]
+        self.close(pid, self.reword(path, 8)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        self.assertIn("reworded", page.inner_text("#revision-diff"))
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
+
+    def test_a_change_beside_the_pins_lines_is_not_called_theirs(self):
+        """The commit a reference names changed a line four below the pin's, so near that the diff ends one line short of
+        them: none is marked, and the guide line says that the change is beside them."""
+        path = self.part("part.tex")
+        pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+        self.close(pid, self.reword(path, 12)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        page.wait_for_function(
+            "document.querySelector('#revision-pin').innerText.includes('핀 범위 줄 자체는 바뀌지 않았고')"
+        )
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
 
 
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).

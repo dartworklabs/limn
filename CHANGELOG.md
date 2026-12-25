@@ -1,5 +1,98 @@
 # Changelog
 
+## 0.6.0 — 2026-12-25
+
+New:
+
+- Review Hangul and Word documents (`.hwp`, `.hwpx`, `.docx`). Drag over a
+  sentence, a table cell or a text box, and the pin points to that paragraph.
+  Your agent changes that one paragraph in the original file with the new
+  command `limn para`; the rest of the file stays as it was. Limn draws the
+  pages with free tools in Docker, so neither Hancom Office nor Word is needed:
+  run `limn para setup` once, which takes some minutes and about 0.7 GB. Lines
+  and pages can break differently from the word processor.
+- **Changes** shows a changed paragraph of these documents before and after,
+  with the changed words marked, and so does the card of a pin.
+- `limn doctor` says how to open what is in a folder: which file is the main
+  one, what is missing, whether it is open already, and the command to run next.
+  It changes nothing. The `limn` skill now starts from it, so "open this paper
+  on my phone" is enough to tell an agent.
+- Press "Figure 3", "Table 1" or "Eq. (2)" in the text to see that figure, table
+  or equation in a card, also in a PDF without links, such as one made with
+  Word. Drag the card's corner to enlarge it, move it by its title, or pinch.
+
+Access. Update soon if agents reach your instance with tokens, or if its state
+folder is on a drive that can go away:
+
+- A token that was revoked or mistyped is refused however it is written after
+  `Bearer`, or without that word. With a tab or a pasted blank in the header,
+  the request was answered as the person or the local agent at that address.
+- When the state folder is away while the server runs, nobody new gets in. An
+  instance with managed access used to admit everyone then.
+
+Changed:
+
+- A landscape page among upright ones is drawn as wide as they are. One such
+  page used to make all the others smaller. It is now smaller than its printed
+  size at 100 %. Slides and figures are as before.
+- A pin follows its paragraph when the paragraph is split, cut short or gets a
+  new neighbour, and when a suggested edit is put in as it was written. It used
+  to be marked as lost.
+- The scroll keys (Page Down, Space, the arrows, Home and End) move a document
+  that was just opened.
+- The first page comes up sooner on a slow line, and the next visit downloads
+  only what changed.
+- On a wide screen the page is fitted again when the pin panel opens or folds,
+  unless you chose a zoom.
+
+Fixed:
+
+- Pins and notes:
+  - the number of a pin on a paragraph that opens a page stands on that page,
+    not on the foot of the one before, and **View** goes there;
+  - a note, a reply or a suggested edit that could not be saved is kept and said
+    so, also when the connection is lost, the browser's storage is full, or
+    another document is opened meanwhile;
+  - a deleted pin no longer comes back into the list before the server has
+    answered, and one that somebody restores meanwhile is shown again;
+  - a drag picks the right lines in more tables, displayed equations, beamer
+    frames and pages with a figure beside the text.
+- **Changes** and comparisons:
+  - only the changed words of a long paragraph are marked;
+  - the comparison PDF takes manuscripts in Latin-1 and other 8-bit encodings,
+    and files read with `\input x` or `\import`;
+  - a merge shows its changes whatever your Git settings are;
+  - the place you were reading stays when the document is edited above it.
+- Markdown: a diagram whose labels break their lines with `<br/>` is drawn.
+- Builds:
+  - a relative link to a file outside the manuscript folder is followed;
+  - a Typst manuscript can use its own citation style, plugins and themes;
+  - TeX and figure commands end with the server.
+- `--git-pull` goes on after a slow download instead of starting it anew, and
+  says when the branch is gone or cannot be merged.
+- Search finds a phrase over a line's end also in widely spaced text, and in a
+  manuscript with line numbers in its margin.
+- Safari, Firefox, touch screens, the keyboard and screen readers: many small
+  faults, such as a second finger that took over a drag, a number hidden under
+  the bottom bar, or a focus lost after a card was closed.
+- The commands: `limn add`, `start`, `update`, `migrate` and `remove` say what
+  failed and stop, and a command that was interrupted can be run again. A full
+  disk or a damaged line in a state file no longer loses pins.
+
+For agents, the HTTP API and `pins.md` keep what they had and gain:
+
+- the document kinds `hwp` and `word`, in which `lo`, `hi` and `L41-L43` are
+  paragraph numbers. Their subsection in `pins.md` ends with
+  `— 번호는 문단 번호`;
+- `format_only` and `unread` in the answer of `GET /api/revision-diff` for these
+  two kinds;
+- gzip for the page and the viewer's own files, and an `ETag` on those files.
+
+A malformed request is answered `400`, and a header that carries a Limn token
+without being `Authorization: Bearer <token>` is answered `401`. Close a pin on
+a Hangul or Word document with its commit as `ref` and the paragraphs in
+`changes`, so that the reviewer sees them before and after.
+
 ## 0.5.3 — 2026-12-24
 
 - **Changes** keeps to the history of the document. This matters when people who

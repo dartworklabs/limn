@@ -107,7 +107,8 @@ class Repo:
         assert isinstance(source, ReadDoc) and isinstance(translation, ReadDoc)
         alignment = align(source.blocks, translation.blocks, False)
         kept = history or KeptHistory()
-        return compute_lag(alignment, source.lines, translation.lines, self.root, kept, budget or Budget())
+        git_lines = {**source.git_lines, **translation.git_lines}
+        return compute_lag(alignment, source.lines, translation.lines, self.root, kept, budget or Budget(), git_lines)
 
     def rows(self, history: KeptHistory | None = None) -> tuple[LagRow, ...]:
         outcome = self.lag(history=history).outcome

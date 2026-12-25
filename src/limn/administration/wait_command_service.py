@@ -159,11 +159,15 @@ def _address(url: str) -> SplitResult:
 
 def url_target(url: str, value: str | None, own_listener: OwnListener) -> Target:
     """The target `limn wait --url` asks, with the token of LIMN_TOKEN. The token goes over https, or to this
-    account's own listener on the loopback address; ValueError for plain http elsewhere."""
+    account's own listener on the loopback address; ValueError for plain http elsewhere, and for a token that no
+    header can hold, without naming it: http.client would print it whole."""
     parts = _address(url)
     host, port = parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
     if value and parts.scheme == "http" and not _is_loopback(host):
         raise ValueError("LIMN_TOKEN is not sent over plain http to %s; use its https address" % host)
+
+    if value and not (value.isascii() and value.isprintable() and " " not in value):
+        raise ValueError("LIMN_TOKEN holds a space, a line end or another character that no token has; set it again")
 
     def token() -> TokenChoice:
         """The token of the environment, if it may go to who listens now."""

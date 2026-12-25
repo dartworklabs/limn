@@ -19,9 +19,13 @@ HELP = """\
 limn {version} — pin a spot in a manuscript PDF and get back the source lines
 
   limn serve --manuscript <dir> [server options]  run one server now (limn serve --help)
+  limn doctor [folder|file]                       say how to open what is there: what is missing, whether it is open
+                                                  already, and the command to run next. It changes nothing
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
+  limn para show|set|insert|delete <document> ... | setup
+                                                  show or change one paragraph of a HWP or Word document
   limn skill [references/<name>.md] | --install <dir> [--force]
                                                   print the agent skill of this version, or write it into <dir>
   limn version                                    print the installed version
@@ -93,23 +97,29 @@ def own_listener(port: int) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, skill, token and member run
-    here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
-    that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
-    of `token` / `member` is one `limn: ...` line on stderr and status 1."""
+    """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, para, skill, token
+    and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
+    anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
+    of `token` / `member` is one `limn: ...` line on stderr and status 1. Ctrl+C ends serve and wait with status 130."""
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
         sys.stdout.write(usage)
         return 0
     if cmd in ("version", "--version", "-V"):
+        if len(args) > 1:
+            print(f"limn: unknown argument: {args[1]}", file=sys.stderr)
+            return 1
         print("limn %s" % __version__)
         return 0
     if cmd == "serve":
-        from limn import server
+        try:
+            from limn import server
 
-        sys.argv = ["limn serve", *args[1:]]
-        server.main()
+            sys.argv = ["limn serve", *args[1:]]
+            server.main()
+        except KeyboardInterrupt:  # how a person ends it; what it had open is closed by now
+            return 130
         return 0
     if cmd == "demo":
         from limn import server
@@ -122,6 +132,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temporary_token,
             )
         except (RuntimeError, ValueError, OSError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
+    if cmd == "doctor":
+        from limn.administration import CliError, cmd_doctor
+        from limn.builds import container_office, container_tex
+
+        try:
+            return cmd_doctor(args[1:], own_listener, container_tex, container_office)
+        except (CliError, ValueError, OSError) as e:
             print(f"limn: {e}", file=sys.stderr)
             return 1
     if cmd == "migrate":
@@ -151,6 +170,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except KeyboardInterrupt:
             return 130
+    if cmd == "para":
+        from limn.builds import set_up_office
+        from limn.paragraph_edit import cmd_para
+
+        return cmd_para(args[1:], set_up_office)
     if cmd == "skill":
         from limn.administration import CliError, cmd_skill
 

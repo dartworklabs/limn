@@ -20,13 +20,14 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, final
 
-from limn.platform.files import atomic_write, store_lock
+from limn.platform.files import atomic_write, store_lock, text_if_there
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
 from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, ManagedAccess, is_role, role_value, valid_login
 
@@ -73,13 +74,14 @@ class PeopleUnreadable:
 
 def load_people(path: Path) -> list[Row] | PeopleUnreadable:
     """The valid entries of the people.json at path (valid_people); [] when the file does not exist (nobody recorded
-    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read, is not UTF-8 JSON, is nested past
-    the parser's depth, or is not a people file. An entry that is not a person is dropped as before; only a file that
-    is not a people file as a whole is unreadable."""
+    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read (a link to a file that is away
+    included), is not UTF-8 JSON, is nested past the parser's depth, or is not a people file. An entry that is not a
+    person is dropped as before; only a file that is not a people file as a whole is unreadable."""
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
+        text = text_if_there(path)
+        if text is None:
+            return []
+        d = json.loads(text)
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:
@@ -151,8 +153,9 @@ def record_person(
     managed: Callable[[], ManagedAccess],
 ) -> bool:
     """Records a person into people.json (only written for a new person, a name/picture change, or when last_seen is
-    stale past PEOPLE_TOUCH_S). The caller has already left out local/agent actors and actors without a login. The
-    request continues even if the write fails (only a warning). Returns True if it wrote.
+    stale past PEOPLE_TOUCH_S or lies ahead of now: the clock was set back). The caller has already left out
+    local/agent actors and actors without a login. The request continues even if the write fails (only a warning).
+    Returns True if it wrote.
 
     A person's `role` (set with `limn member`) is kept as-is. A person seen for the first time gets no role field (=
     default_role) unless `role` is given and differs from it (the local owner is recorded as owner). The file is
@@ -178,7 +181,7 @@ def record_person(
     name, pic = actor.get("name") or login, actor.get("pic")
     key = (str(book.path), login)
     seen = book.seen.get(key)
-    if seen and seen[0] == name and seen[1] == pic and now - seen[2] < PEOPLE_TOUCH_S:
+    if seen and seen[0] == name and seen[1] == pic and 0 <= now - seen[2] < PEOPLE_TOUCH_S:
         return False
     with book.lock:
         try:
@@ -265,9 +268,20 @@ def current_owner(path: Path, login: str) -> bool:
     return len(matches) == 1 and _is_owner(matches[0])
 
 
-def _guard_last_owner(rows: list[Row], hit: Row, login: str) -> None:
-    """Raises LastOwner for login when hit, its entry, is the only owner in rows."""
-    if _is_owner(hit) and sum(1 for x in rows if _is_owner(x)) == 1:
+def deciding_rows(rows: Iterable[Row]) -> dict[str, Row]:
+    """{login: the row that says what they may do}. A file edited by hand may hold several rows of one login; every
+    reader goes by the last (limn.security.access.roles_of), so an edit judges by it too."""
+    return {row_login(x): x for x in rows}
+
+
+def _owners(rows: Iterable[Row]) -> list[str]:
+    """The logins that are owners, each once, in the order of their first rows."""
+    return [login for login, row in deciding_rows(rows).items() if _is_owner(row)]
+
+
+def _guard_last_owner(rows: list[Row], login: str) -> None:
+    """Raises LastOwner for login when they are the only owner in rows."""
+    if _owners(rows) == [login]:
         raise LastOwner(login)
 
 
@@ -291,33 +305,35 @@ def add_member(rows: list[Row], login: str, role: str, name: str | None) -> tupl
 
 
 def set_member_role(rows: list[Row], login: str, role: str) -> tuple[Row | None, MemberChange | None]:
-    """Sets login's role in rows -> the entry, or None if login is not in rows. The change is `member_role` {login,
-    role, previous_role}, or None when the effective role stays the same (the field is still written). Edits rows in
-    place and takes no lock. Raises ValueError for an unknown role and LastOwner when the entry is the only owner and
-    role is not owner."""
+    """Sets login's role in every row they have -> the entry that decides (deciding_rows), or None if login is not in
+    rows. The change is `member_role` {login, role, previous_role}, or None when the effective role stays the same (the
+    field is still written). Edits rows in place and takes no lock. Raises ValueError for an unknown role and LastOwner
+    when login is the only owner and role is not owner."""
     if not is_role(role):
         raise ValueError("role must be one of %s: %r" % (", ".join(ROLES), role))
-    hit = next((x for x in rows if x["login"] == login), None)
+    hit = deciding_rows(rows).get(login)
     if hit is None:
         return None, None
     before = role_value(hit.get("role"))
     if role != "owner":
-        _guard_last_owner(rows, hit, login)
-    hit["role"] = role
+        _guard_last_owner(rows, login)
+    for row in rows:
+        if row_login(row) == login:
+            row["role"] = role
     if before == role:
         return hit, None
     return hit, MemberChange("member_role", {"login": login, "role": role, "previous_role": before})
 
 
 def remove_member(rows: list[Row], login: str) -> tuple[Row | None, MemberChange | None]:
-    """Removes login from rows -> the removed entry and its `member_removed` {login, previous_role} change, or
-    (None, None) if login is not in rows. Edits rows in place and takes no lock. Raises LastOwner when the entry is
-    the only owner."""
-    hit = next((x for x in rows if x["login"] == login), None)
+    """Removes every row of login from rows -> the entry that decided (deciding_rows) and its `member_removed` {login,
+    previous_role} change, or (None, None) if login is not in rows. Edits rows in place and takes no lock. Raises
+    LastOwner when login is the only owner."""
+    hit = deciding_rows(rows).get(login)
     if hit is None:
         return None, None
-    _guard_last_owner(rows, hit, login)
-    rows.remove(hit)
+    _guard_last_owner(rows, login)
+    rows[:] = [x for x in rows if row_login(x) != login]
     return hit, MemberChange("member_removed", {"login": login, "previous_role": role_value(hit.get("role"))})
 
 
@@ -351,9 +367,9 @@ def people_transaction(
         rows = load_people(state / PEOPLE_FILE)
         if type(rows) is PeopleUnreadable:
             raise PeopleUnusable(rows.reason)
-        owners = [row_login(x) for x in rows if _is_owner(x)]
+        owners = _owners(rows)
         out, changes = step(rows)
-        if owners and not any(_is_owner(x) for x in rows):
+        if owners and not _owners(rows):
             raise LastOwner(owners[0])
         atomic_write(state / PEOPLE_FILE, people_text(rows), mode=0o600)
         for change in changes:
@@ -367,7 +383,9 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
     """@-tag candidates {login: {login,name,pic?,last_seen?}} - from people.json rows plus flat actor facts.
     The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it is not a dict with a
     non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
-    later one only fills a missing pic, and a people.json last_seen is kept. Pure: the caller reads the rows."""
+    later one only fills a missing pic, and a people.json last_seen is kept. A name comes with its letters composed
+    (NFC), whatever form it is stored in, so that what is typed after an '@' matches it. Pure: the caller reads the
+    rows."""
     out: dict[str, Row] = {}
 
     def add(a: object, seen: object = None) -> None:
@@ -384,6 +402,8 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
         add(x, x.get("last_seen"))
     for actor in actors:
         add(actor)
+    for person in out.values():
+        person["name"] = unicodedata.normalize("NFC", f"{person['name']}")
     return out
 
 

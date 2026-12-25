@@ -17,7 +17,7 @@ import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
-import { limitText, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
+import { limitReason, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
 import { buildApart, newApartParser, parseApart, stopApartParse } from '../markdown/flow-apart.ts';
 import type { ApartParser } from '../markdown/flow-apart.ts';
 import { $, findAll, findElement } from '../platform/dom.ts';
@@ -26,6 +26,8 @@ import { isMarkdownDoc, isTextDoc, withDocQuery } from '../documents/state.ts';
 import { REVISION_VIEW, setTargetGuideLine, revisionKey, revisionCurrent, revisionPinFor } from './state.ts';
 import { drawPinGuide } from './view-pin-guide.ts';
 import { hunkRanges } from './rules-diff.ts';
+import { PAIR_LIKENESS, commonSubsequence, wordLikeness, wordsOfText } from './rules-sequence.ts';
+import type { CompareBudget, CompareStep } from './rules-sequence.ts';
 // RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parser (markdown/flow-apart.ts), the change
 // groups in order (stops, each the blocks of one change) and the one the navigator is at, the drawn column (root) and
 // the observer that lays its gutter chips out again when its width changes (ro), the status line it said (line) and
@@ -57,8 +59,6 @@ const RENDERED_COMPARE: RenderedCompareState = {
   line: '',
   said: null,
 };
-// the most cells one block or word comparison fills; past it the blocks between the common ends are all changed
-const MAX_DIFF_CELLS = 4e6;
 // The most steps one compare spends matching (every subsequence's table cells) and pairing (the words of each pair of
 // blocks it weighs): past it no more blocks are paired and no more words marked - what is left is added and taken out
 // as it is, at once.
@@ -74,15 +74,6 @@ function isDrawnFromMarkdown() {
   return isMarkdownDoc() && !isTextDoc();
 }
 // ---------------- Blocks and their keys
-// One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
-// added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
-// and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
-interface CompareStep {
-  t: string;
-  a: number;
-  b: number;
-  how?: string[];
-}
 type CompareUnit = {
   el: HTMLElement;
   tag: string;
@@ -97,6 +88,11 @@ type CompareUnit = {
   lo: number;
   hi: number;
 };
+// The lines of its side's source a drawn block came from; 0 when the block does not say.
+function sourceLines(block: HTMLElement) {
+  const first = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo: first, hi: +(block.dataset.hi || block.dataset.rHi || first) };
+}
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
 function isNestedBlock(element: Element) {
@@ -172,8 +168,6 @@ function compareUnits(root: HTMLElement): CompareUnit[] {
         .filter((image) => isOwnPart(unit, image))
         .map((image) => (image.getAttribute('alt') || '').replace(/\s+/g, ' ').trim())
         .join('\u0001');
-    const firstLine = +(unit.dataset.lo || unit.dataset.rLo || 0),
-      lastLine = +(unit.dataset.hi || unit.dataset.rHi || firstLine);
     out.push({
       el: unit,
       tag,
@@ -185,8 +179,7 @@ function compareUnits(root: HTMLElement): CompareUnit[] {
       box,
       grp: groupBoxes,
       alts,
-      lo: firstLine,
-      hi: lastLine,
+      ...sourceLines(unit),
     });
   }
   return out;
@@ -373,92 +366,10 @@ function unitReferences(unit: HTMLElement, selector: string, skip?: Set<Element>
   return out.join(' ');
 }
 // ---------------- Comparing sequences
-// A compare's work budget (COMPARE_WORK_STEPS steps), spent by commonSubsequence, blockOps and markChangedWords.
-type CompareBudget = { left: number };
+// A new compare's work budget (COMPARE_WORK_STEPS steps).
 function newCompareBudget(): CompareBudget {
   return { left: COMPARE_WORK_STEPS };
 }
-// The longest common subsequence of left and right (same tests two items) as ops in order - {t:'eq',a,b}, {t:'del',a},
-// {t:'ins',b} - its common ends taken first, and within each gap the deletions before the insertions. Its table's cells
-// are spent from budget (when given); past MAX_DIFF_CELLS or what the budget has left the middle is all deleted and
-// inserted (never a wrong match) and the budget is spent out, so the compare pairs nothing more. Pure but for the
-// budget.
-function commonSubsequence<Item>(
-  left: Item[],
-  right: Item[],
-  same: (first: Item, second: Item) => boolean,
-  budget?: CompareBudget,
-): CompareStep[] {
-  const ops: CompareStep[] = [];
-  let start = 0;
-  while (start < left.length && start < right.length && same(left[start], right[start])) start++;
-  let leftEnd = left.length,
-    rightEnd = right.length;
-  while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
-    leftEnd--;
-    rightEnd--;
-  }
-  for (let i = 0; i < start; i++) ops.push({ t: 'eq', a: i, b: i });
-  const leftGap = leftEnd - start,
-    rightGap = rightEnd - start;
-  if (budget) budget.left -= left.length + right.length; // the ends just walked
-  if (leftGap * rightGap > MAX_DIFF_CELLS || (budget && leftGap * rightGap > budget.left)) {
-    if (budget && leftGap * rightGap) budget.left = 0;
-    for (let i = start; i < leftEnd; i++) ops.push({ t: 'del', a: i, b: -1 });
-    for (let j = start; j < rightEnd; j++) ops.push({ t: 'ins', a: -1, b: j });
-  } else {
-    if (budget) budget.left -= leftGap * rightGap;
-    const rowWidth = rightGap + 1,
-      table = new Uint32Array((leftGap + 1) * rowWidth);
-    for (let i = leftGap - 1; i >= 0; i--)
-      for (let j = rightGap - 1; j >= 0; j--)
-        table[i * rowWidth + j] = same(left[start + i], right[start + j])
-          ? table[(i + 1) * rowWidth + j + 1] + 1
-          : Math.max(table[(i + 1) * rowWidth + j], table[i * rowWidth + j + 1]);
-    let leftAt = 0,
-      rightAt = 0;
-    while (leftAt < leftGap && rightAt < rightGap) {
-      if (same(left[start + leftAt], right[start + rightAt])) {
-        ops.push({ t: 'eq', a: start + leftAt, b: start + rightAt });
-        leftAt++;
-        rightAt++;
-      } else if (table[(leftAt + 1) * rowWidth + rightAt] >= table[leftAt * rowWidth + rightAt + 1]) {
-        ops.push({ t: 'del', a: start + leftAt, b: -1 });
-        leftAt++;
-      } else {
-        ops.push({ t: 'ins', a: -1, b: start + rightAt });
-        rightAt++;
-      }
-    }
-    for (; leftAt < leftGap; leftAt++) ops.push({ t: 'del', a: start + leftAt, b: -1 });
-    for (; rightAt < rightGap; rightAt++) ops.push({ t: 'ins', a: -1, b: start + rightAt });
-  }
-  for (let k = 0; k < left.length - leftEnd; k++) ops.push({ t: 'eq', a: leftEnd + k, b: rightEnd + k });
-  return ops;
-}
-// The words and marks of a text (pure): letters and digits together, every other visible character alone.
-function wordsOfText(text: string) {
-  return String(text).match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
-}
-// How alike two texts are, from their words (wordsOfText, found once per block however many blocks it is weighed
-// against): twice the words they share over all their words (1 for two empty texts). Pure.
-function wordLikeness(left: string[], right: string[]) {
-  if (!left.length && !right.length) return 1;
-  const counts = new Map<string, number>();
-  let shared = 0;
-  for (const word of left) counts.set(word, (counts.get(word) || 0) + 1);
-  for (const word of right) {
-    const count = counts.get(word) || 0;
-    if (count) {
-      shared++;
-      counts.set(word, count - 1);
-    }
-  }
-  return (2 * shared) / (left.length + right.length);
-}
-// the likeness above which a taken-out block and an added one of the same kind in one gap are one block changed in
-// place
-const PAIR_LIKENESS = 0.4;
 // the fewest characters a block taken out and an identical one added elsewhere need to count as one moved block
 const MOVE_MIN_CHARS = 6;
 // The block ops of two sides (pure over the units, but for the budget): commonSubsequence over the keys, then in each
@@ -1059,11 +970,13 @@ function layColumn(
       previous = placeTakenOut(block, unit.el, oldRoot, previous, next(index), newRoot, boxes);
       return;
     }
-    // blocks moved together (a section) leave one line: the first one's, widened to their lines
+    // blocks moved together (a section), standing together where they are now too, leave one line: the first one's,
+    // widened to their lines
     const last = index > 0 ? ops[index - 1] : null;
     if (
       last &&
       last.t === 'from' &&
+      operation.b === last.b + 1 &&
       previous &&
       previous.classList.contains('mdc-ghost') &&
       parentBoxTag(unit.el, oldRoot) === parentBoxTag(oldUnits[last.a].el, oldRoot)
@@ -1274,19 +1187,22 @@ function compareSideDraw() {
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
-// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
-// live() is false.
+// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root}, or {why} and whether it may be drawn
+// when asked for again (again: the parser did not load); {root:null,why:''} once live() is false.
 async function drawSide(
   lines: string[] | null | undefined,
   live: () => boolean,
-): Promise<{ root: HTMLElement | null; why?: string }> {
+): Promise<{ root: HTMLElement | null; why?: string; again?: boolean }> {
   if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
-  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
+  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitReason(MARKDOWN_LIMIT.NUL) };
   const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
-  if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
+  if (!parsed.ok) {
+    const limit = String(parsed.limit || MARKDOWN_LIMIT.ERROR);
+    return { root: null, why: limitReason(limit), again: limit === MARKDOWN_LIMIT.LOAD };
+  }
   const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
-  return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
+  return root ? { root } : { root: null, why: live() ? limitReason(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document
 // docKey: reads both sides, draws and compares them, lays them out in one column, rings a pin's blocks when the view
@@ -1333,6 +1249,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     scope = pinDiff && pinDiff.data ? { ...(pinDiff.data.scope || {}), whole: String(pinDiff.data.diff || '') } : null;
   } catch (error) {
     if (live()) {
+      RENDERED_COMPARE.key = ''; // coming back to [그린 비교], or pressing it again, reads again
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       pane.replaceChildren(
         compareNotice(
@@ -1362,6 +1279,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
   if (!live()) return;
   if (!oldSide.root || !newSide.root) {
+    if (oldSide.again || newSide.again) RENDERED_COMPARE.key = ''; // as after a failed read of the two versions
     pane.replaceChildren(
       compareNotice(
         translateTemplate('그려 비교하지 못했습니다 — {why}', {
@@ -1424,7 +1342,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
-  const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
+  const at = ringPinBlocks(pinTarget, scope, newUnits, answer, view);
   sayCompareStatus(answer, counts, missingOld || missingNew);
   if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
@@ -1512,17 +1430,20 @@ function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
     sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
-// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
-// the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
-// changed ones first. The compare is the whole commit's (ADR-0031 D6: it has no pin-only side), so when the pin owns
-// part of it the line says so and points at [소스 diff], which shows the pin's hunks alone. Returns the change group to
-// open at (-1: none), and leaves on the pin the line the guide says (pinTarget.mdcMsg).
-/** @param side the new side GET /api/revision-source gave */
+// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks - those of the new side whose lines meet the
+// pin's own changes (the server's hunks of the pin, scope) or else its lines, and those the changes took out, which
+// only the old side has - ringed in the review colour, the changed ones first. The compare is the whole commit's
+// (ADR-0031 D6: it has no pin-only side), so when the pin owns part of it the line says so and points at [소스 diff],
+// which shows the pin's hunks alone. Returns the change group to open at (-1: none), and leaves on the pin the line the
+// guide says (pinTarget.mdcMsg).
+/** @param sides what GET /api/revision-source gave
+ * @param column the two sides laid in one (layColumn) */
 function ringPinBlocks(
   pinTarget: RevTarget | null,
   scope: ComparePinScope | null,
   newUnits: CompareUnit[],
-  side: RevisionSide | null,
+  sides: RevisionSources,
+  column: HTMLElement,
 ) {
   const target = REVISION_VIEW.target;
   if (target && !pinTarget)
@@ -1532,23 +1453,26 @@ function ringPinBlocks(
   // now. A hunk counts git's lines (LF only); the blocks count the screen's (the side's lines): gitToScreenRange turns
   // one into the other
   const firstLine = pinTarget.lo || 0,
-    map = side && side.git_line_starts,
-    lineCount = side && side.lines ? side.lines.length : 0,
-    hunks = (diff: string) => hunkRanges(diff).map((range) => gitToScreenRange(map, lineCount, range));
+    hunks = (diff: string, which: 'old' | 'new') => {
+      const side = sides[which];
+      return hunkRanges(diff, which).map((range) =>
+        gitToScreenRange(side && side.git_line_starts, side && side.lines ? side.lines.length : 0, range),
+      );
+    },
+    within = (block: { lo: number; hi: number }, ranges: number[][]) =>
+      !!block.lo && ranges.some(([first, last]) => block.hi >= first && block.lo <= last);
   const part = !!scope && scope.mode === SCOPE_MODE.PIN,
-    ranges = part
-      ? hunks(scope.diff)
-      : scope && scope.hunks !== undefined && scope.hunks > 0
-        ? hunks(scope.whole)
-        : [[firstLine, pinTarget.hi || firstLine]];
-  const meets = newUnits.filter(
-    (unit) => unit.lo && ranges.some(([first, last]) => unit.hi >= first && unit.lo <= last) && unit.el.isConnected,
-  );
-  const changed = meets.filter((unit) => unit.el.dataset.mdc);
+    diff = part ? scope.diff : scope && scope.hunks !== undefined && scope.hunks > 0 ? scope.whole : null,
+    ranges = diff === null ? [[firstLine, pinTarget.hi || firstLine]] : hunks(diff, 'new'),
+    takenOut = diff === null ? [] : hunks(diff, 'old');
+  const meets = newUnits.filter((unit) => within(unit, ranges) && unit.el.isConnected).map((unit) => unit.el),
+    changed = meets
+      .filter((block) => block.dataset.mdc)
+      .concat(findAll(column, '[data-mdc="del"]', HTMLElement).filter((block) => within(sourceLines(block), takenOut)));
   const shown = changed.length ? changed : meets;
-  shown.forEach((unit) => {
-    unit.el.classList.add('mdc-pin');
-    unit.el.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
+  shown.forEach((block) => {
+    block.classList.add('mdc-pin');
+    block.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
   });
   pinTarget.mdcMsg =
     (changed.length
@@ -1563,15 +1487,11 @@ function ringPinBlocks(
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
-  const first = shown[0];
-  if (!first) return -1;
-  const index = RENDERED_COMPARE.stops.findIndex((group) => group.includes(first.el));
-  return index;
+  return RENDERED_COMPARE.stops.findIndex((group) => group.some((block) => shown.includes(block)));
 }
 export {
   RENDERED_COMPARE,
   clearRenderedCompare,
-  commonSubsequence,
   drawCompareNavigator,
   isDrawnFromMarkdown,
   restateCompareStatus,

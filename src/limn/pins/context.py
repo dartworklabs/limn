@@ -66,7 +66,7 @@ class PinContext:
     'YYYY-MM-DD HH:MM:SS' every *_at string records), epoch (seconds: claim deadlines, Trash expiry, the audit line)
     and hm ('HH:MM', stamped on an appended note). Notices are built by make_event and recorded by emit_events, only
     after the pin write committed; audit appends one audit.jsonl line (action, by, details) and flocks and fsyncs, so
-    it is called outside the lock. trash_checked is the process's memo of the last Trash expiry check (one element).
+    it is called outside the lock.
     builds is the build owner's query bundle of this run: required, because whoever assembles the context injects the
     one the composition root wired and no pin module makes its own. watches_files and refresh_files answer for a pin
     record's document: whether its files are watched, and the effect that pulls and imports them before a close
@@ -96,7 +96,6 @@ class PinContext:
     stamp: Callable[[Row], PinLocation | None]  # records that location in a pin's record (file, file_rel)
     thread_max: int  # cap on one pin's replies
     trash_days: int  # how long a dropped pin stays restorable
-    trash_checked: list[float]
     builds: BuildAnswers
     # Whether the document a pin record belongs to has its files watched (a figure document, a view-only PDF), and the
     # effect that brings those files up to date - one fast-forward pull and the import it lets in - before a close

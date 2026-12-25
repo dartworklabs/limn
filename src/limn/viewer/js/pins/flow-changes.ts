@@ -284,7 +284,11 @@ function notePinChanges(
         return {
           msg:
             ms.length === 1
-              ? translateTemplate('#{id} 줄 {delta} 이동', { id: ms[0].id, delta: ms[0].delta })
+              ? translateTemplate('#{id} 줄 {delta} 이동', {
+                  id: ms[0].id,
+                  delta: ms[0].delta,
+                  n: Math.abs(+ms[0].delta),
+                })
               : translateTemplate('핀 {n}개 줄 이동', { n: group.moves.length }) +
                 ' — ' +
                 ms.map((x) => '#' + x.id + ' ' + x.delta).join(', '),

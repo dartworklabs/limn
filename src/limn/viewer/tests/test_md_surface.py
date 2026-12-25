@@ -281,15 +281,17 @@ def worker_rules() -> str:
 
 # A parse is "as fast as the bundled parser" when it takes at most AS_FAST times what `base` (markdown-it without the
 # worker's rules) takes on the same document, plus AS_FAST_SLACK_MS for documents the bundle reads in a few ms. Each is
-# the best of three runs after a warm-up, in one node process. A limit in milliseconds failed on a slow CI runner (212 ms
-# for a parse of 30-45 ms here), while the ratio is about the machine's speed only once: the rules cost 1.4-4.3 times the
-# bundle on every document below, and a search that reads the rest again per line (the mutations in each test) 12 times
-# and more.
+# the best of three runs after a warm-up, in one node process, by the CPU time of that process (CPU_MS): on a busy
+# machine the clock on the wall also counts the time in which node waits for a processor. A limit in milliseconds
+# failed on a slow CI runner (212 ms for a parse of 30-45 ms here), while the ratio is about the machine's speed only
+# once: the rules cost 1.4-4.3 times the bundle on every document below, and a search that reads the rest again per
+# line (the mutations in each test) 12 times and more.
 AS_FAST = 6
 AS_FAST_SLACK_MS = 40
+CPU_MS = "const cpuMs=()=>{const {user,system}=process.cpuUsage(); return (user+system)/1000;};"
 PARSE_TIMES = (
-    "const best=(p,s)=>{let b=Infinity; for(let i=0;i<3;i++){const t0=performance.now(); p.parse(s,{});"
-    " b=Math.min(b,performance.now()-t0);} return b;};"
+    CPU_MS + "const best=(p,s)=>{let b=Infinity; for(let i=0;i<3;i++){const t0=cpuMs(); p.parse(s,{});"
+    " b=Math.min(b,cpuMs()-t0);} return b;};"
     "out={}; for(const [name,s] of Object.entries(%s)){md.parse(s,{}); base.parse(s,{}); out[name]=[best(md,s),best(base,s)];}"
 )
 
@@ -762,7 +764,7 @@ class MathRule(unittest.TestCase):
         """Twenty thousand '\\(' (or '$$') with no closer in one paragraph parse about as fast as the bundled parser
         reads them: a scan that found no closer is not run again from each later opener (mdMathEnd's memo)."""
         got = worker_node(
-            "const time=(p,s)=>{const t0=performance.now(); p.parse(s,{}); return performance.now()-t0;};"
+            CPU_MS + "const time=(p,s)=>{const t0=cpuMs(); p.parse(s,{}); return cpuMs()-t0;};"
             "out={}; for(const s of ['\\\\( '.repeat(20000),'$$ a '.repeat(20000)]){time(md,s); time(base,s);"
             "out[s.slice(0,2)]=[time(md,s),time(base,s)];}"
         )

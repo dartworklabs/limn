@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from limn.administration import member_state
-from limn.administration.targets import CliError, cli_audit, split_target
+from limn.administration.targets import CliError, cli_audit, missing_note, split_target
 
 
 def cmd_member(argv: Sequence[str]) -> int:
@@ -38,9 +38,9 @@ def cmd_member(argv: Sequence[str]) -> int:
         return 0
     if sub in ("list", "ls"):
         state, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
-        rows = member_state.load_people_file(state)
+        rows = member_state.load_people_file(state) if state.is_dir() else []
         if not rows:
-            print("no members in %s" % state)
+            print("no members in %s%s" % (state, missing_note(state)))
             return 0
         print("%-32s %-7s %-24s %s" % ("LOGIN", "ROLE", "NAME", "LAST SEEN"))
         for x in rows:
@@ -57,7 +57,7 @@ def cmd_member(argv: Sequence[str]) -> int:
             "limn member remove", "Remove a person. The last owner cannot be removed.", rest, ("<login>",)
         )
         if member_state.member_remove(state, pos[0], cli_audit(state)) is None:
-            raise CliError("%s is not in %s" % (pos[0], state / "people.json"))
+            raise CliError("%s is not in %s%s" % (pos[0], state / "people.json", missing_note(state)))
         print("removed %s — %s" % (pos[0], note))
         return 0
     if sub == "role":
@@ -69,7 +69,10 @@ def cmd_member(argv: Sequence[str]) -> int:
         )
         changed = member_state.member_set_role(state, pos[0], pos[1], cli_audit(state))
         if changed is None:
-            raise CliError("%s is not in %s (add it with `limn member add`)" % (pos[0], state / "people.json"))
+            raise CliError(
+                "%s is not in %s (add it with `limn member add`)%s"
+                % (pos[0], state / "people.json", missing_note(state))
+            )
         print("%s is now %s — %s" % (changed["login"], changed["role"], note))
         return 0
     raise CliError("limn member add|list|remove|role <instance> ... (unknown subcommand: '%s')" % sub)

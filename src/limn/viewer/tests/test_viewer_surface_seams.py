@@ -68,6 +68,7 @@ class DrawingThePages(unittest.TestCase):
     const DOC={replaceChildren(){LOG.push(['clear']);},appendChild(){}};
     function $(sel){return DOC;} function isMarkdownDoc(){return MD;}
     function setHtml(){} function html(){return '';} function pageWidth(){return 600;} function pageSrc(){return '';}
+    function drawnPoints(){return [600,600];}
     function pageWidthVars(){LOG.push(['widthVars']);} function observeVectorPages(){LOG.push(['observe']);}
     function drawZoom(){LOG.push(['drawZoom']);}
     function noticeFocus(){return null;} function noticeRefocus(){} function badgeFocus(){return null;}
@@ -102,14 +103,15 @@ class DrawingThePages(unittest.TestCase):
         self.assertEqual(got, [[["markdownBuild"]], None, 3])
 
     def test_a_scale_places_the_badges_then_sizes_the_verdict_lines(self):
-        """Between sizing the pages and placing the chips, and the section strip is asked for last; a fit that keeps the scale
-        only places the badges."""
+        """Between sizing the pages and placing the chips; then the reference's card goes, whose link has moved, and the
+        section strip is asked for last. A fit that keeps the scale only places the badges."""
         got = run(
             r"""
             let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true,META={}; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
             function widestPagePoints(){return 600;} function widthBounds(){return [0,1e9];} function fitWidth(){return 0;}
             function setPageScale(v){PAGE_SCALE=v;} function sizePages(){LOG.push(['sizePages']);}
-            function placeChips(){LOG.push(['placeChips']);} function saveScale(){} function invalidateVectorDraws(){}
+            function placeChips(){LOG.push(['placeChips']);} function dismissReference(){LOG.push(['dismissReference']);}
+            function saveScale(){} function invalidateVectorDraws(){}
             function drawZoom(){} function savedScale(){return null;} function defaultScale(){return 1;}
             function updateSectionStripSoon(){LOG.push(['strip']);}
             const LEFT={getClientRects:()=>[1]}; function $(){return LEFT;}
@@ -120,7 +122,16 @@ class DrawingThePages(unittest.TestCase):
         )
         self.assertEqual(
             got,
-            [["sizePages"], ["placeBadges"], ["sizeLines"], ["placeChips"], ["strip"], ["--"], ["placeBadges"]],
+            [
+                ["sizePages"],
+                ["placeBadges"],
+                ["sizeLines"],
+                ["placeChips"],
+                ["dismissReference"],
+                ["strip"],
+                ["--"],
+                ["placeBadges"],
+            ],
         )
 
 
@@ -450,7 +461,8 @@ class DrawingTheLines(unittest.TestCase):
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
-            const MARKDOWN_VIEW={want:null,shown:'a',spot:null}; function recordDrawnSource(){}
+            const MARKDOWN_VIEW={want:null,shown:'a',spot:null,lines:['x'],drawnLines:['x']}; function recordDrawnSource(){}
+            function refreshMovedSpot(){} function keepReadingSpot(){} function keepOpenSources(){} function openChosenSource(){}
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
             function prepareDiagrams(){} function preparePictures(){}
@@ -466,7 +478,7 @@ class DrawingTheLines(unittest.TestCase):
             extract_js_fn("finishPendingHeading"),
             extract_js_fn("prepareMarkdownColumn"),
             extract_js_fn("showDocumentNode"),
-            "showDocumentNode({dataset:{}}); console.log(JSON.stringify(LOG));",
+            "showDocumentNode({dataset:{},classList:{contains(){return false;}}}); console.log(JSON.stringify(LOG));",
         )
         self.assertEqual(
             got,

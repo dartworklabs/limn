@@ -14,6 +14,10 @@ function pageLineSlot(page: number, doc?: string | null) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES: Map<string, string> = new Map();
 
+// The verdict pin a save out on a line has made (pageLineSlot), while the list is still read again: the line's kept
+// draft is that pin's already, and a reason popover opened now is for it (openPendingReason).
+const SAVED_LINES: Map<string, number> = new Map();
+
 /** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
 interface PageSaveKey {
   readonly visit: Visit;
@@ -60,8 +64,9 @@ const TAKEN_BACK_HOLD: Map<string, { key: string; until: number }> = new Map();
 const JUST_SAVED: Map<string, { key: string; until: number }> = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
-const LINE_SAVE_ERROR: Map<number, { text: string; doc: string | null; build: string }> = new Map();
+// line, until the next press on that line, another document or build, or a list that shows the verdict it was for
+// (endSaveError). The document and build it was for come with it, and the status line's messages about it.
+const LINE_SAVE_ERROR: Map<number, { text: string; doc: string | null; build: string; notices: Notice[] }> = new Map();
 
 const CANCEL_HOLD: Map<string, number> = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
 
@@ -91,6 +96,7 @@ export {
   NEXT_PRESS,
   PAGE_SAVE_KEYS,
   READING_LINE_PAGE,
+  SAVED_LINES,
   SAVING_LINES,
   TAKEN_BACK_HOLD,
   pageLineSlot,

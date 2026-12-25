@@ -24,6 +24,12 @@
 
 `src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
 
+## HWP·Word 도구 확인
+
+실제 rhwp와 LibreOffice로 문서를 그리는 테스트는 `LIMN_TEST_OFFICE_IMAGE`가 이미지를 가리킬 때만 돈다. `docker build -t limn-office:test - < src/limn/builds/office_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_OFFICE_IMAGE=limn-office:test uv run pytest -q -rs src/limn/builds/tests/test_office_container.py src/limn/paragraph_edit/tests/test_edited_documents.py`를 실행한다. CI의 `office-container` 작업이 같은 일을 한다. 세 형식의 표 칸, 글상자, 각주에서 문단을 찾는지, `limn para`로 고친 글이 다시 그린 쪽에 나오는지 확인한다.
+
+한글과 Word가 고친 파일을 여는지는 자동으로 확인할 수 없다. 고치는 코드를 바꾸면 릴리스 전에 사람이 `.hwp`·`.hwpx`·`.docx`를 하나씩 고쳐 두 프로그램에서 열어 본다.
+
 ## 합격의 뜻
 
 Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이 아니다. 내부 구현 세부나 목(mock)을 어설프게 고정한 녹색 테스트는 거짓 경보(false alarm)를 숨길 수 있다. 테스트는 구조가 아니라 관찰 가능한 동작(Kent Beck's Test Desiderata, Khorikov의 리팩토링 내성)을 고정해야 하며, 순수 함수는 출력 기반으로, 도메인 불변식은 성질 기반(PBT; Hypothesis)으로, 그리고 테스트를 의도적으로 실패시켜 보지 않은 테스트(변이 테스트 / red 단계)는 신뢰하지 않는다([code-style-roadmap.md](code-style-roadmap.md) §R9).
@@ -140,6 +146,10 @@ CI는 Chromium에서 네트워크를 끄고 화면 그림이 있는 페이지를
 
 닮은 줄은 따로 잰다. 위의 생성 원고는 줄마다 낱말이 달라, 옆줄과 낱말이 절반 넘게 같은 표의 행이나 목록 항목을 만들지 않는다. 그래서 주어와 숫자만 다른 행 묶음을 만들고, 한 저장에 행 하나와 그 옆 행을 고친다. 행을 지우며 옆 행 고치기, 자리를 바꾸며 둘 다 고치기 등 일곱 가지다. 행마다의 핀과 이웃한 두 행의 핀 어느 것도 조용히 옆 행으로 가지 않아야 하고, 편집마다 정답 비율의 하한을 둔다.
 
+문단이 한 줄인 원고도 따로 잰다. 한 저장에 문단 하나를 고치면서 뒷부분을 새 문단으로 떼어 내거나(뒤에, 빈 줄을 두고, 앞에), 다른 내용의 문단이나 같은 꼴의 문장을 옆에 넣는다. 떼어 낸 문단은 핀의 글이고 새로 넣은 문단은 아니다. 조용한 오답이 0이어야 하고, 편집마다 정답이 98% 이상이어야 한다. [ADR-0092](../adr/0092-a-split-paragraph-keeps-its-pin.md)
+
+제안 수정이 있는 핀도 따로 잰다. 제안의 글은 새 문장, 핀의 줄 일부(그대로나 한 줄로 이은 것), 문서의 다른 문단 가운데 하나다. 첫 저장은 그 글을 핀의 줄 자리에 넣거나, 핀의 줄을 건드리지 않거나, 다른 문장을 써 넣는다. 저장을 두 번 하고, 직전 판이 있을 때와 없을 때를 모두 본다. 넣지 않은 제안은 핀을 움직이지 않아야 하고, 조용한 오답이 0이어야 한다. [ADR-0092 D6](../adr/0092-a-split-paragraph-keeps-its-pin.md#결정)
+
 다시 계산한 표도 따로 잰다. 행 이름과 값 세 열만 다른 표(5·20·60행)에서 한 저장에 모든 행의 값을 새로 뽑는다. 이름은 셋 가운데 하나다. 행마다 다른 낱말, 모든 행이 함께 쓰는 낱말에 붙은 번호, 다른 행에도 있는 낱말 둘이다. 값은 소수, 열마다 가장 큰 값이 굵은 소수, 정수, 네 낱말 가운데 하나인 분류다. 새 값은 다른 행의 옛 값과 자주 겹치지만 행은 움직이지 않았으므로, 모든 핀이 제 행에 그대로 서야 한다. 같은 저장에서 행 하나를 지웠을 때와, 두 행이 가운데 행을 두고 자리를 바꾸며 값을 고쳤을 때는 어느 핀도 다른 행으로 가지 않아야 한다. 분류로 된 표에만 1.5%까지 둔다. 분류 셋을 모두 이웃의 것으로 뽑은 행은 글로 가를 수 없기 때문이다. [ADR-0083 D1–D3](../adr/0083-whose-rewording-a-line-is.md#결정)
 
 [pick 정확도 벤치](../../src/limn/pins/location/tests/test_pick_bench.py)는 `tex` 표식 시험이다. 번호 붙은 낱말로 만든 2단 논문을 시드로 생성해 Limn으로 빌드한다. 한 인쇄 줄에서 이웃한 두 낱말 150쌍을 좁은 드래그와 넓은 드래그로 고른다. 두 낱말은 원문에서 한 줄이나 이웃한 두 줄에 있다. 기본 범위는 300번 모두 두 낱말의 줄을 품어야 하고, 빗나가면 반드시 경고가 있어야 한다. 2단 쪽에서는 SyncTeX 원시 범위의 몇 %가 한 줄 어긋나고 기본 범위가 그것을 고친다. 그래서 원시 범위에는 하한(95%)만 둔다. 다른 TeX Live의 줄바꿈이 고르는 쌍을 바꾸므로 실측보다 낮게 둔다.
@@ -215,7 +225,7 @@ Linux에서 힌팅을 정하는 쪽은 실행 파일마다 다르다. Google Chr
 
 [`test_viewer_cross_browser_panel.py`](../../src/limn/viewer/tests/test_viewer_cross_browser_panel.py)는 판정 패널([viewer.md](viewer.md) §판정 패널)과 목차 따라가기 가운데 엔진마다 다를 수 있는 흐름을 번들 Firefox와 WebKit에서 한 번씩 돌린다. 패널이 문턱에서 켜지고 꺼지며 그 사이에 쪽 아래 줄이 키를 받는지, 스크롤하는 동안 패널·구획 띠·굵은 요약이 같은 쪽을 말하고 패널이 PDF 영역 위 여백에 붙어 쪽 오른쪽 24px에 서는지(`position: sticky`), 먼 요약이 건너뛰어졌다 다시 그려지는지, 키 판정·Enter 이유·Esc 두 번·같은 숫자로 거두기와 [되돌리기], Tab·Shift+Tab과 초점 고리, 패널 위 휠과 컨트롤의 PageDown, 목차가 쪽과 초점을 움직이지 않고 따라가며 마우스·휠·폭 손잡이 끌기 동안 멈추는지를 본다. Chromium의 같은 흐름은 `test_viewer_verdict_panel.py`와 `test_viewer_outline_cap.py`의 `OutlineFollow`가 맡으므로 이 파일은 Chromium을 다시 돌리지 않는다. 기존 Chromium 검사를 다른 엔진으로 옮길 때 고친 가정(마우스의 `pointerId`, 휠과 목차의 부드러운 스크롤, WebKit의 더 짧은 PageDown 보폭, 초점을 받은 입력 칸을 다음 렌더링에 드러내는 WebKit, 늦게 오는 Firefox의 교차 보고)은 이 파일의 시험이 상태를 기다려 흡수한다.
 
-Firefox는 초점도 선택도 없으면 키보드 스크롤을 창에 보낸다. 그래서 선택할 수 없는 글(패널의 이름, 쪽 아래 줄, 쪽)을 누른 뒤의 PageDown은 PDF 영역을 움직이지 않으며, 이 시험 하나는 Firefox에서 이유를 밝히고 건너뛴다([viewer.md](viewer.md) §알려진 제약). 넓은 터치 화면의 패널(`WideTouch`)은 다른 엔진에서 돌리지 않는다. 길게 누르기가 CDP 터치를 쓰고, Firefox에서는 44px 탐침이 상자 끝의 판정 차이로 1px 작게 잰다. 이 검사는 실제 Safari 앱, iOS 기기, 실제 터치를 대신하지 않는다.
+선택할 수 없는 글(패널의 이름, 쪽 아래 줄, 쪽)을 누른 뒤의 PageDown이 PDF 영역을 굴리는지도 세 엔진에서 본다([viewer.md](viewer.md) §문서의 스크롤 키). 넓은 터치 화면의 패널(`WideTouch`)은 다른 엔진에서 돌리지 않는다. 길게 누르기가 CDP 터치를 쓰고, Firefox에서는 44px 탐침이 상자 끝의 판정 차이로 1px 작게 잰다. 이 검사는 실제 Safari 앱, iOS 기기, 실제 터치를 대신하지 않는다.
 ### 불안정한 테스트
 
 같은 코드에서 통과와 실패를 오가는 테스트는 원인을 찾아 고친다. 원인은 공유 상태, 시간, 실행 순서, 동시성, 자원 수명, 환경, 실제와 다른 대역 가운데 하나다. 시계를 주입하고, 상태를 격리하고, 실제 조건을 기다리는 식으로 그 원인을 없앤다. 재시도, 더 긴 타임아웃, `sleep`, 격리 실행은 영향을 줄일 뿐 고치지 않는다. 녹색이 나올 때까지 다시 돌리지 않는다. 바로 고칠 수 없으면 추적 이슈를 남기고 그 이유와 함께 게이트에서 뺀다. 재실행 플러그인을 두지 않는 것도 같은 이유다.
@@ -236,7 +246,7 @@ CI 러너에서 처음 띄우는 브라우저는 파일을 차갑게 읽어 느�
 
 바쁜 기계에서만 나는 경쟁은 그 순서를 고정해 재현한다. 바쁜 기계에서는 프레임이 늦어, 뷰어가 프레임에서 듣는 이벤트(스크롤)보다 타이머가 먼저 돈다. [`test_viewer_search.py`](../../src/limn/viewer/tests/test_viewer_search.py)의 `SectionStripOutlineOrder`는 목차에서 고른 직후나 미끄러짐 도중에 뷰어를 고른 것의 기다림(`OUTLINE_PICK_SETTLE_MS`)의 두 배 동안 바쁘게 하거나 그동안 스크롤 이벤트를 붙잡아 이 순서를 만든다. 이것은 결과를 기다리는 시간이 아니라 넣는 고장이고, 그 뒤의 확인은 상태를 기다린다.
 
-합성한 터치 드래그는 모두 공용 손가락(`helpers_browser.Finger`, `touch_drag`)으로 보낸다. 이 손가락은 이벤트마다 제 시각(`timestamp`)을 달고, 마지막 점에 멈춰 있다가 뗀다. 시각이 없으면 브라우저는 이벤트가 도착한 시각으로 떼는 속도를 잰다. 바쁜 러너에서 움직임이 한꺼번에 도착하면 빠르게 움직이던 손가락을 뗀 것이 되어 브라우저가 플링을 시작한다. 플링을 멈추는 탭은 클릭이 아니어서, 바로 뒤의 탭이 칸에 초점을 주지 못하고 입력이 사라진다(`test_viewer_assignee.py`의 메모 칸이 빈 값으로 읽힌 실패). `pace=0`은 움직임을 한꺼번에 보내 그 러너를 흉내 낸다. [`tests/test_browser_touch.py`](../../tests/test_browser_touch.py)가 두 터치 화면에서 이 손가락의 드래그 바로 뒤 탭이 칸에 초점을 주는지 본다. 멈춤이나 시각을 빼면 그 검사가 실패한다. 옛 방식의 드래그가 탭을 삼키는지 보는 대조는 두지 않는다. 탭이 올 때 플링이 아직 도는지가 러너의 지연에 달려 대조 자체가 불안정해지기 때문이다. 예외는 둘이고 그 자리에 까닭을 적는다. 떼는 속도 자체를 재는 검사(`test_viewer_input.py`의 `flick`)와, 손가락 하나만 보내는 `Finger`로 만들 수 없는 두 손가락 동작이다. 둘 다 바로 뒤에 탭을 두지 않는다.
+합성한 터치 드래그는 모두 공용 손가락(`helpers_browser.Finger`, `touch_drag`)으로 보낸다. 이 손가락은 이벤트마다 제 시각(`timestamp`)을 달고, 마지막 점에 멈춰 있다가 뗀다. 시각이 없으면 브라우저는 이벤트가 도착한 시각으로 떼는 속도를 잰다. 바쁜 러너에서 움직임이 한꺼번에 도착하면 빠르게 움직이던 손가락을 뗀 것이 되어 브라우저가 플링을 시작한다. 플링을 멈추는 탭은 클릭이 아니어서, 바로 뒤의 탭이 칸에 초점을 주지 못하고 입력이 사라진다(`test_viewer_assignee.py`의 메모 칸이 빈 값으로 읽힌 실패). `pace=0`은 움직임을 한꺼번에 보내 그 러너를 흉내 낸다. [`tests/test_browser_touch.py`](../../tests/test_browser_touch.py)가 두 터치 화면에서 이 손가락의 드래그 바로 뒤 탭이 칸에 초점을 주는지 본다. 멈춤이나 시각을 빼면 그 검사가 실패한다. 옛 방식의 드래그가 탭을 삼키는지 보는 대조는 두지 않는다. 탭이 올 때 플링이 아직 도는지가 러너의 지연에 달려 대조 자체가 불안정해지기 때문이다. 예외는 둘이고 그 자리에 까닭을 적는다. 떼는 속도 자체를 재는 검사(`test_viewer_input.py`의 `flick`, 이벤트마다 시각을 달되 멈추지 않고 뗀다)와, 손가락 하나만 보내는 `Finger`로 만들 수 없는 두 손가락 동작이다. 둘 다 바로 뒤에 탭을 두지 않는다.
 
 `pipefail` 아래의 셸 검사에서 `명령 | grep -q`는 첫 일치에서 파이프를 닫는다. 아직 쓸 것이 남은 명령은 SIGPIPE로 죽고, 파이프라인이 실패하므로 바쁜 기계에서만 검사가 깨진다. [`test_instances.sh`](../../src/limn/administration/tests/test_instances.sh)의 파이프는 입력을 끝까지 읽는 `has()`로 끝낸다. 같은 파일은 `LIMN_PROC_NET`을 빈 소켓 표로 두어 호스트에서 도는 서버가 검사에 끼어들지 않게 한다.
 
@@ -370,7 +380,7 @@ CI는 uv `0.12.23`을 쓰고, 패키지 빌드는 Hatchling `1.32.4`를 요구�
 | --- | --- |
 | 측정 대상 | 파이썬: 문법 오류, 쓰지 않는 import, 정의되지 않은 이름, 흔한 버그 패턴(`B`), 종료 코드를 정하지 않은 `subprocess.run`(`PLW1510`), 스타일 규칙(`E`·`W`, import 순서 `I`, 옛 문법 `UP`, 단순화 `SIM`), 프로덕션 공개 항목의 docstring 누락(`D100`–`D107`)과 테스트 모듈·클래스의 누락(`D100`·`D101`), 그리고 코드 모양이 `ruff format`의 출력과 같은지. 셸: `administration/instances.sh`·`instance_*.sh`·`test_instances.sh`의 ShellCheck 경고 |
 | 적용 조건 | 모든 변경. CI `lint` 작업이 항상 돈다 |
-| 실행 | `uv sync --group dev` 뒤 `uv run ruff check`, `uv run ruff format --check`, `uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh`. 포매팅이 어긋나면 `uv run ruff format`이 고친다. 두 도구 모두 개발 의존성이라 로컬과 CI가 `uv.lock`의 같은 버전을 쓴다 |
+| 실행 | `uv sync --group dev` 뒤 `uv run ruff check`, `uv run ruff format --check`, `uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh src/limn/builds/office_image/make.sh`. 포매팅이 어긋나면 `uv run ruff format`이 고친다. 두 도구 모두 개발 의존성이라 로컬과 CI가 `uv.lock`의 같은 버전을 쓴다 |
 | 합격 기준 | 세 명령이 0으로 끝난다. 규칙을 끄려면 그 줄에 이유를 적은 주석과 함께 끈다 (예: `# shellcheck disable=SC2016` 위에 이유 한 줄). 포매터를 `# fmt: off`로 끄는 것은 정말 표 모양인 데이터에만 쓴다 |
 | 보장 범위 | 켠 규칙만이다. 규칙 목록과 끈 규칙은 `pyproject.toml`의 `[tool.ruff.lint]`가 정본이고, 끈 이유는 [code-style-roadmap.md](code-style-roadmap.md) §R4에 있다. docstring은 프로덕션 공개 항목과 테스트 모듈·클래스의 누락을 검사하며 private 도우미·테스트 함수·메서드는 제외한다 (§6). 타입은 §9가 본다. 뷰어 JS에는 린터가 없다. 타입은 §9의 `tsc`가 보고, §1의 `test_viewer_files`가 node로 문법을, `test_viewer_source`가 토큰으로 죽은 함수·주석에 삼켜진 문장·닫힌 값 표를, `test_viewer_markup`이 HTML 싱크와 `html` 태그 규칙([viewer.md](viewer.md) §마크업 만들기)을 본다 |
 

@@ -1240,6 +1240,27 @@ class PairSide(PairDocsBase):
         held_through(away_and_back)
         self.assertEqual(len(self.place_requests()), 4)
 
+    def test_a_press_after_the_side_document_changed_asks_for_itself(self):
+        """The first press's answer is still out when another document is chosen in the head and the partner again: that
+        answer will be dropped, so a new press asks its own and moves the side pane. The late answer changes nothing."""
+        page = self.opened()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(SIDE_PAIR)
+        until(page, "document.querySelector('#split-pair').getAttribute('aria-busy') === 'true'")
+        for doc in ("nt", "en"):
+            page.select_option("#split-doc", doc)
+            page.wait_for_function(
+                "doc => SPLIT.doc === doc && SPLIT.meta && !!document.querySelector('#split-body .sp-pg img')", arg=doc
+            )
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        side_scroll = page.evaluate(SIDE_SCROLL)
+        release()
+        settle(page)
+        self.assertEqual(page.evaluate(SIDE_SCROLL), side_scroll)
+        self.assertEqual(len(self.place_requests()), 2)
+        self.assertIsNone(self.side(page)["busy"])
+
     def test_none_and_place_error_stay_and_say_why(self):
         """A level none answer and one whose arriving side is not printed (to.place_error) leave the side pane where it
         is and say why on the status line; an answer measured on another build than the one the side pane shows leaves
@@ -1937,6 +1958,27 @@ class PairLag(PairDocsBase):
         until(page, "%s > 0" % FLASHING)
         self.lands(page, SIDES["en"]["y"])
         self.assertEqual(self.place_requests(), [{"doc": ["en"], "file": [TRANSLATION_FILE], "lo": ["4"], "hi": ["4"]}])
+
+    def test_a_row_pressed_on_a_touch_screen_shows_its_place_beside_the_list(self):
+        """The list covers the whole page, a sheet at its highest or a panel over it: the press makes room as a pin's does,
+        and the paragraph's first line rests clear of the list, on this document and on the other."""
+        for name in ("phone 390x844", "fold inner 673x841", "fold inner 841x673"):
+            for button, doc in ((FIRST_GO, "ms"), (FIRST_PAIR, "en")):
+                with self.subTest(screen=name, goes_to=doc):
+                    page = self.view(VIEWPORTS[name])
+                    page.evaluate("setSide(true), setSheetFraction(1)")
+                    settle(page)
+                    page.tap(button)
+                    page.wait_for_function("doc => DOC === doc", arg=doc)
+                    until(page, "%s > 0" % FLASHING)
+                    settle(page)
+                    clear = page.evaluate(
+                        """y => {const box = id => document.getElementById(id).getBoundingClientRect();
+                          const pane = box('left'), sheet = box('p1'), list = box('right'), line = sheet.top + y * sheet.height;
+                          return line >= pane.top && (line + 20 <= list.top || sheet.right <= list.left);}""",
+                        SIDES[doc]["y"],
+                    )
+                    self.assertTrue(clear)
 
     def test_a_press_on_the_document_on_screen_places_without_a_switch(self):
         """On the source, a row's press stays on the source and glides the paragraph to the reading depth, flashing it;

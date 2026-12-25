@@ -16,15 +16,16 @@
 // back for as long as the system lets a connection wait - a minute and more. Everything that tells "cut off" from
 // "connected" hangs on a request failing, so a request that only waited would leave the viewer connected and busy: the
 // light poll would count no failure, a drag's composer would not open, a save would not end and nothing would reach the
-// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL the light poll, and
-// the question a send of the queue starts with READ a document read that has a stored answer to fall back on
-// (offline/flow.ts OFF_READS) PICK finding a selection's lines SAVE writing a new pin SEND a request of the queue's
-// send Requests without one (a rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says
-// the last request that ended got no answer (or the worker answered this page from its copy because the network did
-// not, offlineAskDown). While it stands and a stored answer may serve (offlineMayServe), a document read with a stored
-// answer is answered from it without asking: a visit's first reads are made one after another, and each waiting out its
-// own request would draw the page a read's wait later, every time. The light poll always asks, and its answer - any
-// answer - takes API_OUT down.
+// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL: the light poll, and
+// the question a send of the queue starts with. READ: a document read that has a stored answer to fall back on
+// (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check). PICK:
+// finding a selection's lines. SAVE: a write to a pin, to who comes in or to a pair's link. SEND: a request of the
+// queue's send. A document read and a pin's write have theirs without asking (requestApi). A request without one (a
+// rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says the last request that ended
+// got no answer (or the worker answered this page from its copy because the network did not, offlineAskDown). While it
+// stands and a stored answer may serve (offlineMayServe), a document read with a stored answer is answered from it
+// without asking: a visit's first reads are made one after another, and each waiting out its own request would draw the
+// page a read's wait later, every time. The light poll always asks, and its answer - any answer - takes API_OUT down.
 import { html, lucideIcon, setHtml } from './markup.ts';
 import { errText, translateTemplate, translate } from './i18n.ts';
 import { bannerNote, lineNote, quietNote, sourceOk } from './notices.ts';
@@ -185,7 +186,8 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
       return { status: kept.status, data: kept.data, cached: true };
     }
   }
-  const wait = options.wait || (read ? API_WAIT.READ : 0);
+  const pinWrite = endpoint.startsWith('POST /api/pin'); // POST /api/pin itself and all of /api/pins/{id}
+  const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
   let timer: ReturnType<typeof setTimeout> | undefined = undefined;
   const controller = wait ? new AbortController() : null;
   if (controller) {
@@ -213,12 +215,13 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   try {
     body = await response.json();
   } catch (error) {
-    if (options.signal && options.signal.aborted) {
-      clearTimeout(timer);
-      throw error;
-    } // a body the caller's signal cut off is no answer, not an empty one
-    if (controller && controller.signal.aborted) return apiUnanswered(endpoint, url, options, error);
-  } // nor is one the wait ran out on
+    clearTimeout(timer);
+    // A body the caller's signal cut off is no answer, not an empty one. Nor is one the wait ran out on, or one the
+    // connection was lost in: only a body that came whole fails to parse.
+    if (options.signal && options.signal.aborted) throw error;
+    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+      return apiUnanswered(endpoint, url, options, error);
+  }
   clearTimeout(timer);
   API_OUT = false;
   const status = response.status;

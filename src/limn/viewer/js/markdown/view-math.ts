@@ -18,9 +18,11 @@ import { $, findAll } from '../platform/dom.ts';
 // ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
 const KATEX_VERSION = '__KATEX_VERSION__';
 // TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
-// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
+// until it has answered, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
 // final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
 const TEX_RENDERER: { state: 'none' | 'ready' | 'off'; lib: KatexLibrary | null } = { state: 'none', lib: null };
+// The one load, from the first request on: whoever asks while it is out waits for the same answer.
+let TEX_LOADING: Promise<KatexLibrary | null> | null = null;
 // The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
 const TEX_CLOSE: Record<string, string> = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
 // Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
@@ -32,13 +34,22 @@ function hasMath(tokens: MarkdownToken[]) {
   }
   return false;
 }
-// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
-// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
-// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
-// unreadable, so a stylesheet that does not arrive counts as no renderer.
-async function loadTexRenderer(): Promise<KatexLibrary | null> {
-  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
-  TEX_RENDERER.state = 'off';
+// The renderer, or null when it is not to be had. One attempt per page, which every draw that asks while it is out waits
+// for: a draw answered before the load would keep its math as source characters although the renderer comes a moment
+// later (a document saved again or changed while it loads, the pane beside it).
+function loadTexRenderer(): Promise<KatexLibrary | null> {
+  TEX_LOADING ??= fetchTexRenderer().then((lib) => {
+    TEX_RENDERER.lib = lib;
+    TEX_RENDERER.state = lib ? 'ready' : 'off';
+    return lib;
+  });
+  return TEX_LOADING;
+}
+// The module from this origin (the page imports it, never the parse worker - that one returns tokens and touches no
+// DOM, architecture.md 불변식 9) and its stylesheet, both with the bundle's version, so a cached copy never needs
+// revalidating; null when either does not come. Unstyled KaTeX markup is unreadable, so a stylesheet that does not
+// arrive counts as no renderer.
+async function fetchTexRenderer(): Promise<KatexLibrary | null> {
   let katexModule: unknown = null;
   try {
     katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
@@ -46,11 +57,7 @@ async function loadTexRenderer(): Promise<KatexLibrary | null> {
     return null;
   }
   const lib = texLibraryOf(katexModule);
-  if (!lib) return null;
-  if (!(await loadTexStyle())) return null;
-  TEX_RENDERER.lib = lib;
-  TEX_RENDERER.state = 'ready';
-  return lib;
+  return lib && (await loadTexStyle()) ? lib : null;
 }
 // Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
 function isKatexLibrary(value: unknown): value is KatexLibrary {

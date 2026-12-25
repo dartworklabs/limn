@@ -25,7 +25,7 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 - `pdftotext`
 - `rsync` (있으면 쓴다)
 
-LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX).
+LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX). HWP와 Word 문서를 그리는 도구도 같은 식으로 컨테이너에서 돈다([build-sync.md](build-sync.md) §HWP·Word 문서).
 
 회귀 테스트는 처리기의 socketpair와 실제 loopback TCP·자식 프로세스를 함께 쓴다. 저장소 루트에서 다음처럼 실행한다. 검사별 도구 요구와 CI 범위는 [verification.md](verification.md)가 정한다.
 
@@ -52,12 +52,12 @@ uv run pytest -q -rs
 | 선택 | 현재 동작과 이유 |
 | --- | --- |
 | `--manuscript`, `--main`, `--doc` | 원고 루트를 지정한다. `--main`과 `--doc`을 생략하면 읽을 수 있는 최상위 `.tex` 파일마다 처음 20,000자에서 주석 밖의 `\documentclass`를 찾는다. `\%`로 이스케이프하지 않은 `%`부터 줄 끝까지는 주석이며, 후보가 하나일 때만 기동한다. 이 탐지는 TeX 명령을 실행하지 않으므로 같은 줄의 `\verb!%!` 또는 `\url{a%20b}` 뒤에 클래스 선언이 있으면 놓칠 수 있다. 이때는 `--main`으로 직접 지정한다. `--main`은 원고 폴더 바로 아래의 LaTeX 메인 파일이다. 하위 폴더의 메인이 심볼릭 링크를 푼 뒤에도 `.tex`이면 `--doc 'main=본문:.::paper/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 안내한다. `.sty`처럼 `--main`으로 빌드할 수 있는 다른 확장자는 파일이 있는 폴더를 `--manuscript`로 지정하고 파일 이름을 `--main`으로 준다. `.md`, 그림 지도(`.limnmap.json`), 텍스트 문서의 확장자(`.py`·`.txt` 등. LaTeX 메인일 수 있는 `.bib`·`.sty`·`.cls`·`.bst`는 받는다)를 주면 빌드하지 않고 `--doc <키>=<이름>:<경로>` 꼴을 알리며 기동을 거절한다. 메인(찾은 것도)이 심볼릭 링크를 푼 뒤 점으로 시작하는 이름 아래이면 `--doc` 경로처럼 기동을 거절한다. 메인 파일 이름 자체가 점으로 시작해도(`--main .py`, `--main .draft.tex`) 같다. 이전 판은 접미사가 없는 점 파일(`.py`)을 LaTeX 메인으로 받았으므로, 그런 메인으로 등록한 인스턴스는 이 판부터 `limn run` 에서 멈춘다. 파일 이름을 점으로 시작하지 않게 바꾸고(`git mv .py main.tex`) 그 이름으로 등록하면 된다([instances.md](instances.md) §점 파일 메인을 쓰던 설정). 찾을 때 점 파일(`.draft.tex`)은 후보가 아니다. 여러 문서와 Markdown·텍스트 문서는 `--doc`을 쓰며 `--main`과 함께 쓰지 않는다(§여러 문서 (`--doc`)) |
-| `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
+| `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 첫 빌드가 도는 사이 다른 서버가 그 포트를 먼저 열면 다음 빈 포트로 옮기고, 요약과 `pins.md` 에는 실제로 연 포트를 적는다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
 | `--max-connections N` | 양의 정수 N을 주면 리스너별 admitted 연결 수를 제한한다. 생략하면 기존 무제한 입장과 worker 시작 실패 처리를 유지한다. 잘못된 값은 argparse가 리스닝 전에 거부하며 기본 숫자나 별도 숫자 최대값은 없다(§선택형 연결 입장 상한) |
 | `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug에는 원고 경로의 해시가 들어간다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
 | `--tex` / `--tex-image` | `auto` / Limn의 이미지. LaTeX 도구를 호스트에서 돌릴지 Docker 컨테이너에서 돌릴지와 그 이미지를 정한다. `auto`는 `latexmk`가 PATH에 없을 때만 컨테이너를 쓴다. 상시 인스턴스는 `EXTRA_ARGS`로 준다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
-| `--build-timeout` | `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
-| `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
+| `--build-timeout` | 초로 세는 양의 정수다. `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 도는 중에 서버가 Ctrl+C·`SIGTERM`·`SIGHUP`으로 끝나면 그 그룹도 함께 끝낸다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
+| `--dpi` | 양의 정수이고 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다. 목록 항목 위의 선택은 목록이 여기 있어도 그 항목이 기본이다([domain.md](domain.md) §범위 사다리) |
 | `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 그 그림 문서는 지도가 아직 없어도 기동한다(문서 폴더는 있어야 한다). 출력을 커밋하지 않는 저장소의 새 클론이다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 면 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸을 때만), `--git-pull` 에서 명령이 밀렸을 때(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼을 때), 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
 | `--pair SOURCE=TRANSLATION` | 그 실행의 LaTeX 문서 둘을 번역 짝(원문 → 번역문)으로 선언한다(반복). 두 키가 `--doc` 문서에 있고, 서로 다르고, 둘 다 원고에서 빌드하는 LaTeX 문서이고, 한 문서는 짝 하나에만 들어야 한다. 어기면 그 값과 규칙을 대고 기동을 거절한다. 주지 않은 실행은 짝이 없고, `pins.md` 와 API 응답이 짝 기능이 생기기 전과 바이트까지 같다. 인스턴스 설정 키는 `PAIRS` 다([instances.md](instances.md) §번역 짝 (`PAIRS=`)). 연결 값은 상태 폴더의 `pairs.json` 에 있다(§상태 파일 배치). `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
@@ -80,7 +80,7 @@ uv run pytest -q -rs
 
 `limn serve --max-connections N`은 직접 서버 CLI에서 켜는 선택형 제어다. 운영 수요와 호스트 한도를 재지 않은 설치에 숫자를 강요하지 않도록 기본은 꺼져 있다. N은 양의 정수이며 변환할 수 없거나 0 이하인 값은 시작 전에 사용법 오류로 끝난다. `RunConfig.max_connections`는 생략을 명시적 `None`으로 전달한다. 생략하면 기존 `Server`·`Server6`를 그대로 쓴다. 인스턴스 관리자 키나 서비스 템플릿은 이 옵션을 자동 전개하지 않는다. 출처: [ADR-0016 D1](../adr/0016-optional-connection-admission.md#d1-생략하면-기존-동작인-명시적-선택).
 
-켜면 리스너가 worker 생성 전에 예약한 pending 연결, 요청을 처리하는 active 연결, 다음 요청을 기다리는 idle keep-alive 연결을 모두 센다. 소켓의 물리적 정리가 확인된 뒤에만 자리를 한 번 돌려준다. 리스너별 불투명 owner와 재사용하지 않는 generation이 다른 리스너나 오래된 정리의 잘못된 반환을 막는다. 상한에 찬 새 소켓은 HTTP를 읽거나 worker를 만들거나 기다리지 않고 즉시 EOF 또는 reset으로 닫힌다. HTTP 상태·JSON 오류·새 `reason`은 없으며 프록시가 이를 변환하거나 재시도하는 방식은 Limn의 계약이 아니다. 커널 backlog와 거부 중인 소켓은 admitted 수 밖이라 N은 전체 FD 한도가 아니다. 입장 뒤 신원·역할·본문·오류와 30초 소켓 timeout은 그대로다. 출처: [ADR-0016 D2–D3](../adr/0016-optional-connection-admission.md#d2-http-전송이-소켓-수명의-lease를-소유한다).
+켜면 리스너가 worker 생성 전에 예약한 pending 연결, 요청을 처리하는 active 연결, 다음 요청을 기다리는 idle keep-alive 연결을 모두 센다. 본문을 읽지 않고 거절한 연결도 클라이언트가 닫을 때까지, 길어도 30초 동안 센다([api.md](api.md) §요청 형식과 경계). 소켓의 물리적 정리가 확인된 뒤에만 자리를 한 번 돌려준다. 리스너별 불투명 owner와 재사용하지 않는 generation이 다른 리스너나 오래된 정리의 잘못된 반환을 막는다. 상한에 찬 새 소켓은 HTTP를 읽거나 worker를 만들거나 기다리지 않고 즉시 EOF 또는 reset으로 닫힌다. HTTP 상태·JSON 오류·새 `reason`은 없으며 프록시가 이를 변환하거나 재시도하는 방식은 Limn의 계약이 아니다. 커널 backlog와 거부 중인 소켓은 admitted 수 밖이라 N은 전체 FD 한도가 아니다. 입장 뒤 신원·역할·본문·오류와 소켓 시간 제한(30초, 본문과 응답 전체는 크기에 따라 더. [api.md](api.md) §요청 형식과 경계)은 그대로다. 출처: [ADR-0016 D2–D3](../adr/0016-optional-connection-admission.md#d2-http-전송이-소켓-수명의-lease를-소유한다).
 
 실제 `Thread.start()` 호출 전임이 소유 경계에서 증명되고 소켓 정리가 확인된 실패만 자리를 반환하고 입장을 재개한다. 실제 호출 뒤의 모든 시작 예외나 확인할 수 없는 정리는 입장을 막고 listener를 닫으며, 기존 runtime 정리 뒤 프로세스를 0이 아닌 값으로 끝낸다. 예외 종류나 thread 이벤트만으로 native 실행이 없었다고 판단할 수 없기 때문이다. pending worker는 handler 진입을 막고 이미 claimed인 worker의 자리는 자기 정리 또는 프로세스 종료까지 보유한다. 부모가 소켓을 닫았다고 불확실한 자리를 먼저 반환하지 않는다. 후속 close·logging·coordination·정리 오류는 처음 원인을 보존한다. 출처: [ADR-0016 D4](../adr/0016-optional-connection-admission.md#d4-실제-threadstart-호출-이후의-모든-시작-예외는-실패-종료한다).
 
@@ -171,6 +171,7 @@ uv run pytest -q -rs
 | 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 어느 쪽이든 `--manuscript` 안이어야 한다. 밖이면 기동에 실패한다. 핀이 가리킬 수 있는 파일은 원고 트리 안뿐이기 때문이다. 심볼릭 링크를 푼 경로가 `--manuscript` 아래에서 점으로 시작하는 이름(`.private/`·`.draft.tex` 등) 아래여도 기동에 실패하고, 오류가 그 이름을 알린다. `::` 의 빌드 루트도 같다. 그런 파일은 원고 트리가 아니어서(§보안 제약) Limn이 읽지 않으므로 문서가 될 수 없다 |
 | `x/main.tex` | LaTeX 문서. 빌드 루트(사본으로 복사하는 범위)는 `x/`, 빌드도 `x/`에서 돈다 |
 | `root::sub/main.tex` | LaTeX 문서. 빌드 루트는 `root/`, 메인은 `root/sub/main.tex`, 빌드는 `root/sub/`에서 돈다. 메인이 `../`로 빌드 루트 안의 다른 폴더를 읽을 때 쓴다. `::`는 한 번만 쓰고, 메인은 빌드 루트 안에 있어야 한다. 그림 지도에도 쓴다(아래 줄) |
+| `x/report.hwp`, `x/report.hwpx`, `x/paper.docx` | HWP·Word 문서. 핀은 문단 번호로 찍힌다. `::` 표기는 받지 않는다. 이 문서 하나만 열 때도 `--main`이 아니라 `--doc`을 쓴다([build-sync.md](build-sync.md) §HWP·Word 문서) |
 | `x/file.pdf` | 보기 전용. 재빌드가 없고, 파일이 바뀌면(3초마다 확인) 쪽을 다시 그린다. 핀은 쪽과 영역으로 찍는다 |
 | `x/figures.limnmap.json` | 그림 문서. 그림 저장소가 낸 PDF와 요소 지도를 가져온다. 재빌드가 없고, 두 파일이 바뀌고 서로 맞으면(3초마다 확인) 쪽을 다시 그린다. 핀은 그 그림을 그린 코드의 줄 핀이다(코드 줄이 없는 요소는 쪽·영역 핀). `--doc-build` 로 빌드 명령을 정한 그림 문서는 재빌드가 있다. 그 명령을 돌린 뒤 가져온다(§실행 인자) |
 | `x/notes.md` | Markdown 문서. 빌드가 없고, 뷰어가 원문을 그린다([viewer.md](viewer.md) §Markdown 화면). 원문을 고치면 몇 초 안에(가벼운 폴링) 다시 그린다. 핀은 쪽 없는 줄 핀이다([api.md](api.md) §Markdown 문서의 핀). 확장자는 `.md` 하나이고 대소문자를 가리지 않는다. `::` 표기는 받지 않는다. 원문은 1 MiB까지 그린다 |
@@ -226,6 +227,26 @@ Figma API 로는 코멘트를 해결 처리할 수 없다. 에이전트는 고�
 
 서버 쪽 `--doc`/`--main` 인자 자체의 계약(형식, 키 규칙, 경로 규칙)은 위 표가 정본이며 인스턴스 관리자를 써도 바뀌지 않는다.
 
+## 문단 고치기 (`limn para`)
+
+HWP와 Word 문서는 텍스트 편집기로 고칠 수 없다. `limn para`가 핀의 문단 번호로 원본을 읽고 고친다. 서버와 따로 도는 명령이고, `setup` 말고는 Docker가 필요 없다. 인자는 `limn para --help`가 정한다.
+
+```bash
+limn para show 보고서.hwp 41-43
+limn para set 보고서.hwp 41 --was '지금 글' --text '새 글'
+limn para insert 보고서.hwp --after 41 --text '새 문단'
+limn para delete 보고서.hwp 42 --was '지금 글'
+limn para setup
+```
+
+- **그 문단만 바꾼다.** 나머지 바이트는 그대로다. 문단 안에서도 바뀌지 않은 글자는 서식을 지킨다. 넣은 문단은 앞 문단의 모양을 따른다.
+- **어긋나면 거절한다.** 문단이 `--was`와 다르거나, 파일이 읽기 전용이거나, 그사이 바뀌었거나, 한글을 뺀 워드 프로세서가 파일을 열어 둔 표시(`~$…`, `.~lock.…#`)가 있으면 고치지 않는다. 한글이 연 파일은 표시가 없어 알 수 없으므로 닫고 고친다.
+- **고친 뒤 다시 읽는다.** 그 문단 말고 다른 문단의 글이나 자리가 달라졌으면 원본을 바꾸지 않는다.
+- **앞 판을 남긴다.** `~/.cache/limn/para-backup/<경로 해시>/`에 문서마다 마지막 20개를 소유자만 읽게 두고, 고칠 때마다 경로를 찍는다. `XDG_CACHE_HOME`이 있으면 그 아래다.
+- **고치지 않는 것.** 표의 행과 열, 그림, 수식, 서식, 각주 번호, 계산된 필드의 글(상호 참조, 수식, 날짜 등), 변경 추적이 걸린 글, Word의 글상자다. 한글이나 Word로 고친다. 필드와 변경 추적의 바깥 글은 같은 문단이어도 고친다. HWP의 누름틀, 링크, 책갈피, 메모에 든 글은 저자가 쓴 글이라 고친다.
+
+종료 코드는 0이 성공, 1이 거절(아무것도 바뀌지 않음), 2가 잘못 쓴 명령이다. 실행 정본은 [`paragraph_edit/`](../../src/limn/paragraph_edit/para_command_service.py)다.
+
 ## 포트 충돌 회피 (강제)
 
 포트에 바인딩하기 전에 그 포트를 쓰는 프로세스가 있는지 먼저 확인한다. 확인 없이 바로 바인딩을 시도하지 않는다.
@@ -262,7 +283,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 버전을 바꿀 때 상태 디렉토리는 그대로 둔다. `--doc` 없이 시작한 단일 문서 서버는 `pages.cur`·`pins.seq`가 없는 상태 폴더(`pages/`, `pins.jsonl`, `built_at.txt`, `head.txt`만 있는 배치)도 `--no-build`로 재빌드 없이 읽는다. 기동 때 다음 일이 일어난다.
 
 1. `pages.cur`(내용 `pages`)를 만든다.
-2. `pins.seq`를 기존 최대 id로 만든다.
+2. `pins.seq`가 없거나 숫자를 담고 있지 않거나 디스크에 남은 최대 id보다 작으면 그 최대 id로 맞춘다. `pins.seq`나 핀 파일을 읽지 못하면 그대로 두고 그 파일을 밝힌 경고 한 줄을 남긴다([domain.md](domain.md) §저장소 안전성).
 3. `<state_dir>/pins.md`를 다시 그린다.
 
 `pages/`는 다음 재빌드가 `pages-<build_id>/`로 교체한다. 교체된 뒤에는 직전 1개로 남았다가 그다음 재빌드에서 지워진다.
@@ -450,15 +471,17 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 
 **상태 폴더 하나에 서버 하나.** `limn serve` 는 설정을 읽은 직후 `<state_dir>/.serve.lock` 을 열고(없으면 만들고) 배타 `flock` 을 건다. 이미 다른 프로세스가 쥐고 있으면 `another limn serve is using the state folder <state_dir> (it holds .serve.lock); stop that server, or give this one another --state-dir` 를 알리고 상태 1로 끝난다. 두 서버가 같은 폴더를 쓰면 각자 읽은 `pins.jsonl` 을 덮어써 핀이 사라지기 때문이다([domain.md](domain.md) §저장소 안전성). systemd 유닛은 상태 1을 다시 시도하므로, 재시작 때 옛 프로세스가 아직 끝나지 않았어도 뒤의 시도가 폴더를 얻는다. 잠금은 그 실행이 폴더를 더 쓸 수 없게 된 뒤(감시 스레드가 끝나고, 빌드·빌드 이력·빌드 붙잡기·핀·이벤트를 쓰는 쪽이 쥐는 잠금을 모두 잡은 뒤)에 풀리고, 그렇지 않으면 프로세스가 끝날 때 커널이 푼다. 수정본 작업과 사람·접근 파일은 프로세스를 넘는 파일 잠금으로 따로 지킨다([architecture.md](architecture.md) §의존 방향). 남은 파일은 잠금이 아니므로 지우지 않아도 된다. `limn token`·`limn member` 는 이 잠금을 보지 않고 파일별 잠금으로 서버와 함께 쓴다. 이 잠금을 모르는 옛 판 서버와 새 판 서버는 서로 막지 못한다. 출처: [ADR-0063](../adr/0063-build-sync-hardening.md) D3.
 
+**강제로 끝난 실행이 남긴 임시 파일은 다음 기동이 지운다.** 상태 파일은 같은 폴더의 임시 파일(`.<이름>.tmp<프로세스>.<스레드>`)이나 작업 폴더(`.maintenance-*`)에 먼저 쓰므로, 쓰는 도중에 프로세스가 죽으면 그것이 남는다. 아무도 읽지 않지만 로그인과 이미 영구 삭제한 핀의 메모까지 담을 수 있다. 서버는 `.serve.lock` 을 쥔 뒤 다른 스레드를 시작하기 전에 상태 폴더와 문서별 폴더에서 이 이름의 파일과 폴더를 지우고 그 수를 stderr에 한 줄 적는다. 그 순간 함께 쓸 수 있는 것은 `limn member`·`limn token` 뿐이라 `.people.lock`·`.tokens.lock` 을 잡고 지우며, 쓰고 있는 명령의 파일은 건드리지 않는다. 지우지 못하면 경고만 찍고 기동을 계속한다.
+
 `builds.json` 을 읽지 못하면(권한, I/O 오류) 서버는 그 파일을 덮어쓰지 않는다. 그동안 끝난 빌드는 이력에 남지 않고 stderr에 경고가 찍힌다. 내용이 깨졌으면 다음 쓰기가 원본을 `builds.json.corrupt-<시각>.bak` 으로 보존하고 새 이력을 시작한다. 되살리려면 서버를 멈추고 보존본을 고쳐 `builds.json` 으로 되돌린다([build-sync.md](build-sync.md) §비동기 재빌드).
 
-`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서, `people.json`을 먼저 쓴 뒤에 쓴다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다.
+`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서, `people.json`을 먼저 쓴 뒤에 쓴다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다. 읽지 못한 결과는 붙들지 않는다. 열 수 있는 파일 수가 모자라 한 번 실패한 것처럼 파일과 무관하게 지나가는 실패라면, 파일이 그대로여도 다음 요청이 다시 읽어 역할과 토큰이 돌아온다.
 
-`people.json`이 있는데 쓸 수 없으면(읽기 권한 없음, 잘림, 빈 파일, 깨진 JSON, `{"people": [...]}`가 아닌 모양) 서버는 닫힌 쪽으로 동작한다. 헤더로 들어온 사람은 명단의 역할과 관계없이 모두 `viewer`이고, `--members-only`는 `--allow`에 있는 사람만 들이며, 실제 변경 때도 사람을 기록하지 않아 파일을 다시 쓰지 않는다. stderr에 경고가 한 번 찍힌다. 이런 파일을 빈 명단으로 읽으면 모두를 `editor`로 들이고, 첫 변경자 한 명만 담아 덮어써 소유자까지 모든 역할을 잃기 때문이다. `limn member`도 같은 판단으로 이 파일을 고치기를 거부하므로 손으로 되살리거나 백업에서 돌려놓는다. 고치면 재시작 없이 다음 요청부터 원래 역할이 적용된다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않아 영향이 없다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스 이력에 달리고(재시작하면 바뀐다) `tokens.json`과도 어긋나기 때문이다.
+`people.json`이 있는데 쓸 수 없으면(읽기 권한 없음, 대상이 없는 심볼릭 링크, 서버가 도는 동안 사라진 상태 폴더, 잘림, 빈 파일, 깨진 JSON, `{"people": [...]}`가 아닌 모양) 서버는 닫힌 쪽으로 동작한다. 헤더로 들어온 사람은 명단의 역할과 관계없이 모두 `viewer`이고, `--members-only`는 `--allow`에 있는 사람만 들이며, 실제 변경 때도 사람을 기록하지 않아 파일을 다시 쓰지 않는다. stderr에 경고가 한 번 찍힌다. 이런 파일을 빈 명단으로 읽으면 모두를 `editor`로 들이고, 첫 변경자 한 명만 담아 덮어써 소유자까지 모든 역할을 잃기 때문이다. `limn member`도 같은 판단으로 이 파일을 고치기를 거부하므로 손으로 되살리거나 백업에서 돌려놓는다. 고치면 재시작 없이 다음 요청부터 원래 역할이 적용된다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않아 영향이 없다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스 이력에 달리고(재시작하면 바뀐다) `tokens.json`과도 어긋나기 때문이다.
 
 **관리 모드.** `access.json`의 `managed`가 참이면 입장은 `people.json`만으로 정해진다. 명단에 줄이 있는 로그인은 들어오고 나머지는 `403`이며, `--allow`와 `--members-only`는 **무시된다**(§접근 제어 인자). 명단이 비어 있거나 파일이 없으면 들어오는 사람은 아무도 없다 — 관리 모드에서 빈 명단은 "전원 허용"이 아니라 "아무도"다. 모르는 사람이 들어오지 못하므로 첫 변경 때의 자동 기록(`editor`)도 일어나지 않고, 멤버는 소유자가 `limn member add`나 뷰어의 접근 관리 화면으로 명시해서만 생긴다. 토큰과 `--auth local`의 소유자는 이 플래그와 무관하게 늘 들어온다. 관리 모드로 들어가는 전환은 소유자가 뷰어에서 누르는 일회 동작이고 기본값에서 아무것도 바꾸지 않는다. 판올리기만으로는 켜지지 않는다([instances.md](instances.md) §접근: 토큰과 멤버). 옛 판으로 되돌리면 그 서버는 `access.json`을 읽지 않고 `--allow`·`--members-only`로 돌아간다 — **닫히는 쪽인 것은 `--allow`가 있을 때뿐이다.** `--allow`가 있으면 전환 뒤에 더한 사람이 들어오지 못하고, `--members-only`면 `people.json`이 다시 입장을 정하므로 그 사람도 줄로 계속 들어오며, 둘 다 없으면 신원 방식이 확인한 모든 사람에게 다시 열린다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D1·D2·D4.
 
-**쓸 수 없는 `access.json`.** 파일이 있는데 읽을 수 없거나(권한), UTF-8 JSON이 아니거나, 객체가 아니거나, `version`이 1이 아니거나, `managed`가 불린이 아니면 서버는 닫힌 쪽으로 동작한다. 헤더로 신원이 정해진 사람은 명단과 관계없이 전원 `403`(`reason` 코드 `access_unreadable`)이고 stderr에 경고가 한 번 찍히며, 기동 로그의 `auth` 줄도 그렇게 적는다. 플래그를 읽을 수 없을 때 "관리하지 않음"으로 보면 그 순간 `--allow`·`--members-only` 판정으로 조용히 내려앉아 명단 밖 사람이 들어오기 때문이다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않으므로 소유자가 고칠 길이 남는다. 고치는 길은 둘이다 — 파일을 올바른 모양으로 되돌리거나, **파일을 지운다**(그러면 관리하지 않는 인스턴스로 돌아가 `--allow`·`--members-only` 판정이 다시 쓰인다. 전환 뒤 더한 멤버는 그 인자에 없으면 못 들어온다). 어느 쪽이든 재시작 없이 다음 요청부터 적용된다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D5.
+**쓸 수 없는 `access.json`.** 파일이 있는데 읽을 수 없거나(권한, 대상이 없는 심볼릭 링크, 서버가 도는 동안 사라진 상태 폴더), UTF-8 JSON이 아니거나, 객체가 아니거나, `version`이 1이 아니거나, `managed`가 불린이 아니면 서버는 닫힌 쪽으로 동작한다. 헤더로 신원이 정해진 사람은 명단과 관계없이 전원 `403`(`reason` 코드 `access_unreadable`)이고 stderr에 경고가 한 번 찍히며, 기동 로그의 `auth` 줄도 그렇게 적는다. 플래그를 읽을 수 없을 때 "관리하지 않음"으로 보면 그 순간 `--allow`·`--members-only` 판정으로 조용히 내려앉아 명단 밖 사람이 들어오기 때문이다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않으므로 소유자가 고칠 길이 남는다. 고치는 길은 둘이다 — 파일을 올바른 모양으로 되돌리거나, **파일을 지운다**(그러면 관리하지 않는 인스턴스로 돌아가 `--allow`·`--members-only` 판정이 다시 쓰인다. 전환 뒤 더한 멤버는 그 인자에 없으면 못 들어온다). 어느 쪽이든 재시작 없이 다음 요청부터 적용된다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D5.
 
 **소유자를 교체하는 순서는 더하기가 먼저다.** 마지막 `owner`는 뷰어에서도 `limn member`에서도 빼거나 내릴 수 없다(`limn member remove`·`limn member role` 모두 `limn: …` 한 줄로 거절하고, HTTP는 `409 last_owner`다). 그래서 소유자를 바꿀 때는 **새 소유자를 `limn member add <인스턴스> <로그인> --role owner`로 먼저 더한 뒤** 옛 소유자를 지운다. 거꾸로 하면 첫 명령이 거절된다. 소유자가 자기를 잠그는 상태를 두 문 모두에서 막는 규칙이고, `people.json`을 손으로 고치는 길은 막지 않는다(파일은 소유자의 것이다. 그렇게 소유자가 없어진 파일의 복구는 바로 위 '쓸 수 없는 `people.json`'과 같은 자리에서 `limn member add … --role owner`로 한다). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D8·D9.
 

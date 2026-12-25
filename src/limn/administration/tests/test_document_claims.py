@@ -9,6 +9,8 @@ Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
 """
 
 import json
+import os
+import shutil
 from argparse import Namespace
 from pathlib import Path
 
@@ -285,6 +287,43 @@ class TestReadClaims:
         (root / "paper" / ".git").rmdir()
         (root / "paper" / ".git").write_text("not a pointer\n")
         assert repository_root(root / "paper") == root
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may enter any folder")
+    def test_a_git_folder_this_account_may_not_enter_is_a_repository(self, tmp_path):
+        """In another account's checkout whose .git is closed to this one, the claims are still found: they stand beside
+        it, and passing over the repository would let a second instance serve a claimed document."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        (root / ".git").chmod(0)
+        try:
+            assert isinstance(read_claims(root / "paper"), ClaimsRead)
+        finally:
+            (root / ".git").chmod(0o755)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may read any file")
+    def test_a_git_file_this_account_may_not_read_is_a_repository(self, tmp_path):
+        """A worktree or a submodule has a .git file in the folder's place; closed to this account, it is passed over no
+        more than the folder is."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        shutil.rmtree(root / ".git")
+        (root / ".git").write_text("gitdir: ../elsewhere/.git/worktrees/paper\n")
+        (root / ".git").chmod(0)
+        assert isinstance(read_claims(root / "paper"), ClaimsRead)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may read any folder")
+    @pytest.mark.parametrize("git_file", [False, True], ids=["clone", "worktree"])
+    def test_a_repository_below_a_folder_this_account_may_only_pass_through_is_one(self, tmp_path, git_file):
+        """Another account's home is often open to pass through but not to read, and no file below it can be read the
+        way Limn reads one. The claims there are unusable, not absent: with a .git file, a worktree's or a submodule's,
+        as with a clone's folder."""
+        home = tmp_path.resolve() / "home"
+        root = repo(home, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}), git_file=git_file)
+        home.chmod(0o311)
+        try:
+            report = read_claims(root / "paper")
+        finally:
+            home.chmod(0o755)
+        assert isinstance(report, ClaimsUnusable)
+        assert report.root == root
 
     def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
         bare = tmp_path.resolve() / "plain"

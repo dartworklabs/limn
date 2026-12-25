@@ -11,7 +11,9 @@ class Reply(NamedTuple):
     """Status, body, Content-Type, optional Cache-Control, optional ETag (a quoted entity tag), optional
     Content-Disposition (a complete header value, e.g. attachment_disposition) and, for one of Limn's HTML pages, its
     Content-Security-Policy (limn.web.csp.page_policy; None sends limn.web.csp.FRAME_ONLY) for one response. A path
-    whose every response carries fixed policies registers them instead (limn.web.routes.PathPolicy)."""
+    whose every response carries fixed policies registers them instead (limn.web.routes.PathPolicy). compress lets the
+    handler pack the body for a client that takes gzip (limn.web.compression): only for text that is the same for
+    everyone, and with a weak ETag if any, since one tag then names both forms."""
 
     code: int
     body: bytes
@@ -20,6 +22,7 @@ class Reply(NamedTuple):
     etag: str | None = None
     disposition: str | None = None
     csp: str | None = None
+    compress: bool = False
 
 
 def etag_matches(header: str | None, etag: str) -> bool:

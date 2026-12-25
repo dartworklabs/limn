@@ -1,5 +1,14 @@
 // ------------------------------------------------ Range levels
-import { captureVisit, currentVisit, isFigureKind, COMPOSE, EDITOR, META, REPICK } from '../app/state.ts';
+import {
+  captureVisit,
+  currentVisit,
+  isFigureKind,
+  COMPOSE,
+  EDITOR,
+  META,
+  REPICK,
+  paragraphWords,
+} from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import type { Html } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
@@ -45,6 +54,12 @@ function sameVersion(owner: RangeOwner, answer: SnippetAnswer): boolean {
   const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
   return counted === undefined || counted === answer.src_mtime;
 }
+// What a failed read of the owner's source lines is said under: one name for the file, whichever lines were asked for.
+// The range moves on between reads, so a name with its lines would leave the message standing after the lines on screen
+// have been read.
+function sourceReads(owner: LineOwner) {
+  return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
+}
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
 // (wireScope), and blocks is none of them.
@@ -78,7 +93,7 @@ function scopeLabel(owner: RangeOwner | PickAnswer) {
 }
 // Range-level labels come from the server in Korean ('드래그한 줄', '문단', '환경 table', '환경 table (바깥)').
 function levelLabel(label: string | undefined) {
-  label = String(label || '');
+  label = paragraphWords(String(label || ''));
   if (LANG !== UI_LANG.EN) return label;
   const match = /^환경 (.+?)( \(바깥( 2)?\))?$/.exec(label);
   return match
@@ -126,9 +141,9 @@ function rungButtons(owner: RangeOwner, isEdit: boolean) {
             : // a rung may name its own description (a text document's paragraphs, textLevels)
               TIP_TEXT[('tip' in rung && typeof rung.tip === 'string' && rung.tip) || rung.level] || '';
     const label = isEdit && rung.level === 'raw' ? translate('지금 범위') : levelName(rung, rungs),
-      linesText = translateTemplate('{n}줄', { n: lineCount });
+      linesText = translateTemplate(paragraphWords('{n}줄'), { n: lineCount });
     return html`<button class="${on ? 'on' : ''}" data-act="level" data-level="${rung.level}" role="radio" aria-checked="${on}" aria-label="${label + ' ' + lineRange(rung.lo, rung.hi) + ' · ' + linesText}" \
-data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(tip) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
+data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(paragraphWords(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
   });
 }
 // A rung's line count: the server's n, else its lo-hi span (a figure rung may come without n).
@@ -173,9 +188,9 @@ function rangeCap(owner: RangeOwner, isEdit: boolean) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
+    ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
-  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate('{n}줄', { n: owner.hi - owner.lo + 1 })}${named}`;
+  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
 const SEGMENT_FADE = 32; // how wide a scrolling segment control's edge fade is at most (composer.css)
 // Scrolls a horizontally overflowing segment control so the selected segment is visible (vertical scroll is left
@@ -479,6 +494,7 @@ function refetchSnip(owner: LineOwner, after: () => void) {
           owner.doc,
         ),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       ended(); // before the redraw below, which may ask about the lines this answer left out
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
@@ -576,6 +592,7 @@ export {
   scopeLabel,
   revealSegment,
   sameVersion,
+  sourceReads,
   setCap,
   snipText,
   viaTag,

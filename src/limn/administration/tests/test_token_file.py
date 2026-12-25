@@ -164,6 +164,17 @@ class SaveTokenFile(SandboxTest):
         self.assertEqual([t["hash"] for t in self.box.tokens()], [access.token_hash(token.strip())])
         self.assertFalse((self.box.cfg / "paper.token").exists())  # never next to the source copy
 
+    def test_the_printed_curl_line_reads_the_file_when_the_config_folder_has_a_space(self):
+        """The `$(cat …)` of the message, pasted into a shell, gives the saved token whatever the folder is called."""
+        folder = self.box.root / "my conf & co"
+        self.box.cfg.rename(folder)
+        env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder))
+        r = run_limn("token", "create", "paper", "--save", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command = r.stderr.split("Bearer $(", 1)[1].split(')" <base>', 1)[0]
+        read = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(read.stdout, (folder / "paper.token").read_text(encoding="utf-8"), command + read.stderr)
+
     def test_print_also_prints_the_saved_token(self):
         """--print is the only way --save shows the token, and it is the same one the file holds."""
         r = self.limn("token", "create", "paper", "--save", "--print")
@@ -254,6 +265,35 @@ class SaveTokenFile(SandboxTest):
         self.assertIn("holds", r.stdout)
         self.assertIn("(name local)", r.stdout)
         self.assertNotIn(self.box.token_file.read_text(encoding="utf-8").strip(), r.stdout)
+
+
+class MissingStateFolder(SandboxTest):
+    """An instance that was never started, or whose drive is not mounted, has no state folder."""
+
+    def test_a_list_says_that_the_folder_is_not_there(self):
+        """There is nothing to list, which is no failure, and the answer says why."""
+        folder = self.box.root.resolve() / "never" / "started"
+        for command, answer in (("token", "no tokens in"), ("member", "no members in")):
+            with self.subTest(command):
+                r = self.limn(command, "list", "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn(f"{answer} {folder} - that folder is not there", r.stdout)
+                self.assertFalse(folder.exists())
+
+    def test_nothing_is_said_to_be_gone_without_naming_the_missing_folder(self):
+        """A token or a person that comes back with the drive must not be taken for one that was never there."""
+        folder = self.box.root / "drive" / "state"
+        for command in (
+            ("token", "revoke", "ci"),
+            ("member", "remove", "alice@example.com"),
+            ("member", "role", "alice@example.com", "viewer"),
+        ):
+            with self.subTest(command):
+                r = self.limn(*command, "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stdout), (1, ""))
+                self.assertIn("that folder is not there", r.stderr)
+                self.assertNotIn("Errno", r.stderr)
+                self.assertFalse(folder.exists())
 
 
 class SaveTokenFileReview(SandboxTest):

@@ -19,7 +19,9 @@ from limn.builds.contracts import (
     ElementPosition,
     ElementSelection,
     Frac,
+    LineBoxes,
     LinesHold,
+    LineVia,
     MarkBinding,
     MarkBoxes,
     MarkComputation,
@@ -30,7 +32,6 @@ from limn.builds.contracts import (
     Publication,
     RevisionBuildQueries,
     SelectionUnavailable,
-    TypstBoxes,
 )
 from limn.builds.figure_map import (
     FigureMap,
@@ -44,7 +45,7 @@ from limn.builds.figure_map import (
     pick_element,
 )
 from limn.builds.values import Json
-from limn.platform.files import PATH_MAX_CHARS, dot_named
+from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
 from limn.platform.text import PageNumber, SourceLine
 from limn.platform.values import is_num
 from limn.runtime.documents import Doc
@@ -166,7 +167,7 @@ def no_marks(
     _pdf: Path,
     _pages: Sequence[tuple[float, float]],
     _names: Sequence[str],
-    _typst_boxes: TypstBoxes | None,
+    _line_boxes: LineBoxes | None,
 ) -> MarkBinding:
     """The forward pass of a run whose composition root injected none (the standalone query bindings and the tests of
     other slices): no range is read back into the build's lines, so no answer carries a mark, nothing is kept and no
@@ -225,7 +226,7 @@ class BuildQueries:
         b = artifacts.build_state(doc)
         pages = artifacts.cur_pages(doc)
         sm = artifacts.shown_src_mtime(doc, state)
-        stale = doc.builds_from_source and artifacts.shown_source_newer(doc, pages, sm) > 2
+        stale = doc.builds_from_source and artifacts.shown_source_newer(doc, pages, sm) > 0
         fields: Json = {
             "key": doc.key,
             "name": doc.name,
@@ -317,19 +318,20 @@ class BuildQueries:
         )
         b = artifacts.state_snapshot(doc)
         running = b["state"] == "running"
-        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
+        spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         return Publication(
             name,
             pages,
             pdf,
             region or doc.main,
-            artifacts.source_newer(doc, state, name) > 2,
+            artifacts.source_newer(doc, state, name) > 0,
             running,
             running and b["phase"] == "latex",
             sources.lines,
             sources.names,
             spans.hit if spans else None,
             spans.boxes if spans else None,
+            line_via_of(doc),
         )
 
     def position(self, doc: Doc) -> PositionHistory:
@@ -402,7 +404,7 @@ class BuildQueries:
         pdf = artifacts.cur_pdf(doc, pages)
         cache, compute = self.marks(), self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
-        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
+        spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
@@ -412,8 +414,7 @@ class BuildQueries:
             built = sources.lines(Path(file))
             if key is None or built is None:
                 return None
-            raw = built_source.read_below(doc.src, key, built_source.FILE_MAX_BYTES)
-            now = None if raw is None else built_source.text_lines(raw)
+            now = built_source.lines_below(doc.src, key)
             return (
                 None
                 if now is None
@@ -471,8 +472,9 @@ class BuildQueries:
           map copy through the run's cache, and no file the map names; nothing here resolves a symlink.
         - A document the browser draws (a Markdown or text document): its own file alone, so another document's file in the
           same folder - a LaTeX main beside it - never enters its history, nor its file a LaTeX document's.
+        - A HWP or Word document: its own file alone, for the same reason.
         - Any other document: None."""
-        if doc.renders_in_browser:
+        if doc.renders_in_browser or doc.numbers_paragraphs:
             return (doc.main,)
         if not doc.has_element_map:
             return None
@@ -559,8 +561,17 @@ def pin_build_queries() -> PinBuildQueries:
     return BuildQueries(lambda: cache).pins()
 
 
+def line_via_of(doc: Doc) -> LineVia:
+    """What writes the document's line map, for a document that has one."""
+    match doc.kind:
+        case "hwp" | "word" as kind:
+            return kind
+        case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
+            return "typst"
+
+
 @dataclass(frozen=True)
-class TypstGeometry:
+class LineMapGeometry:
     """Lazy, request-local queries bound to a specific page folder."""
 
     root: Path
@@ -569,7 +580,7 @@ class TypstGeometry:
     @cached_property
     def marks(self) -> list[typst_parse.Mark]:
         """Unreadable geometry cannot supply line numbers or marks."""
-        raw = built_source.read_below(self.pages, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
+        raw = read_below(self.pages, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
         if raw is None:
             return []
         try:

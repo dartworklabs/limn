@@ -27,10 +27,12 @@ from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import (
     NO_INPUTS,
     BuildFailed,
+    BuildMapCache,
     BuildOk,
     BuildUnchanged,
     fls_inputs,
 )
+from limn.builds.queries import BuildQueries
 from limn.runtime.documents import INPUT_CACHE_MAX, NO_APART, ApartPaths, Doc, InputSetCache, RunPaths, apart_paths
 
 BUILD1 = "pages-20260926100000"
@@ -936,6 +938,56 @@ class Compile(Compiling):
         self.D.mcache[2] = 0.0
         self.assertGreater(build.source_newer(self.D, self.state), 2)
 
+    def stale(self) -> bool:
+        """What a document summary answers now as stale_build, the memo of the manuscript's mtime expired."""
+        self.D.mcache[2] = 0.0
+        return BuildQueries(BuildMapCache).summary(self.D, self.state, 72).brief["stale_build"]
+
+    def test_an_edit_saved_right_after_the_one_a_build_compiled_makes_the_document_stale(self):
+        """main.tex is saved again 0.6 s after the version the build copied, while latexmk runs: the PDF lacks that edit,
+        so the document is stale, however little time lies between the two saves."""
+        old = self.age_tree()
+        with self.exact_copy(lambda: os.utime(self.src / "main.tex", (old + 0.6, old + 0.6))):
+            self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertTrue(self.stale())
+        self.assertIsInstance(self.tracked(), BuildOk)  # the build of that edit clears it
+        self.assertFalse(self.stale())
+
+    def test_a_figure_file_the_build_read_and_saved_again_within_a_second_makes_the_document_stale(self):
+        """figs/a.pdf, which the build reads, is rendered again 0.6 s after the version in the copy: the baseline is that
+        version's mtime, not the new one's, and the document is stale."""
+        old = self.age_tree()
+        fig = self.src / "figs" / "a.pdf"
+        with self.exact_copy(lambda: os.utime(fig, (old + 0.6, old + 0.6))):
+            self.assertIsInstance(self.tracked("INPUT ./figs/a.pdf\n"), BuildOk)
+        self.assertTrue(self.stale())
+
+    def test_an_edit_the_copy_already_holds_does_not_make_the_document_stale(self):
+        """main.tex is saved after the build measured the manuscript and before it copied it: the PDF has that edit."""
+        old = self.age_tree()
+        with self.exact_copy(before_copy=lambda: os.utime(self.src / "main.tex", (old + 30, old + 30))):
+            res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertAlmostEqual(res.src_mtime, old + 30, places=4)
+        self.assertFalse(self.stale())
+
+    def test_a_file_written_after_its_own_copy_is_not_hidden_by_a_later_one_the_copy_holds(self):
+        """While the copy runs (a git checkout writing several files), main.tex is saved before it is copied and
+        sections/new.tex, saved a moment earlier, only after the copy passed its folder: the PDF lacks that file, so the
+        document is stale although main.tex is the newest file."""
+        old = self.age_tree()
+
+        def write_late() -> None:
+            """Put the file the copy missed into the source, older than the newest file the copy has."""
+            late = self.src / "sections" / "new.tex"
+            late.parent.mkdir(exist_ok=True)
+            late.write_text("Late.\n", encoding="utf-8")
+            os.utime(late, (old + 29, old + 29))
+
+        with self.exact_copy(write_late, before_copy=lambda: os.utime(self.src / "main.tex", (old + 30, old + 30))):
+            self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertTrue(self.stale())
+
     def test_a_file_latexmk_makes_in_a_figure_folder_does_not_raise_the_baseline(self):
         """The baseline of a build that lists a file it created itself (absent from the copy before latexmk) is the
         manuscript's mtime, not that file's - its fingerprint is the one of the sources."""
@@ -965,6 +1017,25 @@ class Compile(Compiling):
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(res.src_hash, build.source_fingerprint(self.D, self.src, self.state))
         self.assertFalse((build.cur_pages(self.D) / "main.fls").exists())
+
+    def exact_copy(self, after_copy=lambda: None, before_copy=lambda: None):
+        """Patch the build's copy step to run before_copy right before the real copy and after_copy right after it. The
+        copy keeps every mtime whole, also where the machine's rsync cuts them to seconds (macOS). A context manager."""
+        real = build_engine.copy_manuscript
+
+        def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
+            """The real copy between the two calls."""
+            before_copy()
+            real(src, dest, state, keep)
+            for copied in dest.rglob("*"):
+                name = copied.relative_to(dest)
+                original = src / name
+                if original.is_file() and not copied.is_symlink() and name.as_posix() not in keep:
+                    exact = original.stat().st_mtime_ns
+                    os.utime(copied, ns=(exact, exact))
+            after_copy()
+
+        return mock.patch.object(build_engine, "copy_manuscript", copy)
 
     def whole_second_copy(self, after_copy=None):
         """Patch the build's copy step so the copy keeps mtimes to whole seconds only, as the rsync of macOS does, and run

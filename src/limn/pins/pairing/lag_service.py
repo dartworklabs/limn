@@ -5,6 +5,8 @@ A computation reads the repository that holds the manuscript, which translation 
 tracks, blames each translation file once, takes HEAD's history order, asks lag_rules which base commits the source is
 measured from, takes how the source files changed from each to HEAD, diffs them from HEAD to the working tree, puts
 the two together (lag_rules.compose) and reads the base commits' names and times; then lag_rules decides the rows.
+git ends a line at LF alone while the blocks are numbered by str.splitlines(): what git says of a file whose lines the
+two count otherwise (ReadDoc.git_lines) is put in the blocks' lines before the rows are decided.
 What HEAD's commits say - the history order, a base's diff to HEAD - is kept for the HEAD it was read at (KeptHistory),
 so editing the working tree costs one diff of the source; the base diffs a new HEAD needs run DIFF_WORKERS at a time.
 One Budget bounds all of it. More than BASES_MAX base commits, or any git failure, gives no rows at all - never a list
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from limn.pins.pairing import git_queries
 from limn.pins.pairing.git_queries import BASES_MAX, Budget, Repository
-from limn.pins.pairing.lag_rules import bases_wanted, compose, lag_rows
+from limn.pins.pairing.lag_rules import bases_wanted, compose, in_own_lines, lag_rows
 from limn.pins.pairing.model import (
     Alignment,
     Base,
@@ -31,6 +33,7 @@ from limn.pins.pairing.model import (
     LagError,
     LagFacts,
     LagRow,
+    LineNo,
     Rank,
     SourceLine,
     Worktree,
@@ -130,16 +133,18 @@ def compute_lag(
     root: Path,
     history: KeptHistory,
     budget: Budget,
+    git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
 ) -> LagComputed:
     """The lag list of an alignment whose documents read the files source and translation (each file's lines, as the
-    alignment read them), in the manuscript tree root (module docstring)."""
+    alignment read them), in the manuscript tree root (module docstring). git_lines is both documents' ReadDoc.git_lines;
+    None when git counts the lines of every file alike."""
     repo = git_queries.repository(root, budget)
     match repo:
         case str() as error:
             return LagComputed(None, error)
         case Repository():
             pass
-    outcome = rows_in(repo, alignment, source, translation, history, budget)
+    outcome = rows_in(repo, alignment, source, translation, history, budget, git_lines)
     return LagComputed(repo, outcome)
 
 
@@ -150,8 +155,10 @@ def rows_in(
     translation: Mapping[FileRel, Sequence[SourceLine]],
     history: KeptHistory,
     budget: Budget,
+    git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
 ) -> tuple[LagRow, ...] | LagError:
     """compute_lag's work once the repository is known (repo, read by git_queries.repository)."""
+    counted = git_lines or {}
     files_s, files_t = list(source), list(translation)
     known = git_queries.tracked(repo, files_s, budget)
     match known:
@@ -173,7 +180,10 @@ def rows_in(
                 case str() as error:
                     return error
                 case tuple():
-                    blame[file] = got
+                    own = counted.get(file)
+                    blame[file] = (
+                        got if own is None else tuple(got[g - 1] if g <= len(got) else Worktree() for g in own)
+                    )
         else:
             blame[file] = tuple(Worktree() for _ in translation[file])
     rank = history.order(repo, budget)
@@ -198,10 +208,10 @@ def rows_in(
         case str() as error:
             return error
         case Mapping():
-            since = {base: compose(committed[base], uncommitted) for base in bases}
+            since = {base: in_own_lines(compose(committed[base], uncommitted), counted) for base in bases}
     commits = git_queries.commit_facts(repo, wanted, budget)
     match commits:
         case str() as error:
             return error
         case Mapping():
-            return lag_rows(alignment, LagFacts(blame, rank, since, uncommitted, commits))
+            return lag_rows(alignment, LagFacts(blame, rank, since, in_own_lines(uncommitted, counted), commits))

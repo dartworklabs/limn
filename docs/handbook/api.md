@@ -14,6 +14,13 @@ Limn 서버(`limn serve`, 구현은 [`src/limn/server.py`](../../src/limn/server
 `POST /api/pick`은 요청의 `pdf_build`에서 찾은 줄을 현재 원문으로 옮겨 `via: "typst"`, `score: null`, `raw` 단계와 상자를 준다. `GET /api/snippet?levels=1&boxes=1`에서도 조정한 범위의 상자를 받는다.
 줄을 확정하지 못하면 기존 `region` 응답이다. 이때 `pdf`는 원고의 메인 파일 경로이고 `pdf_build`는 그 화면의 발행본이다. `POST /api/pin`에 `file`·`lo`·`hi` 없이 쪽과 영역을 보낸다. 줄 핀에만 `suggest`를 붙인다. 핀 상태, 제안 원문 대조, 권한, `pins.md` 열은 같다.
 
+## HWP·Word 문서
+
+`GET /api/docs`와 `/api/meta`에서 `kind`는 `hwp`(`.hwp`·`.hwpx`)나 `word`(`.docx`)이고 `view_only`는 거짓이다. 재빌드, pick, 상자, 핀 생성은 §Typst 원고와 같다. 빌드 중 `phase`와 pick의 `via`는 `hwp`나 `word`다.
+이 두 종류에서 `lo`·`hi`와 `L41-L43`은 줄이 아니라 문단 번호다. 제안 수정의 `base`·`text`도 한 줄이 문단 하나다.
+Git 이력과 `/api/revision-diff`가 있고, diff의 줄 N은 문단 N이다(§두 커밋 사이의 'HWP·Word 문서의 변경'). 비교 PDF는 없다.
+`pins.md`에서는 문서 소절 제목이 `— 번호는 문단 번호`로 끝나고, 안내 문단에 `limn para`로 읽고 고치라는 문장이 붙는다. 이런 문서가 있으면 문서가 하나인 인스턴스도 소절로 나눈다.
+
 ## 요청 형식과 경계
 
 `--max-connections N`은 기본 비활성인 리스너별 선택형 TCP 입장 상한이다. 양의 N을 주면 pending·active·idle keep-alive의 소켓 수명을 모두 세고 물리적 정리 뒤 자리를 돌려준다. 상한에 찬 새 소켓은 HTTP·신원을 읽기 전에 EOF 또는 reset으로 닫는다. HTTP `503`·`429`나 JSON·`reason`을 추가하지 않으며 프록시의 오류 변환·재시도는 이 API 계약 밖이다. 생략하면 기존 무제한 동작이다. 입장한 연결의 요청은 매번 기존 본문·Host/Origin·신원·역할·오류와 30초 timeout 규칙을 지킨다. 실제 worker 시작의 불확실성은 입장을 막고 기존 runtime 정리 뒤 nonzero로 끝내며 다른 daemon 작업을 끊을 수 있다. 작업 완료·rollback·모든 파생 파일의 동시 완료나 전체 종료 SLA는 보장하지 않는다. 설정·운영 비용과 별도 활성화는 [operations.md](operations.md) §선택형 연결 입장 상한이 설명한다. 출처: [ADR-0016 D1–D5](../adr/0016-optional-connection-admission.md#결정).
@@ -24,13 +31,14 @@ JSON 객체는 중첩된 객체까지 키가 한 번만 나와야 한다. 같은
 
 `Host`·`Origin`·`Content-Type`·Tailscale 신원 헤더와 trusted-proxy 방식의 설정된 신원 헤더는 같은 값이어도 중복이면 `400 duplicate_header`다. `Authorization` 중복은 `401 bad_bearer`, `Content-Length` 중복은 `400 bad_content_length`다. 목록형 전달·언어 협상 헤더에는 이 단일값 규칙을 적용하지 않는다. 본문·쿼리의 전송 형식 파싱이 거부된 요청은 사람 목록이나 핀을 기록하지 않는다. 기능별 필드 검사는 그 뒤에 수행한다.
 
-HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메시지>", "reason": "<이유 코드>"}` JSON이다(§오류 응답). 입장한 요청의 예상 밖 예외도 연결을 끊지 않고 `500` JSON으로 돌려준다.
+HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메시지>", "reason": "<이유 코드>"}` JSON이다(§오류 응답). 입장한 요청의 예상 밖 예외도 연결을 끊지 않고 `500` JSON으로 돌려준다. 답을 보내기 시작한 뒤의 예외만 연결을 닫는다. 그때 `500` 을 보내면 같은 연결의 다음 요청에 대한 답으로 읽힌다.
 
-- **본문을 먼저 끝까지 읽는다.** 서버는 어떤 응답보다 먼저 본문을 Content-Length 만큼 읽는다. 오류(`4xx`·`5xx`)를 보낸 뒤에는 연결을 닫는다. 읽지 않은 본문이 남으면 같은 keep-alive 연결의 다음 요청으로 해석된다. 그러면 신원 확인, `--allow`·`--members-only` 입장 검사, 작성자 기록을 우회할 수 있다. `tailscale serve` 는 백엔드 연결을 재사용하므로 이 틈이 실제로 열린다.
+- **본문을 먼저 끝까지 읽는다.** 서버는 어떤 응답보다 먼저 본문을 Content-Length 만큼 읽는다. 오류(`4xx`·`5xx`)를 보낸 뒤에는 연결을 닫는다. 읽지 않고 거절한 본문(1 MiB를 넘는 본문, `Transfer-Encoding`)은 거절을 보낸 뒤 클라이언트가 멈출 때까지, 길어도 30초 동안 받아서 버린다. 본문을 다 보낸 뒤에야 답을 읽는 클라이언트도 거절을 받게 하기 위해서다. 읽지 않은 본문이 남으면 같은 keep-alive 연결의 다음 요청으로 해석된다. 그러면 신원 확인, `--allow`·`--members-only` 입장 검사, 작성자 기록을 우회할 수 있다. `tailscale serve` 는 백엔드 연결을 재사용하므로 이 틈이 실제로 열린다.
+- **형식이 깨진 요청은 `400`** 이다. HTTP 버전이 없는 요청 줄(HTTP/0.9), URL로 읽을 수 없는 요청 대상(짝이 맞지 않는 대괄호), 온전하지 않은 헤더 구역도 여기에 든다. 헤더 줄은 `이름:값` 이거나 앞 헤더를 잇는 줄(빈칸이나 탭으로 시작)이고, 구역은 빈 줄로 끝난다. 그래서 콜론이나 이름이 없는 줄, 콜론 앞에 빈칸이 있는 줄, 잇는 줄로 시작하는 구역, 줄 끝이 아닌 자리의 CR, 빈 줄 전에 연결이 끝난 구역은 모두 거절이다. 헤더 파서는 이런 줄을 버리거나 거기서 멈추므로, 받아들이면 본문 길이나 전달 헤더를 놓친 채 다른 요청으로 판단하게 된다. 요청을 읽기 전의 거절이라 답은 표준 라이브러리의 오류 쪽(HTML)이고 `reason` 이 없다.
 - **`Transfer-Encoding` 요청은 `400`** 이다. Content-Length 가 여러 개이거나 음이 아닌 정수가 아니어도 `400` 이다.
 - **잘린 본문은 실행하지 않는다.** 본문이 Content-Length 보다 짧게 끊기면 `400` 이고 아무 동작도 하지 않는다. `/api/clear` 도 예외가 아니다.
 - **교차 출처 `Origin` 과 낯선 `Host` 는 `403`** 이다. 허용하는 Host는 루프백 이름, `*.ts.net`, 그리고 `--public-host` 로 준 이름이다. 루프백 Host 의 `Origin` 은 이름과 포트가 Host 와 같아야 한다. `Sec-Fetch-Site` 가 `same-origin`·`none` 이 아닌 POST 도 `403 bad_origin` 이다. 두 헤더를 보내지 않는 에이전트 요청에는 영향이 없다. 규칙과 이유는 [operations.md](operations.md) §Host·Origin 검사에 있다.
-- **소켓 타임아웃은 30초**다. 본문을 보내다 멈춘 연결과 유휴 keep-alive 연결이 닫힌다. 재빌드처럼 오래 걸리는 처리 시간과는 관계없다.
+- **소켓 타임아웃은 30초**다. 요청을 보내다 멈춘 연결, 응답을 받다 멈춘 연결, 유휴 keep-alive 연결이 닫힌다. 응답은 64 KiB씩 보내고 30초는 그 한 조각에 걸린다. 30초가 되기 전마다 한 바이트씩 움직이는 연결이 끝없이 남지 않도록 전체 시간에도 한도가 있다. 요청 본문과 응답은 저마다 30초에 64 KiB마다 1초를 더한 시간 안에 끝나야 한다. 20 MB PDF라면 약 5분 30초다. 요청 줄과 헤더는 첫 바이트가 온 뒤 모두 합쳐 30초 안에 와야 한다. 이 시간을 넘긴 연결은 멈춘 연결처럼 답 없이 끊는다. 재빌드처럼 오래 걸리는 처리 시간과는 관계없다. 규칙은 `web/pace.py` 가 갖는다.
 - **이 경계를 지난 요청은 신원 확인을 거친다.** 신원을 정하지 못하면 `401`, 들어올 수 없는 사람이면 `403`, 역할이 허락하지 않는 변경이면 `403` 이다. 순서와 규칙은 §인증에 있다.
 - **원고 트리는 `--manuscript` 아래에서 점으로 시작하는 이름 아래를 뺀 곳이다.** `.git`·`.env`·`.ssh`·`.latexmkrc` 같은 이름은 저장소나 기기의 비밀이지 원고가 아니다. 파일 이름을 받는 경로(`/api/snippet`·`/api/overlaps`·새 핀·편집의 `loc`·닫기의 `changes`)는 심볼릭 링크를 푼 경로의 `--manuscript` 아래 부분에 점으로 시작하는 칸이 있으면 트리 밖으로 보고 거절한다. 이유 코드는 트리 밖 파일에 쓰던 `file_outside_manuscript`·`change_outside_manuscript` 그대로이고 문장도 같다. `a.b.tex` 처럼 이름 중간의 점, `~/.local/paper` 처럼 `--manuscript` 자신이 점 폴더 아래 있는 것은 상관없다. 상태 폴더도 원고 트리가 아니다. `--state-dir` 이 `--manuscript` 안(점이 아닌 이름 아래 포함)을 가리키면 그 폴더 아래(`people.json`·`tokens.json`·`audit.jsonl`·`events.jsonl`·핀 파일)는 같은 거절과 같은 문장으로 트리 밖이 된다. 상태 폴더는 이름의 표기가 아니라 디스크가 여는 폴더로 가리므로, 대소문자나 한글·악센트 조합이 다른 이름으로 불러도, Linux가 원고 안에 한 번 더 마운트한 자리로 불러도 같은 답이다. 상태 폴더의 파일이 커밋돼 있어도 변경 이력, 원문 diff, 비교 PDF의 두 쪽에는 들지 않는다. 커밋에는 디스크가 없어 이름으로 가린다. 한글·악센트의 조합은 구별하지 않고, 디스크가 대소문자를 구별하지 않으면 대소문자도 구별하지 않는다. 점 이름은 일부 디스크가 이름을 견줄 때 빼는 보이지 않는 글자를 앞에서 걷고 본다([architecture.md](architecture.md) 의 트리 규칙). 상태 폴더가 원고 옆이나 원고를 품은 위쪽에 있으면 트리에서 빠지는 것은 없다. 점 폴더나 상태 폴더를 가리키게 저장된 핀은 트리 밖 핀(`pin_outside_manuscript`)이다. 정본은 `src/limn/platform/files.py` 의 `tree_part` 다.
 - **모든 응답은 다른 페이지의 프레임에 담기지 않는다.** 서버가 내는 모든 응답(표준 라이브러리가 직접 내는 `501` 같은 오류 쪽도)에 `X-Frame-Options: DENY` 와 `frame-ancestors 'none'` 이 든 `Content-Security-Policy` 가 붙는다. 다른 사이트가 뷰어를 투명한 틀에 넣어 클릭을 훔치는 일(클릭재킹)을 막는다. 에이전트가 받는 응답(JSON, `pins.md`, PDF, 쪽 이미지)의 CSP는 `frame-ancestors 'none'` 이 전부다. 원고 트리 그림 경로 `/api/asset` 만 거절까지 모든 응답이 그림 정책을 단다(아래 표). Limn이 조립하는 HTML 페이지 둘(뷰어 `GET /` 와 브라우저에게 보이는 거절 페이지)만 페이지 자신의 정책(같은 출처와 인라인 해시만 허용)을 싣는다. 정책의 값은 [architecture.md](architecture.md) 불변식 9에 있다.
@@ -57,7 +65,7 @@ HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메�
 | 멤버 관리(소유자 전용) | `400`·`409`·`500` | `bad_login`·`bad_access_request`(본문 모양)·`role_not_settable`(화면은 `viewer`·`editor` 만 줌)·`not_managed`(관리 모드가 아닌 인스턴스의 멤버 변경)·`already_member`·`not_a_member`(멤버가 아닌 사람의 역할을 바꿈)·`last_owner`(마지막 `owner` 를 빼거나 내림)·`locks_out_owner`(이 누름이 만드는 상태가 요청한 소유자를 바로 거절하게 됨)·`flag_not_written`(`500`, 전환이 `people.json` 은 썼고 `access.json` 은 못 씀). |
 | 경로 | `404` | `not_found`(없는 경로·vendor 파일), `pdf_build_gone`(`?build=` 나 `/pages/<빌드>/` 의 빌드가 없음, pick 의 옛 빌드, `POST /api/hold` 의 빌드가 없음), `pdf_missing`(`?build=` 없이 지금 빌드의 PDF 가 없음) |
 | 문서 | `400`·`404` | `bad_doc`·`doc_mismatch`·`unknown_doc`·`no_source_lines`(보기 전용 문서나 영역 핀에 줄을 보냄. 판정 핀의 편집이면 `verdict_fixed`)·`view_only_no_rebuild`·`not_rendered_in_browser`(쪽으로 보이는 문서에 원문을 물음) |
-| 원문 | `413`·`422` | `source_too_large`(본문에 `bytes`·`limit`)·`source_not_utf8`·`source_unreadable` — `GET /api/source`. `GET /api/revision-source` 는 같은 이름과 `not_a_file` 을 거절이 아니라 `200` 답의 한 쪽 `reason` 으로 준다(§변경 보기와 비교 PDF) |
+| 원문 | `413`·`422` | `source_too_large`(본문에 `bytes`·`limit`)·`source_not_utf8`·`source_unreadable` — `GET /api/source`. `GET /api/revision-source` 는 같은 이름과 `not_a_file` 을 거절이 아니라 `200` 답의 한 쪽 `reason` 으로 준다(§변경 보기와 비교 PDF). HWP·Word 문서의 `GET /api/revision-diff` 도 `unread` 의 `reason` 으로 `source_too_large`·`source_unreadable`·`not_a_file` 과 `document_password`·`document_password_or_old`·`document_distribution`·`document_damaged` 를 준다(§두 커밋 사이) |
 | 그림 | `400`·`413`·`415`·`422` | `bad_asset_path`·`asset_too_large`(본문에 `bytes`·`limit`)·`asset_too_many_pixels`(본문에 `width`·`height`·`limit`)·`asset_not_image`·`asset_unreadable` — `GET /api/asset` |
 | 핀 | `404`·`409` | `pin_not_found`·`not_in_trash`·`pin_exists`, `409` 코드 `done`·`conflict`·`open`·`full`·`claimed`, 제안 수정의 원문 대조 `suggest_base_changed`(`409`, 본문에 `current`), 키만으로 묻기의 `idem_unknown`(`409`, §멱등 키 (`idem`)), 고른 글을 지금 원문에서 찾지 못한 줄 위치의 `source_changed`(`409`, §고른 판 (`src_mtime`)) |
 | 핀 입력 | `400` | `not_integer`·`not_number`·`too_small`·`bad_note`·`note_too_long`·`bad_note_append`·`note_append_empty`·`note_append_too_long`·`bad_reply`·`reply_too_long`·`bad_ref`·`ref_too_long`·`bad_changes`·`too_many_changes`·`change_outside_manuscript`·`bad_pin`·`bad_assignee`·`unknown_assignee`·`bad_kind_req`·`bad_kind`·`bad_via`·`bad_scope`·`bad_el`·`bad_suggest`·`suggest_unsupported`·`suggest_too_long`·`suggest_noop`·`bad_idem`·`verdict_unsupported`·`verdict_unknown`(본문에 `choices`)·`verdict_conflict`·`verdict_page_target`·`verdict_fixed`·`bad_quote`·`bad_loc`·`bad_mentions`·`bad_event_cursor`·`bad_reopen`·`bad_review`·`text_required`·`bad_text`·`text_too_long`·`text_empty`·`base_rev_required`·`bad_done_at`·`bad_close_id`·`nothing_to_change`·`unknown_fields`·`confirm_required` |
@@ -117,8 +125,8 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 - **읽을 수 없는 저장 파일**: JSON을 읽을 수 없거나 최상위 값이 객체가 아니거나 `tokens`가 목록이 아니면 서버는 토큰을 하나도 받지 않는다. Bearer 요청은 `401 bad_token`으로 거절하고 다른 신원으로 물러서지 않는다. CLI의 발급·폐기는 이 파일을 엄격하게 읽어 오류로 끝내며, 원본을 다시 쓰지 않는다.
 - **폐기**: `limn token revoke <인스턴스> <id 또는 이름>` 이다. 서버는 `tokens.json` 이 바뀌면 다시 읽는다. 그래서 폐기는 재시작 없이 다음 요청부터 적용된다.
 - **어디서나 같다**: 토큰은 루프백 밖에서 와도, 프록시 뒤에서 와도 같은 에이전트다.
-- **물러서지 않는다**: 모르는 토큰, 폐기된 토큰, 빈 Bearer 헤더, Bearer 헤더가 두 번 온 요청은 `401` 이다. 다른 신원으로 물러서지 않는다. 물러서면 폐기한 토큰을 든 에이전트가 사람이나 로컬 에이전트로 조용히 통과한다.
-- **다른 방식은 무시한다**: `Basic` 처럼 `Bearer` 가 아닌 `Authorization` 방식은 Limn의 것이 아니므로 읽지 않는다.
+- **물러서지 않는다**: 모르는 토큰, 폐기된 토큰, 빈 Bearer 헤더, Bearer 헤더가 두 번 온 요청은 `401` 이다. `Bearer` 와 토큰 사이에 빈칸이 아닌 것(탭, 붙여 넣다 섞인 줄바꿈 없는 공백·전각 공백·폭 없는 공백, 쌍점)이 끼어도 Bearer 헤더다. 큰따옴표로 시작하는 값처럼 방식 이름이 없는 `Authorization` 도, `Bearer` 를 빠뜨리거나 토큰에 붙여 쓰거나 다른 낱말 뒤에 두거나 통째로 작은따옴표에 넣어 Limn 토큰(`limn_…`)을 다르게 실은 `Authorization` 도 `401` 이다. 다른 신원으로 물러서지 않는다. 물러서면 폐기한 토큰을 든 에이전트가 사람이나 로컬 에이전트로 조용히 통과한다.
+- **다른 방식은 무시한다**: `Basic` 처럼 `Bearer` 가 아닌 `Authorization` 방식은 Limn의 것이 아니므로, 그 값에 Limn 토큰이 그대로 들어 있지 않으면 없는 것으로 본다.
 - **서버 머신의 에이전트는 토큰 파일**(0.3.3+): 소유자가 `limn token create <인스턴스> --save` 로 `~/.config/limn/<인스턴스>.token`(권한 `0600`, 저장소 밖)에 토큰을 둔다. 에이전트는 요청마다 `-H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)"` 로 그 파일을 읽어 보낸다. 파일 내용을 화면에 찍거나 저장소에 옮기지 않는다. `$(cat …)` 로 펼친 값은 그 `curl` 이 도는 동안 명령줄(`ps`)에 보이므로, 여러 계정이 쓰는 머신에서는 `printf 'Authorization: Bearer %s\n' "$(cat <파일>)" | curl -H @- …` 처럼 표준 입력으로 넘긴다(`printf` 는 셸 내장이다). 원격 에이전트는 지금처럼 건네받은 토큰(`$LIMN_TOKEN`)을 쓴다. 파일 규칙과 CLI는 [instances.md](instances.md) §서버 머신의 에이전트: 토큰 파일에 있다.
 
 ### 입장 — `--allow` 와 `--members-only`
@@ -156,7 +164,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 - `GET` 은 `GET /api/access`(`OWNER_READS`)와 지정 소유자의 `GET /api/update/status`를 뺀 모든 경로가 들어온 모든 역할에 열려 있다. `viewer` 도 핀 목록, `pins.md`, PDF를 읽는다. `GET /api/access` 는 `owner` 역할만 읽고 다른 역할과 토큰·루프백 에이전트는 `403 owner_only` 다.
 - 알 수 없는 `role` 값을 `viewer` 로 보는 것은 일부러다. 오타 난 역할이 전권이 되지 않고 가장 좁은 권한으로 닫힌다.
-- **`people.json` 을 쓸 수 없으면 닫힌다(fail closed).** 파일은 있는데 읽을 수 없거나(권한), UTF-8 JSON이 아니거나(잘림, 빈 파일, 깨진 JSON), `{"people": [...]}` 모양이 아니면, 그동안 헤더로 들어온 사람은 명단에 있든 없든 모두 `viewer` 이고 `--members-only` 는 `people.json` 으로는 아무도 들이지 않는다. 서버는 그 파일을 다시 쓰지 않고(§사람 목록) stderr에 경고를 한 번 남긴다. 파일이 없을 때(아무도 적히지 않은 새 인스턴스)는 모두 `editor` 다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스의 이력에 따라 달라지기 때문이다(재시작하면 바뀐다). 같은 원리로 `tokens.json` 을 못 읽으면 토큰을 하나도 받지 않는다. 토큰과 `local` 방식의 소유자는 이 파일을 읽지 않으므로 그대로다. 파일을 고치면(내용이든 권한이든) 재시작 없이 다음 요청부터 원래 역할이 돌아온다.
+- **`people.json` 을 쓸 수 없으면 닫힌다(fail closed).** 파일은 있는데 읽을 수 없거나(권한, 대상이 없는 심볼릭 링크), UTF-8 JSON이 아니거나(잘림, 빈 파일, 깨진 JSON), `{"people": [...]}` 모양이 아니면, 그동안 헤더로 들어온 사람은 명단에 있든 없든 모두 `viewer` 이고 `--members-only` 는 `people.json` 으로는 아무도 들이지 않는다. 서버는 그 파일을 다시 쓰지 않고(§사람 목록) stderr에 경고를 한 번 남긴다. 파일이 없을 때(아무도 적히지 않은 새 인스턴스)는 모두 `editor` 다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스의 이력에 따라 달라지기 때문이다(재시작하면 바뀐다). 같은 원리로 `tokens.json` 을 못 읽으면 토큰을 하나도 받지 않는다. 토큰과 `local` 방식의 소유자는 이 파일을 읽지 않으므로 그대로다. 파일을 고치면(내용이든 권한이든) 재시작 없이 다음 요청부터 원래 역할이 돌아온다.
 - 역할은 `limn member role` 로 바꾸고, 관리 모드인 인스턴스에서는 소유자가 HTTP로도 바꾼다(§접근 관리 (소유자 전용)). 재시작 없이 다음 요청부터 적용된다. 서버가 사람 항목을 다시 쓸 때도 `role` 은 그대로 둔다.
 - 번역 짝의 연결 스위치(`POST /api/pair-link`)는 `agent`·`editor`·`owner` 가 바꾸고, `viewer` 는 다른 변경 POST처럼 `403` 이다. 사용자가 에이전트에게 "연결 꺼 줘"라고 시킬 수 있어야 해서 `agent` 도 넣는다. 허용 목록에는 문서에 묶인 작업 `pair-link`(`DOCUMENT_OPERATIONS`)로 올라 있다(§번역 짝 문서).
 - 판정 핀은 `editor`·`owner` 인 사람만 만든다(§판정 핀 (`verdict`)). 역할만이 아니라 사람인지도 본다. 그래서 `role` 이 `agent` 인 사람과 토큰·헤더 없는 루프백 에이전트는 `403 verdict_human` 이고, `local` 방식의 루프백 소유자는 사람이라 만든다. 판단은 `Principal.authors_verdicts` 다.
@@ -280,7 +288,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/api/meta` | `pages`(쪽 목록 `{name,pt_w,pt_h}`. Markdown 문서는 쪽이 없어 빈 목록이다. 그림 문서이고 그 빌드의 지도를 읽을 수 있으면 지도가 그 쪽에 대해 말하는 `figure`·`title`·`verdict`·`figure_top`·`figure_above` 가 이 순서로 더 붙는다 — §그림 요소 지도 (`limn-figure-map/1`)의 쪽 사실), `built_at`, `head`(원고 커밋), `main`(최상위 `.tex` 이름. 보기 전용 PDF는 그 PDF 파일 이름, 그림 문서는 지도 파일 이름, Markdown 문서는 그 `.md` 이름), `label`·`accent`·`repo`(이 인스턴스의 이름표·강조색·사용자 정보(`사용자@`·`사용자:비밀번호@`)를 뺀 git origin URL, [operations.md](operations.md) §여러 논문 인스턴스를 동시에 띄울 때), `n_open`·`n_review`·`n_done`(§검토 대기), `pins_md`·`state_dir`(절대경로), `me`(지금 요청자와 그 `role` — §인증), `building`(재빌드 진행 중), `stale_build`(이 PDF 를 만든 뒤 원고 `.tex` 가 바뀌었는가), `src_mtime`·`build_src_mtime`·`src_age_s`·`pins_rev`([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)), `pages_build`(지금 화면의 빌드 id, `pages.cur` 값), `build_seq`(끝난 빌드 수)·`last_build:{state,errors,finished_at,seq}`·`build:{state,phase,started_at}`([build-sync.md](build-sync.md) §비동기 재빌드), `doc`·`doc_name`·`kind`·`view_only`·`multi`(§문서 매개변수), 그 문서의 판정 낱말 `verdicts` 또는 `verdicts_error`(핀 수 뒤, 낱말 파일이 있을 때만, §판정 낱말 파일 (`limn-verdicts/1`)), `ev_seq`(§브라우저 알림 커서), `pin_idem`(늘 `true`. 이 서버의 `POST /api/pin` 이 멱등 키를 받는다는 능력 표시다. 라이트 포함, §멱등 키 (`idem`)), `hold_holder`(늘 `true`. 이 서버의 `POST /api/hold` 가 붙잡기를 `holder` 별로 센다는 능력 표시다. 라이트 포함. 이 필드가 없는 옛 서버에서 놓기는 모든 기기의 붙잡기를 놓는다). 여러 문서면 `docs`(`/api/docs` 항목에서 `n_open`·`verdicts`·`verdicts_error` 를 뺀 것. 번역 짝에 든 문서의 `pair` 는 남는다)와 `src_sig` 가 붙는다(라이트 포함). `src_sig` 는 문서마다의 `src_mtime` 을 이은 문자열이다. 그래서 뷰어는 다른 문서의 원고가 바뀌어도 목록을 다시 읽는다. `src_mtime`·`stale_build`·`src_age_s`·`src_sig` 는 원고 감시가 재 둔 값에서 나오므로, 원고를 고친 뒤 감시의 한 바퀴(평소 1초 남짓)만큼 늦게 바뀔 수 있다. 감시가 밀려도 감시가 그 문서를 다 잰 지 10초가 지난 값은 답하지 않는다. `/api/docs` 의 `src_mtime`·`stale_build` 도 같다. 재빌드 응답의 `src_mtime` 은 그 자리에서 잰 값이고, pick 응답의 `stale` 은 2초 안에 잰 값으로 판정한다([build-sync.md](build-sync.md) §원고 변화 감지). 전체 meta도 사람을 기록하지 않는다(§@태그·사람·이벤트) |
 | `GET` | `/api/meta?light=1` | 위와 같되 `n_open`·`n_review`·`n_done` 과 `verdicts`·`verdicts_error` 가 없고 핀 레코드 전체 조회도 생략한다. 모든 GET과 마찬가지로 쓰지 않으며 폴링 비용을 줄이는 경로다. [build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링) |
 | `GET` | `/api/meta?ev=<seq>` | 라이트와 함께 쓸 수 있다. 요청자에게 온 새 이벤트를 `events` 로 싣는다 — §브라우저 알림 커서 |
-| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"typst"\|"pdf"\|"figure"\|"markdown"\|"text",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
+| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"typst"\|"hwp"\|"word"\|"pdf"\|"figure"\|"markdown"\|"text",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
 | `GET` | `/api/people` | @태그 후보 `{people:[{login,name,pic?,last_seen?,role}], me}` — §@태그·사람·이벤트. `role` 과 `me.role` 은 §인증. 쓰기 없음 |
 
 **관리용 `X-Limn-Readiness` 헤더.** 관리 서버에 직접 연결한 로컬 업데이트 관리자의 `GET /api/version`에만 허용한다. 양 끝과 Host가 IPv4 루프백이고 쿼리·전달 헤더·다른 인증 자료가 없어야 한다. 인스턴스·PID·포트·메서드·경로에 묶인 일회성 증명을 10초 동안 검사한다. 세션이나 문서 권한은 생기지 않는다. 일반 요청의 인증과 버전 응답은 그대로다.
@@ -347,14 +355,18 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/favicon.ico` | 탭 파비콘 `.ico`(`image/x-icon`). 먹 둥근 사각형 위 i의 16·32px 픽셀 그림 두 장이 들어 있다. 밝은 탭과 어두운 탭에 같은 그림이다. `Cache-Control: public, max-age=86400`. 뷰어의 링크는 `?v=<내용 키>` 를 붙여 그림이 바뀌면 캐시를 가른다. 브라우저가 링크 없이 스스로 묻는 `/favicon.ico` 는 쿼리가 없어 하루까지 캐시에 남을 수 있다. 0.3.5까지 `/favicon.ico` 는 빈 본문 `204` 였다 |
 | `GET` | `/favicon-16.png`, `/favicon-32.png`, `/apple-touch-icon.png` | 탭 파비콘 PNG(16·32px, 먹 픽셀 그림)와 홈 화면 아이콘(180×180 뼈종이 네모, iOS가 모서리를 깎는다). `-16` 경로는 0.3.6+다. 모두 패키지에 든 브랜드 파일(`src/limn/viewer/brand/`)을 바이트 그대로 준다([viewer.md](viewer.md) §마크와 파비콘). 인스턴스의 `--accent` 와 무관하다. `image/png`, `Cache-Control: public, max-age=86400`. 뷰어는 `?v=<내용 키>` 를 붙여 그림이 바뀌면 캐시를 가른다. 쿼리 없는 주소(iOS가 스스로 묻는 `/apple-touch-icon.png` 등)는 하루까지 캐시에 남을 수 있다. 쿼리는 그 밖의 뜻이 없다. 아이콘 경로 목록에 없는 이름(`/favicon-64.png` 등)은 아이콘이 아니다. Host·Origin·신원 검사는 이 행과 위아래 행 모두 다른 `GET` 과 같다 |
 
-쪽 이미지와 PDF(`/pages/…`, `/pdf`)의 `200` 응답에는 `ETag` 가 붙는다. 값은 따옴표 안의 쪽 디렉토리 이름과 파일의 mtime_ns·크기다. 그래서 두 빌드의 같은 바이트도 태그가 다르다. 요청의 `If-None-Match` 가 그 값을 담으면(`*`, 쉼표 목록, `W/` 접두사 포함) 본문 없는 `304` 에 같은 `ETag`·`Cache-Control` 을 준다. 다른 경로의 캐시 헤더는 바뀌지 않는다.
+쪽 이미지와 PDF(`/pages/…`, `/pdf`)의 `200` 응답에는 `ETag` 가 붙는다. 값은 따옴표 안의 쪽 디렉토리 이름과 파일의 mtime_ns·크기다. 그래서 두 빌드의 같은 바이트도 태그가 다르다. 요청의 `If-None-Match` 가 그 값을 담으면(`*`, 쉼표 목록, `W/` 접두사 포함) 본문 없는 `304` 에 같은 `ETag`·`Cache-Control` 을 준다.
+
+뷰어가 싣는 글 파일(`/viewer.js`·`/md-parse.mjs`·`/sw.js` 와 `/vendor/` 의 `.mjs`·`.css`)의 `200` 에도 `ETag` 가 붙는다. 값은 내용의 SHA-256 앞 16자리인 약한 태그(`W/"…"`)이고, `If-None-Match` 를 읽는 규칙은 위와 같다. 그래서 `no-cache` 인 스크립트도 바뀌지 않았으면 다시 내려받지 않는다.
+
+이 파일들과 `/` 는 요청의 `Accept-Encoding` 이 gzip을 받으면 `Content-Encoding: gzip` 으로 줄여 보낸다. 휴대폰의 느린 망에서 첫 화면이 이 파일들을 기다리기 때문이다. 헤더가 없거나 gzip을 거절하면(`gzip;q=0`) 그대로 보내고, 푼 내용은 어느 쪽이든 같다. 두 경우와 `304` 모두 `Vary: Accept-Encoding` 이 붙는다. 줄인 바이트는 실행마다 파일별로 한 번 만들어 둔다. 그림·글꼴·PDF는 이미 줄어 있어 그대로 보낸다. `/api/*` 와 `/pins.md`, 오류 응답은 줄이지 않는다. 사람의 글과 요청이 보낸 값이 한 본문에 들어가므로, 줄인 길이가 둘의 닮은 정도를 밖에 드러낼 수 있다.
 
 ### 빌드
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
 | `GET` | `/api/build` | `{state:"idle\|running\|ok\|ok_errors\|fail", phase:"pull\|copy\|latex\|render\|figure_build"\|null, progress:{done,total}\|null, started_at, finished_at, seq, last, elapsed_s, last_s, pages, errors:[{line,msg}], log_tail, built_at, head, pull}` — [build-sync.md](build-sync.md) §비동기 재빌드. `progress`(0.4.11+)는 더한 필드다. 도는 빌드가 쪽을 그리는 동안(`phase:"render"`) PDF의 쪽 수 `total` 가운데 다 그린 쪽 수 `done` 이고, 그 밖에는 `null` 이다. TeX 단계에는 숫자가 없다([build-sync.md](build-sync.md) §진행 폴링). 이 필드가 없는 옛 서버에 붙은 뷰어는 전과 같이 끝을 모르는 막대를 보인다. `phase:"figure_build"` 는 더한 값이다. 빌드 명령이 있는 그림 문서의 명령이 도는 동안이고, 이어지는 가져오기는 `render` 다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 모르는 `phase` 는 도는 중이라는 뜻으로만 읽으면 된다. 마지막 재빌드가 변경 없음으로 끝났으면 `state:"ok"` 에 `unchanged:true` 가 더 붙고 `seq` 는 그대로다. 다음 빌드가 시작하면 빠진다([build-sync.md](build-sync.md) §따뜻한 LaTeX와 변경 없는 재빌드). 서버를 다시 띄워도 마지막 빌드 결과(`state`·`errors`·`log_tail`·`seq`·`head`·`pull`)는 `builds.json` 에서 되살린다. `log_tail` 은 [build-sync.md](build-sync.md) §에이전트 응답 다이어트를 따른다. `state=="ok"` 면 빠지고, 아니면 40줄이며, `?log=1` 이면 전체다 |
-| `POST` | `/api/rebuild` | PDF 재빌드(동기) — [build-sync.md](build-sync.md) §재빌드 (동기). 응답에 `head`(빌드한 커밋의 짧은 해시, 성공 때만)와 `pull`(`--git-pull` 일 때만, [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`))이 붙는다. `pull` 의 `reason` 은 [build-sync.md](build-sync.md) §pull 단계가 정한 코드이고, `/api/meta` 의 원격 확인 상태 `sync` 의 `reason` 도 같은 코드다. 코드는 더하기만 한다. merge가 실패한 까닭은 넷으로 가른다. `skipped:diverged` 는 HEAD가 업스트림의 조상이 아닐 때만이고, 시간 초과는 `error:merge_timeout`, 남은 `index.lock` 은 `error:locked`, 그 밖은 `error:merge_failed` 다([ADR-0063](../adr/0063-build-sync-hardening.md) D2). 모르는 코드는 그 `state` 로만 읽으면 된다. `log` 는 [build-sync.md](build-sync.md) §에이전트 응답 다이어트를 따른다. 원고 사본이 화면 빌드와 같으면(지문이 같고, 그 빌드의 `recipe.json` 이 적은 dpi·메인 파일·스위치와 그 빌드가 읽은 파일(사본 안은 내용, TeX 배포판 등 사본 밖은 mtime·크기), latexmkrc·도구·곁도구 스타일 파일이 그대로이고, 마지막 빌드가 `ok`) latexmk와 쪽 그리기를 하지 않고 `ok` 응답에 `unchanged: true` 를 붙여 바로 끝난다. `build` 는 화면에 남은 빌드이고 `build_seq` 는 늘지 않는다([build-sync.md](build-sync.md) §따뜻한 LaTeX와 변경 없는 재빌드). 보기 전용 문서와 빌드 명령이 없는 그림 문서면 `400` 이다(`view_only_no_rebuild`). 인스턴스 소유자가 빌드 명령을 정한 그림 문서는 재빌드를 받는다(`200`, `?async=1` 이면 `202`). 그 명령을 돌린 뒤 지도와 PDF를 가져오고, 가져온 쌍이 화면 빌드와 같으면 `unchanged: true` 다. 실패의 종류는 `figure_build`(명령이 0이 아닌 코드로 끝났거나 돌릴 수 없다)·`figure_unready`(명령은 성공했지만 지도와 PDF가 맞지 않는다)·`timeout` 이고, 실패해도 화면은 그대로다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 에이전트가 이 재빌드를 부를 일은 없다. 머지 뒤 당기기와 `ref` 닫기가 명령을 돌린다 |
+| `POST` | `/api/rebuild` | PDF 재빌드(동기) — [build-sync.md](build-sync.md) §재빌드 (동기). 응답에 `head`(빌드한 커밋의 짧은 해시, 성공 때만)와 `pull`(`--git-pull` 일 때만, [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`))이 붙는다. `pull` 의 `reason` 은 [build-sync.md](build-sync.md) §pull 단계가 정한 코드이고, `/api/meta` 의 원격 확인 상태 `sync` 의 `reason` 도 같은 코드다. 코드는 더하기만 한다. merge가 실패한 까닭은 넷으로 가른다. `skipped:diverged` 는 HEAD가 업스트림의 조상이 아닐 때만이고, 시간 초과는 `error:merge_timeout`, 남은 잠금(`index.lock`, `HEAD` 나 브랜치 참조의 잠금)은 `error:locked`, 그 밖은 `error:merge_failed` 다([ADR-0063](../adr/0063-build-sync-hardening.md) D2). 모르는 코드는 그 `state` 로만 읽으면 된다. `log` 는 [build-sync.md](build-sync.md) §에이전트 응답 다이어트를 따른다. 원고 사본이 화면 빌드와 같으면(지문이 같고, 그 빌드의 `recipe.json` 이 적은 dpi·메인 파일·스위치와 그 빌드가 읽은 파일(사본 안은 내용, TeX 배포판 등 사본 밖은 mtime·크기), latexmkrc·도구·곁도구 스타일 파일이 그대로이고, 마지막 빌드가 `ok`) latexmk와 쪽 그리기를 하지 않고 `ok` 응답에 `unchanged: true` 를 붙여 바로 끝난다. `build` 는 화면에 남은 빌드이고 `build_seq` 는 늘지 않는다([build-sync.md](build-sync.md) §따뜻한 LaTeX와 변경 없는 재빌드). 보기 전용 문서와 빌드 명령이 없는 그림 문서면 `400` 이다(`view_only_no_rebuild`). 인스턴스 소유자가 빌드 명령을 정한 그림 문서는 재빌드를 받는다(`200`, `?async=1` 이면 `202`). 그 명령을 돌린 뒤 지도와 PDF를 가져오고, 가져온 쌍이 화면 빌드와 같으면 `unchanged: true` 다. 실패의 종류는 `figure_build`(명령이 0이 아닌 코드로 끝났거나 돌릴 수 없다)·`figure_unready`(명령은 성공했지만 지도와 PDF가 맞지 않는다)·`timeout` 이고, 실패해도 화면은 그대로다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 에이전트가 이 재빌드를 부를 일은 없다. 머지 뒤 당기기와 `ref` 닫기가 명령을 돌린다 |
 | `POST` | `/api/rebuild?force=1` | 강제 재빌드. 남겨 둔 LaTeX 부산물을 지우고 처음부터 빌드하며, 변경 없음으로 끝나지 않는다. 빌드가 비교하지 않는 것(셸 탈출로 돈 프로그램이 읽은 파일, 조건부로 새로 읽게 된 파일)을 바꿨을 때 쓴다. 뷰어는 상태 줄에 뜬 변경 없음 답의 [그래도 빌드]로만 보낸다. `?async=1`·`?log=1` 과 함께 쓸 수 있다 |
 | `POST` | `/api/rebuild?async=1` | PDF 재빌드(비동기). 잠금을 얻으면 데몬 스레드로 같은 빌드 함수를 돌리고 바로 `202 {"state":"running"}` 을 준다. 이미 도는 중이면 `409 {"state":"running","busy":true}`. 진행은 `GET /api/build` 로 폴링한다([build-sync.md](build-sync.md) §비동기 재빌드) |
 | `POST` / `GET` | `/api/rebuild?log=1` / `/api/build?log=1` | [build-sync.md](build-sync.md) §에이전트 응답 다이어트를 끄고 전체 로그 꼬리(4000자)를 그대로 받는다. 뷰어는 오류 패널을 위해 이 플래그를 항상 붙인다 |
@@ -364,8 +376,8 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
-| `GET` | `/api/revisions?doc=<키>[&before=<40자리 SHA-1>][&limit=<1..50>]` | 선택한 메인 `.tex` 폴더의 `.tex`·`.bib`·`.sty`·`.cls`·`.bst` 파일(점으로 시작하는 이름 아래의 파일은 빌드 사본처럼 뺀다. 이름은 원고 폴더 `--manuscript` 기준으로 본다)을 바꾼 최근 Git 커밋 12개(이력 창의 첫 12행, §두 커밋 사이) → `{available,revisions:[{id,date,subject,author,time,parents}]}`. 빌드 루트가 같은 다른 LaTeX 문서의 메인 `.tex` 는, 이 문서의 화면 빌드가 읽지 않았으면 이 범위에서 뺀다. 그 파일만 바꾼 커밋은 이 문서의 이력·커밋 diff·두 커밋 사이 diff·비교 PDF 어디에도 나오지 않고(`404 commit_not_recent`), 두 문서가 함께 읽는 파일을 바꾼 커밋은 두 문서에 모두 나온다. 화면 빌드에 latexmk 기록 파일(`.fls`)이 없으면 빼지 않는다([build-sync.md](build-sync.md) §원고 변화 감지, [ADR-0065 D4](../adr/0065-latex-documents-sharing-a-build-root.md#결정)). `author`(작성자 이름)·`time`(ISO 8601 커밋 시각)·`parents`(전체 SHA, 첫 부모가 먼저, 첫 커밋은 `[]`)는 0.4.19+다. 선택 `before`·`limit`(0.4.19+)를 주면 이 문서의 이력 창(§두 커밋 사이) 안에서 `before` 커밋 다음부터 `limit` 개(없으면 12)를 주고 `more`(뒤에 더 있는지)를 더한다. 행은 쪽 답이든 아니든 이력 창의 조상 관계 순서(`git log --topo-order`)다. 위의 커밋은 아래 커밋의 조상이 아니고, 병합된 곁가지의 커밋은 그 병합 바로 아래에 모인다. `limit` 이 1–50 밖이거나 숫자가 아니면 `400 bad_limit`, `before` 가 40자리 SHA-1이 아니면 `400 bad_commit`, 창 밖이면 `404 commit_not_recent`. Git 저장소가 아니거나 보기 전용 PDF면 `available:false`. 그림 문서는 화면 빌드의 지도에 나오는 `src.file`·`impl.file`(문서 폴더 기준)과 지도 파일, 지도가 가리키는 PDF를 바꾼 커밋이다. 지도가 가리키는 PDF는 지도를 등록한 폴더에서 지도의 경로대로 놓는다. 점으로 시작하는 이름 아래의 파일은 지도에 적혀 있어도 뺀다. 이 파일이 200개를 넘으면 범위를 문서 폴더로 넓히지 않고 이력을 주지 않는다. 답은 `{available:false,revisions:[],reason:"too_many_files",limit:200}` 이고, 뷰어는 그 까닭을 목록 자리에 한 줄로 보인다. 같은 문서의 `/api/revision-diff` 는 `404 too_many_files` 다. Markdown의 기본 이력은 그 `.md` 파일 하나를 바꾼 커밋이다. 그림 이력을 더하는 `images=1`은 아래에서 설명한다. 그림·Markdown·텍스트 문서의 범위는 그 파일들 자체다. 옛 커밋에서 그 이름이 폴더였더라도 그 아래 파일(`notes/plan.md` 문서의 `notes/plan.md/old.txt`)은 이력·커밋 diff·두 커밋 사이 diff 어디에도 나오지 않는다. 문서 폴더나 메인 파일, 그 사이의 폴더가 원고 폴더 기준으로 점으로 시작하는 이름 아래인 문서는 이력이 없다(`available:false`). 기동이 그런 문서를 거부하므로([operations.md](operations.md) §여러 문서 (`--doc`)) 기동을 거치지 않고 만든 문서에만 해당한다. 이력의 파일과 폴더는 문서를 등록한 경로, 곧 시작할 때 심볼릭 링크를 푼 경로로 정하고 요청마다 다시 풀지 않는다. 시작한 뒤 문서 폴더나 그 안의 폴더가 다른 폴더(점으로 시작하는 폴더, 다른 저장소)를 가리키는 링크로 바뀌어도 이력·diff·비교 PDF는 등록한 경로의 것이고, 링크가 가리키는 곳의 커밋과 글은 나오지 않는다. 핀의 파일과 닫을 때 남긴 `changes` 는 시작할 때 등록한 원고 폴더 아래에 글자 그대로 놓는다. 옮기거나 클론한 체크아웃의 레코드는 그 레코드의 `file_rel` 로, 같은 원고를 가리키는 다른 경로로 쓴 레코드는 시작할 때 한 번 푼 폴더로 놓는다(§핀 파일의 위치). 그래서 그런 링크 뒤에도 핀의 `scope` 와 비교 PDF의 블록은 그대로다. 폴더 이름에 든 `[`·`]`·`*`·`?` 는 Git 패턴이 아니라 글자 그대로 맞춘다. `paper[1]/main.tex` 문서의 이력에 `paper1/` 의 커밋이 섞이지 않는다. 이력 파일을 문서의 능력으로 고르고 LaTeX의 확장자 범위에는 `.md` 가 없으므로, 한 폴더에 LaTeX 메인과 Markdown 문서가 함께 있어도 서로의 커밋이 섞이지 않는다. 그림 문서의 답에는 `overlay:{build,pages,prev_build,prev_pages}`(0.4.13+)가 더 붙는다(Git 이력이 없어도 붙는다). `build`·`pages` 는 화면 빌드와 그 쪽 목록(`/api/meta` 의 `pages_build`·`pages` 와 같은 모양), `prev_build`·`prev_pages` 는 그 바로 앞 빌드다. 앞 빌드의 쪽 폴더가 없으면 `null`·`[]` 이다. 쪽 그림은 `/pages/<빌드>/<파일>` 로 받는다. 뷰어의 겹쳐 보기가 이것을 쓴다([viewer.md](viewer.md) §변경 보기). 다른 문서의 답은 두 키 그대로다 |
-| `GET` | `/api/revision-diff?doc=<키>&commit=<40자리 SHA-1>[&base=<40자리 SHA-1>]` | 이 문서의 이력 창에 있는 커밋(목록에 없는 병합도 된다, §두 커밋 사이)의 실제 unified diff(첫 부모 기준 — 합병 커밋도 비교 PDF처럼 첫 부모와 비교하고, 부모가 없는 첫 커밋은 빈 트리와 비교한다) → `{id,diff,truncated}`. 선택한 메인 파일 폴더 안의 같은 원고 확장자만 포함하고(이력에서 뺀 다른 LaTeX 문서의 메인 `.tex` 는 여기서도 뺀다) 최대 256 KiB를 보낸다. 잘못된 ID는 `400`, 이력 창 밖 ID와 보기 전용 PDF는 `404`. 선택 `&pin=<번호>`(0.3+)를 주면 `scope` 를 더한다(§핀 단위 변경 보기). 빈 `pin=` 은 없는 것과 같다. `pin` 이 양의 정수가 아니면 `400`, 이 문서의 핀이 아니면 `404`. `commit` 과 `base` 없이 `pin` 만 주면(빈 `commit=`·`base=` 를 적으면 `400 bad_commit`) 그 핀의 `close_ref` 가 가리키는 커밋을 서버가 찾아 같은 답을 주고, 찾은 커밋은 `id` 다. 찾지 못하면 `404 commit_not_recent`(§핀 단위 변경 보기). 선택 `&base=`(0.4.19+)를 주면 두 커밋 사이의 누적 diff다(§두 커밋 사이). `pin` 과 함께면 `400 pin_with_base` |
+| `GET` | `/api/revisions?doc=<키>[&before=<40자리 SHA-1>][&limit=<1..50>]` | 선택한 메인 `.tex` 폴더의 `.tex`·`.bib`·`.sty`·`.cls`·`.bst` 파일(점으로 시작하는 이름 아래의 파일은 빌드 사본처럼 뺀다. 이름은 원고 폴더 `--manuscript` 기준으로 본다)을 바꾼 최근 Git 커밋 12개(이력 창의 첫 12행, §두 커밋 사이) → `{available,revisions:[{id,date,subject,author,time,parents}]}`. 빌드 루트가 같은 다른 LaTeX 문서의 메인 `.tex` 는, 이 문서의 화면 빌드가 읽지 않았으면 이 범위에서 뺀다. 그 파일만 바꾼 커밋은 이 문서의 이력·커밋 diff·두 커밋 사이 diff·비교 PDF 어디에도 나오지 않고(`404 commit_not_recent`), 두 문서가 함께 읽는 파일을 바꾼 커밋은 두 문서에 모두 나온다. 화면 빌드에 latexmk 기록 파일(`.fls`)이 없으면 빼지 않는다([build-sync.md](build-sync.md) §원고 변화 감지, [ADR-0065 D4](../adr/0065-latex-documents-sharing-a-build-root.md#결정)). `author`(작성자 이름)·`time`(ISO 8601 커밋 시각)·`parents`(전체 SHA, 첫 부모가 먼저, 첫 커밋은 `[]`)는 0.4.19+다. 선택 `before`·`limit`(0.4.19+)를 주면 이 문서의 이력 창(§두 커밋 사이) 안에서 `before` 커밋 다음부터 `limit` 개(없으면 12)를 주고 `more`(뒤에 더 있는지)를 더한다. 행은 쪽 답이든 아니든 이력 창의 조상 관계 순서(`git log --topo-order`)다. 위의 커밋은 아래 커밋의 조상이 아니고, 병합된 곁가지의 커밋은 그 병합 바로 아래에 모인다. `limit` 이 1–50 밖이거나 숫자가 아니면 `400 bad_limit`, `before` 가 40자리 SHA-1이 아니면 `400 bad_commit`, 창 밖이면 `404 commit_not_recent`. Git 저장소가 아니거나 보기 전용 PDF면 `available:false`. 그림 문서는 화면 빌드의 지도에 나오는 `src.file`·`impl.file`(문서 폴더 기준)과 지도 파일, 지도가 가리키는 PDF를 바꾼 커밋이다. 지도가 가리키는 PDF는 지도를 등록한 폴더에서 지도의 경로대로 놓는다. 점으로 시작하는 이름 아래의 파일은 지도에 적혀 있어도 뺀다. 이 파일이 200개를 넘으면 범위를 문서 폴더로 넓히지 않고 이력을 주지 않는다. 답은 `{available:false,revisions:[],reason:"too_many_files",limit:200}` 이고, 뷰어는 그 까닭을 목록 자리에 한 줄로 보인다. 같은 문서의 `/api/revision-diff` 는 `404 too_many_files` 다. Markdown·텍스트·HWP·Word 문서의 기본 이력은 그 파일 하나를 바꾼 커밋이다. 그림 이력을 더하는 `images=1`은 아래에서 설명한다. 그림·Markdown·텍스트·HWP·Word 문서의 범위는 그 파일들 자체다. 옛 커밋에서 그 이름이 폴더였더라도 그 아래 파일(`notes/plan.md` 문서의 `notes/plan.md/old.txt`)은 이력·커밋 diff·두 커밋 사이 diff 어디에도 나오지 않는다. 문서 폴더나 메인 파일, 그 사이의 폴더가 원고 폴더 기준으로 점으로 시작하는 이름 아래인 문서는 이력이 없다(`available:false`). 기동이 그런 문서를 거부하므로([operations.md](operations.md) §여러 문서 (`--doc`)) 기동을 거치지 않고 만든 문서에만 해당한다. 이력의 파일과 폴더는 문서를 등록한 경로, 곧 시작할 때 심볼릭 링크를 푼 경로로 정하고 요청마다 다시 풀지 않는다. 시작한 뒤 문서 폴더나 그 안의 폴더가 다른 폴더(점으로 시작하는 폴더, 다른 저장소)를 가리키는 링크로 바뀌어도 이력·diff·비교 PDF는 등록한 경로의 것이고, 링크가 가리키는 곳의 커밋과 글은 나오지 않는다. 핀의 파일과 닫을 때 남긴 `changes` 는 시작할 때 등록한 원고 폴더 아래에 글자 그대로 놓는다. 옮기거나 클론한 체크아웃의 레코드는 그 레코드의 `file_rel` 로, 같은 원고를 가리키는 다른 경로로 쓴 레코드는 시작할 때 한 번 푼 폴더로 놓는다(§핀 파일의 위치). 그래서 그런 링크 뒤에도 핀의 `scope` 와 비교 PDF의 블록은 그대로다. 폴더 이름에 든 `[`·`]`·`*`·`?` 는 Git 패턴이 아니라 글자 그대로 맞춘다. `paper[1]/main.tex` 문서의 이력에 `paper1/` 의 커밋이 섞이지 않는다. 이력 파일을 문서의 능력으로 고르고 LaTeX의 확장자 범위에는 `.md` 가 없으므로, 한 폴더에 LaTeX 메인과 Markdown 문서가 함께 있어도 서로의 커밋이 섞이지 않는다. 그림 문서의 답에는 `overlay:{build,pages,prev_build,prev_pages}`(0.4.13+)가 더 붙는다(Git 이력이 없어도 붙는다). `build`·`pages` 는 화면 빌드와 그 쪽 목록(`/api/meta` 의 `pages_build`·`pages` 와 같은 모양), `prev_build`·`prev_pages` 는 그 바로 앞 빌드다. 앞 빌드의 쪽 폴더가 없으면 `null`·`[]` 이다. 쪽 그림은 `/pages/<빌드>/<파일>` 로 받는다. 뷰어의 겹쳐 보기가 이것을 쓴다([viewer.md](viewer.md) §변경 보기). 다른 문서의 답은 두 키 그대로다 |
+| `GET` | `/api/revision-diff?doc=<키>&commit=<40자리 SHA-1>[&base=<40자리 SHA-1>]` | 이 문서의 이력 창에 있는 커밋(목록에 없는 병합도 된다, §두 커밋 사이)의 실제 unified diff(첫 부모 기준 — 합병 커밋도 비교 PDF처럼 첫 부모와 비교하고, 부모가 없는 첫 커밋은 빈 트리와 비교한다) → `{id,diff,truncated}`. 선택한 메인 파일 폴더 안의 같은 원고 확장자만 포함하고(이력에서 뺀 다른 LaTeX 문서의 메인 `.tex` 는 여기서도 뺀다) 최대 256 KiB를 보낸다. 잘못된 ID는 `400`, 이력 창 밖 ID와 보기 전용 PDF는 `404`. 선택 `&pin=<번호>`(0.3+)를 주면 `scope` 를 더한다(§핀 단위 변경 보기). 빈 `pin=` 은 없는 것과 같다. `pin` 이 양의 정수가 아니면 `400`, 이 문서의 핀이 아니면 `404`. `commit` 과 `base` 없이 `pin` 만 주면(빈 `commit=`·`base=` 를 적으면 `400 bad_commit`) 그 핀의 `close_ref` 가 가리키는 커밋을 서버가 찾아 같은 답을 주고, 찾은 커밋은 `id` 다. 찾지 못하면 `404 commit_not_recent`(§핀 단위 변경 보기). 선택 `&base=`(0.4.19+)를 주면 두 커밋 사이의 누적 diff다(§두 커밋 사이). `pin` 과 함께면 `400 pin_with_base`. HWP·Word 문서의 답에는 `format_only` 나 `unread` 가 붙을 수 있다(§두 커밋 사이) |
 | `GET` | `/api/revision-asset?doc=<키>&commit=<커밋>[&base=<커밋>]&side=<old 또는 new>&ref=<번호>` | Markdown의 비교 한쪽이 참조하는 그림 하나. 아래 Markdown 그림 이력의 범위와 `/api/asset`의 형식·크기·응답 정책을 따른다. |
 | `GET` | `/api/revision-source?doc=<키>&commit=<40자리 SHA-1>[&base=<40자리 SHA-1>]` | 브라우저가 그리는 문서(Markdown·텍스트)의 파일 하나를 소스 diff와 같은 두 쪽에서 준다 → `{id,base,merge_base?,path,old,new}`. 커밋 하나는 첫 부모 → 커밋이고(부모가 없는 첫 커밋은 `base`·`old` 가 `null`), 선택 `base` 를 주면 §두 커밋 사이의 옛 쪽 → 커밋이다(곁가지면 병합 기준이고 `merge_base` 가 붙는다). `base == commit` 이면 같은 쪽이 둘이다. `pin` 은 읽지 않는다. 경로 매개변수는 없다. `path` 는 문서를 등록한 저장소 기준 경로(시작할 때 링크를 푼 경로)이고 이력 창이 커밋을 고른 그 경로이며, 요청마다 다시 풀지 않는다. 그래서 시작한 뒤 문서 폴더가 다른 폴더(점으로 시작하는 폴더, 다른 저장소)를 가리키는 링크로 바뀌어도 다른 파일을 읽지 않는다. 쪽(`old`·`new`)은 `{lines, git_line_starts?}` 다. `lines` 는 `GET /api/source` 처럼 UTF-8 글을 `str.splitlines()` 로 나눈 줄이다. `git_line_starts` 는 git이 세는 줄(LF만)과 그 줄이 갈라지는 쪽(폼 피드·외톨이 CR·U+2028 등)에만 붙는 `[git 줄, 화면 줄]` 쌍 목록이고 hunk 머리의 줄 번호를 `lines` 의 번호로 옮긴다. 첫 쌍은 `[1, 1]` 이다. 쌍 `[g0, s0]` 부터 다음 쌍까지 git 줄 `g` 는 화면 줄 `s0 + (g − g0)` 에서 시작하고, 다음 git 줄이 시작하기 앞 화면 줄에서 끝난다. 마지막 git 줄이 화면 줄 여럿을 품으면 끝 쌍 `[git 줄 수 + 1, 화면 줄 수 + 1]` 이 붙는다(마지막 줄바꿈이 있든 없든). 그 쪽에 파일이 없으면(그 커밋이 만들었거나 지웠다, 그 커밋에서 경로의 폴더가 링크다) `null` 이다. 그릴 수 없는 쪽은 줄 없이 `{reason}` 이다. `source_too_large`(`bytes`·`limit` 함께. 한도는 `GET /api/source` 와 같은 1 MiB이고 git이 알려 준 크기로 먼저 거른다), `source_not_utf8`, `not_a_file`(심링크·하위 저장소, 그 커밋에서 그 이름이 폴더), `source_unreadable`(git이 읽지 못했다. 부분 클론에 없는 blob은 받아 오지 않는다). git 호출마다 30초이고, 아무것도 쓰지 않으며 캐시도 없다(§GET의 영속 무효과). 잘못된 ID는 `400 bad_commit`, 이력 창 밖 커밋과 브라우저가 그리지 않는 문서(LaTeX·보기 전용 PDF·그림)는 `404 commit_not_recent`, Git 이력이 없는 문서는 `404 no_history`, 범위의 거절(`base_too_old`·`base_after_head`·`no_merge_base`)은 §두 커밋 사이 그대로다. 뷰어의 [그린 비교]가 쓴다([viewer.md](viewer.md) §변경 보기) |
 | `POST` | `/api/revision-build` | 본문 `{commit,base?,doc?,pin?}`. 선택 커밋의 첫 부모 → 선택 커밋 비교 PDF를 비동기로 시작한다. `202 {state:"running",job_id,base,head,engine,warnings,error,reason}`, 성공 캐시가 있으면 `200 {state:"ready",…}`. `doc` 은 쿼리로도 받는다. 선택 `pin`(정수, 0.3+)을 주면 그 핀의 변경만 적용한 비교가 되고 상태에 `scope`·`pin`·`source`·`hunks`·`other` 가 더해진다(§핀 단위 변경 보기). 선택 `base`(0.4.19+)를 주면 두 커밋 사이의 비교다(§두 커밋 사이). 그 밖의 필드가 있거나 `pin` 이 정수가 아니면 `400` |
@@ -417,6 +429,29 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 `revision-asset`은 접근 권한과 이력 양끝을 확인하고 그 판의 원문에서 순번을 다시 푼다. 경로나 객체 ID를 받지 않는다. 잘못되거나 중복된 선택자는 400, 해당 판이나 참조가 없으면 404다. 등록 원고 트리와 같은 Git 저장소 안의 일반 파일만 받는다. 실제 바이트를 줄 때 형식·시그니처·용량·화소를 확인한다. 현재 파일로 대신하지 않는다.
 
 Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=` 의 핀 단위 hunk(§핀 단위 변경 보기)도 같다. 핀의 줄 번호(`str.splitlines()`)와 git의 줄 번호가 폼 피드 같은 줄 끝에서 갈라져도 맞춰 고른다. 비교 PDF는 LaTeX 문서에만 있으므로 `/api/revision-build`·`/api/revision-pdf` 는 그림 문서처럼 `404 commit_not_recent` 이다. 대신 `/api/revision-source` 가 그 파일의 두 쪽을 주고 뷰어가 두 판을 그려 비교한다. 이 경로는 텍스트 문서에도 답하지만 뷰어는 쓰지 않는다. 다른 문서에는 `404 commit_not_recent` 다.
+
+**HWP·Word 문서의 변경.** Git에는 이 파일이 바이너리다. 그래서 `/api/revision-diff` 는 두 쪽의 파일을 Git에서 읽어 문단을 꺼내고, 문단 하나를 한 줄로 삼아 비교한다(`revisions/paragraph_service.py`·`platform/line_diff.py`, [ADR-0091](../adr/0091-paragraph-changes.md)). `diff` 는 git의 unified diff와 같은 모양이고 줄 N은 문단 N이다. 문단 안의 줄바꿈·탭·폼 피드·U+2028은 빈칸이 되어 있으므로 문단은 언제나 한 줄이다. 핀의 `scope`(§핀 단위 변경 보기), 범위, 256 KiB 한도, 거절은 텍스트 문서와 같다. 범위의 `files` 에서 `add`·`del` 은 문단 수다. `.gitattributes` 의 `textconv` 나 외부 diff는 실행하지 않는다. 임시 파일도 쓰지 않는다(§GET의 영속 무효과).
+
+비교할 글이 없으면 `diff` 가 비고, 까닭이 한 필드로 붙는다. 다른 문서 종류의 답에는 없는 필드다.
+
+| 필드 | 뜻 | 예 |
+| --- | --- | --- |
+| `format_only` | `true`. 두 쪽의 문단이 모두 같고 파일은 다르다. 서식, 그림, 표 모양처럼 문단에 없는 것만 바뀌었다 | `{"id":"9b19…","diff":"","truncated":false,"format_only":true}` |
+| `unread` | 문단을 읽지 못한 쪽과 그 까닭. 읽은 쪽은 적지 않는다 | `{"id":"8f83…","diff":"","truncated":false,"unread":{"new":{"reason":"document_password"}}}` |
+
+`unread` 의 `old`·`new` 는 `{reason}` 이고, `reason` 은 다음 가운데 하나다.
+
+| `reason` | 뜻 |
+| --- | --- |
+| `document_password` | 암호가 걸린 HWP·HWPX·DOCX |
+| `document_password_or_old` | 이름은 `.docx` 인데 암호가 걸렸거나 Word 97–2003 형식이다. 둘은 겉으로 가를 수 없다 |
+| `document_distribution` | 배포용으로 저장한 HWP |
+| `document_damaged` | 파일이 손상됐거나 그 형식이 아니다 |
+| `source_too_large` | 파일이 256 MiB를 넘거나(`bytes`·`limit` 함께), 풀어낸 글이나 문단이 읽기 한도를 넘는다(`reason` 만) |
+| `not_a_file` | 그 커밋에서 심링크나 하위 저장소, 폴더다 |
+| `source_unreadable` | git이 읽지 못했다. 부분 클론에 없는 내용은 받아 오지 않는다 |
+
+한쪽을 읽지 못한 범위의 `files` 는 `add`·`del` 이 `null` 이다. 읽지 못했거나 `format_only` 인 커밋에서 핀의 `scope` 는 `mode:"commit"`, `source:"none"` 이다. 커밋이 만들거나 지운 문서는 문단 모두가 더하거나 지운 줄이다. 두 파일을 읽는 일은 핀 범위 계산과 같은 자리 둘(`SCOPE_SLOTS`)에서 돌고, 60초 안에 자리가 나지 않으면 diff를 읽지 못했다는 답이다.
 
 ### 핀 읽기
 
@@ -487,6 +522,8 @@ latexdiff --flatten --math-markup=off
 latexmk -norc -pdf -no-shell-escape -interaction=nonstopmode -halt-on-error
 ```
 
+latexdiff에는 두 스냅샷의 `.tex`·`.bbl` 파일을 UTF-8로 읽으라고 알린다. ASCII 밖의 글자가 있고 그 파일이 모두 UTF-8이 아니면 `latin1`로 알린다. Latin-1에서는 모든 바이트가 글자이고 그대로 다시 쓰이므로, cp1252 같은 다른 8비트 인코딩의 원고도 프리앰블이 선언한 대로 TeX가 읽는다. 두 인코딩이 섞인 원고는 비교하지 못한다(`diff_failed`).
+
 latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`\footnote` 등)의 마지막 인자 안에서만 낱말 단위로 강조한다. 그 밖의 인자를 받는 명령은 통째로 한 토큰이다. 인자가 바뀌면 옛 호출은 주석으로 빠지고 새 호출은 아무것도 그리지 않는 표시 사이에 들어간다. 그래서 답변서처럼 글 대부분이 원고가 정의한 `\response{…}` 같은 명령 안에 있으면, 그대로는 평문 문단 밖에 강조가 없다. 이를 막으려고 새 판 메인 `.tex` 프리앰블에서 그런 명령을 골라 `--append-textcmd`로 넘긴다(`revisions/macros.py`). latexdiff가 새 판의 프리앰블을 쓰므로 새 판의 정의만 본다. 이름 목록은 작업 폴더의 `textcmd.txt`(두 스냅숏 밖)에 적어 넘긴다.
 
 - 고르는 정의는 프리앰블(최대 1 MiB, 주석 제외)의 `\newcommand`·`\renewcommand`·`\providecommand` 가운데 인자가 있는 것이다.
@@ -498,7 +535,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 ### 한도
 
-`input`·`include`·`subfile` 등은 각 Git 스냅샷 안에서 펼친다. 포함 파일이 없으면 비교 PDF를 성공으로 처리하지 않는다. 점으로 시작하는 이름 아래의 항목은 종류와 무관하게 빼고, 그 밖의 심링크, gitlink, 경로 이탈은 거부한다. 시간 초과나 출력 초과가 나면 프로세스 그룹을 통째로 종료한다.
+`input`·`include`·`subfile` 등은 각 Git 스냅샷 안에서 펼친다. latexdiff가 읽지 못하는 꼴의 `\input`(중괄호 없는 `\input x`, 따옴표를 쓴 이름, 한 줄에 놓인 둘 이상)은 스냅샷에서 `\input{x}` 꼴로 한 줄에 하나씩 고쳐 적은 뒤 펼친다. `\import{폴더/}{x}`(`\inputfrom`·`\includefrom`도)의 폴더 앞에는 latexdiff가 읽는 동안만 그 스냅샷의 메인 파일 폴더를 적어 둔다. latexdiff가 이 폴더를 두 쪽 모두 새 쪽에서 찾아, 그대로 두면 옛 글 자리에 새 글이 들어가 바뀐 곳이 표시되지 않기 때문이다. `\url`·`\href`·`\nolinkurl`·`\path` 주소 안의 `%`도 그동안 다른 글자로 바꿔 둔다. latexdiff가 이것을 주석의 시작으로 읽어 그 줄의 나머지를 비교하지 않기 때문이다. 포함 파일이 없으면 비교 PDF를 성공으로 처리하지 않는다. 다만 스냅샷에 없는 `\input`은 명령을 그대로 두고 TeX가 판단하게 한다. TeX가 제 트리에서 찾는 파일(`glyphtounicode`)이거나 TeX가 실행하지 않는 `\input`(`\iffalse` 안, verbatim 안)이면 비교를 만들고, TeX도 찾지 못하면 `diff_failed`로 끝난다. `\include`는 파일이 없어도 TeX가 경고만 하고, 옛 쪽에만 없는 `\input`은 그 글이 모두 새 글로 보이므로 바로 `diff_failed`다. latexdiff가 펼치지 못했지만 TeX가 스냅샷에서 직접 읽은 파일(`\input{\dir/x}`, `\InputIfFileExists`)은 새 글이 강조 없이 찍힌다. 그 파일이 두 쪽에서 다르면 경고 `이 파일의 변경은 강조되지 않았습니다. …` 가 파일 이름을 적는다. 그림·스타일·서지 파일은 늘 붙는 안내가 말하므로 적지 않는다. 점으로 시작하는 이름 아래의 항목은 종류와 무관하게 빼고, 그 밖의 심링크, gitlink, 경로 이탈은 거부한다. 시간 초과나 출력 초과가 나면 프로세스 그룹을 통째로 종료한다.
 
 | 대상 | 한도 |
 | --- | --- |
@@ -531,7 +568,8 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 - 삭제된 문장이 옛 라벨을 참조하면 `??` 가 생길 수 있다.
 - 수식 내부의 변경과, 같은 파일명인 그림 바이너리의 변경은 강조되지 않을 수 있다.
-- 서지·스타일·주석만 바뀐 커밋은 본문에 강조가 없을 수 있다.
+- 표(`tabular`·`tabularx`)는 통째로 한 덩어리로 다룬다. 프리앰블에서는 `\title`·`\author` 같은 제목 명령만 비교하고, 그것도 한 줄에 하나씩 있고 되풀이되지 않을 때만이다. 그래서 표의 칸이나 매크로의 정의가 바뀌면 옛 값은 보이지 않고 새 값이 표시 없이 찍힌다. 비교 PDF에 늘 붙는 안내가 이것을 말한다.
+- 프리앰블·서지·스타일·주석만 바뀐 커밋은 본문에 강조가 없을 수 있다.
 - 원고가 정의한 명령 가운데 위 §실행 환경과 격리의 판정에 들지 않는 것(다른 파일·`\NewDocumentCommand` 로 정의한 것 포함)은 인자 안의 변경이 강조되지 않는다. 옛 글은 보이지 않고 새 글은 표시 없이 나온다.
 - 원고가 정의한 명령 안까지 강조한 비교가 컴파일되지 않아 목록 없이 다시 만든 비교는 모든 명령 안의 변경이 강조되지 않는다(위와 같은 모양). 경고가 그렇게 알린다.
 
@@ -639,7 +677,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 ### 받는 핀과 한도
 
-- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Typst 문서(`kind:"typst"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 이 문서들의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 영어 화면의 저장 실패 배너는 이 문장 대신 뷰어의 `reason:suggest_unsupported` 번역을 보이므로 세 문서를 모두 말한다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
+- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Typst 문서(`kind:"typst"`), HWP·Word 문서(`kind:"hwp"`·`"word"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 이 문서들의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 영어 화면의 저장 실패 배너는 이 문장 대신 뷰어의 `reason:suggest_unsupported` 번역을 보이므로 세 문서를 모두 말한다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
 - **줄 범위는 80줄(`SUGGEST_LINES_MAX`) 이하, `base`·`text` 는 각각 16,000자(`SUGGEST_MAX`) 이하다.** 80줄은 스니펫 상한과 같다. 넘으면 `400 suggest_too_long` 이고, 문장에 그 수와 상한이 있다. 범위를 먼저 보고 `base`, `text` 순으로 본다.
 - **`text` 가 `base` 와 같으면 `400 suggest_noop` 이다.**
 - **모양이 틀리면 `400 bad_suggest` 다.** 객체가 아니거나, `base`·`text` 가 빠졌거나, 다른 키가 있거나, 값이 문자열이 아닌 경우다. `POST /api/pin` 의 `null` 은 보내지 않은 것과 같다.
@@ -823,7 +861,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/close \
   - 먼저 `--git-pull` 인스턴스에서 원격 main을 한 번 당긴다. 60초 자동 확인과 같은 라운드이고 규칙도 같다. fast-forward만 하고, `main` 만, 깨끗한 트리에서만 당긴다([build-sync.md](build-sync.md) §자동 확인). 다만 다른 라운드(다른 닫기의 당기기, 자동 확인)가 당기는 중이거나 LaTeX 빌드가 도는 중이면, 미루지 않고 그것이 끝나기를 기다린 뒤 당긴다. 동시에 닫은 두 핀도 둘 다 머지된 그림으로 알린다.
   - 그다음 그 문서의 파일이 바뀌었으면 감시와 같은 가져오기(보기 전용 PDF는 다시 그리기)를 시작하고 끝나기를 기다린다. 감시 스레드가 이미 가져오는 중이면 그것을 기다린다.
   - 인스턴스 소유자가 빌드 명령을 정한 그림 문서([build-sync.md](build-sync.md) §그림 문서의 빌드 명령)는 그 당기기가 거절되지 않았으면 명령이 밀리지도 돌지도 않을 때까지 기다린다. 명령이 밀렸으면(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼으면) 명령을 돌리고 가져오는 빌드를 시작하고 그 빌드가 끝나기를 기다린다. 앞선 라운드나 LaTeX 재빌드가 이미 당겨 이 당기기가 새것을 찾지 못해도 그렇다.
-  - 모두 합쳐 30초(`REFRESH_BUDGET_S`) 안에서만 기다린다. 빌드 명령이 있는 그림 문서는 여기에 `--build-timeout` 을 더한다. 에이전트는 `curl` 을 시간 제한 없이 부르고, 에이전트의 셸은 명령을 120초에 끊을 수 있기 때문이다. git 호출마다 남은 시간만 준다. 시간이 다 되면 그 자리에서 닫기를 쓰고 알린다. 하던 가져오기는 그대로 끝나고, 못 한 것은 감시가 뒤에 들여온다.
+  - 모두 합쳐 30초(`REFRESH_BUDGET_S`) 안에서만 기다린다. 빌드 명령이 있는 그림 문서는 여기에 `--build-timeout` 을 더한다. 에이전트는 `curl` 을 시간 제한 없이 부르고, 에이전트의 셸은 명령을 120초에 끊을 수 있기 때문이다. git 호출마다 남은 시간만 준다. 다만 시작한 merge는 끊지 않는다. 시간이 다 되면 그 자리에서 닫기를 쓰고 알린다. 하던 merge와 가져오기는 닫기와 상관없이 그대로 끝나고, 못 한 것은 감시가 뒤에 들여온다.
   - 당기기나 가져오기가 예외로 실패해도(디스크가 가득 찬 경우 등) 닫기는 막히지 않는다. 오류를 서버 로그(stderr)에 한 번 남기고 닫기를 쓰고 알린다.
 
   응답과 작성자의 알림(`review_requested`)은 갱신을 기다리는 만큼 늦어질 수 있다. 기다리는 동안 핀 잠금은 잡지 않는다. 그림 가져오기가 끝나지 않아 이전 판이 제공되는 동안에도 핀은 닫힐 수 있다. `--git-pull`이 꺼져 있으면 당기지 않는다. 세 조건 가운데 하나라도 빠진 닫기는 이 갱신을 하지 않는다.
@@ -851,7 +889,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 
 ### 답글이 핀을 다시 여는 규칙 (0.2.2)
 
-뷰어의 닫힌 핀에는 [답글] 하나만 있다. 답글이 핀을 다시 여는지는 서버의 순수 규칙이 정한다(`pins/thread.py`의 `reopens_on_reply`). 뷰어는 같은 규칙으로 답글 칸 아래 한 줄에 결과를 미리 보인다.
+뷰어의 닫힌 핀에는 [답글] 하나만 있다. 답글이 핀을 다시 여는지는 서버의 순수 규칙이 정한다(`pins/lifecycle/rules.py`의 `reopens_on_reply`). 뷰어는 같은 규칙으로 답글 칸 아래 한 줄에 결과를 미리 보인다.
 
 | 핀 상태 | 쓴 쪽 | 답글이 사람을 @태그하나 | 결과 |
 | --- | --- | --- | --- |
@@ -910,7 +948,8 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 
 - 권한 검사를 통과하고 실제로 상태를 바꾼 POST의 사람만 적는다. `/`·전체 meta·폴링은 등록하지 않고, 위치를 고르기만 하는 POST나 실패·변경 없는 요청도 등록하지 않는다. `limn member add` 로 더한 사람도 있다. 에이전트(토큰 포함)는 적지 않는다.
 - 선택 필드 `role` 은 `owner`·`editor`·`viewer`·`agent` 중 하나이고, 없으면 `editor` 다. `limn member` 로 정하며, 서버가 항목을 다시 써도 그대로 둔다(§인증). 처음 온 사람은 `role` 없이 적힌다. `local` 방식의 소유자만 `owner` 로 적힌다.
-- 같은 이름·사진이면 실제 변경 때도 시각 기록을 10분에 한 번으로 묶는다. `first_seen`·`last_seen`은 방문 시각이 아니라 기록된 실제 변경 시각이다. 이름·사진도 읽기만으로 갱신되지 않는다.
+- 한 로그인의 줄은 하나다. 파일을 손으로 고쳐 한 로그인의 줄이 여럿이면 그 사람의 역할은 마지막 줄이 정한다. 역할 변경과 제거(`limn member role`·`remove`, `POST /api/members/role`·`remove`, `/api/access/managed`)는 그 로그인의 줄 모두에 미치므로, 뺀 사람의 줄이 남아 계속 들어오는 일은 없다.
+- 같은 이름·사진이면 실제 변경 때도 시각 기록을 10분에 한 번으로 묶는다. 마지막 기록이 지금보다 뒤의 시각이면(시계를 되돌린 때) 묶지 않고 적는다. `first_seen`·`last_seen`은 방문 시각이 아니라 기록된 실제 변경 시각이다. 이름·사진도 읽기만으로 갱신되지 않는다.
 - 파일이 있는데 쓸 수 없으면(§역할) 사람을 기록하지 않고 파일도 건드리지 않는다. `limn member` 도 같은 판단으로 그런 파일을 거부한다. 그동안 @태그 후보는 핀에 나온 사람뿐이다.
 - 관리 모드인 인스턴스에서는 이 파일이 **입장 명단**이기도 하다(§입장). 그래서 그런 인스턴스에서는 기록기가 줄을 아예 만들지 않는다 — 명단 밖 사람은 들어오지 못해 첫 변경을 할 수 없고, 들어온 사람의 요청으로도(그사이 소유자가 그 줄을 빼 버린, 아직 끝나지 않은 요청까지) 줄이 새로 생기지 않으며, 쓸 수 없는 `access.json` 과 `--auth local` 의 루프백 소유자도 마찬가지다. 있는 줄의 이름·사진·`last_seen` 은 그대로 갱신된다. 줄은 소유자가 `limn member add` 나 `POST /api/members/add`·`/api/access/managed` 로 명시해서만 생긴다. "줄을 만들지 않았다"는 결과도 위의 10분 묶음에 들어가므로(그러지 않으면 `--auth local` 소유자의 모든 변경이 아무것도 쓰지 않고 사람 잠금을 잡는다), 관리 모드를 끈 직후에는 그 사람의 줄이 바로 다음 변경이 아니라 묶음이 풀린 뒤의 변경에서 생길 수 있다. 멤버가 곧 입장이라 "기록은 남기고 입장만 끈다"는 필드는 두지 않는다 — 빠진 사람의 기록은 `audit.jsonl` 의 `member_removed` 줄과 핀에 남은 작성자로 남는다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D3·D4.
 - `GET /api/people` 은 이 파일과 핀의 작성자·행위자·스레드 글쓴이를 합쳐 준다.
@@ -926,7 +965,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 3. 로그인의 `@` 앞부분
 4. 다른 사람과 겹치지 않는 이름 첫 단어
 
-대소문자는 가리지 않는다. 한글 조사가 붙어도 된다(`@Bob님`). 반면 다음은 태그가 아니다.
+대소문자는 가리지 않는다. 한글 조사가 붙어도 된다(`@Bob님`). 자모나 악센트가 풀린 꼴(NFD, macOS의 파일 이름 등)과 합친 꼴(NFC)도 가리지 않는다. 서버는 이름을 합친 꼴로 내주고 글도 합친 꼴로 읽으며, 저장된 글은 바꾸지 않는다. 반면 다음은 태그가 아니다.
 
 - `@` 앞이 글자인 경우. 메일 주소다.
 - 영문 이름 뒤에 영문이 바로 이어지는 경우(`@Alicex`). 다른 말이다.
@@ -998,7 +1037,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 
 - `at` 은 서버 현지 시각 문자열(`now_str` 모양), `ts` 는 같은 순간의 epoch 초다. `by` 는 `{login, name}` 만 싣는다. `cli` 의 `by` 는 `$USER` 가 아니라 프로세스 uid 의 계정 이름이다.
 - 일이 끝난 뒤에 적는다. 거부된 요청(`400`·`403`·`404`), 없는 토큰·멤버를 고른 명령은 적지 않는다.
-- 쓰기는 `.audit.lock` 프로세스 간 잠금 아래에서 `O_APPEND` 로 줄을 덧붙이고 `fsync` 한다. 앞의 바이트는 읽지 못하는 줄이어도 고치지 않는다. 파일은 권한 `0600` 으로 만들고, 이미 있으면 `0600` 으로 좁힌다. 심볼릭 링크를 따라가지 않는다.
+- 쓰기는 `.audit.lock` 프로세스 간 잠금 아래에서 `O_APPEND` 로 줄을 덧붙이고 `fsync` 한다. 앞의 바이트는 읽지 못하는 줄이어도 고치지 않는다. 디스크가 차거나 전원이 끊겨 끝나지 않은 줄이 남았으면 다음 기록은 새 줄에서 시작한다. 파일은 권한 `0600` 으로 만들고, 이미 있으면 `0600` 으로 좁힌다. 심볼릭 링크를 따라가지 않는다.
 - 쓰기가 실패하면 서버 로그(stderr)에 경고만 남기고 일은 그대로 끝난다. 이미 일어난 일을 되돌리지 않는다.
 - `cleared`·`purged` 는 `events.jsonl` 에도 이벤트로 쓴다. 뷰어와 API는 이 파일을 읽지 않는다. 회전이 없으므로 오래 쓰면 운영자가 옮겨 보관한다(드문 일만 적어서 크게 늘지 않는다).
 - 0.3.0 이하로 되돌려도 된다. 그 서버와 `limn` 명령은 이 파일을 모르고 열지 않으며, 되돌린 동안의 일은 적히지 않는다.
@@ -1023,7 +1062,7 @@ curl -s -H "Authorization: Bearer $LIMN_TOKEN" https://<기기>.<tailnet>.ts.net
 
 원격 에이전트도 토큰을 붙인다(§인증). 토큰을 붙이면 어디서 붙든 에이전트로 기록되고, 닫기가 검토 대기로 간다. 토큰 없이 테일넷 주소로 오면 `tailscale serve` 가 그 기기의 테일넷 사용자 신원을 붙인다. 사람 계정으로 로그인한 기기라면 그 사람의 신원이 붙는다. 그 신원은 그 기기에 로그인한 테일넷 계정이지 기기 앞의 사람이 아니다. 그래서 그 사람이 내가 일하는 사용자일 때만 그 신원으로 쓰고, 닫을 때 본문에 `"review": true` 를 넣는다(§검토 대기). 누구로 기록되는지는 응답 머리말의 요청자 줄이 알려 준다(§pins.md 요청자 줄). 그 사람이 내가 일하는 사용자가 아니면 쓰지 말고 토큰을 요청한다. **태그 장치**(서버, CI 러너)에는 신원이 없어서, 토큰 없는 요청은 거절된다(`403`. 헤더 없는 루프백 에이전트를 끈 인스턴스는 `401` 이고, 허용 목록도 관리 모드도 없이 `--tailnet-agent` 를 켠 인스턴스만 헤더 없는 루프백 에이전트로 받는다 — §인증, §헤더 없는 루프백 에이전트). 그러니 원격 에이전트는 토큰을 쓰는 것이 기본이다.
 
-- `GET /api/pins` 와 같은 sync 경로(`snapshot_pins()`)를 탄 뒤 렌더한다. 그래서 줄 번호가 최신이다.
+- `GET /api/pins` 처럼 저장된 핀(`snapshot_pins()`)으로 렌더하고 줄을 다시 맞추지 않는다. 그래서 원고를 고친 직후에는 유지 실행이 줄을 맞추기 전의 번호일 수 있다(§GET의 영속 무효과).
 - 바뀌는 것은 base URL과 요청자 줄이다. 요청자 줄은 그 요청의 신원을 적는다(§pins.md 요청자 줄). base URL은 close 예시와 다른 안내 줄과 `## 제안 문안` 절의 정본 안내도 같은 base URL을 쓴다. `Host` 가 `*.ts.net` 이면 포트까지 `Host` 그대로 쓴 `https://<Host>` 다. `--public-host` 로 준 이름이면 `https://<이름>` 이고, 설정한 포트가 443이 아니면 `:<포트>` 가 붙는다. 루프백이면 `http://127.0.0.1:<port>` 다.
 - 원격일 때는 안내 문단에 `원격: curl -s <base>/pins.md` 한 줄이 더 붙는다. 루프백에는 없다. 루프백 쪽은 이미 그 파일을 직접 읽고 있기 때문이다.
 - 원격일 때는 인증 안내 줄에 토큰 파일 구절(§pins.md 안내 줄)이 붙지 않는다. 그 파일은 서버 머신에만 있다.
@@ -1063,7 +1102,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/unclaim
 
 `claim_until`·`claim_ts`·`eta_ts` 는 epoch 초다. 브라우저 시간대와 무관하게 비교하기 위해서다([build-sync.md](build-sync.md) §위치 추정 (`est`)과 같은 이유).
 
-이름이 `*_at` 이 아닌 것은 일부러다. 레코드 검증(`valid_rec`)은 `*_at` 을 문자열 시각으로 본다. 숫자인 `*_at` 필드를 쓰면, 이 필드를 모르는 이전 버전 서버가 그 레코드를 깨진 줄로 버린다.
+이름이 `*_at` 이 아닌 것은 일부러다. 레코드 검증(`pins/record.py` 의 `fits_record`)은 `*_at` 을 문자열 시각으로 본다. 숫자인 `*_at` 필드를 쓰면, 이 필드를 모르는 이전 버전 서버가 그 레코드를 깨진 줄로 버린다.
 
 - 만료된 claim은 모든 표시에서 없는 것으로 본다. `<state_dir>/pins.md`, 뷰어 카드, 충돌 판정이 모두 그렇다. 저장값 자체는 다음 쓰기 때 정리될 뿐이다.
 - 저장된 `claim_until` 이 유한하지 않은 값(예: Infinity)이면 응답이 그 값을 `null` 로 주므로, 뷰어는 그 claim을 없는 것으로 보여 주지만 서버는 저장값을 그대로 쥐고 있다.
@@ -1071,7 +1110,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/unclaim
 
 ### 표시
 
-`<state_dir>/pins.md` 번호 칸에는 유효한 claim이 있으면 `처리 중(<이름>, 약 15분)` 이 붙는다(§pins.md 형식). 분은 남은 견적을 5분 단위로 올린 값이다. 견적은 대략이기 때문이다. 견적을 넘겼으면 `예상 초과` 가 붙고, 견적 없이 잡았으면 `처리 중(<이름>)` 이다.
+`<state_dir>/pins.md` 번호 칸에는 유효한 claim이 있으면 `처리 중(<이름>, 약 15분)` 이 붙는다(§pins.md 형식). 분은 남은 견적을 5분 단위로 올린 값이다. 견적은 대략이기 때문이다. 견적을 넘겼으면 `예상 초과` 가 붙고, 견적 없이 잡았거나 저장된 견적이 유한한 시각이 아니면 `처리 중(<이름>)` 이다.
 
 뷰어 카드의 호박색 점과 배지(`처리 중 · 약 15분 · 20:40쯤` 등)는 [viewer.md](viewer.md) §상태 표현에 있다. **뷰어에는 claim을 거는 버튼이 없다.** claim은 에이전트 전용 동작이고, 뷰어는 표시를 지우는 [풀기] 버튼(unclaim)만 보인다.
 
@@ -1404,7 +1443,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 
 문서 담당 선언은 원고 저장소가 쓰고 Limn이 읽는 생산자 계약이다. 어느 인스턴스(주소)가 어느 문서를 띄우는지 저장소 하나에 한 번 적는다. 공동 저자 모두가 같은 답을 보게 하려고 원고와 함께 버전 관리되는 자리에 둔다. HTTP API·`pins.md`·뷰어에는 아무것도 붙지 않는다. 읽는 쪽은 서버 기동과 인스턴스 관리자(`limn add`·`doc add`·`start`·`status`·`snippet`)와 에이전트(스킬)다. 형식은 더하기만 한다. 이 판이 모르는 키는 무시하고, 뜻을 바꾸는 변경은 `format` 의 판 번호를 올린다. 출처: [ADR-0058](../adr/0058-document-claims.md).
 
-**자리.** 문서를 담은 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 문서마다, 문서 파일을 링크까지 푼 뒤 그 폴더에서 위로 올라가 처음 만나는 `.git`(`HEAD` 가 있는 폴더, 또는 `gitdir:` 로 시작하는 일반 파일)의 폴더다. git을 부르지 않는다. 그런 폴더가 없거나 파일이 없으면 그 문서에는 선언이 없다. 한 인스턴스의 문서들이 여러 저장소(상위 저장소와 submodule 등)에 있으면 저장소마다 제 파일을 읽는다.
+**자리.** 문서를 담은 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 문서마다, 문서 파일을 링크까지 푼 뒤 그 폴더에서 위로 올라가 처음 만나는 `.git`(`HEAD` 가 있는 폴더, 또는 `gitdir:` 로 시작하는 일반 파일)의 폴더다. 권한이 없어 안을 볼 수 없는 `.git` 폴더와 파일도 저장소로 본다. git을 부르지 않는다. 그런 폴더가 없거나 파일이 없으면 그 문서에는 선언이 없다. 한 인스턴스의 문서들이 여러 저장소(상위 저장소와 submodule 등)에 있으면 저장소마다 제 파일을 읽는다.
 
 ```json
 {
@@ -1762,7 +1801,7 @@ GET /api/pair-place?doc=ms&file=paper_kr.tex&lo=48&hi=48
 
 - **위치**: `--manuscript`(`C.src`) 기준 **상대경로**다. 루트 파일은 basename과 같다. `\input`·`\include` 로 쪼갠 하위 파일은 `sections/intro.tex L12-L18` 처럼 구분된다. 원고 체크아웃을 옮긴 뒤에도 같다(§핀 파일의 위치). 원고 밖으로 풀리는 핀만 파일 이름으로 줄어든다. 파일명의 `|` 는 `\|` 로 이스케이프한다(아래 §이스케이프).
 - **범위**: `scope` 가 있으면 `env*`→`env:<이름>`, `para`→`paragraph`, `raw`·`lines`→`lines`, `block`→핀의 `md:` `kind`(`md:` 가 아니면 `block`), `section`→`md:section`, `indent`→`indent` 로 쓴다. 없으면 옛 `kind` 값을 그대로 쓴다.
-- **줄 번호 시점**: `<state_dir>/pins.md` 를 갱신한 시각 기준이다. 앞선 핀을 고쳐 줄이 밀렸을 수 있으면 `GET /api/pins` 로 다시 맞춘 값을 받는다.
+- **줄 번호 시점**: 서버가 마지막으로 줄을 맞춘 때 기준이다. `<state_dir>/pins.md`·`GET /pins.md`·`GET /api/pins` 가 모두 그렇고, 조회는 줄을 다시 맞추지 않는다. 앞선 핀을 고친 직후에는 유지 실행이 따라오기 전의 번호일 수 있으므로 원문을 다시 읽고 고친다(§GET의 영속 무효과).
 
 ### 번호 칸의 표시
 

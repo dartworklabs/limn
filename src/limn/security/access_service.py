@@ -33,6 +33,7 @@ from limn.security.people_store import (
     PeopleUnusable as PeopleUnusable,
     Row,
     add_member,
+    deciding_rows,
     people_transaction,
     remove_member,
     row_login,
@@ -386,10 +387,14 @@ def _rows_as_target(rows: Sequence[Row], managed: bool, allow: Collection[str], 
     admits, so leaving them out would shut out a co-author only --allow named, and "leave the rows as they are" would
     not agree with the default press of the transition screen, which offers exactly these rows checked.
 
+    A login that also has an owner or agent row is no target, whichever of its rows decides its role: its rows are kept
+    as they are, and naming it would be refused (_judge_against).
+
     Turning management **off** adds nobody: admission goes back to --allow/--members-only, which already lets those
     logins in, so a row for them would change who is written without changing who gets in (the screen's off direction
     sends no member list at all). Pure."""
-    held = {row_login(x): role_value(x.get("role")) for x in rows if not _is_fixed(x)}
+    fixed = _member_logins([x for x in rows if _is_fixed(x)])
+    held = {login: role_value(x.get("role")) for x in rows if (login := row_login(x)) not in fixed}
     if not managed:
         return held
     return held | {login: DEFAULT_ROLE for login in unrowed_admitted(allow, members_only, rows)}
@@ -468,15 +473,16 @@ def apply_managed(
         removed: list[str] = []
         changed: list[str] = []
         changes: list[MemberChange] = []
-        for held in list(rows):
-            login = row_login(held)
-            if login not in wanted and not _is_fixed(held):
+        # A login with an owner or agent row stays as it is, whatever other row it has (_judge_against).
+        fixed = _member_logins([x for x in rows if _is_fixed(x)])
+        for login in deciding_rows(rows):
+            if login not in wanted and login not in fixed:
                 _, gone = remove_member(rows, login)
                 if gone is not None:
                     removed.append(login)
                     changes.append(gone)
         for login, role in wanted.items():
-            hit = next((x for x in rows if x["login"] == login), None)
+            hit = deciding_rows(rows).get(login)
             if hit is None:
                 _, new = add_member(rows, login, role, None)
                 added.append(login)

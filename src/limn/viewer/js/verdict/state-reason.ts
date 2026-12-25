@@ -1,7 +1,7 @@
 import type { Visit } from '../app/state.ts';
 import { DOC, currentVisit, OPEN_ALL, REVIEW_ALL, DONE_ALL } from '../app/state.ts';
 import type { ReasonPart, ReasonTry } from './state-drafts.ts';
-import { putDraft } from './state-drafts.ts';
+import { putDraft, reasonDraftKey } from './state-drafts.ts';
 
 // ---------------- The session
 // sid: the popover's own number - its field stays the same element while its draft moves to another verdict, so the
@@ -14,7 +14,8 @@ import { putDraft } from './state-drafts.ts';
 // did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
 // next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
 // that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). failed: why the
+// last write or [지우기] failed, as the popover says it (popoverState), '' from the next one's start. id 0: the
 // popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
 // verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
 // onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
@@ -42,6 +43,7 @@ type ReasonSession = {
   saved: string | null;
   tried: ReasonTry[];
   clearTried: boolean;
+  failed: string;
   escArm: string;
   saveWhenBound?: boolean;
   onto?: number;
@@ -71,10 +73,12 @@ const DETACHED_SESSIONS: Map<string, ReasonSession> = new Map();
 // The verdict pin the last save on a page line made when a key made it (0: a click did): its line says 'Enter 이유 쓰기'.
 let LAST_KEY_SAVE = 0;
 
-// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
-// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore takes the pin out again.
-const WITHDRAWN_PINS: Set<number> = new Set();
+// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again, the card's
+// [지우기]: withdrawPin) while a reason for them may still be on its way: its failure, or its finding the pin gone, is no
+// news to them - nothing is said, and a draft kept for one waits for its undo. A failed withdrawal or a restore,
+// whoever's and from wherever, takes the pin out again. The value: the lists were seen without the pin
+// (forgetRestoredPins).
+const WITHDRAWN_PINS: Map<number, boolean> = new Map();
 
 function isReasonOpenOn(page: number) {
   const session = REASON_SESSION;
@@ -84,6 +88,27 @@ function isReasonOpenOn(page: number) {
 // The pin a reason session is for, from the lists, or undefined.
 function findReasonPin(id: number) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
+}
+
+// The withdrawals nothing was heard of: the answer was lost and no list was read after it either. Until one is, the
+// verdict is like any other (its failed reason is said); the next list tells whether it went. The value: the number of
+// the list on screen when the withdrawal failed (pins/flow-list.ts PINS_APPLIED_SEQ).
+const UNHEARD_WITHDRAWALS: Map<number, number> = new Map();
+
+// Before the lines are drawn from list number `applied`: a withdrawn pin that left the lists and is in them again was
+// restored - by the notice's [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is
+// on its way out. A withdrawal nothing was heard of is settled by the first list since: the pin it no longer has went
+// by this person's hand.
+function forgetRestoredPins(applied: number) {
+  for (const [id, before] of UNHEARD_WITHDRAWALS) {
+    if (before === applied) continue;
+    UNHEARD_WITHDRAWALS.delete(id);
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+  }
+  for (const [id, left] of WITHDRAWN_PINS) {
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+    else if (left) WITHDRAWN_PINS.delete(id);
+  }
 }
 
 // Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
@@ -109,8 +134,15 @@ function setReasonSession<Value extends typeof REASON_SESSION>(value: Value): Va
   return value;
 }
 
+// The page each kept draft's verdict was about when this tab last knew it, by draft key: once the verdict is taken back
+// elsewhere no list says it, and the draft waits on that page (keepLostDrafts).
+const DRAFT_PAGES: Map<string, number> = new Map();
+
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
+// Its page is remembered only once the lists have shown its pin: right after its save they do not have it yet, which is
+// no taking back (keepLostDrafts).
 function keepDraft(session: ReasonSession, folded?: boolean) {
+  if (session.id && session.listed) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
@@ -131,11 +163,14 @@ function rememberReasonSave(id: number, byKey: boolean) {
 
 export {
   DETACHED_SESSIONS,
+  DRAFT_PAGES,
   KEY_GUARD,
   LAST_KEY_SAVE,
   REASON_SESSION,
+  UNHEARD_WITHDRAWALS,
   WITHDRAWN_PINS,
   findReasonPin,
+  forgetRestoredPins,
   hasUnsavedReason,
   disarmReasonEscape,
   keepDraft,

@@ -8,8 +8,12 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_mentions.py
 """
 
 import ast
+import time
+import unicodedata
 import unittest
 from pathlib import Path
+
+from hypothesis import example, given, strategies as st
 
 from limn.pins import mentions
 from limn.pins.mentions import (
@@ -26,6 +30,7 @@ from limn.pins.mentions import (
     thread_round,
 )
 from limn.pins.model import ThreadEntry, parse_pin
+from limn.security.people_store import known_people
 
 MENTIONS_PY = Path(mentions.__file__)
 PEOPLE = {
@@ -54,6 +59,7 @@ class ModuleBoundary(unittest.TestCase):
                 "collections",
                 "collections.abc",
                 "typing",
+                "unicodedata",
                 "limn.pins.editing.values",
                 "limn.pins.thread",
                 "limn.pins.model",
@@ -96,6 +102,45 @@ class Resolve(unittest.TestCase):
         """mention_hits counts every occurrence; resolve_mentions keeps first-seen order without repeats."""
         self.assertEqual(mention_hits("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A, B])
         self.assertEqual(resolve_mentions("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A])
+
+    @given(st.text(st.characters(codec="utf-8", exclude_characters="@")))
+    @example("İstanbul")
+    def test_text_before_a_tag_never_hides_it(self, before):
+        """Whatever a note says before a space and '@Alice Kim', the tag names Alice - also after a letter whose lower
+        case is longer than itself (Turkish 'İ' becomes two characters), which must not shift where the tag is read."""
+        self.assertEqual(resolve_mentions(before + " @Alice Kim", PEOPLE), [A])
+
+    def test_a_letter_right_after_the_longest_candidate_still_makes_another_word(self):
+        """'@Alexandrab' is not Alexandra, though no candidate is longer than that name: the letter after a name is
+        always looked at."""
+        people = {"qq@x.io": {"login": "qq@x.io", "name": "Alexandra"}}
+        self.assertEqual(resolve_mentions("@Alexandrab", people), [])
+        self.assertEqual(resolve_mentions("@Alexandra b", people), ["qq@x.io"])
+
+    def test_a_long_text_full_of_at_signs_is_read_in_time_in_proportion_to_its_length(self):
+        """200,000 '@' signs, a fifth of what one request may carry, are read quickly: each one looks at no more text
+        than the longest candidate needs, not at everything after it."""
+        started = time.process_time()  # a busy machine lengthens the wait, not the work
+        self.assertEqual(mention_hits("@" * 200_000, PEOPLE), [])
+        self.assertLess(time.process_time() - started, 2.0)
+
+    def test_a_name_and_its_tag_match_however_their_letters_are_composed(self):
+        """macOS hands out some Hangul and accented letters decomposed (NFD: a copied file name, a shell argument). A
+        tag in one form names the person stored in the other, and a decomposed text reads as the same composed one:
+        'é@alice' is no tag, and 김서주 is not the start of 김서준."""
+
+        def nfd(text):
+            """text with every letter decomposed."""
+            return unicodedata.normalize("NFD", text)
+
+        stored = [{"login": S, "name": nfd("김서준")}, {"login": A, "name": "Élodie Martin"}]
+        people = known_people(stored, [], lambda _: False)
+        for text in ("@김서준님 확인", nfd("@김서준님 확인"), "@Élodie 확인", nfd("@élodie martin")):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(len(resolve_mentions(text, people)), 1)
+        self.assertEqual(resolve_mentions(nfd("é@alice"), PEOPLE), [])
+        other = {S: {"login": S, "name": "김서주"}}
+        self.assertEqual(resolve_mentions(nfd("@김서준"), other), [])
 
     def test_no_people_or_no_at_sign_resolves_nothing(self):
         """Without candidates or without '@' there is nothing to resolve."""

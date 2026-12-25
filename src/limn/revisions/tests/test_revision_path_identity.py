@@ -56,6 +56,14 @@ class RegisteredPath(AccessBase):
         member_add(ps.APP.C.state, CAROL["Tailscale-User-Login"], "viewer")
         self.own = {key: self.subjects(key) for key in self.docs}
 
+    def test_a_folder_name_ending_in_a_space_is_its_own_repository(self):
+        """Another repository beside it bears the same name without the space: git names the folder's own, and a history
+        read from the other would be another manuscript's."""
+        for name in ("thesis", "thesis "):
+            (self.src / name).mkdir()
+            self.git("init", "--quiet", cwd=self.src / name)
+        self.assertEqual(revisions.registered_repo(self.src / "thesis "), (self.src / "thesis ").resolve())
+
     def write(self, folder, md, txt, tex):
         """plan.md, plan.txt and main.tex in folder (an empty text leaves that file out)."""
         for name, text in (("plan.md", md), ("plan.txt", txt), ("main.tex", tex)):

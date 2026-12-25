@@ -12,7 +12,17 @@ from pathlib import Path
 from typing import TypeAlias
 
 ENTRY_POINTS = {"limn.server", "limn.cli", "limn.__main__"}
-CAPABILITIES = {"administration", "builds", "collaboration", "documents", "pins", "revisions", "sync", "viewer"}
+CAPABILITIES = {
+    "administration",
+    "builds",
+    "collaboration",
+    "documents",
+    "paragraph_edit",
+    "pins",
+    "revisions",
+    "sync",
+    "viewer",
+}
 BOUNDARIES = {"runtime", "security", "platform", "web"}
 BUILD_STORAGE_NAMES = {
     "head.txt",
@@ -47,6 +57,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "assemble_builds",
         "TexContainers",
         "start_tex",
+        "start_office",
         "CollaborationSubsystem",
         "assemble_collaboration",
         "DocumentsSubsystem",
@@ -75,15 +86,20 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
     },
     "limn.cli": {
         "cmd_auto_update",
+        "cmd_doctor",
+        "container_office",
+        "container_tex",
         "command_help",
         "manual_update_lock",
         "CliError",
         "cmd_member",
+        "cmd_para",
         "cmd_token",
         "cmd_skill",
         "cmd_wait",
         "migrate_main",
         "run_demo",
+        "set_up_office",
         "temporary_token",
     },
     "limn.__main__": set(),

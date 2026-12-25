@@ -10,6 +10,7 @@ import { $, findAll, findElement, $$, findMaybe } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { setHtml, html, lucideIcon } from '../platform/markup.ts';
 import { chipAway } from '../platform/notices.ts';
+import { PAGE_FONTS } from '../platform/fonts.ts';
 import { ARMED_VERDICT } from './flow-words.ts';
 import { stickSoon } from './state-line-renderer.ts';
 import { SAVING_LINES, pageLineSlot } from './state-lines.ts';
@@ -455,11 +456,6 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
   return width;
 }
 
-// The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds it,
-// often while the page still starts, and the listeners on it go with it: no font that came after that was heard of
-// (watchVerdictFonts).
-const PAGE_FONTS = document.fonts;
-
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
@@ -709,25 +705,13 @@ function measureInsetRight() {
   return inset;
 }
 
-// Fits the lines again (refitForFonts) each time the web fonts that began to load are in: those on their way as the page
-// starts, and later ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts
-// begin to load and never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
-// FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had.
-function watchVerdictFonts() {
-  const fitOnceIn = () => {
-    PAGE_FONTS.ready.then(refitForFonts);
-  };
-  PAGE_FONTS.addEventListener('loading', fitOnceIn);
-  fitOnceIn();
-}
-
 export {
   INSET_RIGHT,
   fitPageLines,
   keepChipInSight,
   measureInsetRight,
   placeLineChips,
+  refitForFonts,
   sizeLinesAtScale,
   sizePageLines,
-  watchVerdictFonts,
 };
