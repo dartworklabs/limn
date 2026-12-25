@@ -646,6 +646,18 @@ def test_an_arabic_line_with_vowel_signs_belongs_to_its_paragraph(text, read):
     assert (placed(result), result.missed) == ([(1, 1)], 0)
 
 
+def test_a_piece_that_reads_otherwise_belongs_to_a_paragraph_that_was_read_in_its_colour():
+    """LibreOffice lengthens an Arabic word to fill a line, and pdftohtml writes those strokes as some Latin letter. The
+    raised number of a note is in no text either. A colour in which nothing reads as the paragraph is a miss."""
+    text = "السبل الملائمة مثال السياسات"
+    result = word(
+        [text, "하나", "둘"],
+        [piece("السaaبل المالئمaaة"[::-1], 0), piece(text.split()[2][::-1], 0, top=140), piece("하나", 1, top=180)],
+        [piece("12", 1), piece("셋", 2, top=140)],
+    )
+    assert (placed(result), result.missed) == ([(1, 1), (1, 1), (1, 2), (2, 2)], 1)
+
+
 def test_output_without_pages_is_an_error():
     """An empty answer is not a document without text."""
     for raw in (

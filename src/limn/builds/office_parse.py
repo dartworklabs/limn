@@ -4,8 +4,9 @@ rhwp gives the layout of a HWP document: each printed line with the place of its
 twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back; a line that the two
 copies do not print at the same height is not trusted. Either way a line is kept only when its text is found in the
 paragraph it names, so a disagreement of two programs becomes a line without a paragraph and never a pin on the wrong
-one. Only where a field or a bound content control writes some of a Word paragraph's text does the colour decide alone:
-LibreOffice works a date or a page number out again, and prints the document's title as it is now.
+one. Where a field or a bound content control writes some of a Word paragraph's text the colour decides alone:
+LibreOffice works a date or a page number out again, and prints the document's title as it is now. So it does for the
+other lines of a paragraph once one of them reads as the paragraph does.
 """
 
 import html
@@ -466,18 +467,27 @@ def map_word(
 ) -> MapResult:
     """The line map of the Word file `name` from the pieces of its marked copy and those of the pages people see. A
     piece without a paragraph belongs to a header, a footer, a chart or a list's number and counts as nothing. A line
-    that people see at another place than the marked copy has it counts as one without a paragraph."""
+    that people see at another place than the marked copy has it counts as one without a paragraph.
+
+    A piece whose text is not the paragraph's belongs to it all the same when another in that colour reads as the
+    paragraph does: a PDF gives the letters of an Arabic or Hebrew line in no order to rely on, with others for the
+    strokes that lengthen a word, and the number of a note or the sound beside a sign is not in the text. A colour that
+    the author chose and that is a paragraph's by chance has no such piece."""
     numbered = [(printed, number) for printed, number in pieces if 1 <= number <= len(paragraphs)]
     # what a field prints can differ between the copies, such as the time or the name of the file
     moved = _moved((printed for printed, number in numbered if not paragraphs[number - 1].worked_out), shown)
     keys: dict[int, Key] = {}
+    trusted = {number for _, number in numbered if paragraphs[number - 1].worked_out}
+    for printed, number in numbered:
+        if number not in trusted:
+            if number not in keys:
+                keys[number] = key_of(paragraphs[number - 1].text)
+            if belongs(key_of(printed.text), keys[number]):
+                trusted.add(number)
     marks: list[Mark] = []
     found = missed = 0
     for printed, number in numbered:
-        if number not in keys:
-            keys[number] = key_of(paragraphs[number - 1].text)
-        fits = paragraphs[number - 1].worked_out or belongs(key_of(printed.text), keys[number])
-        if not fits or _height(printed) in moved:
+        if number not in trusted or _height(printed) in moved:
             missed += 1
             continue
         found += 1
