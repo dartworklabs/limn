@@ -184,18 +184,22 @@ class TexContainers:
 
     def _launch(self, name: str) -> str | None:
         """Run the docker command of container `name` in the place of a container of that name; as start(). A container
-        that runs no command by then is ended with its process."""
+        that runs no command by then is ended with its process. The program may be gone for a moment, as an update of
+        Docker replaces it."""
         self.docker.ask("rm", "--force", name)
         with self._starting:
             if self._closing.is_set():
                 return "Limn is ending"
-            process = subprocess.Popen(
-                self._runs[name],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
+            try:
+                process = subprocess.Popen(
+                    self._runs[name],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                )
+            except OSError as error:
+                return str(error)
             self.running[name] = process
         deadline = time.monotonic() + START_S
         while time.monotonic() < deadline and not self._closing.is_set():

@@ -236,7 +236,7 @@ def keeping_docker(folder: Path) -> Path:
     """A program in docker's place that holds each container open until its input ends or a file `stop` appears, which
     it takes away. `runs` gets a line for every container and `pids` its process, and `exec` works once there is one.
     `down` makes it answer nothing, `hang` makes containers that run no command and end by a kill alone. While `slow`
-    is there, `rm` makes `removing` and does not end."""
+    is there, `rm` makes `removing` and does not end; `replaced` makes it move the program away to `docker.old`."""
     program = folder / "docker"
     program.write_text(
         "#!%s\nimport os, select, sys, time\nfrom pathlib import Path\n"
@@ -244,6 +244,7 @@ def keeping_docker(folder: Path) -> Path:
         "if (here / 'down').exists(): sys.exit(1)\n"
         "if args[0] == 'exec' and not (here / 'runs').exists(): sys.exit(1)\n"
         "if args[0] == 'exec' and (here / 'hang').exists(): sys.exit(1)\n"
+        "if args[0] == 'rm' and (here / 'replaced').exists(): (here / 'docker').rename(here / 'docker.old')\n"
         "if args[0] == 'rm' and (here / 'slow').exists():\n"
         "    (here / 'removing').touch()\n"
         "    while (here / 'slow').exists(): time.sleep(0.01)\n"
@@ -281,6 +282,26 @@ def test_a_container_that_ends_is_started_again_once_docker_answers(private_env,
         containers.close()
     time.sleep(0.3)
     assert runs.read_text() == "one\none\n", "a server that ended starts no container"
+
+
+def test_a_docker_program_that_is_replaced_meanwhile_is_asked_again(private_env, monkeypatch, capsys):
+    """An update of Docker takes its program away for a moment, which may be between two orders. The container comes
+    back all the same."""
+    monkeypatch.setattr(tex, "AGAIN_S", 0.05)
+    containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+    try:
+        assert containers.start("one", "image", "1:1", []) is None
+        containers.lead(["synctex"], "one")
+        (private_env / "replaced").touch()
+        (private_env / "stop").touch()
+        assert wait_for((private_env / "docker.old").exists)
+        time.sleep(0.3)
+        (private_env / "replaced").unlink()
+        (private_env / "docker.old").rename(private_env / "docker")
+        assert wait_for(lambda: "runs again" in capsys.readouterr().out)
+        assert (private_env / "runs").read_text() == "one\none\n"
+    finally:
+        containers.close()
 
 
 def test_a_container_that_does_not_come_up_leaves_no_process_and_no_pipe(private_env, monkeypatch, capsys):
