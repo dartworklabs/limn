@@ -6,7 +6,8 @@ Such a file holds lines of the manuscript as they are, one after the other, so t
 m + n with one number m for all of them. The words read from it that stand on the line which an m says tell that m."""
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 
 from limn.platform.tex_reader import folded, words_in
 
@@ -30,34 +31,41 @@ class ReadWord:
 
 
 @dataclass(frozen=True, slots=True)
+class _Told:
+    """What the files' lines hold: the lines by each run in them, and the letters and digits of each line that has any."""
+
+    holds: Mapping[str, Sequence[Line]]
+    letters: Mapping[Line, str]
+
+
+@dataclass(frozen=True)
 class SourceLines:
     """The lines of the manuscript's files as they are written, by the number of the input, each file once."""
 
     files: Mapping[int, Sequence[str]]
-    _holds: dict[str, list[Line]] = field(default_factory=dict)
-    _letters: dict[Line, str] = field(default_factory=dict)
 
     def holding(self, run: str) -> Sequence[Line]:
         """The lines that hold run, a run of letters or digits, folded."""
-        self._read()
-        return self._holds.get(run, ())
+        return self._told.holds.get(run, ())
 
     def letters(self) -> Mapping[Line, str]:
         """The letters and digits of each line that has any, folded and in one."""
-        self._read()
-        return self._letters
+        return self._told.letters
 
-    def _read(self) -> None:
-        """Look the files through, once."""
-        if self._letters:
-            return
+    @cached_property
+    def _told(self) -> _Told:
+        """The files looked through. Several threads ask at once: each is answered with the whole, and at worst two of
+        them look the files through."""
+        holds: dict[str, list[Line]] = {}
+        letters: dict[Line, str] = {}
         for tag, lines in self.files.items():
             for number, line in enumerate(lines, 1):
                 runs = words_in(folded(line))
                 if runs:
-                    self._letters[tag, number] = "".join(runs)
+                    letters[tag, number] = "".join(runs)
                 for run in dict.fromkeys(runs):
-                    self._holds.setdefault(run, []).append((tag, number))
+                    holds.setdefault(run, []).append((tag, number))
+        return _Told(holds, letters)
 
 
 def _by_words(words: Iterable[ReadWord], source: SourceLines) -> dict[Line, int]:

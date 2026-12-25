@@ -4,7 +4,8 @@
 Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
 """
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 
 from hypothesis import given, strategies as st
 
@@ -131,3 +132,38 @@ def test_the_line_a_copied_word_is_written_on_is_among_those_told(lines: list[st
     for at, found, sure in told(words, lines):
         assert begin + words[at].row in found
         assert not sure or found == [begin + words[at].row]
+
+
+class Interrupted(list[str]):
+    """Lines of which the first reading stops after one line until it is let go on; any other goes through."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        """These lines, not read yet."""
+        super().__init__(lines)
+        self.reached = threading.Event()
+        self.goes_on = threading.Event()
+
+    def __iter__(self) -> Iterator[str]:
+        """The lines, one by one."""
+        stops = not self.reached.is_set()
+        for number, line in enumerate(super().__iter__()):
+            if stops and number == 1:
+                self.reached.set()
+                assert self.goes_on.wait(10)
+            yield line
+
+
+def test_a_second_request_is_told_all_lines_while_the_first_still_reads_them() -> None:
+    """Two people pick on one page at once. What the second is answered with is what it would be alone, not what the first
+    had read by then."""
+    lines = Interrupted(["heat wall", "cold wall", "warm wall"])
+    source = SourceLines({1: lines})
+    first = threading.Thread(target=lambda: source.holding("wall"))
+    first.start()
+    assert lines.reached.wait(10)
+    try:
+        assert source.holding("wall") == [(1, 1), (1, 2), (1, 3)]
+        assert [*source.letters()] == [(1, 1), (1, 2), (1, 3)]
+    finally:
+        lines.goes_on.set()
+        first.join()
