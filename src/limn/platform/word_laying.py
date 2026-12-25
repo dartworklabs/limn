@@ -597,7 +597,11 @@ class Laying:
                 loss = min(
                     (most - found[at][atom] for at, run in zip(runs, here, strict=True) for atom in run), default=0.0
                 )
-                chance = max(sum(weight for at, weight in printed.items() if at not in known) for known in told)
+                marks = {
+                    at for at, run in zip(runs, here, strict=True) if any(atom + base in self._marks for atom in run)
+                }
+                named = {at: weight for at, weight in printed.items() if at not in marks}  # no reference prints a mark
+                chance = max(sum(weight for at, weight in named.items() if at not in known) for known in told)
                 if chance >= APART_WEIGHT_MIN or loss > sum(printed.values()) + 2 * NEXT_BONUS * len(printed):
                     continue
             label = atoms.labels.get(home, -1) - base

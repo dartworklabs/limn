@@ -166,6 +166,24 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     assert all(truth & told for _, truth, told in _told(folder, writer))
 
 
+def test_the_mark_of_a_note_makes_the_words_of_a_reference_beside_it_no_text_of_their_own(folder):
+    """Of "the 12 the loss", where 12 is the mark of a note and \\nameref prints the rest: a caption that holds these three
+    words is not told for them, though they weigh enough together to be found on their own."""
+    writer = Writer(counts_from=12)
+    writer.figure([("the", False)], numbered=False)
+    writer.close([writer.word("the")])
+    writer.figure([("12", False), ("the", False), ("loss", False)], numbered=False)
+    writer.close(
+        [
+            writer.word("the"),
+            writer.note([("the", False)], whole=False),
+            writer.space(breaks=False),
+            *writer.name(["the", "loss"]),
+        ]
+    )
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
 def test_a_number_that_the_row_begins_with_in_a_box_may_be_the_one_the_source_writes(folder):
     """Of "12 12", one written in the box that the row begins with and \\ref's on the next line: that a box there holds the
     number of an item as a rule is no reason to tell the second the line of the first, and the first the caption above."""
