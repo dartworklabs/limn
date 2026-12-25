@@ -27,7 +27,7 @@ _UNREAD = (".sty", ".cls", ".clo", ".def")  # the endings of files that only def
 _INPUT = re.compile(
     r"\\(?:input|include|subfile|subfileinclude|InputIfFileExists)(?![A-Za-z@])\s*(?:\{([^{}]*)\}|([^\s{}\\]+))"
     r"|\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]*)\}"
-    r"|\\(bibliography|printbibliography)(?![A-Za-z@])"
+    r"|\\(bibliography|printbibliography)(?![A-Za-z@])(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})?"
 )
 
 

@@ -1,0 +1,133 @@
+"""copied_files: a file TeX wrote while it read the manuscript and read back is told as the manuscript's own lines
+(docs/adr/0107-lines-by-reading-order.md D6).
+
+Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
+"""
+
+from collections.abc import Sequence
+
+from hypothesis import given, strategies as st
+
+from limn.platform.copied_files import ReadWord, SourceLines, copied
+from limn.platform.tex_reader import folded
+
+MANUSCRIPT = [
+    "\\documentclass{article}",
+    "\\begin{document}",
+    "Heat moves through the wall.",
+    "\\begin{example}",
+    "\\draw (0,0) rectangle (2,1);",
+    "\\node at (1,1) {wall};",
+    "\\end{example}",
+    "The wall loses heat.",
+    "\\end{document}",
+]
+
+
+def words_of(lines: Sequence[str], *, last_ahead: bool = False) -> list[ReadWord]:
+    """The words of a file's lines, each in the row of its line. last_ahead: the node behind the last word of a row was
+    made as the next line was read, so that line is the likelier one for it."""
+    words: list[ReadWord] = []
+    for number, line in enumerate(lines, 1):
+        for left, text in reversed([*enumerate(reversed(line.split()))]):
+            guesses = (number + 1, number) if last_ahead and not left else (number,)
+            words.append(ReadWord(len(words), folded(text), number, guesses))
+    return words
+
+
+def told(words: Sequence[ReadWord], lines: Sequence[str]) -> list[tuple[int, list[int], bool]]:
+    """For each word that is told: its number, the lines of the manuscript, and whether that is sure."""
+    return [(at, [line for _, line in found], sure) for at, found, sure in copied(words, SourceLines({1: lines}))]
+
+
+def test_the_code_of_an_example_is_told_by_the_lines_it_was_written_on() -> None:
+    """Every word of the copy, its lone signs too, is of the manuscript's line that far below the copy's beginning."""
+    copy = MANUSCRIPT[4:6]
+    words = words_of(copy)
+    assert told(words, MANUSCRIPT) == [(word.index, [word.row + 4], True) for word in words]
+
+
+def test_the_last_word_of_a_row_is_told_with_its_row_where_the_node_behind_it_names_the_next_line() -> None:
+    """A line that holds all words of the row is that of each, whatever a word's likelier guess is."""
+    words = words_of(MANUSCRIPT[4:6], last_ahead=True)
+    assert [found[1] for found in told(words, MANUSCRIPT)] == [[word.row + 4] for word in words]
+
+
+def test_the_row_tells_a_word_that_the_next_line_holds_too() -> None:
+    """The likelier guess of the row's last word is the next line, which has that word; the row's others are not there."""
+    manuscript = ["heat wall", "cold wall", "warm wall"]
+    words = words_of(manuscript, last_ahead=True)[:4]
+    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2], [2]]
+
+
+def test_a_sign_is_told_with_the_word_beside_it() -> None:
+    """A bracket stands on many lines; it is on that of the word before it or behind it, if it may be."""
+    manuscript = ["heat of the wall", "{", "cold wall }", "loss"]
+    words = [
+        ReadWord(0, "heat", 1, (1,)),
+        ReadWord(1, "of", 1, (1,)),
+        ReadWord(2, "{", 2, (3, 2)),
+        ReadWord(3, "cold", 3, (3,)),
+        ReadWord(4, "wall", 3, (3,)),
+        ReadWord(5, "}", 4, (4, 3)),
+    ]
+    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [3], [3], [3], [3]]
+
+
+def test_a_few_words_of_long_lines_are_no_copy() -> None:
+    """The lines a file is copied from are printed nearly whole; a line that merely has the words in it is not."""
+    assert told(words_of(["heat wall"]), ["heat of the outer wall of a very large building"]) == []
+    assert told(words_of(["heat wall"]), ["heat of the wall"]) == [(0, [1], True), (1, [1], True)]
+
+
+def test_a_file_that_may_be_a_copy_of_many_places_is_not_told() -> None:
+    """Up to four places are all told; of more, none is."""
+    words = words_of(["heat wall"])
+    assert told(words, ["heat wall"] * 4)[0] == (0, [1, 2, 3, 4], False)
+    assert told(words, ["heat wall"] * 5) == []
+
+
+def test_code_that_is_printed_letter_by_letter_is_told_too() -> None:
+    """A listing may set every letter on its own; the letters of a line in one are compared then."""
+    letters = [
+        ReadWord(at, letter, row, (row,))
+        for at, (row, letter) in enumerate(
+            (row, letter) for row, line in enumerate(MANUSCRIPT[4:6], 1) for letter in line if letter.isalnum()
+        )
+    ]
+    assert {(tuple(lines), sure) for _, lines, sure in told(letters, MANUSCRIPT)} == {((5,), True), ((6,), True)}
+
+
+def test_a_copy_of_two_places_that_are_alike_is_told_both() -> None:
+    """Where the same example stands twice, no line is sure."""
+    twice = [*MANUSCRIPT[:7], *MANUSCRIPT[3:]]
+    words = words_of(MANUSCRIPT[4:6])
+    assert told(words, twice) == [(word.index, [word.row + 4, word.row + 8], False) for word in words]
+
+
+def test_a_file_another_program_wrote_is_no_copy() -> None:
+    """A bibliography has words of the manuscript, but not its lines."""
+    entry = ["Ada Lovelace.", "Heat loss of a wall.", "Journal of Walls, 1843."]
+    assert told(words_of(entry), MANUSCRIPT) == []
+
+
+def test_a_number_alone_tells_no_place() -> None:
+    """An item's number stands on many lines; a copy is told by words."""
+    assert told([ReadWord(0, "1", 1, (1,))], ["1", "2", "1"]) == []
+
+
+@given(
+    lines=st.lists(
+        st.sampled_from(["heat of a wall", "loss", "wall heat", "node at one", ""]), min_size=2, max_size=12
+    ),
+    begin=st.integers(0, 8),
+    count=st.integers(1, 6),
+)
+def test_the_line_a_copied_word_is_written_on_is_among_those_told(lines: list[str], begin: int, count: int) -> None:
+    """However often the lines of a manuscript repeat, the true place of the copy is one of those told, and it is the
+    only one where the answer is called sure."""
+    copy = lines[begin : begin + count]
+    words = words_of(copy)
+    for at, found, sure in told(words, lines):
+        assert begin + words[at].row in found
+        assert not sure or found == [begin + words[at].row]

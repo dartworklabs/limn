@@ -55,11 +55,13 @@ KEYS = _by_name(
         arrayrulecolor rowcolor cellcolor columncolor linespread tikzset pgfplotsset usetikzlibrary index
         glossary nocite addbibresource theoremstyle hypertarget pdfbookmark textcolor colorbox rotatebox
         scalebox raisebox parbox href foreignlanguage hyperlink hyperref resizebox* enlargethispage
-        needspace geometry import subimport hyphenation FloatBarrier
+        needspace geometry hyphenation FloatBarrier mintinline ifthenelse IfBooleanTF IfBooleanT IfBooleanF
+        IfNoValueTF IfNoValueT IfNoValueF IfValueTF IfValueT IfValueF
         """,
         2: """
         setlength addtolength setcounter addtocounter multicolumn multirow resizebox fontsize rule
-        newtheorem colorlet fcolorbox settowidth
+        newtheorem colorlet fcolorbox settowidth import subimport includefrom subincludefrom inputfrom
+        subinputfrom
         """,
         3: """
         crefname definecolor newenvironment renewenvironment addcontentsline
@@ -74,7 +76,7 @@ PRINTS_ELSE = _names(
     citeyearpar citenum parencite textcite footcite autocite supercite fullcite Cite Citet Citep Textcite
     includegraphics includepdf includesvg bibliography printbibliography gls Gls glspl Glspl acrshort acrlong
     acrfull ac Ac acp acs acl acf bibitem footnotemark cites parencites textcites subref onlinecite citetext
-    crefrange labelcref
+    crefrange labelcref lstinputlisting inputminted verbatiminput VerbatimInput includestandalone
     """
 )
 # Commands that print their arguments, or nothing.
@@ -92,7 +94,8 @@ SILENT = _names(
     scriptstyle nonumber notag limits nolimits hfill hfil vfill vfil smallskip medskip bigskip hrule vrule relax
     protect leavevmode strut ignorespaces unskip appendix frontmatter mainmatter backmatter title substack
     singlespacing doublespacing onehalfspacing sloppy fussy boldmath unboldmath allowbreak break penalty hskip
-    vskip kern mkern mskip url path nolinkurl verb lstinline texorpdfstring
+    vskip kern mkern mskip url path nolinkurl verb lstinline texorpdfstring makeatletter makeatother
+    ignorespacesafterend endinput else or fi
     """
 )
 # Commands whose argument is printed after a number, a mark or a word that TeX puts there.

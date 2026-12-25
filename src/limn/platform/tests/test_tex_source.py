@@ -1,0 +1,228 @@
+r"""tex_code, tex_macros, tex_reader and tex_order: which words a line of LaTeX may print, and the order TeX reads the
+lines in (docs/adr/0107-lines-by-reading-order.md D2, D4).
+
+Each case is a manuscript a person would write and what TeX prints of it, read off by hand: a word that is printed and
+missing here gets no line, and one that is not printed and stands here draws another word to its line.
+
+Run: uv run pytest -q src/limn/platform/tests/test_tex_source.py
+"""
+
+import pytest
+
+from limn.platform.tex_order import ReadingOrder, reading_order
+from limn.platform.tex_reader import folded
+
+
+def order_of(*files: str) -> ReadingOrder:
+    """The reading order of a build that opened main.tex, a.tex, b.tex and so on, in this order."""
+    names = ["main.tex", "a.tex", "b.tex", "c.tex"]
+    texts = {f"/copy/{name}": text.split("\n") for name, text in zip(names, files, strict=False)}
+    return reading_order(dict(enumerate(texts, 1)), texts.get)
+
+
+def printed(code: str, preamble: str = "") -> str:
+    """The words of `code` in the body of a document, in the order they are read, "?" for what no text is known of."""
+    order = order_of(f"\\documentclass{{article}}\n{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+    begins = order.begins
+    assert begins is not None
+    held = [atom for atom, place in enumerate(order.atoms.places) if place > begins]
+    return " ".join(order.atoms.texts[atom] or "?" for atom in held)
+
+
+@pytest.mark.parametrize(
+    ("code", "words"),
+    [
+        ("Heat loss % not this", "heat loss"),
+        ("5\\% loss % not this", "5 loss"),
+        ("\\emph{Heat} loss", "heat loss"),
+        ("caf\\'e na\\\"{\\i}ve", "cafe naive"),
+        ("\\alpha", "α"),
+        ("$\\mathbf{x}_i^2$", "x 2 i"),
+        ("\\label{sec:a}\\vspace{2cm}\\centering", ""),
+        ("\\includegraphics[width=3cm]{plot}", "?"),
+        ("\\href{https://example.com}{site}", "site"),
+        ("\\verb|a % b| c", "a b c"),
+        ("\\verb{a % b{ c", "a b c"),
+        ("\\lstinline[language=C]{a % b} c", "a b c"),
+        ("\\lstinline!a % b! c", "a b c"),
+        ("\\mintinline{python}{a % b} c", "a b c"),
+        ("\\url{https://a.example/b%20} d", "https a example b 20 d"),
+        ("\\iffalse hidden \\fi shown", "shown"),
+        ("\\iffalse hidden \\ifnum hidden \\fi hidden \\else shown \\fi too", "shown too"),
+        ("\\iffalse hidden\nhidden\n\\fi shown", "shown"),
+        ("shown \\endinput hidden\nhidden", "shown"),
+        ("\\begin{comment}\nhidden\n\\end{comment}\nshown", "shown"),
+        ("\\begin{tabular}{lcr} one & two \\\\[2pt] three & four \\end{tabular}", "one two three four"),
+        ("\\item[Heat] loss", "? heat loss"),
+        ("\\unknowncommand", "?"),
+    ],
+)
+def test_a_line_may_print_what_it_says(code: str, words: str) -> None:
+    """Comments, keys, sizes and code that is switched off print nothing; letters a command styles go on their word."""
+    assert printed(code) == words
+
+
+@pytest.mark.parametrize(
+    ("definition", "call", "words"),
+    [
+        ("\\newcommand{\\co}{carbon dioxide}", "\\co{} rises", "carbon dioxide rises"),
+        ("\\newcommand{\\two}[2]{#2 and #1}", "\\two{left}{right}", "right and left"),
+        ("\\newcommand{\\opt}[2][usual]{#1 #2}", "\\opt{case} \\opt[rare]{case}", "usual case rare case"),
+        ("\\def\\pair#1#2{#1 with #2}", "\\pair{one}{two}", "one with two"),
+        ("\\newcommand{\\set}[2][\\emph{a]b}]{#1 #2}", "\\set{c}", "a b c"),
+        ("\\NewDocumentCommand{\\doc}{o m}{#2}", "\\doc[hidden]{shown}", "shown"),
+        ("\\NewDocumentCommand{\\doc}{s m}{\\emph{#2}}", "\\doc{one} \\doc*{two}", "one two"),
+        ("\\NewDocumentCommand{\\doc}{O{usual} m}{#2 #1}", "\\doc{case} \\doc[rare]{case}", "case usual case rare"),
+        ("\\providecommand{\\co}{one}\n\\providecommand{\\co}{two}", "\\co", "one"),
+        ("\\newcommand{\\co}{one}\n\\renewcommand{\\co}{two}", "\\co", "two"),
+        ("\\expandafter\\def\\csname co\\endcsname{one}", "\\co", "one"),
+        ("\\makeatletter\\@namedef{co}{one}\\makeatother", "\\co", "one"),
+        ("\\DeclareMathOperator{\\ent}{ent}", "$\\ent x$", "ent x"),
+        ("\\newtheorem{thm}{Theorem}", "\\begin{thm}[Euler]\nheat\n\\end{thm}", "theorem ? euler heat"),
+        (
+            "\\NewDocumentEnvironment{claim}{m}{Claim #1:}{Done.}",
+            "\\begin{claim}{two} a \\end{claim}",
+            "claim two a done",
+        ),
+        ("\\newcommand{\\outer}{\\inner{} end}\n\\newcommand{\\inner}{deep}", "\\outer", "deep end"),
+        ("\\newenvironment{claim}{Claim:}{Done.}", "\\begin{claim}\nheat\n\\end{claim}", "claim heat done"),
+        ("\\let\\old\\emph", "\\old{word}", "word"),
+        ("\\newcommand{\\self}{again \\self}", "\\self", "again ?"),
+    ],
+)
+def test_a_call_of_the_manuscripts_own_macro_prints_the_text_of_its_definition(
+    definition: str, call: str, words: str
+) -> None:
+    """The words of a definition and of the arguments, in the order the definition puts them; a macro that calls itself is
+    read once, and may print more."""
+    assert printed(call, definition) == words
+
+
+def test_the_text_of_a_macro_is_of_the_line_that_calls_it_and_is_known_as_lent() -> None:
+    """A word that a definition holds is printed where the macro is called, and its own line is told beside that."""
+    order = order_of("\\newcommand{\\co}{carbon}\n\\begin{document}\nheat\n\\co\n\\end{document}")
+    (atom,) = [atom for atom in order.atoms.where["carbon"] if order.atoms.lent[atom]]
+    assert order.lines[order.atoms.places[atom]] == 4
+
+
+@pytest.mark.parametrize(
+    ("definition", "name"),
+    [
+        ("", "verbatim"),
+        ("\\DefineVerbatimEnvironment{code}{Verbatim}{}", "code"),
+        ("\\lstnewenvironment{code}{}{}", "code"),
+        ("\\newminted{python}{}", "pythoncode"),
+        ("\\newenvironment{code}{\\small\\verbatim}{\\endverbatim}", "code"),
+        ("", "smallverbatim"),
+    ],
+)
+def test_the_lines_of_a_literal_environment_are_printed_as_they_are_written(definition: str, name: str) -> None:
+    """A sign is no sign there, an \\end{document} ends nothing, and TeX may set all of it with the line it began at."""
+    body = ["\\begin{%s}" % name, "a % \\iffalse", "\\end{document}", "\\end{%s}" % name, "b", "\\end{document}", "c"]
+    order = order_of("\n".join([definition, "\\begin{document}", *body]))
+    assert [line for line, literal in zip(order.lines, order.literal, strict=True) if literal] == [4, 5]
+    texts = [order.atoms.texts[atom] for atom in order.atoms.between(3, len(order.lines)) if order.atoms.texts[atom]]
+    assert (texts[0], texts[-1]) == ("a", "b")
+    assert order.last(1, 3) == order.first(1, 6)
+
+
+def test_a_sign_quotes_from_the_line_that_makes_it_do_so_to_the_line_that_ends_it() -> None:
+    """Between two bars a comment's sign is text, until the bar is one again."""
+    lines = ["\\MakeShortVerb{\\|}", "|a % b| c", "\\DeleteShortVerb{\\|}", "|a % b| c"]
+    order = order_of("\n".join(lines))
+    assert [order.atoms.texts[atom] for atom in order.atoms.between(1, 1)] == ["a", "b", "c"]
+    assert [order.atoms.texts[atom] for atom in order.atoms.between(3, 3)] == ["a"]
+
+
+def test_a_word_that_a_comment_cuts_at_the_end_of_its_line_is_one() -> None:
+    """TeX reads no space there, so the word is on both lines."""
+    order = order_of("\\begin{document}\nheat%\ning loss%\n\\end{document}")
+    assert [(order.atoms.texts[atom], order.atoms.places[atom] + 1) for atom in order.atoms.between(1, 2)] == [
+        ("heating", 2),
+        ("heating", 3),
+        ("loss", 3),
+    ]
+
+
+def test_a_table_of_contents_may_hold_a_heading_in_its_short_form_or_whole() -> None:
+    """The words of headings and captions are kept a second time, each form a text of its own: a class prints either."""
+    order = order_of("\\begin{document}\n\\section[Short]{A long heading}\n\\caption{Walls}\n\\end{document}")
+    assert order.listed.texts == ("short", "a", "long", "heading", "walls")
+    assert order.listed.pieces == {0, 1, 4}
+
+
+def test_the_words_of_a_caption_are_aside_and_the_text_around_it_is_one() -> None:
+    """What stands before a caption or a footnote may be printed right before what stands behind it."""
+    order = order_of("\\begin{document}\nbefore\\footnote{a note} after\n\\end{document}")
+    where = {text: atoms[0] for text, atoms in order.atoms.where.items()}
+    assert where["note"] in order.atoms.aside
+    assert where["before"] not in order.atoms.aside and where["after"] not in order.atoms.aside
+    assert where["before"] in order.atoms.before(where["after"])
+
+
+def test_the_lines_of_a_file_are_read_where_the_file_is_named() -> None:
+    """An input stands between the text before the command that names it and the text behind that command."""
+    order = order_of("\\begin{document}\none \\input{a} two\nthree\n\\end{document}", "inner\nlast")
+    body = [atom for atom, text in enumerate(order.atoms.texts) if text]
+    assert [order.atoms.texts[atom] for atom in body] == ["one", "inner", "last", "two", "three"]
+    assert [(order.tags[place], order.lines[place]) for place in map(order.atoms.places.__getitem__, body)] == [
+        (1, 2),
+        (2, 1),
+        (2, 2),
+        (1, 2),
+        (1, 3),
+    ]
+    first, last = order.first(1, 2), order.last(1, 2)
+    assert first is not None and last is not None and last - first == 3  # the line is read to its end after the file
+    assert order.reader(1, 2) == 2
+
+
+@pytest.mark.parametrize("call", ["\\include{sub/a}", "\\input sub/a.tex", "\\import{./sub/}{a}", '\\input{"sub/a"}'])
+def test_a_file_is_known_by_each_way_to_name_it(call: str) -> None:
+    """With its folder in the name or beside it, with its ending or without."""
+    texts = {"/copy/main.tex": ["one", call, "two"], "/copy/a.tex": ["not this"], "/copy/sub/a.tex": ["inner"]}
+    order = reading_order(dict(enumerate(texts, 1)), texts.get)
+    assert [order.atoms.texts[atom] for atom in order.atoms.between(0, 4)] == ["one", "inner", "two"]
+
+
+def test_an_entry_of_the_bibliography_is_read_where_it_is_printed_and_a_package_defines_alone() -> None:
+    """The .bbl of a build that keeps it stands at \\bibliography; what a .sty of the manuscript holds is not printed."""
+    texts = {
+        "/copy/main.tex": ["one \\own", "\\bibliography{refs}", "two"],
+        "/copy/my.sty": ["\\newcommand{\\own}{mine}"],
+    }
+    texts["/copy/main.bbl"] = ["entry"]
+    order = reading_order(dict(enumerate(texts, 1)), texts.get)
+    assert [text for text in order.atoms.texts if text] == ["one", "mine", "entry", "two"]
+    assert order.first(2, 1) is None
+
+
+def test_a_line_that_names_a_file_is_named_once_though_it_is_read_in_two_parts() -> None:
+    """The lines of places hold no line twice, and stand in the order they are read in."""
+    order = order_of("\\begin{document}\none \\input{a} two\n\\end{document}", "inner")
+    first, last = order.first(1, 2), order.last(1, 2)
+    assert first is not None and last is not None
+    assert order.named(range(first, last + 1)) == ((1, 2), (2, 1))
+
+
+def test_what_closes_on_a_line_tells_the_line_it_was_opened_on() -> None:
+    """The first line of an argument over several lines, of an environment, and of the line itself where nothing closes. A
+    caption may be printed only as TeX reads on, so the line behind it is still one that may print it."""
+    order = order_of("\\begin{document}\n\\caption{one\ntwo\nthree}\nfour\n\\begin{table}\nfive\n\\end{table}")
+    opened = {line: order.lines[order.opened[place]] for place, line in enumerate(order.lines)}
+    assert opened == {1: 1, 2: 2, 3: 3, 4: 2, 5: 2, 6: 6, 7: 7, 8: 6}
+
+
+def test_a_paragraph_starts_behind_the_blank_line_above_it_and_goes_on_past_a_float() -> None:
+    """A blank line inside a group that closes in the paragraph does not begin another."""
+    order = order_of("one\n\ntwo\n\\footnote{three\n\nfour}\nfive\n\nsix")
+    starts = {line: order.lines[order.starts[place]] for place, line in enumerate(order.lines)}
+    assert starts[2] == 1 and starts[3] == 3 and starts[7] == 3 and starts[9] == 9
+
+
+def test_words_are_compared_without_case_accents_and_forms() -> None:
+    """A ligature, a bold letter and an accent set apart are the letters a manuscript writes."""
+    assert folded("Eﬃcient") == "efficient"
+    assert folded("𝐱") == "x"
+    assert folded("Café") == "cafe" == folded("Cafe\u0301")
+    assert folded("한글") == "한글"

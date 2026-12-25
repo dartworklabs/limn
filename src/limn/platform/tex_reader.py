@@ -743,7 +743,7 @@ class Reader:
             if name == "document" and not self._begun:
                 self._stack.clear()  # no group holds it: one still open is of a sign the preamble gave another meaning
                 self._begun = True
-            silent = bare in SILENT_ENVIRONMENTS
+            silent = bare in SILENT_ENVIRONMENTS or bare in UNPRINTED
             if not (math or silent or own):
                 self._print(place, "")  # a theorem's name and number
             self._open(

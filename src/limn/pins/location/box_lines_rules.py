@@ -150,13 +150,12 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
         every = [line for _, lines in mine for line in lines]
         called = all(word.came is not None and word.came.how == "called" for word, _ in mine)
         return (CalledOn if called else AmongLines)(here, min(every), max(every), shares)
-    text = _Text(here, order)
+    source = order.source.files.get(here, ())
     beyond = [word for word in words if word.side == "beyond" and word.is_read and word.at[0][0] == here]
     pieces = _pieces([word for word, _ in mine if word.is_sure], beyond)
-    for word, lines in mine:
+    for _, lines in mine:
         piece, line = min(((piece, line) for piece in pieces for line in lines), key=lambda pair: pair[0].off(pair[1]))
-        near = text.adjoins if word.is_read else text.is_next
-        if near(line, piece.lo) or near(piece.hi, line):
+        if _is_next(line, piece.lo, source) or _is_next(piece.hi, line, source):
             piece.lo, piece.hi = min(piece.lo, line), max(piece.hi, line)
     best, *others = sorted(pieces, key=lambda piece: -piece.letters)
     if all(word.came is not None and word.came.how != "written" for word, _ in mine):
@@ -164,22 +163,10 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     return OnLines(here, best.lo, best.hi, others[0].lo if others else None, shares)
 
 
-@dataclass(frozen=True, slots=True)
-class _Text:
-    """The lines of one input in the order they are read."""
-
-    input: InputNumber
-    order: ReadingOrder
-
-    def adjoins(self, above: SourceLine, below: SourceLine) -> bool:
-        """Whether nothing that prints is read between two lines."""
-        last, first = self.order.last(self.input, above), self.order.first(self.input, below)
-        return last is not None and first is not None and not any(self.order.prints[last + 1 : first])
-
-    def is_next(self, above: SourceLine, below: SourceLine) -> bool:
-        """Whether two lines are one, or nothing but blank lines and comments stands between them."""
-        lines = self.order.source.files.get(self.input, ())[above : below - 1]
-        return above <= below and all(not line.strip() or line.lstrip().startswith("%") for line in lines)
+def _is_next(above: SourceLine, below: SourceLine, source: Sequence[str]) -> bool:
+    """Whether two lines of source are one, or nothing but blank lines and comments stands between them."""
+    lines = source[above : below - 1]
+    return above <= below and all(not line.strip() or line.lstrip().startswith("%") for line in lines)
 
 
 def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:

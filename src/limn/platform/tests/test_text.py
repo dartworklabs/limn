@@ -1,13 +1,15 @@
-"""limn.platform.text - the one rule by which Limn numbers the lines of a text (docs/adr/0095-lines-end-at-lf.md).
+"""limn.platform.text - the one rule by which Limn numbers the lines of a text (docs/adr/0095-lines-end-at-lf.md), and
+the text of a TeX file that is not UTF-8.
 
 Run: uv run pytest -q src/limn/platform/tests/test_text.py
 """
 
 import io
 
+import pytest
 from hypothesis import given, strategies as st
 
-from limn.platform.text import split_lines, split_lines_with_ends
+from limn.platform.text import manuscript_text, split_lines, split_lines_with_ends
 
 # Every character str.splitlines() ends a line at, letters and a blank.
 ANY_TEXT = st.text(alphabet=st.sampled_from("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029ab 가"), max_size=60)
@@ -33,3 +35,48 @@ def test_the_lines_with_their_ends_are_the_text(text):
     pieces = split_lines_with_ends(text)
     assert "".join(pieces) == text
     assert [piece.rstrip("\r\n") for piece in pieces] == split_lines(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        ("Wärmeverlust 한글", "utf-8"),
+        ("\\usepackage[latin1]{inputenc}\nWärme — geht", "cp1252"),
+        ("\\usepackage[latin2]{inputenc}\nciepło ścian", "iso8859-2"),
+        ("\\usepackage[koi8-r]{inputenc}\nтепло", "koi8-r"),
+        ("\\inputencoding{cp1251}\nтепло", "cp1251"),
+        ("no declaration: 열이 벽을 지난다", "cp949"),
+        ("no declaration: Wärme, größer", "cp1252"),
+    ],
+)
+def test_a_tex_file_of_before_utf_8_is_read_as_the_encoding_it_is_in(text, encoding):
+    """The encoding a file declares, Korean where that makes Hangul, else Western European."""
+    assert manuscript_text(text.encode(encoding)) == text
+
+
+def test_a_stray_byte_makes_no_other_encoding_of_a_utf_8_file():
+    """One byte pasted from elsewhere is one letter that is not known; the others stay."""
+    text = manuscript_text("열이 벽을 ".encode() + b"\xe4" + " 지난다\n둘째 줄".encode())
+    assert text == "열이 벽을 \ufffd 지난다\n둘째 줄"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["\\section{한글}".encode("utf-16"), b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff", b"\xff\xd8\xff\xe0\x00\x10JFIF"],
+)
+def test_what_tex_cannot_read_as_text_is_no_text(raw):
+    """UTF-16 and pictures have no lines a pin could name."""
+    assert manuscript_text(raw) is None
+
+
+def test_the_mark_dos_ended_a_file_with_does_not_make_it_a_picture():
+    """An old editor's last byte is no control character of the text."""
+    assert manuscript_text(b"gr\xf6\xdfer\r\n\x1a") == "größer\r\n\x1a"
+
+
+@given(st.binary(max_size=80))
+def test_the_lines_of_any_bytes_are_those_tex_counts(raw):
+    """Whatever the encoding is taken for, the bytes that end a line do, and no others."""
+    text = manuscript_text(raw)
+    if text is not None:
+        assert len(split_lines(text)) == len(split_lines(raw.decode("latin-1")))

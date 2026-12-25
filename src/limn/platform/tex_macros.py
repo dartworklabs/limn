@@ -2,7 +2,7 @@
 arguments it takes. The definitions are found in the code as it is written; TeX is not run."""
 
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from limn.platform.tex_code import group_end
@@ -113,25 +113,31 @@ def _taken(count: str | None, default: str | None) -> str:
     return "o" * (default is not None and number > 0) + "m" * (number - (default is not None and number > 0))
 
 
-def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...]]:
+def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...], list[int]]:
     """The arguments a \\NewDocumentCommand takes by its list of them, such as "s O{} m", and what stands for each that has a
-    default (Definition)."""
+    default (Definition); and for each of the list which of them it is, 0 for one that is no text, such as a star."""
     out = ""
     defaults: list[tuple[int, str]] = []
+    numbers: list[int] = []
     depth = 0
     for at, letter in enumerate(specifiers):
         depth += (letter == "{") - (letter == "}")
         if depth or _SPECIFIER.fullmatch(letter) is None or specifiers[at - 1 : at] == "\\":
             continue
         out += "m" if letter in "mrRvb" else "" if letter in "st" else "o"
+        numbers.append(0 if letter in "st" else len(out))
         if letter == "O" and (default := _code(_Text(specifiers, at + 1).group())):
             defaults.append((len(out), default))
-    return out, tuple(defaults)
+    return out, tuple(defaults), numbers
 
 
-def _code(body: str | None) -> str | None:
-    """A definition's text with its parameters as the letters that stand for the arguments, on one line."""
-    return None if body is None else _PARAMETER.sub(lambda found: chr(GIVEN + int(found[1])), body).replace("\n", " ")
+def _code(body: str | None, numbers: Sequence[int] = range(1, 10)) -> str | None:
+    """A definition's text with its parameters as the letters that stand for the arguments, on one line. numbers: which
+    argument each parameter is, 0 for one that is no text."""
+    if body is None:
+        return None
+    letters = {str(at): chr(GIVEN + number) if number else "" for at, number in enumerate(numbers, 1)}
+    return _PARAMETER.sub(lambda found: letters.get(found[1], ""), body).replace("\n", " ")
 
 
 def _first(default: str | None) -> tuple[tuple[int, str], ...]:
@@ -143,14 +149,15 @@ def _command(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None
     """The command that a \\newcommand, a \\def or their like defines, by name."""
     name = text.name(_NAME_IN_BRACES if found["named"] else _NAME)
     defaults: tuple[tuple[int, str], ...] = ()
+    numbers: Sequence[int] = range(1, 10)
     if found["latex"]:
         count, default = text.option(), text.option()
         takes, defaults = _taken(count, default), _first(default)
     elif found["xparse"]:
-        takes, defaults = _specified(text.group() or "")
+        takes, defaults, numbers = _specified(text.group() or "")
     else:
         takes = "m" * text.before_group().count("#")
-    code = _code(text.group())
+    code = _code(text.group(), numbers)
     return None if not name or code is None else (name, Definition(code, takes=takes, defaults=defaults))
 
 
@@ -158,6 +165,7 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
     """The environment that a \\newenvironment, a \\newtheorem or their like defines, by name. A theorem prints its title and
     a number."""
     name = text.name(_NAME_IN_BRACES)
+    numbers: Sequence[int] = range(1, 10)
     if found["theorem"]:
         text.option()
         title = _code(text.group())
@@ -168,8 +176,8 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
         count, default = text.option(), text.option()
         takes, defaults = _taken(count, default), _first(default)
     else:
-        takes, defaults = _specified(text.group() or "")
-    begins, ends = _code(text.group()), _code(text.group())
+        takes, defaults, numbers = _specified(text.group() or "")
+    begins, ends = _code(text.group(), numbers), _code(text.group(), numbers)
     return None if not name or begins is None else (name, Definition(begins, ends or "", takes, defaults))
 
 

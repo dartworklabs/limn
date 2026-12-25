@@ -47,8 +47,8 @@ def manuscript_text(raw: bytes) -> str | None:
     """The text of a TeX file by its bytes; None for bytes that are no text, a picture's.
 
     TeX reads bytes, whatever they are, so a manuscript of before UTF-8 builds and has lines like any other. Bytes that
-    are not UTF-8 are read as the encoding the file declares, as Korean (CP949) where every stretch of them could be, and
-    else as Western European; the numbers of the lines hold in each. A few stray bytes do not make a UTF-8 file one of
+    are not UTF-8 are read as the encoding the file declares, as Korean (CP949) where that makes Hangul of them, and else as
+    Western European; the numbers of the lines hold in each. A few stray bytes do not make a UTF-8 file one of
     those. Pure."""
     try:
         return raw.decode("utf-8")
@@ -63,7 +63,9 @@ def manuscript_text(raw: bytes) -> str | None:
     declared = _DECLARED.search(raw)
     if declared is None and all(len(found[0]) % 2 == 0 for found in _HIGH.finditer(raw)):
         with contextlib.suppress(UnicodeDecodeError):
-            return raw.decode("cp949")
+            korean = raw.decode("cp949")
+            if any("가" <= letter <= "힣" for letter in korean):
+                return korean
     named = b"" if declared is None else declared[1] or declared[2]
     return raw.decode(_ENCODINGS.get(named, "cp1252"), errors="replace")
 
