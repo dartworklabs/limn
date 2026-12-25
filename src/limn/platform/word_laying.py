@@ -9,12 +9,22 @@ import re
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TypeAlias
 
 from limn.platform.page_nodes import WordLines
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
-from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Match, Pair, runs_in, weight_of, word_for_word
+from limn.platform.word_matches import (
+    APART_WEIGHT_MIN,
+    NEXT_BONUS,
+    RUN_WEIGHT_MAX,
+    Match,
+    Pair,
+    runs_in,
+    weight_of,
+    word_for_word,
+)
 
 PART_WEIGHT = 0.6  # what a part of a word weighs beside the whole: one hyphenated over two rows, a joined macro
 JUMP_COST = 8.0  # what a way weighs less for each row at which it goes on with a text read before the one above
@@ -25,6 +35,10 @@ UNWRITTEN_WEIGHT, UNWRITTEN_WEIGHT_OF_HELD = 1.0, 0.5
 UNWRITTEN_MAX = 200  # the commands that are looked through for one that prints a text of which the source holds no word
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
+SOLID_WEIGHT_MIN = 18.0  # what words laid right beside each other weigh at least that no text elsewhere is looked for
+# What a text elsewhere weighs more at least than its words where they are laid on others that TeX kept: two pairs in a row.
+APART_GAIN_MIN = 2.0
+PLACES_MAX = 300  # the places of a word that are all looked at for such a text
 WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tell nothing (Bounds.of_page)
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
 _PIECE = re.compile(r"[^\W\d_]+|\d+")
@@ -262,18 +276,19 @@ class Laying:
         """Where each word came from."""
         laid = self._laid
         apart = [0] * len(self._words)  # the number of the text a word is of that was laid on its own, 0 for none
+        loose = list(self._loose(laid))
         texts = [
             [found for _, found in self._runs(word, edge=edge)]
             for word, edge in zip(self._words, self._at_edges(), strict=True)
         ]
-        self._lay_apart(texts, laid, apart, once=False)
+        for first, last in loose:
+            self._lay_apart(first, texts[first:last], laid, apart, once=False)
         # What TeX kept is found in what it had read by then; the entry of a list, in what the build before this one read,
         # and a text of a file that a macro reads again, in that file as it was read first.
         if self._words[0].unit != WHOLE_PAGE:
             for among in (self._read, range(len(self._order.atoms.texts))):
-                if any(not any(runs) for runs in laid):
-                    held = [[self._whole(run, among) for run in runs_in(word.text)] for word in self._words]
-                    self._lay_apart(held, laid, apart, once=True)
+                for first, last in loose:
+                    self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
         self._lengthen(laid, apart)
         atoms = self._order.atoms
         for number, runs in enumerate(laid):
@@ -301,24 +316,102 @@ class Laying:
         held = sum(max(weight for _, weight in run) for run, atoms in zip(pairs, chosen, strict=True) if atoms)
         return _without_lone(pairs, chosen, LONE_WEIGHT_MAX if 2 * held >= printed else RUN_WEIGHT_MAX)
 
+    def _loose(self, laid: Sequence[Sequence[Sequence[int]]]) -> Iterator[tuple[int, int]]:
+        """The stretches of words (first, one past the last) that may be a text printed out of its turn: all but those that
+        are laid one right beside the other and weigh SOLID_WEIGHT_MIN together."""
+        cuts = [0]
+        above: Sequence[int] = ()
+        for number, runs in enumerate(laid):
+            if not runs_in(self._words[number].text):
+                continue
+            here = runs[0] if runs else ()
+            if not self._goes_on(above, here) and number:
+                cuts.append(number)
+            above = runs[-1] if runs else ()
+        cuts.append(len(laid))
+        first = 0
+        for start, end in pairwise(cuts):
+            if start < end and self._value(laid[start:end]) >= SOLID_WEIGHT_MIN:
+                if first < start:
+                    yield first, start
+                first = end
+        if first < len(laid):
+            yield first, len(laid)
+
+    def _goes_on(self, above: Collection[int], here: Iterable[int]) -> bool:
+        """Whether a run laid on one of here may be printed right after one laid on one of above."""
+        return any(near in above for atom in here for near in self._order.atoms.before(atom))
+
+    def _is_in_place(self, atom: int) -> bool:
+        """Whether TeX sets atom where it read it, no text that it kept."""
+        return self._order.atoms.places[atom] == self._order.atoms.written[atom]
+
+    def _value(self, laid: Iterable[Sequence[Sequence[int]]]) -> float:
+        """What words weigh as they are laid, and those that stand one right after another."""
+        total = 0.0
+        above: Sequence[int] = ()
+        for runs in laid:
+            for run in runs:
+                if run:
+                    total += max(weight_of(self._order.atoms.texts[atom]) for atom in run)
+                    total += NEXT_BONUS * self._goes_on(above, run)
+                above = run
+        return total
+
+    def _everywhere(self, first: int, last: int, among: range) -> list[list[list[Pair]]]:
+        """By word and run what the words first to last may be among all atoms of `among`. A run that stands at more than
+        PLACES_MAX is looked for only beside those around it."""
+        words = [runs_in(word.text) for word in self._words[first:last]]
+        runs = [run for word in words for run in word]
+        where, atoms = self._order.atoms.where, self._order.atoms
+        found = [self._whole(run, among) if len(where.get(run, ())) <= PLACES_MAX else None for run in runs]
+        for numbers, near in ((range(len(runs)), atoms.after), (range(len(runs) - 1, -1, -1), atoms.before)):
+            beside: list[Pair] = []
+            for number in numbers:
+                known = found[number]
+                if len(where.get(runs[number], ())) > PLACES_MAX:
+                    more = {at for atom, _ in beside for at in near(atom) if atoms.texts[at] == runs[number]}
+                    known = sorted({*(known or ()), *((atom, weight_of(runs[number])) for atom in more)})
+                    found[number] = known
+                beside = known or []
+        each = iter(found)
+        return [[next(each) or [] for _ in word] for word in words]
+
     def _lay_apart(
-        self, texts: Sequence[Sequence[Sequence[Pair]]], laid: list[list[list[int]]], apart: list[int], *, once: bool
+        self, start: int, texts: Sequence[Sequence[Sequence[Pair]]], laid: list[list[list[int]]], apart: list[int], *, once: bool
     ) -> None:
-        """Lay words that the best way passed over on their own, those of them that stand word for word in the source: a
-        text TeX printed out of its turn, such as one of the notes under a title or the second of its authors, or one it
-        kept, such as the title itself. once: only where they stand so in one place."""
-        for first, last in _passed_over(laid):
-            runs = [(number, at) for number in range(first, last) for at in range(len(texts[number]))]
-            for match in word_for_word([texts[number][at] for number, at in runs], self._order.atoms):
-                if once and len(self._lines(match)) > 1:
-                    continue
-                name = max(apart) + 1
-                here = runs[match.start : match.start + match.size]
-                for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
-                    if len(laid[number]) != len(texts[number]):
-                        laid[number] = [[] for _ in texts[number]]
-                    laid[number][at] = sorted(set(chosen))
-                    apart[number] = name
+        """Lay words, from the number start on, on their own, those of them that stand word for word in the source and weigh
+        more there than where they are laid: a text TeX printed out of its turn, such as one of the notes under a title or
+        the second of its authors, or one it kept, such as the title itself. texts: by word and run what each may be;
+        once: only where they stand so in one place."""
+        runs = [(number, at) for number, word in enumerate(texts, start) for at in range(len(word))]
+        for match in word_for_word([run for word in texts for run in word], self._order.atoms):
+            here = runs[match.start : match.start + match.size]
+            first, last = here[0][0], here[-1][0] + 1
+            if once and len(self._lines(match)) > 1:
+                continue
+            gain = APART_GAIN_MIN if any(map(any, laid[first:last])) else 0.0
+            if match.weight < self._value(laid[first:last]) + gain or self._is_known(first, last, laid, apart):
+                continue
+            name = max(apart) + 1
+            for number in range(first, last):
+                laid[number] = [[] for _ in texts[number - start]]
+                apart[number] = name
+            for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
+                laid[number][at] = sorted(set(chosen))
+
+    def _is_known(self, first: int, last: int, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
+        """Whether the words first to last are explained as they are: some of them are laid where they were read, or on a
+        text of their own, and no others in a row weigh APART_WEIGHT_MIN, which a command among those may print."""
+        most = here = 0.0
+        known = False
+        for number in range(first, last):
+            if apart[number] or any(self._is_in_place(atom) for run in laid[number] for atom in run):
+                known, here = True, 0.0
+                continue
+            here += sum(weight_of(run) + NEXT_BONUS for run in runs_in(self._words[number].text))
+            most = max(most, here)
+        return known and most < APART_WEIGHT_MIN
 
     def _lines(self, match: Match) -> set[tuple[tuple[int, int], ...]]:
         """The lines of what match found, for each place it stands at: a title is on one line, which \\maketitle prints."""
@@ -468,17 +561,3 @@ def _without_lone(pairs: Sequence[Sequence[Pair]], chosen: Sequence[list[int]], 
 def _beside(one: Sequence[int], other: Sequence[int]) -> bool:
     """Whether an atom of other is at most LONE_REACH after one of `one`."""
     return any(0 <= b - a <= LONE_REACH for a in one for b in other)
-
-
-def _passed_over(laid: Sequence[Sequence[Sequence[int]]]) -> list[tuple[int, int]]:
-    """The stretches of words (first, one past the last) of which none was laid."""
-    out: list[tuple[int, int]] = []
-    first: int | None = None
-    for number in range(len(laid) + 1):
-        over = number < len(laid) and not any(laid[number])
-        if over and first is None:
-            first = number
-        elif not over and first is not None:
-            out.append((first, number))
-            first = None
-    return out
