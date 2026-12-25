@@ -15,8 +15,11 @@ from limn.pins.location.mapping import (
     line_boxes,
     merge_boxes,
     range_pad,
+    rung_ladder,
+    said_once,
     strip_comment,
     trace_range,
+    whole_blocks,
 )
 
 PAGE_W, PAGE_H = 595.28, 841.89
@@ -320,3 +323,96 @@ def test_a_comment_after_a_row_end_is_no_text_of_the_row():
     traced = trace_range([("valve", 0.25)], lines, (4, 4), ("table",))
     assert traced is not None
     assert (traced.default_level[:3], traced.lo, traced.hi) == ("env", 1, 6)
+
+
+ENVS = ("figure", "table", "equation")
+# A front matter and a first section without a blank line, as the classes' own templates write them.
+FRONT = (
+    r"\documentclass{article}",  # 1
+    r"\begin{document}",  # 2
+    r"\title{Velvet Ibex",  # 3
+    r"  on the Moor}",  # 4
+    r"\author[a]{Amber Vole\thanks{Heron Institute}}",  # 5
+    r"\affiliation{Marten College} \email{alice@example.com}",  # 6
+    r"\begin{abstract}",  # 7
+    r"\emph{Cinnamon} otters swim",  # 8
+    r"in cold water.",  # 9
+    r"\end{abstract}",  # 10
+    r"\maketitle",  # 11
+    r"\appendix",  # 12
+    r"\section{Cobalt Gecko}",  # 13
+    r"\label{sec:gecko}",  # 14
+    r"\emph{Ochre} badgers dig",  # 15
+    r"\textbf{deep burrows.}",  # 16
+    r"\paragraph{Sable Finch}",  # 17
+    r"sings at dawn.",  # 18
+    r"\end{document}",  # 19
+)
+
+
+def test_a_command_of_the_front_matter_is_a_paragraph_of_its_own():
+    """A drag on the title, an author or an affiliation is answered with that command and its arguments, not with every
+    line down to \\maketitle, though no blank line parts them; two of them dragged are answered with both. The abstract
+    stays one paragraph though a line of it begins with a command, and the line of \\maketitle, which SyncTeX names for
+    all of them, keeps the paragraph around it."""
+    for raw, para in (
+        ((3, 3), (3, 4)),
+        ((4, 4), (3, 4)),
+        ((5, 5), (5, 5)),
+        ((6, 6), (6, 6)),
+        ((4, 5), (3, 5)),
+        ((8, 8), (8, 9)),
+        ((11, 11), (3, 12)),
+    ):
+        _levels, default, kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"], kind) == (*para, "paragraph"), raw
+
+
+def test_a_heading_is_a_paragraph_of_its_own():
+    """A drag on a heading is answered with the heading and its label, not with the text right below or the command right
+    above. A drag that goes on into the text holds both and nothing above, and a \\paragraph is set in one line with its text."""
+    for raw, para in (((13, 13), (13, 14)), ((14, 14), (13, 14)), ((13, 15), (13, 16)), ((17, 17), (17, 18))):
+        _levels, default, _kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"]) == para, raw
+
+
+def test_a_word_of_a_block_tex_reads_whole_is_on_the_line_that_writes_it():
+    """TeX sets a title at \\maketitle and a beamer frame at its \\end, and SyncTeX names that line for each of their
+    words. Every word of the block tells its line, too short or too common to weigh as it may be, and a word on two of
+    its lines tells none."""
+    assert whole_blocks(FRONT, 11) == [(1, 11)]
+    assert whole_blocks(FRONT, 9) == whole_blocks(FRONT, 10) == []
+    for text, at in (
+        ("the", (4, 4)),
+        ("Moor", (4, 4)),
+        ("Velvet Ibex on th", (3, 4)),
+        ("AMBER VOLE", (5, 5)),
+        ("Marten College", (6, 6)),
+        ("otters", (8, 8)),
+        ("in", (9, 9)),
+        ("In", None),
+        ("Heron Marten", None),
+        ("", None),
+    ):
+        assert said_once(FRONT, whole_blocks(FRONT, 11), text) == at, text
+    frame = [r"\title[Ibex]{Velvet Ibex}", r"\begin{frame}{Ibex}", r"\titlepage", "Two owls, two", r"\end{frame}"]
+    assert whole_blocks(frame, 5) == [(2, 5), (1, 5)]
+    assert said_once(frame, whole_blocks(frame, 5), "owls") == (4, 4)
+    assert said_once(frame, whole_blocks(frame, 5), "Velvet") == (1, 1)
+    assert said_once(frame, whole_blocks(frame, 5), "two") == (4, 4)
+    assert said_once([*frame[:4], "two", frame[4]], [(2, 6)], "two") is None
+
+
+def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
+    """A class sets the authors in one row with marks and an "and" between them, which no line of the source writes: the
+    names are found one by one, and the answer goes from the first to the last. Fewer than most of the words found place
+    nothing."""
+    lines = (
+        r"\title{Ibex}",
+        r"\author{Amber Vole}",
+        r"\affiliation{Marten College}",
+        r"\author{Bram Heron}",
+        r"\maketitle",
+    )
+    assert said_once(lines, [(1, 5)], "Amber Vole 1 and Bram Heron 2") == (2, 4)
+    assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None
