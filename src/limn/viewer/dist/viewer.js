@@ -246,6 +246,7 @@ function hasChangesView(kind) {
 // What the words about lines say in a document whose numbers are paragraph numbers.
 const PARAGRAPH_WORDS = Object.freeze({
   '{n}줄': '{n}문단',
+  '줄': '문단',
   '드래그한 줄': '드래그한 문단',
   '드래그한 줄 {range}': '드래그한 문단 {range}',
   '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
