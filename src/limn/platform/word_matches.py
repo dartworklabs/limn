@@ -58,9 +58,11 @@ def _paths(
     return tuple(out)
 
 
-def word_for_word(pairs: Sequence[Sequence[Pair]], atoms: Atoms, start: int = 0) -> Iterator[Match]:
+def word_for_word(
+    pairs: Sequence[Sequence[Pair]], atoms: Atoms, start: int = 0, least: float = APART_WEIGHT_MIN
+) -> Iterator[Match]:
     """The stretches of runs that stand word for word in the source, the heaviest first and then those on both sides of it:
-    each of two runs or more and APART_WEIGHT_MIN at least, or the whole of a text of its own (Atoms.pieces) that weighs
+    each of two runs or more and `least` at least, or the whole of a text of its own (Atoms.pieces) that weighs
     PIECE_WEIGHT_MIN. pairs: for each run the atoms it may be; start: what the numbers of the runs begin at."""
     best = Match(0, ((),), 0.0)
     rows: list[dict[int, tuple[float, int, int]]] = []  # by atom what it and the runs before weigh, how many, the last
@@ -79,7 +81,7 @@ def word_for_word(pairs: Sequence[Sequence[Pair]], atoms: Atoms, start: int = 0)
                 continue
             ends = [atom for atom, (total, each, _) in here.items() if each == size and total > most - 1e-6]
             places = _paths(ends, rows, number)
-            if size < 2 or most < APART_WEIGHT_MIN:
+            if size < 2 or most < least:
                 places = tuple(each for each in places if atoms.is_piece(each[0], each[-1]))
                 if not places or most < PIECE_WEIGHT_MIN:
                     continue
@@ -87,6 +89,6 @@ def word_for_word(pairs: Sequence[Sequence[Pair]], atoms: Atoms, start: int = 0)
     if not best.weight:
         return
     last = best.start + best.size
-    yield from word_for_word(pairs[: best.start], atoms, start)
+    yield from word_for_word(pairs[: best.start], atoms, start, least)
     yield Match(best.start + start, best.places, best.weight)
-    yield from word_for_word(pairs[last:], atoms, start + last)
+    yield from word_for_word(pairs[last:], atoms, start + last, least)

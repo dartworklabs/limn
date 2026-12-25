@@ -29,6 +29,8 @@ COPIED_SHARE = (
     0.8  # of the words of a paragraph another file prints, how many the manuscript holds where it is from there
 )
 
+ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
+
 
 def _nearest(kids: Sequence[Node], before: int, after: int) -> Iterator[Node]:
     """The nearest of kids at or before the number `before`, and at or after `after`, that are of a telling kind."""
@@ -173,9 +175,22 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
             letters = sum(len(run) for run, _ in chosen if not run.isdigit())
             known = 2 * letters > sum(len(run) for run in texts if not run.isdigit())
             places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms}) if known else ()
+            places = places or _whole_text(texts, order)
             at = order.named(places) or by
             for index in entry if at else ():
                 yield index, WordLines(at, "listed", -1 - entry[0], (0, float(index)), by)
+
+
+def _whole_text(runs: Sequence[str], order: ReadingOrder) -> list[int]:
+    """The places where the source holds an entry word for word, but for its numbers: one that a command wrote to the list
+    which no table here knows. None when it holds less than COPIED_SHARE of it."""
+    atoms = order.atoms
+    pairs = [[(atom, weight_of(run)) for atom in atoms.where.get(run, ())] for run in runs]
+    matches = list(word_for_word(pairs, atoms, least=ENTRY_WEIGHT_MIN))
+    held = sum(len(run) for match in matches for run in runs[match.start :][: match.size] if not run.isdigit())
+    if not held or held < COPIED_SHARE * sum(len(run) for run in runs if not run.isdigit()):
+        return []
+    return sorted({atoms.places[atom] for match in matches for path in match.places for atom in path})
 
 
 def _placed_on_whole(
