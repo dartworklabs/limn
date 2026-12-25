@@ -351,6 +351,13 @@ def test_two_notes_of_one_text_are_each_on_the_line_of_its_own():
     ]
 
 
+def test_the_words_of_a_reference_beside_one_word_of_the_text_are_told_its_line_too():
+    """Lines that hold all of them in a row are as likely no more than the title it refers to."""
+    lines = ["\\nameref{a}", "of", "", "heat", "heat", "of"]
+    came = told(["heat heat of"], *lines, window=(1, 2))
+    assert [how for _, how in came] == ["between 1 4", "between 1 5", "between 1 2 6"]
+
+
 def test_a_text_that_stands_in_a_note_and_in_the_paragraph_is_told_both_where_nothing_tells_them_apart():
     """The words of a paragraph's last row may be another text's; what is above them stays where it is."""
     came = told(["we say", "the heat"], "we say\\footnote{the heat}", "the heat")

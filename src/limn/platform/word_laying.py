@@ -410,10 +410,18 @@ class Laying:
         # By word and run the atoms it is laid on; of a word that none but commands may print, those are apart.
         self._laid: list[list[list[int]]] = []
         self._unwritten: list[list[int]] = []
+        self._referring: set[int] = set()  # the words that a reference prints in one of the best ways, sure or not
 
     def _settle(self, claims: Mapping[int, int]) -> None:
         """Tell the runs by what each text may be."""
         self._closed = claims.keys() - {home for text in self.texts for home in text.lists}
+        refers = {*self._refers}
+        runs = ([may[at] for may in text.lists.values()] for text in self.texts for at in range(len(text.laid)))
+        self._referring = {
+            number
+            for number, mays in zip(self._owner, runs, strict=True)
+            if any(not refers.isdisjoint(may) for may in mays)
+        }
         out: list[list[list[int]]] = [[] for _ in self._words]
         for number, run in zip(self._owner, chain.from_iterable(text.told(claims) for text in self.texts), strict=True):
             out[number].append(run)
@@ -890,8 +898,10 @@ class Laying:
                 continue
             gain = APART_GAIN_MIN if any(map(any, laid[first:last])) else 0.0
             referred = any(map(self._is_referred, range(first, last)))
-            if referred and match.weight - NEXT_BONUS * match.size < REFERRED_WEIGHT_MAX:
+            short = match.weight - NEXT_BONUS * match.size < REFERRED_WEIGHT_MAX
+            if referred and short:
                 continue
+            referred |= short and not self._referring.isdisjoint(range(first, last))
             if match.weight < self._value(laid[first:last]) + gain or self._is_known(first, last, laid, apart):
                 continue
             name = max(apart) + 1
