@@ -65,10 +65,13 @@ class BuildRequests:
         describe: Describe,
         figure_shown: Callable[[], None] = lambda: None,
         remember_geometry: Callable[[Path, bytes], None] | None = None,
+        rebuild_asked: Callable[[], None] = lambda: None,
     ) -> None:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
-        new build of a figure document on screen (see announce_figure_shown); by default it does nothing."""
+        new build of a figure document on screen (see announce_figure_shown); by default it does nothing. rebuild_asked is
+        told of every rebuild somebody asks for, before it starts: its pull must then be one that begins from now on,
+        not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing."""
         self.watched_attempts: dict[str, bytes] = {}
         self.settings = settings
         self.failures: FailedInputs = FailedInputs(
@@ -79,6 +82,7 @@ class BuildRequests:
         self.now = now
         self.describe = describe
         self.figure_shown = figure_shown
+        self.rebuild_asked: Callable[[], None] = rebuild_asked
         self.remember_geometry: Callable[[Path, bytes], None] | None = remember_geometry
         self.figure_looks = figure.MapLooks()  # this run's memo of each figure document's map parse (figure.MapLooks)
         self.diagnostics: BoundedDiagnostics = (
@@ -247,6 +251,7 @@ class BuildRequests:
         """Refuse manual rebuild of a document that is not rebuildable; otherwise build now (force: POST
         /api/rebuild?force=1)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
+        self.rebuild_asked()
         return run.request_rebuild(doc, lambda d: self.build_all(d, force))
 
     def rebuild_async(
@@ -255,6 +260,7 @@ class BuildRequests:
         """Refuse manual rebuild of a document that is not rebuildable; otherwise start in the background (force as in
         rebuild)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
+        self.rebuild_asked()
         return run.request_rebuild(doc, lambda d: self.build_async(d, force))
 
     def hold(

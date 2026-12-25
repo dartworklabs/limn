@@ -35,6 +35,7 @@ from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
 from limn.sync.service import SyncContext, SyncService
 
 from helpers import Base, needs_tex, ps, set_config
+from helpers_authority import post_authority
 
 GITSYNC_PY = Path(gitsync.__file__)
 A, B = "a" * 40, "b" * 40
@@ -823,6 +824,21 @@ class SharedPull(unittest.TestCase):
         self.assertNotIn("shared", repo_pull(share, True, run))
         self.assertEqual(len(runs), 2)
 
+    def test_a_requested_rebuild_shares_no_pull_that_began_before_it(self):
+        """A pull made, or already running, when somebody asks for a rebuild does not stand for that rebuild's; the
+        pull that rebuild makes is shared again."""
+        share, runs = PullShare(FakeClock()), []
+        run = lambda: runs.append(1) or UpToDate(A)  # noqa: E731
+        repo_pull(share, True, run)
+        share.ask()
+        self.assertNotIn("shared", repo_pull(share, True, run))
+        self.assertIs(repo_pull(share, True, run)["shared"], True)
+        repo_pull(share, True, run)
+        share.ask()
+        repo_pull(share, True, lambda: share.ask() or run())  # somebody asks while this pull runs
+        self.assertNotIn("shared", repo_pull(share, True, run))
+        self.assertEqual(len(runs), 4)
+
 
 class FakeDoc:
     """A document as the watch reads it: a state folder, a build lock, a build state, whether it builds from source and
@@ -1439,6 +1455,18 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         instead of reusing that pull until the clock has caught up."""
         head, record = self._rebuild_after_the_clock_moved(-3600)
         self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
+
+    def test_a_rebuild_asked_for_right_after_a_push_builds_the_pushed_commit(self):
+        """An agent pushes seconds after another build pulled, then asks for a rebuild and waits for it: the rebuild
+        pulls the pushed commit, and does not report the pages of the commit before it as built."""
+        docs, requests = self._two_documents(), ps.APP.build_requests
+        with ps.APP.sync_service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+        head = self._advance_upstream()
+        with mock.patch.object(build_engine, "run_logged", return_value=(1, "controlled failure", False)):
+            result = requests.rebuild(docs[0], post_authority(requests, dict(LOCAL_ACTOR), "rebuild", docs[0]))
+        self.assertEqual((result.pull["state"], result.pull["head_after"]), ("ok", head))
+        self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
 
     def test_the_watch_not_pulling_a_branch_does_not_keep_a_rebuild_from_pulling_it(self):
         """The watch leaves a checkout that is not on main alone; a rebuild pulls whatever branch is checked out. A

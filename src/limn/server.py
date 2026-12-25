@@ -311,6 +311,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             references, pdf, pages, geometry_cache=pins.commands.geometry
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
+        rebuild_asked=lambda: resources().pull_share.ask(),
     )
     pins = assemble_pins(
         settings=settings,
