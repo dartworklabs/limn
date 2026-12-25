@@ -26,9 +26,9 @@ class _Computation(Generic[Answer]):
 
 
 class SharedAnswers(Generic[Answer]):
-    """One run's shared answers, by key; an answer is never None. The key must hold everything the answer depends on that differs between two
-    requests - for whom it is above all: whoever arrives with the same key is given the same value, which none of them may change. An answer that
-    depends on the principal is not shared at all.
+    """One run's shared answers, by key; an answer is never None. The key must hold everything the answer depends on
+    that differs between two requests - for whom it is above all: whoever arrives with the same key is given the same
+    value, which none of them may change. An answer that depends on the principal is not shared at all.
 
     At most one computation of a key runs at a time. The last finished answer, of whichever key, stays for the
     requests that arrived before it began and are still queued for a computation slot (limn.web.handler.READ_SLOTS);
