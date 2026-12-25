@@ -38,6 +38,7 @@ from helpers_office import docx, hwp, hwpx
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
 PDF = b"%PDF-1.4\n"
+MAIN_TAKES = "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript"
 
 
 class StartupTree(unittest.TestCase):
@@ -90,7 +91,7 @@ class DocumentKindFromPath(StartupTree):
                 self.assertEqual(got, DocKindUnknown("nt", self.ms / rel))
                 self.assertEqual(
                     serve_documents.doc_refusal_message(got),
-                    "--doc nt: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                    "--doc nt: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
                     % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
                 )
 
@@ -230,7 +231,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a Markdown document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a Markdown document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -247,7 +248,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a text document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a text document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -259,7 +260,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a figure document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a figure document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -267,6 +268,26 @@ class MarkdownAtStartup(StartupTree):
             with self.subTest(latex_own=name):
                 (self.ms / name).write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
                 self.assertEqual(serve_documents.pick_documents(self.ms, [], name), RunDocuments(None, self.ms / name))
+
+    def test_main_never_names_a_document_that_no_compiler_builds(self):
+        """A HWP, Word or PDF document given as --main is refused with the --doc form that opens it. A PDF used to go to
+        latexmk, and an old Word file was looked for as a .tex. Whether the file exists makes no difference."""
+        (self.ms / "printed.pdf").write_bytes(PDF)
+        opens = "a %s document is served with --doc <key>=<name>:%s"
+        for main, how in (
+            ("report.hwp", opens % ("HWP or Word", "report.hwp")),
+            ("form.HWPX", opens % ("HWP or Word", "form.HWPX")),
+            ("paper.docx", opens % ("HWP or Word", "paper.docx")),
+            ("printed.pdf", opens % ("PDF", "printed.pdf")),
+            (
+                "old.doc",
+                "save the old Word format (.doc) as .docx in Word, and serve that with --doc <key>=<name>:<path>",
+            ),
+        ):
+            with self.subTest(main=main):
+                self.assertEqual(
+                    serve_documents.pick_documents(self.ms, [], main), StartupRefused("%s - %s" % (MAIN_TAKES, how))
+                )
 
     def test_main_never_names_a_dot_named_file(self):
         """A --main that is a dotfile (.py, a dotfile with no suffix; .draft.tex), sits in a dot-named folder or is a
@@ -425,7 +446,7 @@ class FigureRegistration(unittest.TestCase):
         )
         self.assertEqual(
             serve_documents.pick_documents(self.ms, ["ms=본문:main.tex", "fig=그림:figs/out/none.limnmap.json"], None),
-            StartupRefused("--doc fig: 파일이 없습니다: %s" % missing),
+            StartupRefused("--doc fig: the file does not exist: %s" % missing),
         )
 
     def test_only_the_exact_map_suffix_names_a_figure(self):
@@ -437,7 +458,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocKindUnknown("fig", self.ms / rel))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc fig: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+            "--doc fig: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
             % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
         )
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
@@ -450,7 +471,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocExtendedWrongKind("rv", self.ms / "review.pdf"))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+            "--doc rv: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (.limnmap.json): %s"
             % (self.ms / "review.pdf"),
         )
 
@@ -650,7 +671,7 @@ class DocBuildsAtStartup(unittest.TestCase):
         )
 
     def test_every_refusal_has_a_message(self):
-        """doc_build_refusal_message answers a sentence naming --doc-build for every refusal."""
+        """doc_build_refusal_message answers an English sentence naming --doc-build for every refusal: the command line speaks English."""
         for refusal in (
             serve_documents.DocBuildNotKeyed("x"),
             serve_documents.DocBuildUnknownKey("x", ("ms",)),
@@ -662,7 +683,9 @@ class DocBuildsAtStartup(unittest.TestCase):
             serve_documents.DocBuildNotExecutable("x", Path("x")),
         ):
             with self.subTest(refusal=type(refusal).__name__):
-                self.assertIn("--doc-build", serve_documents.doc_build_refusal_message(refusal))
+                said = serve_documents.doc_build_refusal_message(refusal)
+                self.assertIn("--doc-build", said)
+                self.assertTrue(said.isascii(), said)
 
 
 class PairsAtStartup(unittest.TestCase):
@@ -761,7 +784,7 @@ class PairsAtStartup(unittest.TestCase):
         self.assertEqual(serve_documents.run_pairs(["ms=en"], self.docs), (PairDecl("ms", "en"),))
 
     def test_every_refusal_has_a_message(self):
-        """pair_refusal_message answers a sentence naming --pair for every refusal."""
+        """pair_refusal_message answers an English sentence naming --pair for every refusal: the command line speaks English."""
         for refusal in (
             serve_documents.PairBadShape("x"),
             serve_documents.PairUnknownKey("x=y", "x"),
@@ -770,7 +793,9 @@ class PairsAtStartup(unittest.TestCase):
             serve_documents.PairDocumentTwice("x=y", "y"),
         ):
             with self.subTest(refusal=type(refusal).__name__):
-                self.assertIn("--pair", serve_documents.pair_refusal_message(refusal))
+                said = serve_documents.pair_refusal_message(refusal)
+                self.assertIn("--pair", said)
+                self.assertTrue(said.isascii(), said)
 
     def test_no_pair_argument_gives_no_pairs(self):
         """A command line without --pair gives no pairs (pair_values, RunConfig.pairs), and pair_of finds nothing."""
@@ -868,6 +893,15 @@ def test_a_document_that_cannot_be_read_is_refused_at_startup_with_the_reason(
     refused = serve_documents.pick_documents(office, ["x=문서:" + name], None)
     assert isinstance(refused, StartupRefused)
     assert words in refused.message and name in refused.message
+
+
+@pytest.mark.parametrize("name", ["~$port.docx", "~$notes.txt"])
+def test_a_lock_file_is_refused_as_one_at_startup(office: Path, name: str) -> None:
+    """Word writes it beside an open document. Served as text it would show a user's name and never the document."""
+    (office / name).write_bytes(b"alice")
+    refused = serve_documents.pick_documents(office, ["x=문서:" + name], None)
+    assert isinstance(refused, StartupRefused)
+    assert "%s is not the document" % name in refused.message and "damaged" not in refused.message
 
 
 def test_a_paragraph_document_takes_no_build_root_no_pair_and_no_main(office: Path) -> None:

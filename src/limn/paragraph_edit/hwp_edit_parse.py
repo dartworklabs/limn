@@ -9,7 +9,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
+from limn.paragraph_edit.edit_values import CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.hwp_text import (
     CONTROL,
     INLINE,
@@ -28,6 +28,7 @@ SHAPES, LINES, RANGES = 68, 69, 70  # the records of a paragraph besides its tex
 OWN = (PARA_TEXT, SHAPES, LINES, RANGES)
 LAST_OF_ROW = 0x80000000  # the bit of the header's length that marks the last paragraph of a row
 END_MARK = 13
+STYLE_AT = 10  # the byte of the header that says the paragraph's style
 HIGHLIGHT = 2  # the kind of a marked range that only colours the text; a tracked change can be another
 FIELD_BEGINS, FIELD_ENDS = 3, 4
 ANCHORS = (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23)  # the characters that have a control record each
@@ -78,15 +79,14 @@ class HwpBody:
         self._drop_lines(found.first)
         return None
 
-    def insert(self, index: int, text: str) -> CannotChange | None:
-        """Put a paragraph that reads text behind paragraph `index` and everything in it."""
+    def insert(self, index: int, text: str, looks: Looks) -> CannotChange | None:
+        """Put a paragraph that reads text behind paragraph `index` and everything in it. looks are the document's."""
         found = self._paragraph(index)
         fields = self._fields_before(found.first)
         self._pass_text(found.first, fields)
         if fields.computed:
             return CannotChange(Reason(INSIDE))
         header = self._records[found.first]
-        shapes = [pair for r in self._own(found) if r.tag == SHAPES for pair in struct.iter_unpack("<II", _pairs(r))]
         units = [*units_of(text.encode("utf-16-le")), END_MARK] if text else []
         (length,) = struct.unpack_from("<I", header.data)
         # no control, no page break before it, one character shape, no lines, no number of its own
@@ -97,12 +97,41 @@ class HwpBody:
         out = packed(PARA_HEADER, level, new)
         if units:
             out += packed(PARA_TEXT, level + 1, struct.pack("<%dH" % len(units), *units))
-        out += packed(SHAPES, level + 1, struct.pack("<II", 0, shapes[-1][1] if shapes else 0))
+        out += packed(SHAPES, level + 1, struct.pack("<II", 0, self._look(found, looks)))
         self._before[found.after] = out
         self._patch(found.first, 0, "<I", length & ~LAST_OF_ROW)
         self._count(found.first, 1)
         self._drop_lines(found.first)
         return None
+
+    def _look(self, found: _Paragraph, looks: Looks) -> int:
+        """The character shape that a paragraph behind this one takes over: that of its last character which stands in no
+        link or computed field and is neither raised nor lowered. When every character is such a mark, that of its style,
+        and without a character its only one."""
+        shapes = [pair for r in self._own(found) if r.tag == SHAPES for pair in struct.iter_unpack("<II", _pairs(r))]
+        units = self._units(found.first)
+        fields = self._fields_before(found.first)
+        links: OpenFields[bytes] = OpenFields()
+        chosen: int | None = None
+        letters = False
+        at = 0
+        while at < len(units):
+            _pass(units, at, fields)
+            if units[at] == FIELD_BEGINS:
+                links.begin(_name(units, at)[1:], _name(units, at) == LINK)
+            elif units[at] == FIELD_ENDS:
+                links.end(_name(units, at)[1:])
+            elif units[at] >= 32:
+                letters = True
+                shape = next((shape for place, shape in reversed(shapes) if place <= at), None)
+                if not fields.computed and not links.computed and shape not in looks.raised:
+                    chosen = shape
+            at += width(units[at])
+        if chosen is not None:
+            return chosen
+        style = StyleNumber(self._records[found.first].data[STYLE_AT])
+        last = shapes[-1][1] if shapes else 0
+        return looks.of_style.get(style, last) if letters else last
 
     def delete(self, index: int, before: int | None) -> CannotChange | None:
         """Take paragraph `index` out. before is the paragraph in front of it in the same row, None for the first."""

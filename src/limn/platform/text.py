@@ -70,3 +70,13 @@ def flat(s: object, n: int) -> str:
     None and "" both give "". The one rule for a text shown on one line: pins.md's thread posts and close replies
     (limn.pins.listing.render), and the excerpt of an events.jsonl notice (limn.collaboration.events.make_event)."""
     return truncate_quote(" ".join(str(s or "").split()), n)
+
+
+def one_reason(error: Exception) -> str:
+    """An error as a command prints it. One of the system about a file reads `<path>: Permission denied`, without the
+    `[Errno 13]` Python puts before it."""
+    match error:
+        case OSError(filename=str(file), strerror=str(why)):
+            return "%s: %s" % (file, why)
+        case Exception():
+            return str(error)

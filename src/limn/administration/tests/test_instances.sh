@@ -279,8 +279,10 @@ for args in "add ok1 --manuscript" "add ok1 --manuscript $ms --label" "add ok1 -
     # shellcheck disable=SC2086 # the words of a command line
     out=$(ends_in 20 "$PV" $args 2>&1)
     rc=$?
-    chk "limn ${args/"$ms"/<dir>} ends at once and names the option" \
-        "[[ $rc -eq 1 ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
+    want=2
+    [[ "$args" != update* ]] || want=1 # its table of exit codes gives 1 for a wrong argument
+    chk "limn ${args/"$ms"/<dir>} ends at once with $want and names the option" \
+        "[[ $rc -eq $want ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
 done
 chk "an option without its value leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
@@ -436,12 +438,12 @@ chk "list shows both instances and labels" "grep -qE '^paper-a +Paper A +18108 +
 chk "url prints the tailnet address" "[[ \$('$PV' url paper-a) == 'https://box.tail0000.ts.net:18008/' ]]"
 
 for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a paper-b" "snippet paper-a paper-b" \
-    "doc list paper-a paper-b" "version --json"; do
+    "doc list paper-a paper-b"; do
     # shellcheck disable=SC2086 # the words of a command line
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused, not answered as if the last word were not there" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
 done
 
 echo "── 5. remove ──"
@@ -527,7 +529,7 @@ for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused before anything is stopped or removed" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
 done
 # The folder of the config cannot be written: the file that reserves the ports is still there.
 chmod u-w "$T/src"
@@ -957,6 +959,12 @@ chk "an old Word document is refused with what to do" "[[ $drc -ne 0 ]] && grep 
 hout=$("$PV" add docs-x --manuscript "$ms" --main report.HWP --no-start 2>&1)
 hrc=$?
 chk "--main refuses a HWP document (any case) and names the --doc form" "[[ $hrc -ne 0 ]] && grep -q -- '--doc <key>=<name>:report.HWP' <<< \"\$hout\""
+for args in "readme.docx" "submission/submission_ready/manuscript.pdf"; do
+    hout=$("$PV" add docs-x --manuscript "$ms" --main "$args" --no-start 2>&1)
+    hrc=$?
+    chk "--main refuses $args, names LaTeX and Typst and the --doc form" \
+        "[[ $hrc -ne 0 ]] && grep -q -- 'LaTeX (.tex) or Typst (.typ) .*--doc <key>=<name>:$args' <<< \"\$hout\""
+done
 chk "HWP and Word documents are registered (any case)" \
     "'$PV' add office --manuscript '$ms' --doc 'a=보고서:report.HWP' --doc 'b=서식:form.hwpx' --doc 'c=계약:readme.docx' --no-serve --no-start >/dev/null 2>&1"
 rm -f "$T/src/office.env" "$T/config/office.env"
@@ -1631,12 +1639,12 @@ out=$(SCAN_FAIL_MODE=candidates LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken --manuscript "$scan_ms" --port 19430 --ts-port 19330 --no-start 2>&1)
 rc=$?
 chk "a failed round scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 out=$(SCAN_FAIL_MODE=one LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken-root --manuscript "$ms" --port 19431 --ts-port 19331 --no-start 2>&1)
 rc=$?
 chk "a failed top-level scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 
 out=$("$PV" add std-explicit --manuscript "$std" --port 19103 --ts-port 19003 --no-serve --no-start \
     --doc 'x=문서:submission/highlights/highlights.tex' 2>&1)

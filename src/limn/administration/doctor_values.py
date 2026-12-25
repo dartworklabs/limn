@@ -98,6 +98,14 @@ class NotADocument:
 
 
 @dataclass(frozen=True)
+class LockFile:
+    """What a word processor keeps beside an open document. `documents` are the files there it can belong to."""
+
+    file: Path
+    documents: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
 class SectionWithoutMain:
     """A .tex file without \\documentclass, and no main file near it reads it."""
 
@@ -111,7 +119,9 @@ class TooManyFolders:
     folder: Path
 
 
-Found: TypeAlias = OneDocument | SeveralDocuments | NoDocument | NotADocument | SectionWithoutMain | TooManyFolders
+Found: TypeAlias = (
+    OneDocument | SeveralDocuments | NoDocument | NotADocument | LockFile | SectionWithoutMain | TooManyFolders
+)
 
 
 # ── how the command line names the document ──

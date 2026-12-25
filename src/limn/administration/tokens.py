@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
-from limn.administration.targets import CliError, cli_audit, missing_note, split_target
+from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
 
 
 @contextmanager
@@ -173,4 +173,4 @@ def cmd_token(argv: Sequence[str]) -> int:
         if note:
             print(note)
         return 0
-    raise CliError("limn token create|path|list|revoke <instance> ... (unknown subcommand: '%s')" % sub)
+    return unknown_command("token", sub, "create, path, list or revoke")

@@ -14,6 +14,7 @@ from limn.administration.doctor_values import (
     Hangul,
     Kind,
     Latex,
+    LockFile,
     NoDocument,
     NotADocument,
     OneDocument,
@@ -28,6 +29,7 @@ from limn.administration.doctor_values import (
 )
 from limn.administration.document_claims_service import repository_root
 from limn.administration.main_file_service import has_document_class, latex_text, main_candidates
+from limn.platform.lock_files import is_lock_file, lock_names
 from limn.runtime.documents import MAP_SUFFIX, PARAGRAPH_KINDS, TEXT_SUFFIXES, name_suffix
 
 PARAGRAPHS = tuple(PARAGRAPH_KINDS)  # the suffixes of HWP and Word documents
@@ -39,7 +41,6 @@ SOURCE_MAX = 2_000_000  # characters read of one source file
 PASSED_OVER = frozenset({"node_modules", "__pycache__", "venv", "site-packages", "build", "dist", "out"})
 # What Limn does not open, and the program that wrote it can save as a type it does.
 EXPORTABLE = frozenset({".doc", ".odt", ".pages", ".pptx", ".rtf"})
-WORD_OWNER = "~$"  # starts the name of the small file that Word keeps beside a document while it is open
 
 
 def kind_of(file: Path) -> Kind | None:
@@ -97,12 +98,17 @@ def mains_in(folder: Path) -> list[Candidate]:
 
 
 def files_named(folder: Path, *endings: str) -> list[Path]:
-    """The visible files of a folder whose name ends so, in any case, in order. Word's owner files are none."""
+    """The visible files of a folder whose name ends so, in any case, in order. Lock files are none."""
     try:
         found = [entry for entry in folder.iterdir() if entry.name.lower().endswith(endings) and entry.is_file()]
     except OSError:
         return []
-    return sorted(file for file in found if not file.name.startswith((".", WORD_OWNER)))
+    return sorted(file for file in found if not (file.name.startswith(".") or is_lock_file(file.name)))
+
+
+def documents_of_lock(lock: Path) -> tuple[Path, ...]:
+    """The files beside a lock file that it can belong to, in order."""
+    return tuple(file for file in files_named(lock.parent, "") if lock.name in lock_names(file.name))
 
 
 def single_files(files: Iterable[Path]) -> list[Candidate]:
@@ -168,6 +174,8 @@ def locate(path: Path) -> Found:
     """What a resolved, existing path stands for."""
     if path.is_dir():
         return in_folder(path)
+    if is_lock_file(path.name):
+        return LockFile(path, documents_of_lock(path))
     kind = kind_of(path)
     if kind is None:
         return NotADocument(path)

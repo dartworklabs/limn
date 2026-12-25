@@ -657,7 +657,7 @@ doc_restart_or_hint() {
 cmd_doc_list() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"
@@ -682,10 +682,10 @@ cmd_doc_suggest() { # read-only — prints only the DOCS string that would be au
         case "$1" in
             --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
             --stage) need_value "$@"; stage=$2; shift 2 ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
+    [[ -n "$manuscript" ]] || misuse "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
     detect_docs_layout "$manuscript" "$stage" \
@@ -719,10 +719,10 @@ cmd_doc_add() {
                 ;;
             --restart) restart=1; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    ((${#newdocs[@]} > 0)) || die "at least one --doc <key>=<display name>:<path> is required"
+    ((${#newdocs[@]} > 0)) || misuse "at least one --doc <key>=<display name>:<path> is required"
     load_to_change "$n"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     local specs=()
@@ -770,13 +770,13 @@ cmd_doc_remove() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-}
-    [[ -n "$key" ]] || die "a key to remove is required: limn doc remove <name> <key>"
+    [[ -n "$key" ]] || misuse "a key to remove is required: limn doc remove <name> <key>"
     shift 2
     local restart=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -817,14 +817,14 @@ cmd_doc_build() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-} path=${3:-}
-    [[ -n "$key" && -n "$path" ]] || die "usage: limn doc build <name> <key> <path> [--restart] [--ignore-claims] | limn doc build <name> <key> --clear [--restart]"
+    [[ -n "$key" && -n "$path" ]] || misuse "usage: limn doc build <name> <key> <path> [--restart] [--ignore-claims] | limn doc build <name> <key> --clear [--restart]"
     shift 3
     local restart=0 ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     [[ "$path" != --clear || "$ignore" == 0 ]] || die "--ignore-claims goes with setting a build command: --clear serves no new document"
@@ -867,7 +867,7 @@ cmd_doc_pair() {
     local n=${1:-}
     need_name "$n"
     local source=${2:-} translation=${3:-}
-    [[ -n "$source" && -n "$translation" ]] || die "usage: limn doc pair <name> <source key> <translation key> [--restart]"
+    [[ -n "$source" && -n "$translation" ]] || misuse "usage: limn doc pair <name> <source key> <translation key> [--restart]"
     valid_doc_key "$source" || die "pair: the source key must match [a-z0-9-]{1,24}: $source"
     valid_doc_key "$translation" || die "pair: the translation key must match [a-z0-9-]{1,24}: $translation"
     shift 3
@@ -875,7 +875,7 @@ cmd_doc_pair() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -894,13 +894,13 @@ cmd_doc_unpair() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-}
-    [[ -n "$key" ]] || die "usage: limn doc unpair <name> <key> [--restart]"
+    [[ -n "$key" ]] || misuse "usage: limn doc unpair <name> <key> [--restart]"
     shift 2
     local restart=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -924,6 +924,7 @@ cmd_doc() {
         pair) cmd_doc_pair "$@" ;;
         unpair) cmd_doc_unpair "$@" ;;
         suggest) cmd_doc_suggest "$@" ;;
-        *) die "limn doc list|add|remove|build|pair|unpair <name> ... | suggest --manuscript <manuscript dir> (unknown subcommand: '$sub')" ;;
+        "") misuse "doc needs a command (list, add, remove, build, pair, unpair or suggest)" ;;
+        *) misuse "unknown doc command: $sub (list, add, remove, build, pair, unpair or suggest)" ;;
     esac
 }

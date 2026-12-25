@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -35,6 +36,14 @@ def instance_state_dir(name: str) -> Path:
         return Path(state)
     data_root = Path(os.environ.get("LIMN_DATA_ROOT") or xdg("XDG_DATA_HOME", ".local/share") / "limn")
     return data_root / name
+
+
+def unknown_command(group: str, given: str, takes: str) -> int:
+    """Say that `limn <group>` has no such command, or that it needs one -> 2, the exit status of a command line that is
+    written wrongly."""
+    wrong = "unknown %s command: %s" % (group, given) if given else "%s needs a command" % group
+    print("limn: %s (%s)" % (wrong, takes), file=sys.stderr)
+    return 2
 
 
 def split_target(

@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.paragraph_edit.edit_service import Changed, ChangedMeanwhile, OpenElsewhere, change_file
+from limn.paragraph_edit.edit_service import Changed, ChangedMeanwhile, OpenElsewhere, OtherNames, change_file
 from limn.paragraph_edit.edit_values import (
     CannotChange,
     DeleteParagraph,
@@ -20,8 +20,10 @@ from limn.paragraph_edit.edit_values import (
     SetWording,
 )
 from limn.paragraph_edit.wording_parse import NotOneParagraph, wording
+from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import PARAGRAPH_SUFFIXES, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
+from limn.platform.text import one_reason
 
 SetUp: TypeAlias = Callable[[], str | None]  # makes the image of the drawing tools: None, or why it could not
 RANGE = re.compile(r"(\d{1,9})(?:-(\d{1,9}))?")
@@ -91,6 +93,8 @@ def cmd_para(argv: Sequence[str], set_up: SetUp) -> int:
     if options.command == "setup":
         why = set_up()
         return 0 if why is None else _say(why)
+    if is_lock_file(options.file.name):
+        return _say(not_the_document(options.file))
     if not holds_paragraphs(options.file):
         return _say("%s is not a document this command reads (%s)" % (options.file, ", ".join(PARAGRAPH_SUFFIXES)))
     try:
@@ -100,7 +104,7 @@ def cmd_para(argv: Sequence[str], set_up: SetUp) -> int:
     except NotOneParagraph as error:
         return _say(str(error), 2)
     except (Unreadable, OSError) as error:
-        return _say(str(error))
+        return _say(one_reason(error))
 
 
 def _say(why: str, status: int = 1) -> int:
@@ -142,9 +146,11 @@ def _edit(options: ParaOptions) -> Edit:
 def _change(file: Path, edit: Edit) -> int:
     """Make the change and say what came of it."""
     match change_file(file, edit):
-        case Changed(number=number, copy=copy):
+        case Changed(number=number, copy=copy, others=others):
             print(_done(edit, number))
             print("the file as it was: %s" % copy)
+            if names := _left_behind(others):
+                print("limn para: the old text stays under %s (hard link)" % names, file=sys.stderr)
             return 0
         case ReadsOtherwise(now=now):
             return _say("the paragraph reads otherwise now:\n%s" % now)
@@ -156,6 +162,15 @@ def _change(file: Path, edit: Edit) -> int:
             return _say("a word processor has the file open (%s): close it there first" % mark.name)
         case ChangedMeanwhile():
             return _say("the file changed meanwhile: look at it again")
+
+
+def _left_behind(others: OtherNames) -> str:
+    """The names that still lead to the old text, on one line; empty when there are none."""
+    names = [str(name) for name in others.beside]
+    if others.elsewhere:
+        many = "" if others.elsewhere == 1 else "s"
+        names.append("%d other name%s of the file in other folders" % (others.elsewhere, many))
+    return " and ".join(names)
 
 
 def _done(edit: Edit, number: ParagraphNumber) -> str:
