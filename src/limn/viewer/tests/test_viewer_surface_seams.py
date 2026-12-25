@@ -102,14 +102,15 @@ class DrawingThePages(unittest.TestCase):
         self.assertEqual(got, [[["markdownBuild"]], None, 3])
 
     def test_a_scale_places_the_badges_then_sizes_the_verdict_lines(self):
-        """Between sizing the pages and placing the chips, and the section strip is asked for last; a fit that keeps the scale
-        only places the badges."""
+        """Between sizing the pages and placing the chips; then the reference's card goes, whose link has moved, and the
+        section strip is asked for last. A fit that keeps the scale only places the badges."""
         got = run(
             r"""
             let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true,META={}; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
             function widestPagePoints(){return 600;} function widthBounds(){return [0,1e9];} function fitWidth(){return 0;}
             function setPageScale(v){PAGE_SCALE=v;} function sizePages(){LOG.push(['sizePages']);}
-            function placeChips(){LOG.push(['placeChips']);} function saveScale(){} function invalidateVectorDraws(){}
+            function placeChips(){LOG.push(['placeChips']);} function dismissReference(){LOG.push(['dismissReference']);}
+            function saveScale(){} function invalidateVectorDraws(){}
             function drawZoom(){} function savedScale(){return null;} function defaultScale(){return 1;}
             function updateSectionStripSoon(){LOG.push(['strip']);}
             const LEFT={getClientRects:()=>[1]}; function $(){return LEFT;}
@@ -120,7 +121,16 @@ class DrawingThePages(unittest.TestCase):
         )
         self.assertEqual(
             got,
-            [["sizePages"], ["placeBadges"], ["sizeLines"], ["placeChips"], ["strip"], ["--"], ["placeBadges"]],
+            [
+                ["sizePages"],
+                ["placeBadges"],
+                ["sizeLines"],
+                ["placeChips"],
+                ["dismissReference"],
+                ["strip"],
+                ["--"],
+                ["placeBadges"],
+            ],
         )
 
 
