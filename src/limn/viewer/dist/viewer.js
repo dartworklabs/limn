@@ -16313,7 +16313,7 @@ function readNumber(text, end, length, open, korean) {
 const OPENING = '<[(【〈《「『{';
 const CLOSING = '>])】〉》」』}';
 const START = new RegExp(
-  '^ ?(?<open>[' + OPENING.replace('[', '\\[') + ']) ?|^ ?', //
+  '^ ?(?<open>[' + OPENING + ']) ?|^ ?', // an opening [ stands for itself between the brackets
   'u',
 );
 const NAMED = new RegExp(
