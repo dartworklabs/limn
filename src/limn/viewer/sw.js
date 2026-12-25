@@ -38,9 +38,9 @@ function cacheable(url) {
 function docFile(url) {
   return url.pathname === '/pdf' || url.pathname.startsWith('/pages/');
 }
-// Whether this answer is the viewer page itself. The page is the same HTML for every document - the document it is
-// asked for rides in the query (?doc=), so every such answer is kept under the one shell key - a copy taken by
-// [오프라인으로 받기] on `/?doc=ms` is then what a later navigation to `/` or to another document is answered with.
+// Whether this answer is the viewer page itself. The page is the same HTML for every document - which one is on screen
+// rides in the hash (#doc=), which is never sent - so every such answer, whatever its query, is kept under the one shell
+// key: a copy taken by [오프라인으로 받기] on `/#doc=ms` is then what a later visit to `/` or to another document gets.
 function isShell(request, response) {
   if (request.mode === 'navigate') return true;
   const t = (response && response.headers && response.headers.get('content-type')) || '';
