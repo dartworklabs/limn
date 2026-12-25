@@ -101,13 +101,30 @@ def test_a_page_picture_crosses_docker_packed_and_arrives_whole(tmp_path, module
         (zlib.compress(b"x" * 100), 101),
         (zlib.compress(b"x" * 1_000_000), 0),
         (zlib.compress(b"x" * 100)[:-8], 100_000),
+        (zlib.compress(b"x" * 100)[:-4], 100),
+        (zlib.compress(b"x" * 100)[:-1] + b"?", 100),
+        (zlib.compress(b"x" * 100) + b"more", 100),
+        (zlib.compress(b"x" * 100)[:2], 0),
         (b"no stream", 9),
     ],
 )
 def test_an_answer_that_does_not_unpack_to_its_size_is_no_answer(sent, size):
-    """The container draws files Limn does not trust: what it sends never grows past what it announced."""
+    """The container draws files Limn does not trust: what it sends never grows past what it announced, and a stream
+    that broke off before its checksum, or goes on after it, is not taken for a whole one."""
     with pytest.raises(SessionLost):
         unpacked(sent, size)
+
+
+def test_a_whole_stream_unpacks_whatever_its_size():
+    """The end of a stream is told apart from a cut whether or not the output filled what was asked for: every size
+    around zlib's own steps, white and noise, comes back, and the same stream without its last byte does not."""
+    noise = random.Random(2)
+    for size in [*range(300), *(step + off for step in (1 << 14, 1 << 15, 1 << 16) for off in (-1, 0, 1))]:
+        for text in (b"\xff" * size, noise.randbytes(size)):
+            sent = zlib.compress(text, level=1)
+            assert unpacked(sent, size) == text
+            with pytest.raises(SessionLost):
+                unpacked(sent[:-1], size)
 
 
 def test_calls_at_the_same_time_do_not_wait_for_each_other(opened, tmp_path):

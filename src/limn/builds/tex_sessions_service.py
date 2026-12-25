@@ -24,15 +24,15 @@ class SessionLost(Exception):
 
 
 def unpacked(sent: bytes, size: int) -> bytes:
-    """The size bytes that sent, a zlib stream, holds. Raises SessionLost for any other content, and unpacks no more
-    than size says."""
+    """The size bytes that sent, one whole zlib stream, holds. Raises SessionLost for any other content - a stream that
+    broke off, whose checksum is missing or wrong, or that something follows - and unpacks no more than size says."""
     stream = zlib.decompressobj()
     try:
         text = stream.decompress(sent, max(size, 1))  # 0 would unpack without end
-        whole = len(text) == size and (stream.eof or not stream.decompress(stream.unconsumed_tail, 1))
+        over = b"" if stream.eof else stream.decompress(stream.unconsumed_tail, 1)
     except zlib.error as error:
         raise SessionLost from error
-    if not whole:
+    if len(text) != size or over or not stream.eof or stream.unused_data:
         raise SessionLost
     return text
 
