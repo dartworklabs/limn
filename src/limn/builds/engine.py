@@ -1909,7 +1909,10 @@ def compile_typst(
             if timed_out:
                 return CompilerRun(tail, CompilerLate())
             if rc != 0:
-                raise ValueError(INSTALL if rc is None or "usage: limn-typst" in log else f"exit {rc}")
+                if rc is None or "usage: limn-typst" in log:
+                    raise ValueError(INSTALL)
+                named = built_source.lines_of(root, sorted(scan.keys() & typst_parse.error_files(log)))
+                return CompilerRun(tail, CompilerFailed(f"exit {rc}", typst_parse.errors(log, named, main)))
             return CompilerRun(tail, _typst_companions(out, root, scan, main))
         except (OSError, ValueError, OverflowError, RecursionError) as exc:
             return CompilerRun(tail, CompilerFailed(str(exc)))
@@ -1963,8 +1966,10 @@ def compile_mapped(
                 }
             case CompilerLate():
                 return BuildFailed("timeout", "", tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
-            case CompilerFailed(why=why):
-                return BuildFailed(phase, why, tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+            case CompilerFailed(why=why, errors=errors):
+                return BuildFailed(
+                    phase, why, tail, [*errors], round(time.monotonic() - start, 1), pulled, when, src_hash
+                )
         if len(notes[built_source.SOURCE_NAME].encode()) > built_source.RECORD_MAX_BYTES:
             late = round(time.monotonic() - start, 1)
             return BuildFailed(phase, "Oversized source record", tail, [], late, pulled, when, src_hash)

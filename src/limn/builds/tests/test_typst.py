@@ -156,6 +156,33 @@ class Typst(Base):
                 if kind == "typst":
                     self.assertIn("cargo install", result.detail)
 
+    def test_the_errors_of_a_failed_build_are_told_with_their_lines(self):
+        """What the helper prints of an error is an error of the build: its line, and its file when that is not the main
+        one. A warning is none, and an error that names a file outside the manuscript, or none, has no line."""
+        printed = (
+            "paper.typ:2: warning: unknown font family: nosuch\n"
+            "paper.typ:3: unknown variable: undefnd\n"
+            "section.typ:1: unclosed delimiter\n"
+            "lib/src/draw.typ:9: assertion failed\n"
+            "error: too deep\n"
+            'Error: "Typst compilation failed"\n'
+        )
+        with (
+            patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"),
+            patch("limn.builds.engine.run_logged", return_value=(1, printed, False)),
+        ):
+            result = self.builds.build_all(self.doc)
+        self.assertIsInstance(result, BuildFailed)
+        self.assertEqual(
+            result.errors,
+            [
+                {"line": 3, "msg": "unknown variable: undefnd"},
+                {"line": 1, "msg": "section.typ: unclosed delimiter"},
+                {"line": None, "msg": "draw.typ: assertion failed"},
+                {"line": None, "msg": "too deep"},
+            ],
+        )
+
     def test_watch_does_not_rebuild_the_revision_just_pulled(self):
         """A pull updates the tree before the snapshot. Even a failed compile waits for another edit."""
         set_config(git_pull=True)

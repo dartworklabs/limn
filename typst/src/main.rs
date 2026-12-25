@@ -233,6 +233,13 @@ impl Project {
         Some(format!("{}:{}", id.vpath().get_without_slash(), row + 1))
     }
 
+    /// The line that tells an error: its place and its words. One without a place says "error" there, and no line of
+    /// the main file, where a reader would look for a fault that is not in it.
+    fn told(&self, error: &SourceDiagnostic) -> String {
+        let place = self.place(error).unwrap_or_else(|| "error".into());
+        format!("{place}: {}", error.message)
+    }
+
     /// Why a file the manuscript names cannot be given: the build error the author reads.
     fn unread(&self, id: FileId) -> FileError {
         let name = id.vpath().get_without_slash();
@@ -488,14 +495,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let place = world.place(warning).map(|at| at + ": ").unwrap_or_default();
         eprintln!("{place}warning: {}", warning.message);
     }
-    let doc = compiled.output.map_err(|errors| {
-        for error in &errors {
-            let place = world.place(error).unwrap_or_else(|| args[1].clone() + ":1");
-            eprintln!("{place}: {}", error.message);
+    let failed = |errors: &[SourceDiagnostic]| {
+        for error in errors {
+            eprintln!("{}", world.told(error));
         }
         "Typst compilation failed"
-    })?;
-    let pdf = typst_pdf::pdf(&doc, &Default::default()).map_err(|e| format!("{e:?}"))?;
+    };
+    let doc = compiled.output.map_err(|errors| failed(&errors))?;
+    let pdf = typst_pdf::pdf(&doc, &Default::default()).map_err(|errors| failed(&errors))?;
     fs::write(
         out.join("typst.json"),
         serde_json::to_vec(&map(&world, &doc, &pdf, took))?,
@@ -543,6 +550,19 @@ mod tests {
     fn a_panic_of_the_compiler_ends_the_trial_alone() {
         assert_eq!(unharmed(|| 3), Some(3));
         assert_eq!(unharmed(|| -> u8 { panic!("a flaw") }), None);
+    }
+
+    /// An error names its file and line; one that Typst gives no place names none.
+    #[test]
+    fn an_error_without_a_place_names_no_line() {
+        let world = project(&[("main.typ", "One.\n\n#wrong\n")]);
+        let errors = typst::compile::<PagedDocument>(&world).output.unwrap_err();
+        assert_eq!(
+            world.told(&errors[0]),
+            "main.typ:3: unknown variable: wrong"
+        );
+        let nowhere = SourceDiagnostic::error(typst::syntax::Span::detached(), "too deep");
+        assert_eq!(world.told(&nowhere), "error: too deep");
     }
 
     /// Glyphs beside each other are one box; one across a gutter or on the next row begins another.

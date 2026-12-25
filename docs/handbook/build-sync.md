@@ -197,6 +197,8 @@ LaTeX에서는 두 모듈이 나눠 맡는다. [`tex_log_parse.py`](../../src/li
 
 BibTeX·biber의 오류와 없는 `.bib` 도 `errors` 에 든다. latexmk는 거기서 멈추고, PDF의 인용은 `[?]` 로 남는다. 경고(정의되지 않은 `\ref`·`\cite`, 두 번 쓴 `\label`, 글꼴에 없는 글자)는 `errors` 에 들지 않고 `log` 에만 있다.
 
+Typst에서는 `limn-typst` 가 오류를 `<파일>:<줄>: <말>` 로, 자리가 없으면 `error: <말>` 로 찍고 [`typst_parse.py`](../../src/limn/builds/typst_parse.py)의 `errors` 가 같은 규칙으로 옮긴다. 경고는 들지 않는다. HWP·Word 문서와 그림 문서의 실패에는 `errors` 가 비어 있고 `log` 가 까닭을 말한다.
+
 ### 쪽 교체
 
 쪽 이미지는 새 디렉토리 `pages-<build_id>/` 에 먼저 그린다. 그다음 포인터 파일 `pages.cur` 를 원자적으로 바꾼다. 그래서 빌드 중에도, 전환 직후 옛 URL로도 쪽 요청이 끊기지 않는다. 뷰어는 새로고침 없이 이미지만 바꾼다. 보던 쪽과 쓰던 메모는 그대로 유지한다.
