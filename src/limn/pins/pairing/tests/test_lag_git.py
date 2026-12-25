@@ -301,6 +301,64 @@ class LagOnRealRepositories(unittest.TestCase):
         self.repo.commit()
         self.assertEqual(self.repo.rows(), ())
 
+    def test_a_translation_paragraph_that_only_lost_the_sentence_the_source_lost_leaves_the_list(self):
+        """The same sentence is taken out of both versions: in one commit, or in the source first. No line of the
+        translation is newer for it, but the place was edited, and the row goes."""
+        shorter = kr(b1="첫 문단은 \\cite{k1} 을 따른다."), en(b1="The first paragraph follows \\cite{k1}.")
+        for name, together in (("one commit", True), ("the source first", False)):
+            with self.subTest(name):
+                repo = Repo(Path(self.tmp.name) / name.replace(" ", "-"))
+                repo.write(kr(), en())
+                repo.commit()
+                repo.write(*shorter)
+                if not together:
+                    repo.commit(repo.source)
+                    self.assertEqual(summary(repo.rows()), [("changed", "block", 5, 5)])
+                repo.commit() if together else repo.commit(repo.translation)
+                self.assertEqual(repo.rows(), ())
+
+    def test_the_source_edited_after_a_translation_paragraph_lost_a_sentence_is_measured_from_that_commit(self):
+        """A sentence goes from the translation between edits of other paragraphs; the source's paragraph is edited
+        after it. The row stays and names the commit the sentence went in, not one before or after it."""
+        lost = "The first paragraph follows \\cite{k1}."
+        self.repo.write(translation=en(b3="The third is the new result of \\cite{k3}."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1=lost, b3="The third is the new result of \\cite{k3}."))
+        shortened = self.repo.commit()
+        self.repo.write(translation=en(b1=lost, b3="The third is the newest result of \\cite{k3}."))
+        self.repo.commit()
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
+        self.repo.commit()
+        rows = self.repo.rows()
+        self.assertEqual(summary(rows), [("changed", "block", 5, 5)])
+        self.assertEqual(rows[0].since and rows[0].since.commit, shortened)
+
+    def test_a_paragraph_removed_from_the_translation_does_not_answer_for_the_one_beside_it(self):
+        """The paragraph before goes from the translation, and an equation right under another paragraph does: neither
+        edit was the listed paragraph's, so its row stays with its own base."""
+        self.repo.write(kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓰고 하나를 더한다."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1=""))
+        self.repo.commit()
+        rows = [row for row in self.repo.rows() if row.why == "changed"]
+        self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
+
+    def test_a_translation_shortened_in_the_working_tree_stays_listed_until_it_is_committed(self):
+        """Which came first cannot be told of a removal not committed, so the row stays; the commit takes it off."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1="The first paragraph follows \\cite{k1}."))
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 5, 5)])
+        self.repo.commit()
+        self.assertEqual(self.repo.rows(), ())
+
+    def test_a_second_look_git_has_no_time_for_leaves_the_row(self):
+        """The look for removed lines fails: the rows found without it are the list, not an error."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."), en(b1="The first paragraph follows \\cite{k1}."))
+        self.repo.commit()
+        with mock.patch.object(git_queries, "edits_since", return_value="timeout"):
+            self.assertEqual(summary(self.repo.rows()), [("changed", "block", 5, 5)])
+
     def test_blank_and_comment_only_changes_do_not_count(self):
         text = kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓴다. % a note\n% a comment line\n")
         self.repo.write(text.replace("\\section{결론}", "\n\n\\section{결론}"))
@@ -374,7 +432,7 @@ class LagOnRealRepositories(unittest.TestCase):
         )
         self.assertEqual(summary(self.repo.rows()), [("changed", "block", 12, 10)])
 
-    def test_editing_only_the_working_tree_runs_one_diff_and_reads_no_history(self):
+    def test_editing_only_the_working_tree_diffs_only_the_working_tree_and_reads_no_history(self):
         calls: list[list[str]] = []
         real = git_queries.read_git
 
@@ -390,14 +448,15 @@ class LagOnRealRepositories(unittest.TestCase):
         history = KeptHistory()
         with mock.patch.object(git_queries, "read_git", counting):
             first = self.repo.rows(history)
-        self.assertEqual(sum("diff" in c for c in calls), 3)  # two base commits to HEAD, HEAD to the working tree
+        self.assertEqual(sum("diff" in c for c in calls), 5)  # the source: two bases to HEAD, HEAD to the working
+        # tree; the translation, whose old lines went since the listed row's base: that base to HEAD, HEAD to the tree
         self.repo.write(
             kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다.", b3="셋째 문단은 \\cite{k3} 의 새 결과다.")
         )
         calls.clear()
         with mock.patch.object(git_queries, "read_git", counting):
             again = self.repo.rows(history)
-        self.assertEqual(sum("diff" in c for c in calls), 1)
+        self.assertEqual([c[-3:-1] for c in calls if "diff" in c], [["HEAD", "--"], ["HEAD", "--"]])
         self.assertFalse(any("rev-list" in c for c in calls))
         self.assertEqual(summary(first), [("changed", "block", 10, 10)])
         self.assertEqual(again, self.repo.rows())

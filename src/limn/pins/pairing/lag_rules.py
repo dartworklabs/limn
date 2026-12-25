@@ -21,6 +21,11 @@ blocks, a file that is not in the base, lines removed between two lines of a blo
 line when no blank line went with them (the first or last sentence of the paragraph went; with a blank line it was a
 paragraph of its own). The working tree as a base lists the bundle only when its source side has changes not
 committed too: which came first cannot be told (unsure). A change of the translation alone is never listed.
+
+git blame names no commit for a line that is gone, so a translation paragraph that only lost a sentence keeps the base
+from before. The blocks the listed rows are measured from (measured_from) are therefore looked at once more: when lines
+of one were removed after its base (lost_lines), the caller finds the commit that removed them and makes it the block's
+base (rebased), and the rows are decided again.
 Pure: blame, diff and commit facts come in LagFacts.
 
 How the source changed since a base commit is put together from two diffs (compose): base to HEAD, which stays while
@@ -114,12 +119,14 @@ class _Removals:
 @dataclass(frozen=True)
 class _Ask:
     """One bundle's question: its position among the bundles, what a listed row says, the base the source is
-    measured from, where an empty source side stands (gap), and where the row stands in the source's reading order
-    (order: a block index, and 0 before that block or 1 at it)."""
+    measured from and the translation blocks it is the oldest base of (of), where an empty source side stands (gap),
+    and where the row stands in the source's reading order (order: a block index, and 0 before that block or 1 at
+    it)."""
 
     at: int
     why: LagWhy
     base: Base
+    of: tuple[int, ...]
     gap: _Gap | None
     order: tuple[int, int]
 
@@ -182,15 +189,18 @@ def _asks(alignment: Alignment, blame: Mapping[FileRel, Sequence[Base]], rank: M
     last_s = last_t = -1
     for at, bundle in enumerate(alignment.bundles):
         if bundle.source and bundle.translation:
-            asks.append(_Ask(at, "changed", base_of(bundle.translation), None, (min(bundle.source), 1)))
+            asks.append(
+                _Ask(at, "changed", base_of(bundle.translation), bundle.translation, None, (min(bundle.source), 1))
+            )
         elif bundle.source:
             next_t = _next_in_order(last_t + 1, len(translation), moved_t)
             around = [j for j in (last_t, next_t) if 0 <= j < len(translation)] or ([0] if translation else [])
             if around:
-                asks.append(_Ask(at, "untranslated", base_of(around), None, (min(bundle.source), 1)))
+                asks.append(_Ask(at, "untranslated", base_of(around), tuple(around), None, (min(bundle.source), 1)))
         elif bundle.translation:
             gap = _Gap(last_s, _next_in_order(last_s + 1, len(source), moved_s))
-            asks.append(_Ask(at, "source_removed", base_of(bundle.translation), gap, (last_s + 1, 0)))
+            base = base_of(bundle.translation)
+            asks.append(_Ask(at, "source_removed", base, bundle.translation, gap, (last_s + 1, 0)))
         last_s = max(last_s, *bundle.source) if bundle.source else last_s
         last_t = max(last_t, *bundle.translation) if bundle.translation else last_t
     return asks
@@ -209,6 +219,48 @@ def bases_wanted(
             case str() as commit:
                 out.add(commit)
     return frozenset(out)
+
+
+def measured_from(alignment: Alignment, facts: LagFacts) -> tuple[tuple[Block, CommitId], ...]:
+    """The translation blocks the listed rows are measured from, each once with its base, those whose base is a
+    commit: the ones to look at for lines removed since (module docstring)."""
+    translation = alignment.translation
+    found: list[tuple[Block, CommitId]] = []
+    for j in sorted({j for ask in _listed(alignment, facts) for j in ask.of}):
+        base = _block_base(translation[j], facts.blame.get(translation[j].file), facts.rank)
+        match base:
+            case Worktree():
+                pass
+            case str() as commit:
+                found.append((translation[j], commit))
+    return tuple(found)
+
+
+def lost_lines(alignment: Alignment, block: Block, changed: Changed) -> bool:
+    """Whether changed took lines out of the translation block: between two of its lines, or - text lines alone -
+    right before its first or after its last. A removal at an end where another block follows without a blank line may
+    have been from that one, and is not taken for this block's: a row stays listed rather than leave wrongly."""
+    if any((block.file, LineNo(k)) in changed.removed_after for k in range(block.lo, block.hi)):
+        return True
+    others = [b for b in alignment.translation if b.file == block.file]
+    ends: list[int] = []
+    if not any(b.hi == block.lo - 1 for b in others):
+        ends.append(block.lo - 1)
+    if not any(b.lo == block.hi + 1 for b in others):
+        ends.append(block.hi)
+    return any((block.file, LineNo(k)) in changed.removed_in_text for k in ends)
+
+
+def rebased(
+    blame: Mapping[FileRel, tuple[Base, ...]], bases: Iterable[tuple[Block, CommitId]]
+) -> Mapping[FileRel, tuple[Base, ...]]:
+    """blame with every line of each block of bases last changed in the commit given for it."""
+    out = dict(blame)
+    for block, commit in bases:
+        lines = out[block.file]
+        own = range(block.lo, block.hi + 1)
+        out[block.file] = tuple(commit if n in own else base for n, base in enumerate(lines, 1))
+    return out
 
 
 def _hunks_by_file(hunks: Iterable[Hunk]) -> dict[FileRel, list[Hunk]]:
@@ -394,18 +446,21 @@ def _row(alignment: Alignment, ask: _Ask, why: LagWhy, since: Since | None) -> L
     return LagRow(why, bundle.level, _side(alignment, bundle, True), _side(alignment, bundle, False), head, since)
 
 
+def _listed(alignment: Alignment, facts: LagFacts) -> list[_Ask]:
+    """The questions whose answer is yes: the source side changed after the base (module docstring)."""
+    asks = _asks(alignment, facts.blame, facts.rank)
+    since: dict[Base, Changed] = {**facts.since_base, Worktree(): facts.uncommitted_source}
+    removals = _Removals(alignment.source)
+    removed = {base: removals.places(since[base]) for base in {ask.base for ask in asks if ask.gap is not None}}
+    return [ask for ask in asks if _touched(alignment, ask, since[ask.base], removed)]
+
+
 def lag_rows(alignment: Alignment, facts: LagFacts) -> tuple[LagRow, ...]:
     """The pair's lag list: every bundle whose source side changed after its base (module docstring), in the source's
     reading order - an empty source side at the place it stands. A base commit the facts lack is a defect of the
     caller (bases_wanted names every one)."""
     rows: list[tuple[tuple[int, int], LagRow]] = []
-    asks = _asks(alignment, facts.blame, facts.rank)
-    since: dict[Base, Changed] = {**facts.since_base, Worktree(): facts.uncommitted_source}
-    removals = _Removals(alignment.source)
-    removed = {base: removals.places(since[base]) for base in {ask.base for ask in asks if ask.gap is not None}}
-    for ask in asks:
-        if not _touched(alignment, ask, since[ask.base], removed):
-            continue
+    for ask in _listed(alignment, facts):
         match ask.base:
             case Worktree():
                 rows.append((ask.order, _row(alignment, ask, "unsure", None)))

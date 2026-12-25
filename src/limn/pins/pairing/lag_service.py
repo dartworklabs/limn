@@ -9,24 +9,37 @@ git ends a line at LF alone while the blocks are numbered by split_lines, which 
 file whose lines the two count otherwise (ReadDoc.git_lines) is put in the blocks' lines before the rows are decided.
 What HEAD's commits say - the history order, a base's diff to HEAD - is kept for the HEAD it was read at (KeptHistory),
 so editing the working tree costs one diff of the source; the base diffs a new HEAD needs run DIFF_WORKERS at a time.
+When rows are listed, the translation blocks they are measured from are looked at once more for lines removed since:
+blame names no commit for those (_removals_seen), and the rows are decided again from the commits that removed them.
 One Budget bounds all of it. More than BASES_MAX base commits, or any git failure, gives no rows at all - never a list
-that saw only part of the history.
+that saw only part of the history. Only that second look may stop short: what it could not find leaves a row listed.
 """
 
 from __future__ import annotations
 
+import bisect
 import threading
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from limn.pins.pairing import git_queries
 from limn.pins.pairing.git_queries import BASES_MAX, Budget, Repository
-from limn.pins.pairing.lag_rules import bases_wanted, compose, in_own_lines, lag_rows
+from limn.pins.pairing.lag_rules import (
+    bases_wanted,
+    compose,
+    in_own_lines,
+    lag_rows,
+    lost_lines,
+    measured_from,
+    rebased,
+)
 from limn.pins.pairing.model import (
     Alignment,
     Base,
+    Block,
     Changed,
     CommitId,
     FileRel,
@@ -192,6 +205,36 @@ def rows_in(
             return error
         case Mapping():
             pass
+    facts = _facts(repo, alignment, blame, rank, files_s, known, history, budget, counted)
+    match facts:
+        case str() as error:
+            return error
+        case LagFacts():
+            pass
+    removed = _removals_seen(repo, alignment, facts, [f for f in files_t if f in held], history, budget, counted)
+    if removed:
+        again = _facts(repo, alignment, rebased(blame, removed), rank, files_s, known, history, budget, counted)
+        match again:
+            case str():
+                pass
+            case LagFacts():
+                facts = again
+    return lag_rows(alignment, facts)
+
+
+def _facts(
+    repo: Repository,
+    alignment: Alignment,
+    blame: Mapping[FileRel, tuple[Base, ...]],
+    rank: Mapping[CommitId, Rank],
+    files_s: Sequence[FileRel],
+    known: frozenset[FileRel],
+    history: KeptHistory,
+    budget: Budget,
+    counted: Mapping[FileRel, Sequence[LineNo]],
+) -> LagFacts | LagError:
+    """What git says for the rows once the bases of the translation's lines are known (blame): how the source files
+    files_s, of which git tracks known, changed since each base the rows need, and the bases' names and times."""
     wanted = bases_wanted(alignment, blame, rank)
     if len(wanted) > BASES_MAX:
         return "too_much_history"
@@ -214,4 +257,66 @@ def rows_in(
         case str() as error:
             return error
         case Mapping():
-            return lag_rows(alignment, LagFacts(blame, rank, since, in_own_lines(uncommitted, counted), commits))
+            return LagFacts(blame, rank, since, in_own_lines(uncommitted, counted), commits)
+
+
+def _removals_seen(
+    repo: Repository,
+    alignment: Alignment,
+    facts: LagFacts,
+    files_t: Sequence[FileRel],
+    history: KeptHistory,
+    budget: Budget,
+    counted: Mapping[FileRel, Sequence[LineNo]],
+) -> tuple[tuple[Block, CommitId], ...]:
+    """The translation blocks the listed rows are measured from that lost lines in a commit after their base, each
+    with the newest such commit. files_t is the translation files HEAD holds. A block whose commit cannot be told - git
+    failed, the budget is spent, the lines went in the working tree or in a merge - is left out, and so keeps its
+    base."""
+    blocks = measured_from(alignment, facts)
+    shrunk: list[tuple[Block, CommitId]] = []
+    for block, base in blocks:
+        diffs = history.committed(repo, [base], files_t, budget)
+        match diffs:
+            case str():
+                return ()
+            case Mapping():
+                if any(file == block.file for file, _line in diffs[base].removed_after):
+                    shrunk.append((block, base))
+    if not shrunk:
+        return ()
+    uncommitted = git_queries.uncommitted(repo, files_t, (), budget)
+    match uncommitted:
+        case str():
+            return ()
+        case Changed() as today:
+            pass
+
+    def lost_since(block: Block, commit: CommitId) -> bool:
+        """Whether block lost lines after commit; False when git cannot say."""
+        diffs = history.committed(repo, [commit], files_t, budget)
+        match diffs:
+            case str():
+                return False
+            case Mapping():
+                return lost_lines(alignment, block, in_own_lines(compose(diffs[commit], today), counted))
+
+    found: list[tuple[Block, CommitId]] = []
+    for block, base in shrunk:
+        if not lost_since(block, base):
+            continue
+        edits = git_queries.edits_since(repo, base, block.file, budget)
+        match edits:
+            case str():
+                continue
+            case tuple():
+                pass
+        # Newest first, the commits before the one that removed the lines see them gone; it and those after do not.
+        commits = [commit for commit, _before in edits]
+        first = bisect.bisect_left(commits, True, key=partial(lost_since, block))
+        if first == 0:
+            continue
+        commit, before = edits[first - 1]
+        if lost_since(block, before):
+            found.append((block, commit))
+    return tuple(found)

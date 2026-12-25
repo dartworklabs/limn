@@ -467,6 +467,34 @@ def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], 
     return _diff(repo, [base, repo.head], files, budget)
 
 
+def edits_since(
+    repo: Repository, base: CommitId, file: FileRel, budget: Budget
+) -> tuple[tuple[CommitId, CommitId], ...] | LagError:
+    """The commits of HEAD's history after base that changed file, newest first, each with the commit whose file it
+    changed: the one before it that changed file too, or base. Merges are left out, as is a file's life under another
+    name."""
+    if repo.head is None:
+        return ()
+    asked = [
+        "rev-list",
+        "--topo-order",
+        "--no-merges",
+        "--parents",
+        "%s..%s" % (base, repo.head),
+        "--",
+        repo.path(file),
+    ]
+    got = _run(repo.top, asked, budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            named = [line.split() for line in out.splitlines()]
+            return tuple((CommitId(n[0]), CommitId(n[1]) if len(n) > 1 else base) for n in named if n)
+        case (_code, _out):
+            return "git_failed"
+
+
 def commit_facts(repo: Repository, commits: Iterable[CommitId], budget: Budget) -> Mapping[CommitId, Since] | LagError:
     """Each commit's full name, short name and committer time (ISO 8601 with its offset)."""
     asked = sorted(set(commits))
