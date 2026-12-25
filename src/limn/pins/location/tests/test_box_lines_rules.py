@@ -67,11 +67,42 @@ def test_a_box_is_on_every_line_its_words_surely_came_from():
     assert [(share.lines, round(share.part, 2)) for share in got.shares] == [((1,), 0.33), ((2,), 0.33), ((2,), 0.33)]
 
 
-def test_a_word_that_may_be_of_several_lines_widens_the_range_no_further_than_the_line_beside_it():
-    """It lies on the range where one of its lines does; a line past a comment or a blank line is the next one."""
-    for lines, wide in (((4, 9), (4, 4)), ((6, 9), (4, 6)), ((2, 9), (2, 4)), ((8, 9), (4, 4))):
-        got = box_lines([word(4), word(*lines)], ORDER)
-        assert isinstance(got, OnLines) and (got.lo, got.hi) == wide
+def test_a_word_that_may_be_of_several_lines_widens_the_range_to_those_beside_it_and_names_the_nearest_other():
+    """A line past a comment or a blank line is the next one; what the range leaves out is not left out in silence."""
+    for lines, wide in (((4, 9), (4, 4, 9)), ((6, 9), (4, 6, 9)), ((2, 6), (2, 6, None)), ((8, 10), (4, 4, 8))):
+        for how in ("written", "between"):
+            got = box_lines([word(4), word(*lines, how=how)], ORDER)
+            assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == wide
+
+
+def test_a_number_beside_words_widens_the_range_to_its_nearest_line_alone():
+    """An item's number or a bullet is printed the same for each item of its list."""
+    for lines, wide in (((1, 6, 8), (4, 6)), ((4, 6), (4, 4)), ((8, 10), (4, 4))):
+        got = box_lines([word(4), word(*lines, text="1", how="between")], ORDER)
+        assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (*wide, None)
+
+
+def test_a_formula_of_signs_alone_is_on_the_range_or_named():
+    """A display is a text of its own, on the line past the one that begins it; one further off is not left out in
+    silence."""
+    order = order_of(["We compute", "\\begin{equation}", "1+2=3", "\\end{equation}", "and \\skip", "", "4"])
+    formula = word(3, 4, text="123", how="between", of=2)
+    got = box_lines([word(1, of=1), formula], order)
+    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (1, 3, None)
+    got = box_lines([word(7, of=1), formula], order)
+    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (7, 7, 4)
+    got = box_lines([word(7, of=1), word(1, 3, text="123", how="between", of=1)], order)
+    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (7, 7, None)
+
+
+def test_the_words_of_a_file_that_the_range_reads_are_told_by_the_line_that_reads_it():
+    """A table kept in a file of its own, under more text than it holds."""
+    order = order_of(["The wall", "\\begin{table}", "\\input{a}", "\\end{table}", "loses \\heat", "today"], ["cells"])
+    text = [word(1, of=1), word(1, of=1), word(1, tag=2, of=2)]
+    got = box_lines(text, order)
+    assert isinstance(got, OnLines) and (got.input, got.lo, got.hi, got.also) == (1, 1, 3, None)
+    got = box_lines([word(6, of=1), word(6, of=1), text[-1]], order)
+    assert isinstance(got, OnLines) and (got.input, got.lo, got.hi, got.also) == (1, 6, 6, 3)
 
 
 def test_a_number_that_a_far_line_prints_does_not_pull_the_range_there():
@@ -87,12 +118,12 @@ def test_a_word_or_a_year_that_one_line_tells_is_on_the_range_however_far():
         assert isinstance(got, OnLines) and (got.lo, got.hi) == (1, 10)
 
 
-def test_a_word_of_several_lines_widens_the_place_nearest_to_it():
-    """Of two places it may adjoin one alone."""
+def test_a_word_of_several_lines_widens_each_place_beside_it():
+    """Of two places it may adjoin both or one, and the place that is not answered is named."""
     outside = [word(line, seat=line, side="beyond", text="outside") for line in (4, 6)]
     held = [word(1, seat=1), word(1, seat=1), word(8, seat=8), word(2, 7, seat=9)]
     got = box_lines([*held, *outside], ORDER)
-    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (1, 2, 8)
+    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (1, 2, 7)
     got = box_lines([*held[:3], word(7, 10, seat=9), *outside], ORDER)
     assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (1, 1, 7)
 
@@ -188,16 +219,41 @@ def test_a_file_read_in_the_middle_of_a_sentence_is_told_by_the_line_that_reads_
     assert isinstance(got, OnLines) and (got.input, got.lo, got.hi) == (2, 1, 1)
 
 
-@given(st.lists(st.sets(st.integers(1, 10), min_size=1, max_size=3), min_size=1, max_size=8))
-def test_a_range_holds_every_line_that_one_place_of_the_text_surely_has(held):
-    """Theorem 3: where nothing outside the box parts it, each word that came from one line has it in the range."""
-    got = box_lines([word(*sorted(lines), how="written" if len(lines) == 1 else "between") for lines in held], ORDER)
-    if any(len(lines) == 1 for lines in held):
-        assert isinstance(got, OnLines) and got.also is None
-        assert all(got.lo <= min(lines) <= got.hi for lines in held if len(lines) == 1)
-    else:
-        assert isinstance(got, AmongLines)
-        assert all(got.lo <= line <= got.hi for lines in held for line in lines)
+INCLUDED = order_of([*LINES[:6], "\\input{a}", *LINES[7:]], ["cells", "of a table"])
+PLACES = st.sampled_from([(1, line) for line in range(1, 11)] + [(2, 1), (2, 2)])
+
+
+@st.composite
+def traced(draw) -> TracedWord:
+    """A word of the box that may have come from one to three lines of a manuscript or of the file its line 7 reads."""
+    at = tuple(sorted(draw(st.sets(PLACES, min_size=1, max_size=3))))
+    how: How = draw(st.sampled_from(["written", "between", "called"]))
+    came = WordLines(at, how, text=draw(st.integers(0, 2)), seat=(0, draw(st.integers(0, 9))))
+    return TracedWord(draw(st.integers(1, 4)), draw(st.booleans()), came, draw(st.sampled_from(["held", "beyond"])))
+
+
+@given(st.lists(traced(), min_size=1, max_size=8))
+def test_a_range_holds_every_line_of_every_word_or_the_answer_names_one_it_leaves_out(words):
+    """Theorem 3, over boxes in which any word may be of any line."""
+    got = box_lines(words, INCLUDED)
+    held = [word for word in words if word.side == "held"]
+    if not held:
+        assert got == NotTold()
+        return
+    assert isinstance(got, OnLines | AmongLines | CalledOn)
+    if not isinstance(got, AmongLines) and got.also is not None:
+        assert not got.lo <= got.also <= got.hi
+        return
+    named = {word.came.text for word in held if word.came is not None and not word.number}
+    for each in held:
+        assert each.came is not None
+        lines = [line if tag == got.input else 7 for tag, line in each.came.at if (got.input, tag) != (2, 1)]
+        if lines and not each.number:
+            assert all(got.lo <= line <= got.hi for line in lines)
+        elif each.is_sure and lines and each.came.at[0][0] == got.input:
+            assert got.lo <= lines[0] <= got.hi
+        elif lines and each.came.text not in named:
+            assert any(got.lo <= line <= got.hi for line in lines)
 
 
 @dataclass(frozen=True)

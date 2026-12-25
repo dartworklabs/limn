@@ -1,9 +1,9 @@
 """Which lines a box on a page is on, from where each word of the page came from (limn.platform.printed_lines).
 
-A box is answered with one range of one file. The range holds every line a word of the box surely came from, and at
-least one line of each word that may have come from several. Where the box is on two places of the text - it reaches over
-both columns of the page - the range is that of the place more of its words are on, and the other place is named.
-docs/adr/0107-lines-by-reading-order.md.
+A box is answered with one range of one file. The range holds every line that a word of the box may have come from, or
+the answer names a line it leaves out (`also`): that of another place of the text, where the box reaches over both columns
+of the page, or another line of a word that stands on several. A number and a sign are asked for one of their lines.
+docs/adr/0107-lines-by-reading-order.md, theorem 3.
 """
 
 import re
@@ -16,6 +16,8 @@ from limn.platform.tex_order import ReadingOrder
 from limn.platform.text import SourceLine
 
 _NUMBER = re.compile(r"[\W\d_]+|\W*(?:[ivxlc]+|[IVXLC]+)\W*")
+# A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
+_BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
 
 # The number SyncTeX gave an input as TeX opened it (PageRecord.names).
 InputNumber = NewType("InputNumber", int)
@@ -62,8 +64,8 @@ class Share:
 
 @dataclass(frozen=True, slots=True)
 class OnLines:
-    """The box is on lines lo..hi of an input: each word it holds came from there. also: the first line of another place
-    of the input that it holds words of, None when there is none. shares: the lines of its words, one by one."""
+    """The box is on lines lo..hi of an input: each word it holds came from there. also: a line of the input that they
+    leave out and it may hold words of, None when there is none. shares: the lines of its words, one by one."""
 
     input: InputNumber
     lo: SourceLine
@@ -85,11 +87,12 @@ class AmongLines:
 
 @dataclass(frozen=True, slots=True)
 class CalledOn:
-    """The box holds the text of macros alone, which lines lo..hi of an input call."""
+    """The box holds the text of macros alone, which lines lo..hi of an input call. also: as OnLines has it."""
 
     input: InputNumber
     lo: SourceLine
     hi: SourceLine
+    also: SourceLine | None
     shares: tuple[Share, ...]
 
 
@@ -146,27 +149,56 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     mine = [(word, lines) for word in told if (lines := [line for number, line in word.at if number == here])]
     whole = sum(word.letters for word in told)
     shares = tuple(Share(tuple(lines), word.letters / whole) for word, lines in mine)
+    asked = [(word, _lines_in(here, word, order)) for word in told]
     if not any(word.is_read for word, _ in mine):
-        every = [line for _, lines in mine for line in lines]
-        called = all(word.came is not None and word.came.how == "called" for word, _ in mine)
-        return (CalledOn if called else AmongLines)(here, min(every), max(every), shares)
+        every = [line for _, lines in asked for line in lines]
+        if all(word.came is not None and word.came.how == "called" for word, _ in mine):
+            return CalledOn(here, min(every), max(every), None, shares)
+        return AmongLines(here, min(every), max(every), shares)
     source = order.source.files.get(here, ())
     beyond = [word for word in words if word.side == "beyond" and word.is_read and word.at[0][0] == here]
     pieces = _pieces([word for word, _ in mine if word.is_sure], beyond)
-    for _, lines in mine:
-        piece, line = min(((piece, line) for piece in pieces for line in lines), key=lambda pair: pair[0].off(pair[1]))
+    for word, lines in asked:
+        _reach(word, lines, pieces, source)
+    best, *others = sorted(pieces, key=lambda piece: -piece.letters)
+    also = others[0].lo if others else _left(asked, best)
+    called = all(word.came is not None and word.came.how != "written" for word, _ in mine)
+    return (CalledOn if called else OnLines)(here, best.lo, best.hi, also, shares)
+
+
+def _lines_in(here: InputNumber, word: TracedWord, order: ReadingOrder) -> list[SourceLine]:
+    """The lines of an input that a word may have come from: its own, and those that read another input it may be of."""
+    lines = [line if number == here else order.reader(here, number) for number, line in word.at]
+    return [SourceLine(line) for line in dict.fromkeys(lines) if line is not None]
+
+
+def _reach(word: TracedWord, lines: Sequence[SourceLine], pieces: Sequence[_Piece], source: Sequence[str]) -> None:
+    """Widen the pieces to the lines next to them that the word may have come from: to each of them, as each may be the
+    one, but for a number or a sign to the nearest."""
+    far = sorted(lines, key=lambda line: min(piece.off(line) for piece in pieces))
+    for line in far[:1] if word.number else far:
+        piece = min(pieces, key=lambda piece: piece.off(line))
         if _is_next(line, piece.lo, source) or _is_next(piece.hi, line, source):
             piece.lo, piece.hi = min(piece.lo, line), max(piece.hi, line)
-    best, *others = sorted(pieces, key=lambda piece: -piece.letters)
-    if all(word.came is not None and word.came.how != "written" for word, _ in mine):
-        return CalledOn(here, best.lo, best.hi, shares)
-    return OnLines(here, best.lo, best.hi, others[0].lo if others else None, shares)
+
+
+def _left(asked: Sequence[tuple[TracedWord, Sequence[SourceLine]]], best: _Piece) -> SourceLine | None:
+    """The line nearest to the answer that it leaves out and a word of the box may have come from; None when there is none.
+    A number or a sign is asked for no more than one of its lines, and for none beside words of its text: a note's mark,
+    an item's number."""
+    named = {word.came.text for word, _ in asked if word.came is not None and not word.number}
+    out: list[SourceLine] = []
+    for word, lines in asked:
+        beyond = [line for line in lines if best.off(line)]
+        if not word.number or (len(beyond) == len(lines) and word.came is not None and word.came.text not in named):
+            out += beyond
+    return min(out, key=best.off, default=None)
 
 
 def _is_next(above: SourceLine, below: SourceLine, source: Sequence[str]) -> bool:
-    """Whether two lines of source are one, or nothing but blank lines and comments stands between them."""
+    """Whether two lines of source are one, or no line between them prints anything (_BARE)."""
     lines = source[above : below - 1]
-    return above <= below and all(not line.strip() or line.lstrip().startswith("%") for line in lines)
+    return above <= below and all(_BARE.fullmatch(line) for line in lines)
 
 
 def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:

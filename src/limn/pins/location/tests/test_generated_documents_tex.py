@@ -138,11 +138,6 @@ Heat flows in the wall.
 """)
         self.assert_from(page, "Heat", {5})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="a command between two words costs their line the bonus of a neighbour",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_footnote_is_not_the_body_text_that_repeats_it(self) -> None:
         """A note with a word in a macro of the author's, and the same words without it in the text after the note."""

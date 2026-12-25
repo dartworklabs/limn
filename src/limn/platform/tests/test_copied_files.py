@@ -4,7 +4,10 @@
 Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
 """
 
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
 
 from hypothesis import given, strategies as st
 
@@ -60,8 +63,9 @@ def test_the_row_tells_a_word_that_the_next_line_holds_too() -> None:
     assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2], [2]]
 
 
-def test_a_sign_is_told_with_the_word_beside_it() -> None:
-    """A bracket stands on many lines; it is on that of the word before it or behind it, if it may be."""
+def test_a_sign_is_told_with_the_word_beside_it_in_its_row() -> None:
+    """A bracket stands on many lines; it is on that of the word in its row, if it may be. One in a row of its own is not
+    told the line of the row beside it, but all it may be on."""
     manuscript = ["heat of the wall", "{", "cold wall }", "loss"]
     words = [
         ReadWord(0, "heat", 1, (1,)),
@@ -69,9 +73,16 @@ def test_a_sign_is_told_with_the_word_beside_it() -> None:
         ReadWord(2, "{", 2, (3, 2)),
         ReadWord(3, "cold", 3, (3,)),
         ReadWord(4, "wall", 3, (3,)),
-        ReadWord(5, "}", 4, (4, 3)),
+        ReadWord(5, "}", 3, (4, 3)),
     ]
-    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [3], [3], [3], [3]]
+    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2, 3], [3], [3], [3]]
+
+
+def test_two_places_a_line_apart_that_tell_a_word_one_line_leave_it_sure() -> None:
+    """Every word may be of the line its nodes name or of the next one, so the copy may begin at either of two places. By
+    both, each word is of the line that holds it."""
+    words = [replace(word, lines=(word.row, word.row + 1)) for word in words_of(MANUSCRIPT[4:6])]
+    assert told(words, MANUSCRIPT) == [(word.index, [word.row + 4], True) for word in words]
 
 
 def test_a_few_words_of_long_lines_are_no_copy() -> None:
@@ -122,12 +133,70 @@ def test_a_number_alone_tells_no_place() -> None:
     ),
     begin=st.integers(0, 8),
     count=st.integers(1, 6),
+    guesses=st.lists(st.sampled_from([(0,), (0, 1), (1, 0), (0, -1), (-1, 0)]), min_size=1, max_size=4),
 )
-def test_the_line_a_copied_word_is_written_on_is_among_those_told(lines: list[str], begin: int, count: int) -> None:
-    """However often the lines of a manuscript repeat, the true place of the copy is one of those told, and it is the
-    only one where the answer is called sure."""
+def test_the_line_a_copied_word_is_written_on_is_among_those_told(
+    lines: list[str], begin: int, count: int, guesses: list[tuple[int, ...]]
+) -> None:
+    """However often the lines of a manuscript repeat, and whichever of two lines the nodes beside a word name first, the
+    true place of the copy is one of those told, and it is the only one where the answer is called sure."""
     copy = lines[begin : begin + count]
-    words = words_of(copy)
+    words = [
+        replace(word, lines=tuple(word.row + off for off in guesses[word.index % len(guesses)]))
+        for word in words_of(copy)
+    ]
     for at, found, sure in told(words, lines):
         assert begin + words[at].row in found
         assert not sure or found == [begin + words[at].row]
+
+
+class Interrupted(list[str]):
+    """Lines of which the first reading stops after one line until it is let go on; any other goes through."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        """These lines, not read yet."""
+        super().__init__(lines)
+        self.reached = threading.Event()
+        self.goes_on = threading.Event()
+
+    def __iter__(self) -> Iterator[str]:
+        """The lines, one by one."""
+        stops = not self.reached.is_set()
+        for number, line in enumerate(super().__iter__()):
+            if stops and number == 1:
+                self.reached.set()
+                assert self.goes_on.wait(10)
+            yield line
+
+
+def test_a_second_request_is_told_all_lines_while_the_first_still_reads_them() -> None:
+    """Two people pick on one page at once. What the second is answered with is what it would be alone, not what the first
+    had read by then."""
+    lines = Interrupted(["heat wall", "cold wall", "warm wall"])
+    source = SourceLines({1: lines})
+    first = threading.Thread(target=lambda: source.holding("wall"))
+    first.start()
+    assert lines.reached.wait(10)
+    try:
+        assert source.holding("wall") == [(1, 1), (1, 2), (1, 3)]
+        assert [*source.letters()] == [(1, 1), (1, 2), (1, 3)]
+    finally:
+        lines.goes_on.set()
+        first.join()
+
+
+def test_a_file_read_twice_is_looked_through_once() -> None:
+    """Its lines are there by both of its numbers, but a copy of them is a copy of one place."""
+    manuscript = ["heat of the wall"]
+    source = SourceLines({1: manuscript, 3: manuscript}, again=frozenset({3}))
+    assert [found for _, found, _ in copied(words_of(manuscript), source)] == [((1, 1),)] * 4
+
+
+def test_words_whose_lines_lie_far_apart_are_told_quickly() -> None:
+    """A damaged record may name any line, and the lines in between are not gone through one by one."""
+    manuscript = ["heat of the wall", "cold air", "warm floor"]
+    words = [ReadWord(at, text, 1, (1,)) for at, text in enumerate(["heat", "of", "the", "wall"])]
+    words += [ReadWord(4, "cold", 1, (50_000_000, 2)), ReadWord(5, "air", 1, (2,))]
+    begun = time.process_time()
+    assert [found[1] for found in told(words, manuscript)] == [[1]] * 4 + [[2]] * 2
+    assert time.process_time() - begun < 1.0

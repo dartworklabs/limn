@@ -7,6 +7,8 @@ later sees its words and none of its commands (docs/adr/0107-lines-by-reading-or
 """
 
 import re
+from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -14,37 +16,44 @@ from limn.platform.tex_words import LITERAL, UNPRINTED
 
 _MASKED = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "\\%{}$[]&~#^_"})
 _MASKED_IN_URL = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "%$&~#^_"})
+# An option in brackets of a command, as a pattern. A longer one is none: a bracket that nothing closes would else be read
+# to the end of the text by each command that has one.
+OPTION = r"\[[^\]]{0,2000}\]"
 # Commands that make such an environment of the manuscript's own, by where its name stands behind them.
 _OWN_LITERAL = re.compile(
     r"\\(?:Define|Recustom|Custom|New|Renew|Declare)VerbatimEnvironment(?:Copy)?\s*\{([^{}]*)\}"
     r"|\\(?:re)?lstnewenvironment\s*\{([^{}]*)\}"
-    r"|\\(?:re)?newtcblisting(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
-    r"|\\(?:New|Renew|Provide|Declare)(?:TCBListing|TotalTCBListing|PitonEnvironment)(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
-    r"|\\newminted\s*\[([^\]]*)\]"
+    r"|\\(?:re)?newtcblisting(?:" + OPTION + r")?\s*\{([^{}]*)\}"
+    r"|\\(?:New|Renew|Provide|Declare)(?:TCBListing|TotalTCBListing|PitonEnvironment)(?:"
+    + OPTION
+    + r")?\s*\{([^{}]*)\}"
+    r"|\\newminted\s*\[([^\]]{0,2000})\]"
 )
 _OWN_MINTED = re.compile(r"\\newminted\s*\{([^{}]*)\}")  # whose environment is named after its language
-_OWN_ENVIRONMENT = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([^{}]*)\}((?:\s*\[[^\]]*\])*)\s*\{")
+_OWN_ENVIRONMENT = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([^{}]*)\}((?:\s*" + OPTION + r")*)\s*\{")
 _BEGINS_LITERAL = re.compile(r"\\(?:verbatim|VerbatimEnvironment|begin\s*\{(?:%s)\*?\})" % "|".join(LITERAL))
 _OWN_SILENT = re.compile(r"\\(?:excludecomment|specialcomment|NewCollectedCode)\s*\{([^{}]*)\}")
 _SHORT_VERB = re.compile(
     r"\\(?:(MakeShortVerb|DefineShortVerb|lstMakeShortInline|MakeShortInline)|(DeleteShortVerb|UndefineShortVerb|lstDeleteShortInline))"
-    r"\*?\s*(?:\[[^\]]*\])?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
+    r"\*?\s*(?:" + OPTION + r")?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
 )
 _QUOTES_BY_CLASS = {"ltxdoc": "|", "ltxguide": "|", "ltnews": "|", "l3doc": "|"}
-_CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_CLASS = re.compile(r"\\documentclass\s*(?:" + OPTION + r")?\s*\{([^{}]*)\}")
 # A command that quotes what follows it, any other command, a sign, and what begins a comment.
 _STEP = re.compile(
     r"\\(?P<quotes>verb|Verb|spverb|lstinline|mintinline|url|path|nolinkurl|href)(?![A-Za-z@])\*?|\\.|(?P<comment>%)|(?P<sign>[^\w\s\\])",
     re.DOTALL,
 )
-_OPTION = re.compile(r"\s*\[[^\]]*\]")
+_OPTION = re.compile(r"\s*" + OPTION)
 _LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
 _IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
+_BRACES = re.compile(r"\\.|[{}\[\]]", re.DOTALL)
 _ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
-_ENDS_DOCUMENT = re.compile(r"\\end\s*\{document\}")
+# The first two are no edge: a line break, and a command that is printed by its letters.
+_ENVIRONMENT_EDGE = re.compile(r"\\\\|\\string\s*\\|\\(?:(begin)|end)\s*\{([^{}]*)\}")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
-_NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
+NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,14 +83,42 @@ class Code:
     goes_on: tuple[bool, ...]
 
 
-def group_end(text: str, start: int) -> int | None:
-    """Where the group in braces that opens at start in text ends, right behind its brace; None when it never does."""
-    depth = 0
-    for found in re.compile(r"\\.|[{}]", re.DOTALL).finditer(text, start):
-        depth += (found[0] == "{") - (found[0] == "}")
-        if not depth:
-            return found.end()
-    return None
+class Groups:
+    """Where the groups in braces and the options in brackets of a text end. The text is gone through once, when the first
+    is asked for: thousands of groups that never close cost no more than one."""
+
+    def __init__(self, text: str) -> None:
+        """text: code, a line of it or a whole file."""
+        self.text: str = text
+        self._ends: dict[int, int] | None = None
+
+    def end(self, start: int) -> int | None:
+        """Where what opens at start ends, right behind its brace or bracket; None when it never does or nothing opens
+        there. An option ends at the first bracket that no group in it holds."""
+        if self._ends is None:
+            self._ends = _ends_of(self.text)
+        return self._ends.get(start)
+
+
+def _ends_of(text: str) -> dict[int, int]:
+    """For each brace and bracket of text that opens something, where that ends (Groups.end)."""
+    ends: dict[int, int] = {}
+    groups: list[int] = []
+    options: list[list[int]] = [[]]  # the brackets open in the text itself and in each of groups
+    for found in _BRACES.finditer(text):
+        sign, at = found[0], found.start()
+        if sign == "{":
+            groups.append(at)
+            options.append([])
+        elif sign == "[":
+            options[-1].append(at)
+        elif sign == "]":
+            ends.update(dict.fromkeys(options[-1], at + 1))
+            options[-1].clear()
+        elif sign == "}" and groups:
+            ends[groups.pop()] = at + 1
+            options.pop()
+    return ends
 
 
 def quoting(files: Iterable[Sequence[str]]) -> Quoting:
@@ -95,9 +132,11 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
             literal.update(name.strip() for name in found.groups() if name)
         literal.update(f"{found[1].strip()}code" for found in _OWN_MINTED.finditer(text))
         silent.update(found[1].strip() for found in _OWN_SILENT.finditer(text))
-        for found in _OWN_ENVIRONMENT.finditer(text):
-            end = group_end(text, found.end() - 1)
-            if end is not None and _BEGINS_LITERAL.search(text, found.end(), end) is not None:
+        groups, literals = Groups(text), [found.span() for found in _BEGINS_LITERAL.finditer(text)]
+        for found in _OWN_ENVIRONMENT.finditer(text) if literals else ():
+            end = groups.end(found.end() - 1)
+            first = bisect_left(literals, (found.end(), 0))
+            if end is not None and first < len(literals) and literals[first][1] <= end:
                 literal.add(found[1].strip())
         for found in _CLASS.finditer(text):
             signs.update(_QUOTES_BY_CLASS.get(found[1].strip(), ""))
@@ -110,9 +149,10 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
     return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), begins)
 
 
-def _quoted(line: str, start: int, command: str) -> tuple[int, int] | None:
-    """From where to where what a command quotes stands in line, whose name ends at start; None when it quotes nothing
-    there: its name alone is given, or it goes on in the next line."""
+def _quoted(groups: Groups, start: int, command: str) -> tuple[int, int] | None:
+    """From where to where what a command quotes stands in the line that groups are of, whose name ends at start; None
+    when it quotes nothing there: its name alone is given, or it goes on in the next line."""
+    line = groups.text
     if command in ("lstinline", "mintinline", "Verb") and (option := _OPTION.match(line, start)) is not None:
         start = option.end()
     if command == "mintinline":
@@ -124,7 +164,7 @@ def _quoted(line: str, start: int, command: str) -> tuple[int, int] | None:
     if not sign or sign.isalpha() or sign in " }]":
         return None
     if sign == "{" and command not in ("verb", "spverb"):
-        end = group_end(line, start)
+        end = groups.end(start)
         return None if end is None else (start + 1, end - 1)
     end = line.find(sign, start + 1)
     return None if end < 0 or command in _IN_BRACES and sign in "[,.;:)" else (start + 1, end)
@@ -144,12 +184,13 @@ class _Lines:
             return line
         out: list[str] = []
         done = at = 0
+        groups = Groups(line)
         while (step := _STEP.search(line, at)) is not None:
             at = step.end()
             if step["comment"]:
                 return "".join((*out, line[done : step.start()]))
             if step["quotes"]:
-                held, table = _quoted(line, at, step["quotes"]), _MASKED
+                held, table = _quoted(groups, at, step["quotes"]), _MASKED
                 if step["quotes"] in _IN_BRACES:
                     table = _MASKED_IN_URL
             elif step["sign"] in self.signs:
@@ -167,6 +208,43 @@ class _Lines:
         return code
 
 
+class _DocumentEnd:
+    """Where TeX stops reading a file: right behind the first \\end{document} that no other environment is open around.
+    One within an environment would be an error, so it is shown there as it is written. When a command of the
+    manuscript's opens or closes environments, each \\end{document} may look to be in one: then it is the last."""
+
+    def __init__(self) -> None:
+        """No line was read yet."""
+        self._open: Counter[str] = Counter()  # the environments that are open, but for those begun above the document
+        self._begun: bool = False
+        self._is_first: bool = False
+        self.line: int = 0
+        self.column: int = 0  # 0 where there was no end yet
+
+    def read(self, line: int, code: str) -> None:
+        """Take the code of the file's next line, whose number is line, 0 the first."""
+        for edge in () if self._is_first else _ENVIRONMENT_EDGE.finditer(code):
+            if edge[2] is None:
+                continue
+            name = edge[2].strip()
+            if edge[1]:
+                if name == "document" and not self._begun:
+                    self._open.clear()
+                    self._begun = True
+                else:
+                    self._open[name] += 1
+                continue
+            if name == "document":
+                self.line, self.column = line, edge.end()
+                if not self._open:
+                    self._is_first = True
+                    return
+            if self._open[name] > 1:
+                self._open[name] -= 1
+            else:
+                del self._open[name]
+
+
 def code_of(lines: Sequence[str], how: Quoting) -> Code:
     """The code of a file whose manuscript quotes so."""
     out: list[str] = []
@@ -177,7 +255,7 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
     inside = ""  # the literal environment a line is in
     false = 0  # how many conditions deep a false one is
     ended = False
-    end = 0, 0  # where the last \\end{document} ends: its line and its column; one before that is a quoted one
+    end = _DocumentEnd()
     for line in lines:
         if inside:
             closes = "\\end{%s}" % inside in line
@@ -193,15 +271,14 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
         inside = how.opened_in(code) or ""
         if (stop := _ENDS_FILE.search(code)) is not None:
             code, ended = code[: stop.end()], True
-        if (stop := _ENDS_DOCUMENT.search(code)) is not None:
-            end = len(out), stop.end()
+        end.read(len(out), code)
         out.append(code)
         blank.append(not ended and not line.strip())
         literal.append(False)
         goes_on.append(code[-1:].isalpha() and line.startswith(f"{code}%"))
-    if end[1]:
-        last, more = end[0], len(lines) - end[0] - 1
-        out[last:] = [out[last][: end[1]], *[""] * more]
+    if end.column:
+        last, more = end.line, len(lines) - end.line - 1
+        out[last:] = [out[last][: end.column], *[""] * more]
         for kept in (blank, literal, goes_on):
             kept[last:] = [False] * (more + 1)
     if lines and not lines[-1]:
@@ -226,6 +303,6 @@ def _without_false(code: str, depth: int) -> tuple[str, int]:
             return "".join(kept), depth
         at = step.end()
         if step[1]:
-            depth += step[1] not in _NOT_CONDITIONS
+            depth += step[1] not in NOT_CONDITIONS
         elif step[2] == "fi" or depth == 1:
             depth -= 1

@@ -22,7 +22,7 @@ from limn.platform.read_windows import TELLING, Bounds, Window, in_order
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices
+from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, claimed
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -30,6 +30,8 @@ WORD_SPACE = 0.9  # the widest space between two words of one text, in heights o
 COPIED_SHARE = (
     0.8  # of the words of a paragraph another file prints, how many the manuscript holds where it is from there
 )
+
+LINES_APART_MAX = 200  # how many lines a word of another file may be on for them to be looked at one by one
 
 ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
 
@@ -45,7 +47,8 @@ class _OfAnother:
     """Words of one paragraph (their numbers) that a file which is not the manuscript's prints, that file's number among
     the inputs, and the line of it. since: the first line of that file that a node of the paragraph names; for one whose
     nodes name none but the line that ended it, the line before that. read: for each word the lines of that file it may
-    be on, the likeliest first. rows: the row each word is printed in."""
+    be on, the likeliest first, none for one that may be on more than LINES_APART_MAX. rows: the row each word is printed
+    in."""
 
     input: int
     line: int
@@ -55,10 +58,9 @@ class _OfAnother:
     rows: tuple[int, ...]
 
 
-def _opens(row: Node) -> int:
-    """The row of a paragraph that row is, or that holds it, when that begins with a box, else 0 (PlacedWord)."""
-    line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
-    return line.at if line.kids and line.kids[0].is_box else 0
+def _line(row: Node) -> Node:
+    """The row of a paragraph that row is, or that holds it."""
+    return next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
 
 
 def _labels(box: Node) -> bool:
@@ -67,7 +69,7 @@ def _labels(box: Node) -> bool:
     for one, outer in pairwise(boxes_around(box)):
         if outer.kind != "(":
             break
-        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in ("k", "g"))), None)
+        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in "kg$")), None)
         if first is not one:
             return False
         inner = True
@@ -98,8 +100,10 @@ def _placed(
         at = (row.at, float(index)) if loose else (spot.at, spot.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
-            opens, counts = _opens(row), text.isdigit() and _labels(row)
-            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=opens, counts=counts))
+            line = _line(row)
+            opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
+            level = (round(word.bottom), word.bottom) if loose else (row.at, row.v)
+            placed.append(PlacedWord(index, text, unit, *level, at, told[0], False, line.at, opens, counts))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
@@ -112,8 +116,8 @@ def _placed(
 
 def _read_at(spot: Spot, bounds: Bounds) -> tuple[tuple[int, int], tuple[int, ...]] | None:
     """The input that is not the manuscript's from which TeX read the word at spot, with the line the first node beside it
-    names, and the lines the word may be on, the likeliest first; None when no node tells of such an input. What ends a
-    row is made as the next line is read, or as the paragraph ends."""
+    names, and the lines the word may be on, the likeliest first, none when they are more than LINES_APART_MAX; None when no
+    node tells of such an input. What ends a row is made as the next line is read, or as the paragraph ends."""
     kids = spot.row.kids
     before = next(filter(None, map(bounds.foreign, _nearest(kids, spot.before, len(kids)))), None)
     after = next(filter(None, map(bounds.foreign, _nearest(kids, -1, spot.after))), None)
@@ -127,7 +131,8 @@ def _read_at(spot: Spot, bounds: Bounds) -> tuple[tuple[int, int], tuple[int, ..
     if before is None or after is None or before[0] != after[0] or not before[1] <= after[1]:
         known = before or after
         return None if known is None else (known, (known[1],))
-    return before, tuple(range(after[1], before[1] - 1, -1))
+    apart = after[1] - before[1]
+    return before, () if apart >= LINES_APART_MAX else tuple(range(after[1], before[1] - 1, -1))
 
 
 def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAnother]:
@@ -140,7 +145,7 @@ def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAno
     printed: dict[int, int] = {}
     for index, spot in enumerate(spots):
         if spot is not None:
-            row = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+            row = _line(spot.row)
             whole = bounds.paragraph(row)  # with the boxes in it, such as an entry's number
             rows[whole[0].at], printed[index] = whole, row.at
             paragraphs.setdefault(whole[0].at, []).append(index)
@@ -173,7 +178,8 @@ def _read_back(
 ) -> Iterator[tuple[int, WordLines]]:
     """The words of the paragraphs that a file prints which is not the manuscript's and no list of its headings, by their
     number. One that the manuscript holds word for word in one place, or nearly so, was written to that file from there:
-    a note that is printed among the references or at the end. Any other is that file's."""
+    a note that is printed among the references or at the end. Any other is that file's, and so is a word of such a text
+    that may be on too many lines of the file to say which of the manuscript's it is on."""
     order = bounds.order
     files: dict[int, list[_OfAnother]] = {}
     for other in others:
@@ -185,12 +191,18 @@ def _read_back(
             ReadWord(index, folded(words[index].text), row, lines)
             for other in paragraphs
             for index, row, lines in zip(other.words, other.rows, other.read, strict=True)
+            if lines
         ]
         found = list(copied(read, order.source))
         for index, at, is_sure in found:
             yield index, WordLines(at, "written" if is_sure else "between", texts[index], (0, float(index)))
         if not found:
             yield from _read_paragraphs(words, order, paragraphs)
+            continue
+        for other in paragraphs:
+            for index, lines in zip(other.words, other.read, strict=True):
+                if not lines:
+                    yield index, WordLines(((other.input, other.since),), "read", texts[index], (0, float(index)))
 
 
 def _read_paragraphs(
@@ -286,7 +298,7 @@ def _blocks(
     if len(rows) == len(placed):
         blocks: dict[int, list[PlacedWord]] = {}
         for word, row in zip(placed, rows, strict=True):
-            line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
+            line = _line(row)
             blocks.setdefault(bounds.paragraph(line)[0].at, []).append(word)
         for block in blocks.values():
             yield sorted(block, key=lambda word: word.order)
@@ -350,7 +362,7 @@ def _between_rows(
         spot = spots[word.index]
         if word.furniture or spot is None:
             continue
-        line = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+        line = _line(spot.row)
         if line.parent is not None and line.parent.kind == "[" and line.kind == "(":
             columns.setdefault(line.parent.at, {}).setdefault(line.at, []).append(word)
     loose = {word.unit for word in placed if (at := out[word.index]) is not None and len(at.at) > 1}
@@ -432,7 +444,10 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
         units.setdefault(word.unit, []).append(word)
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
-        told = lines_of_head(order, unit) if unit[0].furniture else Laying(order, unit).lines()
+    laid = {number: Laying(order, unit) for number, unit in units.items() if not unit[0].furniture}
+    claims = claimed([text for laying in laid.values() for text in laying.texts])
+    for number, unit in units.items():
+        told = laid[number].lines(claims) if number in laid else lines_of_head(order, unit)
         for word, lines in zip(unit, told, strict=True):
             out[word.index] = replace(lines, text=word.unit, seat=word.order)
 

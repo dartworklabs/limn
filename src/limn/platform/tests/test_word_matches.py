@@ -67,3 +67,10 @@ def test_a_long_word_weighs_no_more_than_eight_letters_and_a_hangul_syllable_two
     """The rest of a long word says no more about its place."""
     assert (weight_of("of"), weight_of("conductivity"), weight_of("벽"), weight_of("열전도율은")) == (2, 8, 2, 8)
     assert runs_in("열-손실 (a_1) ∑ 5%") == ["열", "손실", "a", "1", "∑", "5"]
+
+
+def test_a_text_of_many_short_stretches_is_told_all_of_them():
+    """A page of names that the source holds in another order is as many matches as it has names, each beside others."""
+    names = [f"na{number:04}x fa{number:04}y" for number in range(1200)]
+    came = found(" ".join(reversed(names)), *names)
+    assert came == [(" ".join(runs_in(name)), [[line]]) for line, name in reversed([*enumerate(names, 1)])]

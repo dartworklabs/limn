@@ -146,3 +146,14 @@ def test_any_order_of_lines_is_answered_and_never_raises(tmp_path_factory, lines
     got = shipped(tmp_path_factory.mktemp("any"), HEAD + "\n".join(lines) + "\n")
     assert len(got) <= sum(line.startswith("{") for line in "\n".join(lines).splitlines())
     assert all(left.name == MAIN and left.line in (3, 4) for left in got)
+
+
+@pytest.mark.parametrize(
+    ("unit", "line"), [("9" * 310, 40), ("1", "9" * 4301)], ids=["a unit", "a line no number is read from"]
+)
+def test_a_file_with_a_number_that_no_page_has_tells_nothing(tmp_path, unit, line):
+    """It is damaged, and answered as any other file that is not SyncTeX's."""
+    head = HEAD.replace("Output", f"Unit:{unit}\nOutput")
+    path = tmp_path / "main.synctex.gz"
+    path.write_bytes(gzip.compress((head + sheet(1, lines_at((20, 7, 2), (32, 7, 2)), line=line)).encode()))
+    assert read_pages(path) == PagesRecord()

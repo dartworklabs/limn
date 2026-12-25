@@ -10,31 +10,43 @@ tex_reader.
 """
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 
 from limn.platform.copied_files import SourceLines
-from limn.platform.tex_code import Code, code_of, quoting
-from limn.platform.tex_macros import Definition, Definitions, definitions
-from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template, text_of
+from limn.platform.tex_code import OPTION, Code, code_of, quoting
+from limn.platform.tex_macros import Definition, Definitions, NotTaken, definitions
+from limn.platform.tex_meanings import Meanings, Read
+from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Spent, Template, Texts, text_of
 
 MACRO_DEPTH = 4  # how deep a macro's text may call other macros and still be put in
 MACRO_PARTS_MAX = 400  # the words of one macro's text that are put in at a call
 OPTION_LINES_MAX = 6  # the lines an option in brackets may go on for: a bracket that closes later is text
 NESTED_INPUTS_MAX = 40
+LETTERS_PER_WORD = 5  # how the reading of a text again is counted among the words that are put in
 _UNREAD = (".sty", ".cls", ".clo", ".def")  # the endings of files that only define
 
 _INPUT = re.compile(
     r"\\(?:input|include|subfile|subfileinclude|InputIfFileExists)(?![A-Za-z@])\s*(?:\{([^{}]*)\}|([^\s{}\\]+))"
     r"|\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]*)\}"
-    r"|\\(bibliography|printbibliography)(?![A-Za-z@])(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})?"
+    r"|\\(bibliography|printbibliography)(?![A-Za-z@])(?:\s*" + OPTION + r")?(?:\s*\{[^{}]*\})?"
 )
+# What asks for a package or, by its first group, for a class.
+_ASKS = re.compile(
+    r"\\(?:usepackage|(documentclass|LoadClass(?:WithOptions)?)|RequirePackage(?:WithOptions)?)(?![A-Za-z@])\s*(?:"
+    + OPTION
+    + r"\s*)?\{([^{}]*)\}"
+)
+_LINE_END = re.compile(r"\n")
 
 
 @dataclass(slots=True)
 class _Layout:
     """The places while they are laid out: of each, the input, the line, its code, and whether it stands alone (not
-    followed in one run by the place after it, which is another file's that nothing names)."""
+    followed in one run by the place after it, which is another file's that nothing names). `named`: for each input that a
+    line names, that line's input, the line and where in its code the name stands."""
 
     tags: list[int] = field(default_factory=list)
     lines: list[int] = field(default_factory=list)
@@ -45,6 +57,7 @@ class _Layout:
     stretch: list[int] = field(default_factory=list)
     first: dict[tuple[int, int], int] = field(default_factory=dict)
     last: dict[tuple[int, int], int] = field(default_factory=dict)
+    named: dict[int, tuple[int, int, int]] = field(default_factory=dict)
 
     def put(self, tag: int, line: int, code: str, *, blank: bool, literal: bool, goes_on: bool, stretch: int) -> None:
         """Add a place."""
@@ -77,7 +90,8 @@ class ReadingOrder:
     and captions, which a table of contents or a list of figures prints again, `moved` those and what else TeX keeps and
     prints elsewhere, in a title or in the heads of the pages, and `lists` the places of the commands that print a list, by the ending of the file TeX reads it
     from. `begins`: where the text begins, None when no \\begin{document} was read. `literal[p]`: whether p's
-    line is printed as it is written, each in a row of its own. `source`: the files as they are written."""
+    line is printed as it is written, each in a row of its own. `source`: the files as they are written. `is_whole`: False
+    for a manuscript that puts in more than is read (tex_reader.Spent), whose words are not told."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
@@ -94,6 +108,7 @@ class ReadingOrder:
     source: SourceLines
     _first: Mapping[tuple[int, int], int]
     _last: Mapping[tuple[int, int], int]
+    is_whole: bool = True
 
     def first(self, tag: int, line: int) -> int | None:
         """The place where input tag's line starts to be read."""
@@ -144,6 +159,7 @@ def _laid_out(codes: Mapping[int, Code], names: Mapping[int, str]) -> _Layout:
                 if child is None:
                     continue
                 waiting.remove(child)
+                layout.named[child] = tag, number, call.start()
                 layout.put(
                     tag, number, text[at : call.end()], blank=False, literal=False, goes_on=False, stretch=stretch
                 )
@@ -171,53 +187,138 @@ def _read_whole(layout: _Layout) -> None:
             layout.last[layout.tags[place - 1], layout.lines[place - 1]] = min(end, len(layout.lines) - 1)
 
 
-class _Own:
-    """The manuscript's own commands and environments by name, and what a call of each puts in (tex_reader.Template),
-    worked out when first asked."""
+class _Source:
+    """Where TeX reads the code of a manuscript's files: those that are laid out, and those that only define, each at the
+    line that asks for it."""
 
-    def __init__(self, codes: Sequence[Code]) -> None:
-        """codes: the files that may define them, in the order TeX opened them."""
-        self._defined: Definitions = definitions(
-            "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
-            for code in codes
-        )
-        self._known: dict[tuple[bool, str], Template | None] = {}
+    def __init__(self, codes: Mapping[int, Code], names: Mapping[int, str], layout: _Layout) -> None:
+        """codes: the files by the number of the input; names: how the build called them."""
+        self._layout: _Layout = layout
+        self._texts: Mapping[int, str] = {
+            tag: "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
+            for tag, code in codes.items()
+        }
+        self._defined: Mapping[int, Definitions] = {tag: definitions(text) for tag, text in self._texts.items()}
+        self._begins: Mapping[int, Sequence[int]] = {
+            tag: [0, *(found.end() for found in _LINE_END.finditer(text))] for tag, text in self._texts.items()
+        }
+        self._places: dict[tuple[int, int], list[int]] = {}  # by input and line
+        for place, line in enumerate(zip(layout.tags, layout.lines, strict=True)):
+            self._places.setdefault(line, []).append(place)
+        # By input what asks for it: another input and where in its code. What nothing asks for may be read anywhere.
+        self._asked: dict[int, tuple[int, int]] = {
+            tag: (by, self._begins[by][line - 1] + at) for tag, (by, line, at) in layout.named.items()
+        }
+        laid_out = [tag for tag in sorted(codes) if (tag, 1) in layout.first]
+        self._ask(laid_out, {tag: names[tag] for tag in sorted(codes) if (tag, 1) not in layout.first})
+
+    def _ask(self, asking: list[int], waiting: dict[int, str]) -> None:
+        """Find what of asking, and of the files these ask for, asks for each of the files waiting, by its name."""
+        for by in asking:
+            for found in _ASKS.finditer(self._texts[by]) if waiting else ():
+                for asked in found[2].split(","):
+                    tail = _tail(asked.strip() + (".cls" if found[1] else ".sty"))
+                    tag = next((tag for tag, name in waiting.items() if _tail(name)[-len(tail) :] == tail), None)
+                    if tag is not None:
+                        del waiting[tag]
+                        self._asked[tag] = by, found.start()
+                        asking.append(tag)
+
+    def _place(self, tag: int, at: int) -> int:
+        """The place where the sign at `at` of an input's code is read: of one that only defines, that of the line that
+        asks for it."""
+        while (tag, 1) not in self._layout.first:
+            tag, at = self._asked[tag]
+        line = bisect_right(self._begins[tag], at)
+        pieces = self._places[tag, line]
+        column = at - self._begins[tag][line - 1]
+        for place in pieces[:-1]:
+            column -= len(self._layout.code[place])
+            if column < 0:
+                return place
+        return pieces[-1]
+
+    def files(self) -> Iterator[tuple[Definitions, Read]]:
+        """What each file defines and where it is read, in the order TeX opened them. One that no line asks for may be
+        read anywhere, and one asked for in a group or a condition not at all."""
+        for tag, defined in sorted(self._defined.items()):
+            is_loose, by = False, tag
+            while by in self._asked:
+                by, at = self._asked[by]
+                is_loose = is_loose or self._defined[by].is_loose(at)
+            if by == min(self._defined):
+                yield defined, Read(partial(self._place, tag), is_loose)
+            else:
+                yield defined, Read(lambda _: -1, is_loose=True)
+
+
+class _Own:
+    """The manuscript's own commands and environments by name, and what a call of each puts in (tex_reader.Template) at the
+    place that is read, worked out when first asked."""
+
+    def __init__(self, files: Sequence[tuple[Definitions, Read]], spent: Spent) -> None:
+        """files: what the files define and where they are read. spent: how much of their texts was put in."""
+        self._spent: Spent = spent
+        self._means: Meanings = Meanings(files)
+        self._known: dict[tuple[Definition, tuple[int, int] | None], Template | None] = {}
+        self._varies: bool = False  # whether the text that is read holds a name that means something else elsewhere
         self._depth: int = 0
 
-    def command(self, name: str) -> Template | None:
-        """What a call of \\name puts in, None when the manuscript does not define it or it calls others too deep."""
-        definition = self._defined.commands.get(name)
-        if definition is None or (name in KNOWN and "\\@" in definition.code):  # a heading made by LaTeX's own means
-            return None
-        return self._read((False, name), definition)
+    def move_to(self, place: int) -> None:
+        """Go to the place that is read."""
+        self._means.move_to(place)
 
-    def environment(self, name: str) -> Template | None:
+    def command(self, name: str) -> tuple[str, Template | NotTaken | None]:
+        """The command that \\name is here, itself or the one that \\let made it the same as, and what a call of it puts in;
+        None when the manuscript does not define it or it calls others too deep."""
+        self._varies = self._varies or self._means.varies(name, is_environment=False)
+        called, definition = self._means.command(name)
+        match definition:
+            case Definition(code=code):  # a heading made by LaTeX's own means is LaTeX's
+                return called, None if called in KNOWN and "\\@" in code else self._read(definition)
+            case NotTaken() | None:
+                return called, definition
+
+    def environment(self, name: str) -> Template | NotTaken | None:
         """The same of an environment."""
-        definition = self._defined.environments.get(name)
-        return None if definition is None else self._read((True, name), definition)
+        self._varies = self._varies or self._means.varies(name, is_environment=True)
+        definition = self._means.environment(name)
+        match definition:
+            case Definition():
+                return self._read(definition)
+            case NotTaken() | None:
+                return definition
 
-    def other(self, name: str) -> str | None:
-        """The command that \\let made \\name the same as, None when none did."""
-        return self._defined.others.get(name)
-
-    def _read(self, key: tuple[bool, str], definition: Definition) -> Template | None:
-        """definition as a call puts it in."""
-        if key in self._known:
-            return self._known[key]
+    def _read(self, definition: Definition) -> Template | None:
+        """definition as a call puts it in. A text that holds a name of several meanings is read anew where one of them
+        changes."""
+        for key in ((definition, None), (definition, self._means.now)):
+            if key in self._known:
+                self._varies = self._varies or key[1] is not None
+                return self._known[key]
         if self._depth >= MACRO_DEPTH:
             return None
+        key = definition, self._means.now
         self._known[key] = None  # one that calls itself puts in nothing more
+        around, self._varies = self._varies, False
         self._depth += 1
         begins, heads = self._parts(definition.code)
         ends, _ = self._parts(definition.ends)
         defaults = {number: self._parts(code)[0] for number, code in definition.defaults}
         self._depth -= 1
-        known = self._known[key] = Template(begins, ends, definition.takes, heads, defaults)
+        known = Template(begins, ends, definition.takes, heads, defaults)
+        del self._known[key]
+        if self._varies:
+            self._known[key] = known
+            self._spent.takes(1 + len(definition.code) // LETTERS_PER_WORD)
+        else:
+            self._known[definition, None] = known
+        self._varies = self._varies or around
         return known
 
     def _parts(self, code: str) -> tuple[tuple[Part, ...], bool]:
         """What the text of a definition puts in, and whether it makes a heading."""
-        reader = Reader(self)
+        reader = Reader(self, self._spent)
         reader.read(code)
         parts = reader.template()
         if len(parts) > MACRO_PARTS_MAX:
@@ -247,11 +348,17 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
     how = quoting(texts[tag] for tag in sorted(texts))
     files = {tag: code_of(texts[tag], how) for tag in sorted(texts)}
     layout = _laid_out({tag: code for tag, code in files.items() if not names[tag].endswith(_UNREAD)}, names)
-    reader = Reader(_Own([*files.values()]))
+    spent = Spent()
+    own = _Own([*_Source(files, names, layout).files()], spent)
+    reader = Reader(own, spent)
     for place, code in enumerate(layout.code):
+        own.move_to(place)
         below = layout.code[place + 1 : place + OPTION_LINES_MAX]
         blank, literal, cut = layout.blank[place], layout.literal[place], layout.goes_on[place]
         reader.read(code, blank=blank, literal=literal, cut=cut, below=below)
+    atoms, listed, moved = (
+        (Texts() if spent.is_over else texts).atoms() for texts in (reader.printed, reader.listed, reader.moved)
+    )
     return ReadingOrder(
         tags=tuple(layout.tags),
         lines=tuple(layout.lines),
@@ -259,15 +366,17 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         opened=tuple(reader.opened),
         starts=tuple(_starts(layout, reader.opened)),
         prints=tuple(reader.prints),
-        atoms=reader.printed.atoms(),
-        listed=reader.listed.atoms(),
-        moved=reader.moved.atoms(),
+        atoms=atoms,
+        listed=listed,
+        moved=moved,
         begins=next((place for place, code in enumerate(layout.code) if "\\begin{document}" in code), None),
         literal=tuple(layout.literal),
         lists=reader.lists,
         source=SourceLines(
-            {tag: texts[tag] for tag in sorted({names[tag]: tag for tag in sorted(texts, reverse=True)}.values())}
+            {tag: texts[tag] for tag in sorted(texts)},
+            again=frozenset(texts) - {*{names[tag]: tag for tag in sorted(texts, reverse=True)}.values()},
         ),
         _first=layout.first,
         _last=layout.last,
+        is_whole=not spent.is_over,
     )

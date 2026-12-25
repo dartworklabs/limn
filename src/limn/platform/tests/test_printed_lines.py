@@ -7,16 +7,19 @@ words repeat, the line a word is written on is among the lines answered; and a w
 Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
+import time
+
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from limn.platform.page_nodes import WordLines
+from limn.platform.page_nodes import Node, PageRecord, WordLines
 from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
+from limn.platform.word_matches import APART_WEIGHT_MIN, weight_of
 from tests.support.helpers_model_tex import Sheet, Word, Writer
 
-COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12")
+COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
 WORDS = st.sampled_from(COMMON)
 TEXTS = st.lists(st.tuples(WORDS, st.booleans()), min_size=1, max_size=12)
 
@@ -42,8 +45,10 @@ def answered(folder, writer: Writer, sheet: Sheet) -> list[tuple[Word, WordLines
 @st.composite
 def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
     """A manuscript of paragraphs, footnotes, floats, macros and formulas, and the page TeX puts out of it. unique: each
-    word of the text is written once."""
-    writer = Writer(counts_from=draw(st.integers(1, 12)))  # so that TeX soon counts the 12 that the text writes too
+    word of the text is written once. The references that stand in a row there print less together than what another text
+    must hold to be taken for theirs (APART_WEIGHT_MIN): no record tells such a row from that text."""
+    counts_from = draw(st.integers(1, 12) | st.integers(2020, 2026))
+    writer = Writer(counts_from)  # so that TeX soon counts the 12 or the 2026 that the text writes too
     count = iter(range(10_000))
 
     def spelled(text: str) -> str:
@@ -56,12 +61,19 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
 
     for _ in range(draw(st.integers(1, 4))):
         if draw(st.integers(0, 3)) == 0:
-            writer.figure([(spelled(text), breaks) for text, breaks in draw(TEXTS)])
+            writer.figure([(spelled(text), breaks) for text, breaks in draw(TEXTS)], numbered=draw(st.booleans()))
         items = []
+        referred = 0.0
         for _ in range(draw(st.integers(1, 40))):
-            kind = draw(st.sampled_from(("word",) * 12 + ("ref", "kept", "math", "note", "boxed")))
+            kind = draw(st.sampled_from(("word",) * 12 + ("ref", "kept", "math", "name", "note", "boxed")))
+            named = draw(st.lists(WORDS, min_size=1, max_size=2)) if kind == "name" else ["2026"] * (kind == "ref")
+            referred = referred + sum(map(weight_of, named)) if named else 0.0
+            if referred >= APART_WEIGHT_MIN:
+                kind, referred = "word", 0.0
             if kind == "word":
                 items.append(writer.word(spelled(draw(WORDS))))
+            elif kind == "name":
+                items += writer.name([spelled(text) for text in named])
             elif kind == "note":
                 items += [writer.word(spelled(draw(WORDS)))]
                 items.append(
@@ -101,7 +113,7 @@ def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
     writer, sheet = made
     source = "\n".join(writer.source)
     for word, came in answered(folder, writer, sheet):
-        if word.text.startswith("q"):
+        if word.text.startswith("q") and word.text in source:
             assert source.count(word.text) == 1
             assert {line for _tag, line in came.at} == word.truth, (word, came, writer.source)
 
@@ -112,19 +124,19 @@ def _told(folder, writer: Writer) -> list[tuple[str, frozenset[int], set[int]]]:
     return [(word.text, word.truth, {line for _tag, line in at.at}) for word, at in came if word.truth]
 
 
-def test_a_number_that_a_command_prints_is_told_both_lines_where_the_caption_before_it_holds_the_same(folder):
-    """The caption, whose last word is 12, is printed elsewhere, so the 12 that begins the paragraph may be \\ref's."""
+def test_a_number_that_a_command_prints_is_told_its_line_where_the_caption_before_it_holds_the_same(folder):
+    """The caption, whose last word is 12, stands in a list of its own, so the 12 that begins the paragraph is \\ref's."""
     writer = Writer(counts_from=12)
-    writer.figure([("12", False)])
+    writer.figure([("12", False)], numbered=False)
     writer.close([*writer.command("ref"), writer.space(breaks=True), writer.word("the")])
-    assert ("12", {7}, {5, 7}) in _told(folder, writer)
+    assert ("12", {7}, {7}) in _told(folder, writer)
 
 
 def test_a_word_is_not_told_the_command_of_a_caption_for_the_sake_of_the_number_after_it(folder):
     """Of "a 12", printed after a caption that is 12: the caption tells no more of the number than the \\ref that may print
     it, so the word before it stays where the text has it."""
     writer = Writer(counts_from=12)
-    writer.figure([("12", False)])
+    writer.figure([("12", False)], numbered=False)
     writer.close([writer.word("a"), writer.space(breaks=True), *writer.command("ref")])
     assert all(truth & told for _, truth, told in _told(folder, writer))
 
@@ -154,11 +166,29 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     assert all(truth & told for _, truth, told in _told(folder, writer))
 
 
+def test_the_mark_of_a_note_makes_the_words_of_a_reference_beside_it_no_text_of_their_own(folder):
+    """Of "the 12 the loss", where 12 is the mark of a note and \\nameref prints the rest: a caption that holds these three
+    words is not told for them, though they weigh enough together to be found on their own."""
+    writer = Writer(counts_from=12)
+    writer.figure([("the", False)], numbered=False)
+    writer.close([writer.word("the")])
+    writer.figure([("12", False), ("the", False), ("loss", False)], numbered=False)
+    writer.close(
+        [
+            writer.word("the"),
+            writer.note([("the", False)], whole=False),
+            writer.space(breaks=False),
+            *writer.name(["the", "loss"]),
+        ]
+    )
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
 def test_a_number_that_the_row_begins_with_in_a_box_may_be_the_one_the_source_writes(folder):
     """Of "12 12", one written in the box that the row begins with and \\ref's on the next line: that a box there holds the
     number of an item as a rule is no reason to tell the second the line of the first, and the first the caption above."""
     writer = Writer(counts_from=12)
-    writer.figure([("the", False)])
+    writer.figure([("the", False)], numbered=False)
     writer.write("\\mbox{")
     held = [writer.word("12")]
     writer.write("}")
@@ -177,3 +207,26 @@ def test_the_last_number_of_a_note_that_equals_the_notes_own_is_told_its_line(fo
         items.append(writer.space(breaks=True))
     writer.close(items[:-1])
     assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_a_word_between_far_lines_of_another_file_is_told_that_file_and_quickly():
+    """A damaged record may name line 50,000,000. The lines in between are not gone through, and of a text that was copied
+    from the manuscript a word that may be on any of so many is not told the manuscript's line."""
+    sheet = Node("[", 1, 9, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None)
+    row = Node("(", 2, 3, 10.0, 20.0, 200.0, 8.0, 0.0, 1, sheet)
+    lines = (1, 1, 1, 1, 1, 50_000_000, 50_000_000)
+    row.kids.extend(
+        Node("$", 2, line, 10.0 + 30 * at, 20.0, 0.0, 0.0, 0.0, 2 + at, row) for at, line in enumerate(lines)
+    )
+    sheet.kids.append(row)
+    record = PageRecord((sheet, row, *row.kids), {1: "/copy/main.tex", 2: "/copy/main.ent"})
+    source = ["\\begin{document}", "outer walls lose much heat", "\\end{document}"]
+    order = reading_order(record.names, lambda name: source if name.endswith("main.tex") else None)
+    words = [
+        Word(12.0 + 30 * at, 12.0, 38.0 + 30 * at, 20.0, text, frozenset())
+        for at, text in enumerate(["outer", "walls", "lose", "much", "heat"])
+    ]
+    begun = time.process_time()
+    came = printed_lines(words, record, order)
+    assert time.process_time() - begun < 1.0
+    assert [at is not None and (at.how, at.at) for at in came] == [("written", ((1, 2),))] * 4 + [("read", ((2, 1),))]

@@ -2,7 +2,7 @@
 (docs/adr/0107-lines-by-reading-order.md). SyncTeX does not see the change: what such a box holds is recorded as it was
 before it. Only the size of the box around it is that of the page, and the two sizes tell the change."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from limn.platform.page_nodes import Node, PageRecord
@@ -80,12 +80,14 @@ def _chain(box: Node) -> Iterator[tuple[Node, Node]]:
         box = held
 
 
-def _reach(box: Node) -> float:
-    """How far the text of box reaches from its start, whatever width box was given."""
-    ends = [box.h + box.w]
-    for kid in box.kids:
-        ends.append(_reach(kid) + kid.h if kid.is_box else kid.h)
-    return max(ends) - box.h
+def _ends(record: PageRecord) -> dict[int, float]:
+    """Where the text of each box of a page ends, whatever width the box was given, by the box's number. The record has a
+    box before what is in it, so that this is told for the innermost first."""
+    ends: dict[int, float] = {}
+    for box in reversed(record.nodes):
+        if box.is_box:
+            ends[box.at] = max([box.h + box.w, *(ends.get(kid.at, kid.h) for kid in box.kids)])
+    return ends
 
 
 def _scaled(box: Node, around: Node, held: Node) -> Turned | None:
@@ -104,11 +106,11 @@ def _scaled(box: Node, around: Node, held: Node) -> Turned | None:
     return Turned(box, held, -across, 0.0, 0.0, along) if abs(held.h - box.h - box.w) <= NEAR else None
 
 
-def _rotated(box: Node, held: Node) -> Turned | None:
-    """The change of a box that was turned, None when no turn of what held holds fills box. The four corners of the text
-    are in box: a turn by an angle of each quarter gives two sides of box by the text's width, which tell the angle, and
-    two by its height and depth, which must be as told."""
-    width, up, down = _reach(held), held.up, held.down
+def _rotated(box: Node, held: Node, end: float) -> Turned | None:
+    """The change of a box that was turned, None when no turn of what held holds, whose text ends at end, fills box. The
+    four corners of the text are in box: a turn by an angle of each quarter gives two sides of box by the text's width,
+    which tell the angle, and two by its height and depth, which must be as told."""
+    width, up, down = end - held.h, held.up, held.down
     left, right = held.h - box.h, box.h + box.w - held.h
     above, below = held.v - (box.v - box.up), box.v + box.down - held.v
     size = width * width - up * down
@@ -132,12 +134,12 @@ def _rotated(box: Node, held: Node) -> Turned | None:
     return None if best is None or (best.xx > 0 and abs(best.xy) < SINE_MIN) else best  # or it is as it stands
 
 
-def _turned(box: Node) -> Turned | None:
-    """The change that box was made for, None for any other box."""
+def _turned(box: Node, ends: Mapping[int, float]) -> Turned | None:
+    """The change that box was made for, None for any other box. ends: where the text of each box ends (_ends)."""
     if box.kind != "(" or box.w <= SIZE_MIN or box.up + box.down <= SIZE_MIN:
         return None
     for around, held in _chain(box):
-        if (found := _scaled(box, around, held) or _rotated(box, held)) is not None:
+        if (found := _scaled(box, around, held) or _rotated(box, held, ends[held.at])) is not None:
             return found
         if held.w > SIZE_MIN and abs(held.w - box.w) <= NEAR:
             return None  # an ordinary box
@@ -146,5 +148,6 @@ def _turned(box: Node) -> Turned | None:
 
 def turned_boxes(record: PageRecord) -> dict[int, Turned]:
     """The changed boxes of a page by the number (Node.at) of the box that holds the text of each."""
-    found = (_turned(node) for node in record.nodes)
+    ends = _ends(record)
+    found = (_turned(node, ends) for node in record.nodes)
     return {turned.held.at: turned for turned in found if turned is not None}
