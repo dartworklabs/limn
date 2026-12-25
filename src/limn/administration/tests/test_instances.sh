@@ -957,6 +957,12 @@ chk "an old Word document is refused with what to do" "[[ $drc -ne 0 ]] && grep 
 hout=$("$PV" add docs-x --manuscript "$ms" --main report.HWP --no-start 2>&1)
 hrc=$?
 chk "--main refuses a HWP document (any case) and names the --doc form" "[[ $hrc -ne 0 ]] && grep -q -- '--doc <key>=<name>:report.HWP' <<< \"\$hout\""
+for args in "readme.docx" "submission/submission_ready/manuscript.pdf"; do
+    hout=$("$PV" add docs-x --manuscript "$ms" --main "$args" --no-start 2>&1)
+    hrc=$?
+    chk "--main refuses $args, names LaTeX and Typst and the --doc form" \
+        "[[ $hrc -ne 0 ]] && grep -q -- 'LaTeX (.tex) or Typst (.typ) .*--doc <key>=<name>:$args' <<< \"\$hout\""
+done
 chk "HWP and Word documents are registered (any case)" \
     "'$PV' add office --manuscript '$ms' --doc 'a=보고서:report.HWP' --doc 'b=서식:form.hwpx' --doc 'c=계약:readme.docx' --no-serve --no-start >/dev/null 2>&1"
 rm -f "$T/src/office.env" "$T/config/office.env"
@@ -1609,12 +1615,12 @@ out=$(SCAN_FAIL_MODE=candidates LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken --manuscript "$scan_ms" --port 19430 --ts-port 19330 --no-start 2>&1)
 rc=$?
 chk "a failed round scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 out=$(SCAN_FAIL_MODE=one LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken-root --manuscript "$ms" --port 19431 --ts-port 19331 --no-start 2>&1)
 rc=$?
 chk "a failed top-level scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 
 out=$("$PV" add std-explicit --manuscript "$std" --port 19103 --ts-port 19003 --no-serve --no-start \
     --doc 'x=문서:submission/highlights/highlights.tex' 2>&1)

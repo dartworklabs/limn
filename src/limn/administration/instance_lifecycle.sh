@@ -212,11 +212,13 @@ cmd_add() {
         validate_doc_specs "$manuscript" "${docs[@]}"
     elif [[ -n "$main" ]]; then
         [[ "$stage" == auto ]] || die "--stage is only used for auto-detection without --doc/--main"
-        [[ "$main" != *.[mM][dD] ]] || die "--main takes the LaTeX main (.tex) — a Markdown document is added with --doc <key>=<name>:$main"
-        ! main_is_figure_map "$main" || die "--main takes the LaTeX main (.tex) — a figure document is added with --doc <key>=<name>:$main"
-        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the LaTeX main (.tex) — a HWP or Word document is added with --doc <key>=<name>:$main"
-        ! main_is_text_doc "$main" || die "--main takes the LaTeX main (.tex) — a text document is added with --doc <key>=<name>:$main"
-        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "main .tex is not at the top of the manuscript dir: $manuscript/$main"
+        [[ "$main" != *.[mM][dD] ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a Markdown document is added with --doc <key>=<name>:$main"
+        ! main_is_figure_map "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a figure document is added with --doc <key>=<name>:$main"
+        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a HWP or Word document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .pdf ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a PDF document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .doc ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — save the old Word format (.doc) as .docx in Word, and add that with --doc <key>=<name>:<path>"
+        ! main_is_text_doc "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a text document is added with --doc <key>=<name>:$main"
+        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "the main file is not at the top of the manuscript dir: $manuscript/$main"
         main_check_dot "$manuscript" "$manuscript/$main"
     elif detect_docs_layout "$manuscript" "$stage"; then
         docs=("${DETECTED_DOCS[@]}")
@@ -225,7 +227,7 @@ cmd_add() {
         local d
         for d in "${docs[@]}"; do say "  $d"; done
     else
-        main=$(detect_main "$manuscript") || die "automatic main .tex detection failed"
+        main=$(detect_main "$manuscript") || die "automatic main file detection failed"
         main_check_dot "$manuscript" "$manuscript/$main"
     fi
     [[ -z "$accent" || "$accent" =~ ^#[0-9a-fA-F]{6}$ ]] || die "--accent must be in #rrggbb format: $accent"

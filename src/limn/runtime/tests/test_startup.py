@@ -429,7 +429,7 @@ class Documents(unittest.TestCase):
         )
         self.assertEqual(
             startup_documents.pick_documents(self.ms, [], "none.tex"),
-            StartupRefused("Top-level .tex does not exist: %s" % (self.ms / "none.tex")),
+            StartupRefused("The main file does not exist: %s" % (self.ms / "none.tex")),
         )
 
     def test_main_is_the_first_latex_document_or_the_detected_one(self):

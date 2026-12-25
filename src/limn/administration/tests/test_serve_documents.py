@@ -37,6 +37,7 @@ from helpers_office import docx, hwp, hwpx
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
 PDF = b"%PDF-1.4\n"
+MAIN_TAKES = "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript"
 
 
 class StartupTree(unittest.TestCase):
@@ -229,7 +230,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a Markdown document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a Markdown document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -246,7 +247,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a text document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a text document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -258,7 +259,7 @@ class MarkdownAtStartup(StartupTree):
                 self.assertEqual(
                     serve_documents.pick_documents(self.ms, [], main),
                     StartupRefused(
-                        "--main takes the LaTeX main (.tex) - a figure document is served with --doc <key>=<name>:%s"
+                        "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript - a figure document is served with --doc <key>=<name>:%s"
                         % main
                     ),
                 )
@@ -266,6 +267,26 @@ class MarkdownAtStartup(StartupTree):
             with self.subTest(latex_own=name):
                 (self.ms / name).write_text("\\documentclass{article}\\begin{document}x\\end{document}\n")
                 self.assertEqual(serve_documents.pick_documents(self.ms, [], name), RunDocuments(None, self.ms / name))
+
+    def test_main_never_names_a_document_that_no_compiler_builds(self):
+        """A HWP, Word or PDF document given as --main is refused with the --doc form that opens it. A PDF used to go to
+        latexmk, and an old Word file was looked for as a .tex. Whether the file exists makes no difference."""
+        (self.ms / "printed.pdf").write_bytes(PDF)
+        opens = "a %s document is served with --doc <key>=<name>:%s"
+        for main, how in (
+            ("report.hwp", opens % ("HWP or Word", "report.hwp")),
+            ("form.HWPX", opens % ("HWP or Word", "form.HWPX")),
+            ("paper.docx", opens % ("HWP or Word", "paper.docx")),
+            ("printed.pdf", opens % ("PDF", "printed.pdf")),
+            (
+                "old.doc",
+                "save the old Word format (.doc) as .docx in Word, and serve that with --doc <key>=<name>:<path>",
+            ),
+        ):
+            with self.subTest(main=main):
+                self.assertEqual(
+                    serve_documents.pick_documents(self.ms, [], main), StartupRefused("%s - %s" % (MAIN_TAKES, how))
+                )
 
     def test_main_never_names_a_dot_named_file(self):
         """A --main that is a dotfile (.py, a dotfile with no suffix; .draft.tex), sits in a dot-named folder or is a

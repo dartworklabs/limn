@@ -796,11 +796,15 @@ def detect_main(src: Path) -> Path | StartupRefused:
     cands = main_candidates(src)
     if len(cands) == 1:
         return cands[0]
-    how = "found none" if not cands else "found several"
-    suffix = ".typ" if cands and cands[0].suffix.lower() == ".typ" else ".tex"
-    listing = "\n".join("  - %s" % p.name for p in cands) or "  (none)"
+    if not cands:
+        return StartupRefused(
+            "%s: no LaTeX (.tex) or Typst (.typ) main file at the top of %s. Name it with --main, or open a document of "
+            "another kind (.docx, .hwp, .hwpx, .pdf, .md) with --doc <key>=<name>:<path>." % (APP_NAME, src)
+        )
+    suffix = ".typ" if cands[0].suffix.lower() == ".typ" else ".tex"
+    listing = "\n".join("  - %s" % p.name for p in cands)
     return StartupRefused(
-        "%s: %s top-level %s files under %s. Specify one with --main.\n%s" % (APP_NAME, how, suffix, src, listing)
+        "%s: found several top-level %s files under %s. Specify one with --main.\n%s" % (APP_NAME, suffix, src, listing)
     )
 
 
@@ -815,9 +819,34 @@ class RunDocuments:
     main: Path
 
 
+MAIN_TAKES = "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript"
 # Text suffixes (ADR-0029) that are LaTeX's own sources: a file ending in one of them can still be a LaTeX main (latexmk
 # builds it like a .tex), so --main keeps accepting them as it did before text documents.
 LATEX_OWN_SUFFIXES: frozenset[str] = frozenset({".bib", ".sty", ".cls", ".bst"})
+
+
+def main_refusal(main: str) -> StartupRefused | None:
+    """The refusal of a --main that names a document no compiler builds, by its suffix alone, with the --doc form that
+    opens it; None for a name that may be a LaTeX or Typst main."""
+    suffix = name_suffix(main)
+    if main.lower().endswith(".md"):
+        opened = "a Markdown"
+    elif main.lower().endswith(MAP_SUFFIX):
+        opened = "a figure"
+    elif suffix in PARAGRAPH_KINDS:
+        opened = "a HWP or Word"
+    elif suffix == ".pdf":
+        opened = "a PDF"
+    elif suffix in TEXT_SUFFIXES - LATEX_OWN_SUFFIXES:
+        opened = "a text"
+    elif suffix == ".doc":
+        return StartupRefused(
+            MAIN_TAKES
+            + " - save the old Word format (.doc) as .docx in Word, and serve that with --doc <key>=<name>:<path>"
+        )
+    else:
+        return None
+    return StartupRefused("%s - %s document is served with --doc <key>=<name>:%s" % (MAIN_TAKES, opened, main))
 
 
 def pick_documents(
@@ -830,7 +859,7 @@ def pick_documents(
 
     --main names the LaTeX or Typst main of a single-document run, which builds; it never makes a Markdown or text document. A
     .md there (any case) is refused with the --doc form that registers one (ADR-0025), and so is a text suffix
-    (TEXT_SUFFIXES, ADR-0029: plot.py, notes.txt), rather than built as LaTeX and failing, and a HWP or Word document (PARAGRAPH_KINDS) - except LaTeX's own sources
+    (TEXT_SUFFIXES, ADR-0029: plot.py, notes.txt), a PDF and a HWP or Word document, rather than built as LaTeX and failing - except LaTeX's own sources
     (LATEX_OWN_SUFFIXES: .bib .sty .cls .bst), which latexmk builds like a .tex when they hold a document, as before. A
     figure map (MAP_SUFFIX, any case) is refused with the --doc form too. The suffix is name_suffix's: a dotfile named
     .py or ..py has none, on every Python. The main file - given or detected - is refused when, symlinks resolved, it has
@@ -846,28 +875,13 @@ def pick_documents(
             return StartupRefused(doc_refusal_message(docs))
         first_built = next((d for d in docs if kind_builds_from_source(d["kind"])), docs[0])
         return RunDocuments(docs, first_built["main"])
-    if main and main.lower().endswith(".md"):
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a Markdown document is served with --doc <key>=<name>:%s" % main
-        )
-    if main and main.lower().endswith(MAP_SUFFIX):
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a figure document is served with --doc <key>=<name>:%s" % main
-        )
-    if main and name_suffix(main) in PARAGRAPH_KINDS:
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a HWP or Word document is served with --doc <key>=<name>:%s" % main
-        )
-    if main and name_suffix(main) in TEXT_SUFFIXES - LATEX_OWN_SUFFIXES:
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a text document is served with --doc <key>=<name>:%s" % main
-        )
+    if main and (other := main_refusal(main)) is not None:
+        return other
     main_file = (src / main) if main else detect_main(src)
     if isinstance(main_file, StartupRefused):
         return main_file
     if not main_file.exists():
-        suffix = ".typ" if name_suffix(main_file.name) == ".typ" else ".tex"
-        return StartupRefused("Top-level %s does not exist: %s" % (suffix, main_file))
+        return StartupRefused("The main file does not exist: %s" % main_file)
     refused = main_dot_refusal(src, main_file)
     if refused is not None:
         return refused
