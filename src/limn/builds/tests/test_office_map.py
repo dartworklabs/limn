@@ -32,6 +32,7 @@ from limn.platform.docx_colours import colour_of
 from limn.platform.paragraph_parts import Paragraph, Place
 from limn.platform.paragraphs import read_paragraphs
 
+from helpers_cpu import cpu_budget
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp
 
 WIDE, TALL = 800.0, 1000.0
@@ -104,7 +105,7 @@ def test_a_long_row_of_combining_signs_is_read_in_one_pass(signs):
     """A run nobody sees can hold them, a hundred thousand in some hundred bytes, and the server waits meanwhile."""
     began = time.process_time()
     assert belongs(key_of("x"), key_of("x" + signs * (120_000 // len(signs))))
-    assert time.process_time() - began < 3
+    assert time.process_time() - began < cpu_budget(1.8)
 
 
 @pytest.mark.parametrize("count", [29, 30, 31, 95])

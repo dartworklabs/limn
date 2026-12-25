@@ -252,13 +252,37 @@ TeX 없이 내 Markdown이나 텍스트 파일을 여는 방법은 [다른 문�
 | --- | --- |
 | 무엇이 문제인지, 원고를 어떻게 여는지 모르겠습니다 | 원고 폴더에서 `limn doctor`를 실행합니다. 무엇이 없는지, 이미 열려 있는지, 다음에 칠 명령이 무엇인지 나옵니다. |
 | 설치한 뒤 `limn: command not found`가 나옵니다 | `uv tool update-shell`을 실행하고 새 터미널을 엽니다. |
+| 이 계정은 Docker를 쓸 수 없다고 나옵니다 | Docker는 돌고 있지만 관리자만 쓸 수 있는 상태입니다. [계정에 권한을 주고](https://docs.docker.com/engine/install/linux-postinstall/) 로그아웃했다가 다시 로그인한 뒤 Limn을 다시 시작합니다. |
 | `--main`으로 지정한 파일을 찾지 못합니다 | `--manuscript`로 지정한 폴더 바로 아래에 파일이 있는지 확인하고 `--main`에는 파일 이름만 적습니다. 하위 폴더의 `.tex` 파일은 [`--doc`으로 엽니다](../README.ko.md#다른-문서도-함께-열기). |
 | 재빌드에 실패하거나 이전 PDF가 계속 보입니다 | 오류 패널을 읽습니다. 데스크톱에서는 **빌드 오류 · 다시 보기**로 패널을 다시 엽니다. 원고에서 오류를 고치거나 빠진 도구를 설치한 뒤 **PDF 재빌드**를 누릅니다. |
+| 오류 패널에 Docker 이미지에 패키지나 글꼴이 없다고 나옵니다 | [LaTeX 패키지나 글꼴이 없을 때](#latex-패키지나-글꼴이-없을-때)를 참고합니다. |
 | PDF에 남긴 핀에 원문 줄 번호가 없습니다 | 보기 전용 PDF의 핀은 쪽과 영역을 가리킵니다. LaTeX 원고라면 빌드할 때 `.synctex.gz` 파일이 생기는지 확인한 뒤 PDF를 다시 빌드합니다. |
 | `18300` 포트를 이미 사용 중입니다 | `--port 18300`을 빼고 실행한 뒤 Limn이 표시한 주소를 엽니다. |
 | macOS에서 `tailscale: command not found`가 나옵니다 | [Mac에서 Tailscale CLI를 찾는 방법](https://tailscale.com/kb/1080/cli)을 확인합니다. |
 | 에이전트가 `401`을 받습니다 | 에이전트가 API 토큰을 보내지 않았거나 토큰이 맞지 않습니다. [에이전트에게 수정 맡기기](../README.ko.md#에이전트에게-수정-맡기기)를 참고합니다. |
 | 에이전트가 `403`을 받습니다 | 응답의 `reason`을 읽습니다. 대개는 핀 확인, 판정, 소유자만 하는 일처럼 에이전트의 역할로는 할 수 없는 일을 시도한 것입니다. 그 밖의 이유는 요청이 쓴 주소나 헤더에 관한 것입니다. |
+
+### LaTeX 패키지나 글꼴이 없을 때
+
+Limn이 LaTeX를 Docker에서 실행하면 빌드는 컴퓨터에 설치된 패키지와 글꼴이 아니라 Docker 이미지에 든 것을 씁니다. 없는 것이
+있으면 오류 패널 끝에 `Limn:`으로 시작하는 줄이 그 이름을 알려 줍니다. 해결 방법은 두 가지입니다.
+
+**파일을 원고 폴더에 넣습니다.** 학술지의 클래스나 스타일 파일에 알맞습니다. 글꼴은 글꼴 파일을 원고 폴더에 복사하고
+`\setmainfont{MyFont.ttf}`처럼 파일 이름으로 지정합니다.
+
+**이미지에 패키지를 더합니다.** 그 파일이 든 Debian 패키지를 [패키지 검색](https://packages.debian.org/#search_contents)에서
+찾습니다. `texlive-fonts-extra`에는 `newtx`, `libertine`, `fontawesome5`, `bbm`, `dsfont`가 들어 있고 1.7 GB를 씁니다. 언어는
+`texlive-lang-german`처럼 하나씩 있습니다. Limn의 이미지로 새 이미지를 만들고 그 이미지로 Limn을 시작합니다.
+
+```bash
+docker build --tag my-tex - <<EOF
+FROM $(docker images --format '{{.Repository}}:{{.Tag}}' limn-tex | head -n 1)
+RUN apt-get update && apt-get install -y --no-install-recommends texlive-lang-german
+EOF
+limn serve --main main.tex --tex-image my-tex
+```
+
+시작할 때마다 `--tex-image my-tex`를 붙입니다. Limn을 업데이트한 뒤 새 이미지를 만들게 되면 내 이미지도 다시 만듭니다.
 
 ## 더 알아보기
 

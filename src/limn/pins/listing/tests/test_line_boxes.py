@@ -342,12 +342,23 @@ class StoredLinesThatNoLongerHoldThePin(ListingBase):
         self.assertEqual(self.calls, [])
 
     def test_a_file_that_cannot_be_read_gives_no_mark(self):
-        """A manuscript that is no longer UTF-8 text: the one read the mark and its anchor check share fails, so there
-        is no mark and no line asked about."""
+        """A manuscript that is no text any more (its bytes are UTF-16's, which TeX does not read either): the one read
+        the mark and its anchor check share fails, so there is no mark and no line asked about."""
+        self.keep_built_source()
+        pid = self.add(8, 9)
+        self.main.write_bytes(TEX.encode("utf-16"))
+        with self.viewed(BODY_BOXES):
+            pin = self.listed()[pid]
+        self.assertNotIn("boxes", pin)
+        self.assertEqual(self.calls, [])
+
+    def test_a_few_stray_bytes_below_the_pin_leave_its_mark(self):
+        """A manuscript with two bytes that are no UTF-8 on a line added at its end: TeX builds it, its lines are read,
+        and the pin's own text still stands on them, so the mark stays."""
         self.keep_built_source()
         pid = self.add(8, 9)
         self.main.write_bytes(TEX.encode("utf-8") + b"\xff\xfe broken\n")
         with self.viewed(BODY_BOXES):
             pin = self.listed()[pid]
-        self.assertNotIn("boxes", pin)
-        self.assertEqual(self.calls, [])
+        self.assertIn("boxes", pin)
+        self.assertEqual(sorted({line for _, line in self.calls}), [8, 9])

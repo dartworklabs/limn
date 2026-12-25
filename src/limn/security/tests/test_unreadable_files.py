@@ -12,7 +12,7 @@ from limn.security.access_store import write_access
 from limn.security.people_store import PeopleUnreadable, load_people
 
 from helpers import ps
-from helpers_access import ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create, token_revoke
+from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create, token_revoke
 
 
 @contextlib.contextmanager
@@ -49,6 +49,20 @@ class ReadThatFailsInPassing(AccessBase):
         with unreadable("access.json"):
             self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[1]["reason"], "access_unreadable")
         self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 200)
+
+    def test_the_refusal_says_in_its_header_that_it_is_not_about_the_person(self):
+        """The browser's worker reads a refused page and a refused file by their head alone, and the page is HTML: the
+        reason stands in X-Limn-Reason on both, as on an API answer. An answer that is no refusal has none."""
+        opened = dict(BOB, Accept="text/html")
+        for name, reason in (("access.json", "access_unreadable"), ("people.json", "people_unreadable")):
+            member_add(ps.APP.C.state, B_LOGIN if name == "access.json" else A_LOGIN)
+            write_access(ps.APP.C.access_file, True, "2026-01-02 03:04:05", B_LOGIN)
+            with unreadable(name):
+                for path, headers in (("/", opened), ("/pdf", BOB), ("/api/pins", BOB)):
+                    code, _ = self.call("GET", path, headers=headers)
+                    self.assertEqual((code, self.last_headers.get("x-limn-reason")), (403, reason), path)
+        self.assertEqual(self.call("GET", "/", headers=opened)[0], 200)
+        self.assertNotIn("x-limn-reason", self.last_headers)
 
     def test_tokens_are_accepted_again(self):
         """No token is accepted while tokens.json cannot be opened, which is said once however many requests come; the

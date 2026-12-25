@@ -47,7 +47,7 @@ from typing import TypeAlias
 from limn.platform.effects import require_writer
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
-from limn.platform.text import name_among, split_lines
+from limn.platform.text import manuscript_text, name_among, split_lines
 
 SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
@@ -684,6 +684,9 @@ def read_file_bounded(path: Path, limit: int) -> BoundedBytes | OverLimit | Read
         return ReadRefused()
 
 
+_TEX_SUFFIXES = (".tex", ".ltx", ".sty", ".cls", ".bib", ".bbl")
+
+
 class ManuscriptReadError(OSError):
     """A checked manuscript could not be read; callers must not persist inferred anchors."""
 
@@ -733,7 +736,7 @@ class ManuscriptFile:
             yield leaf
 
     def snapshot(self) -> tuple[list[str], float]:
-        """Read UTF-8 lines and mtime, or ([], 0) for legacy display-only callers on refusal.
+        """Read lines and mtime, or ([], 0) for legacy display-only callers on refusal.
 
         Callers that may persist derived anchors must use snapshot_checked instead.
         """
@@ -745,16 +748,21 @@ class ManuscriptFile:
     def snapshot_checked(self) -> tuple[list[str], float]:
         """Read lines and mtime from one descriptor; raise ManuscriptReadError instead of fabricating empty text.
 
-        In a HWP or Word document a paragraph takes the part of a line (limn.platform.paragraphs)."""
+        In a HWP or Word document a paragraph takes the part of a line (limn.platform.paragraphs). A TeX file may be in
+        an encoding of before UTF-8 (limn.platform.text.manuscript_text); any other text is UTF-8."""
         if holds_paragraphs(self.path):
             return self._paragraphs_checked()
         try:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
-                with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
-                    return split_lines(stream.read()), metadata.st_mtime
-        except (OSError, UnicodeDecodeError, ValueError) as error:
+                with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                    raw = stream.read()
+            text = manuscript_text(raw) if self.path.suffix.lower() in _TEX_SUFFIXES else raw.decode("utf-8")
+        except (OSError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
+        if text is None:
+            raise ManuscriptReadError("cannot read manuscript: %s is no text" % self.path.name)
+        return split_lines(text), metadata.st_mtime
 
     def _paragraphs_checked(self) -> tuple[list[str], float]:
         """snapshot_checked for a document file. A version whose times have settled is read once and then remembered."""

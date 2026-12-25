@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 
 from limn.builds import artifacts, engine as build_engine, office_container_service as office
-from limn.builds.retry_rules import FIRST_PAUSE_S, LONGEST_PAUSE_S, Passing, Settled, judge, pause_over
+from limn.builds.retry_rules import FIRST_PAUSE_S, LONGEST_PAUSE_S, MACHINE_FAILED, Passing, Settled, judge, pause_over
 from limn.builds.values import BuildAborted, BuildFailed, CopyFailed
 from limn.platform import git as gitrun
 
@@ -49,6 +49,9 @@ def test_a_compilers_own_answer_is_settled(failure):
         CopyFailed("rsync exit 11: write failed", 1.0, None, 1.0),
         BuildAborted("crashed", "MemoryError()"),
         failed(output="!pdfTeX error: pdflatex: fflush() failed (No space left on device)"),
+        failed(
+            output="!pdfTeX error: pdflatex: fwrite() failed\n ==> Fatal error occurred, no output PDF file produced!"
+        ),
         failed(output="Running 'pdflatex a.tex'\nKilled\nLatexmk: Errors"),
         failed(output="Cannot connect to the Docker daemon at unix:///var/run/docker.sock."),
         failed(output="Error response from daemon: No such container: limn-tex-0-build"),
@@ -156,6 +159,24 @@ class RoundsAfterAFailure(Base):
         state = artifacts.state_snapshot(self.doc)
         self.assertEqual(state["state"], "fail")
         self.assertIn("Undefined control sequence", state["log_tail"])
+
+    def test_a_package_the_container_lacks_is_said_with_the_way_out_and_only_there(self):
+        """With this computer's own TeX the same error means a package to install, and Limn adds nothing."""
+        self.output = "! LaTeX Error: File `newtxtext.sty' not found."
+        commands = Path(self.tmp.name) / "cache" / "limn" / "tex" / "run"
+        commands.mkdir(parents=True)
+        (commands / "latexmk").write_text("#!/bin/sh\n", encoding="utf-8")
+        (commands / "latexmk").chmod(0o755)
+        said = []
+        for cache in ("cache", "elsewhere"):
+            here = {"PATH": "%s:/usr/bin:/bin" % commands, "XDG_CACHE_HOME": str(Path(self.tmp.name) / cache)}
+            with mock.patch.dict("os.environ", here):
+                self.round()
+            said.append(artifacts.state_snapshot(self.doc)["log_tail"])
+            self.git("commit", "--quiet", "--allow-empty", "-m", "Build once more")
+        self.assertIn("Docker image that has no newtxtext.sty", said[0])
+        self.assertIsNone(MACHINE_FAILED.search(said[0]), "the watch would build it again and again")
+        self.assertNotIn("Docker", said[1])
 
     def test_a_new_commit_is_built(self):
         """A commit made in the checkout itself, which no pull reports, is a new input."""

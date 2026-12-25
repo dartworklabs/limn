@@ -26,6 +26,8 @@ import pytest
 
 from limn.administration import doctor_service
 
+from helpers_docker import refusing_docker
+
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 SYSTEM = (
@@ -656,6 +658,30 @@ def test_docker_stands_in_for_a_missing_tex(account):
     assert "Run that once first" not in made.text
 
 
+def test_an_account_that_may_not_use_docker_is_told_so(account):
+    """Docker runs, so "start Docker" would send the person in circles."""
+    latex(account)
+    refusing_docker(account.programs)
+    found = account.doctor()
+    assert found.status == 1
+    assert "this account may not use it" in found.section("Tools")
+    assert "https://docs.docker.com/engine/install/linux-postinstall/" in found.section("Next")
+    assert "start Docker" not in found.text and "limn serve" not in found.text
+
+
+def test_an_account_that_may_not_use_docker_is_told_so_beside_a_program_to_install(account):
+    """A Typst document needs limn-typst, which no container stands in for, and Poppler, which one does. The person
+    hears of both, and not that Docker, which runs, has to be started."""
+    (account.paper / "main.typ").write_text("= Title\n")
+    refusing_docker(account.programs)
+    found = account.doctor(account.paper / "main.typ")
+    assert found.status == 1
+    assert "this account may not use it" in found.section("Tools")
+    assert "limn-typst" in found.section("Next")
+    assert "https://docs.docker.com/engine/install/linux-postinstall/" in found.section("Next")
+    assert "start Docker" not in found.text
+
+
 def test_docker_is_not_asked_where_tex_is_installed(account):
     """A Docker that is slow to answer costs the ordinary machine nothing."""
     latex(account)
@@ -722,6 +748,28 @@ def test_docker_stands_in_for_the_tools_of_a_hangul_or_word_document(account, na
         account.program(tool)
     assert account.doctor().section("Tools").startswith("ready: %s, %s" % tools)
     assert not (account.programs / "asked").exists()
+
+
+def test_docker_stands_in_for_poppler_where_a_pdf_stands_alone(account):
+    """A PDF needs Poppler alone. Docker is enough for it as for a paper, and either image of Limn has Poppler."""
+    (account.paper / "notes.md").unlink()
+    (account.paper / "review.pdf").write_bytes(b"%PDF-1.7")
+    nothing = account.doctor()
+    assert (nothing.status, nothing.section("Tools")) == (1, "missing: pdfinfo, pdftoppm, pdftotext")
+    assert "start Docker" in nothing.section("Next") and "poppler-utils" in nothing.section("Next")
+
+    account.program("docker", '[ "$1" = version ]')
+    to_make = account.doctor()
+    assert to_make.status == 0
+    assert "minutes and about 0.7 GB" in to_make.section("Tools")
+    assert "TeX" not in to_make.text
+    assert to_make.command("limn para") == ["limn", "para", "setup"]
+
+    for image in ("limn-office:", "limn-tex:"):
+        account.program("docker", 'case "$*" in version*|*%s*) echo sha256:1 ;; *) exit 1 ;; esac' % image)
+        made = account.doctor()
+        assert "Nothing to install" in made.section("Tools")
+        assert "limn para" not in made.text
 
 
 def test_an_old_word_file_is_to_be_saved_as_docx(account):

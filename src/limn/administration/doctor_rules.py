@@ -7,12 +7,14 @@ from pathlib import Path, PurePath
 
 from limn.administration.doctor_values import (
     AlreadyOpen,
+    AskForDocker,
     BrowserText,
     Candidate,
     ClaimedElsewhere,
     ClaimsUnreadable,
     ContainerToMake,
     DockerImage,
+    DockerRefuses,
     DocKey,
     FigureMap,
     ForeignPin,
@@ -206,7 +208,8 @@ def one_of(names: Sequence[Tool], installed: Collection[Tool]) -> Tool:
 def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> Tools:
     """Whether this machine has what the kind of document needs. `docker` is about the image for that kind. A container
     stands in as it does when the server starts: for TeX only where latexmk is not installed (limn.builds.tex_rules),
-    for the tools of HWP and Word documents where any of them is missing (limn.builds.office_container_service)."""
+    for the tools of HWP and Word documents where any of them is missing, and for Poppler where a document needs that and
+    no TeX (limn.builds.office_container_service)."""
     match kind:
         case Latex():
             needed = (LATEXMK, Tool("synctex"), *POPPLER)
@@ -223,7 +226,19 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> T
     missing = tuple(tool for tool in needed if tool not in installed)
     if not missing:
         return ToolsReady(needed)
-    if docker.answers and (LATEXMK in missing or kind in (Hangul(), Word())):
+    # What a container does not stand in for here, so that a person installs it.
+    match kind:
+        case Hangul() | Word():
+            installs: tuple[Tool, ...] = ()
+        case Latex():
+            installs = () if LATEXMK in missing else missing
+        case Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+            installs = tuple(tool for tool in missing if tool not in POPPLER)
+    if docker.refuses and installs != missing:
+        return DockerRefuses(missing, installs)
+    if installs:
+        return ToolsMissing(installs if docker.answers else missing)
+    if docker.answers:
         return ToolsInContainer() if docker.image_present else ContainerToMake()
     return ToolsMissing(missing)
 
@@ -259,5 +274,7 @@ def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextSte
             return MoveFirst(where)
         case ((MainFile() | MainBelow() | SingleDoc()), ToolsMissing(missing)):
             return InstallFirst(missing)
+        case ((MainFile() | MainBelow() | SingleDoc()), DockerRefuses(installs=installs)):
+            return AskForDocker(installs)
         case ((MainFile() | MainBelow() | SingleDoc()), (ToolsReady() | ToolsInContainer() | ContainerToMake())):
             return OpenIt(where)

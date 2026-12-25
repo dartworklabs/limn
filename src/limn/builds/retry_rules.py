@@ -17,7 +17,7 @@ LONGEST_PAUSE_S = 3600.0  # what the doubled pauses stop at
 # What a compiler, its container or the system prints when the machine failed it, not the manuscript. A word of these in
 # a manuscript's own text costs a build an hour, not a wrong page.
 MACHINE_FAILED = re.compile(
-    r"no space left on device|disk quota exceeded|too many open files|resource temporarily unavailable"
+    r"no space left on device|disk quota exceeded|\bfwrite\(\) failed|too many open files|resource temporarily unavailable"
     r"|cannot allocate memory|out of memory|bad_alloc|memory allocation of \d+ bytes failed"
     r"|^killed\s*$|\bsigkill\b|\bexit (?:-\d+|125|137)\b|gave return code 137\b"
     r"|cannot connect to the docker daemon|error response from daemon|error during connect",

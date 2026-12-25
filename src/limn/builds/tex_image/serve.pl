@@ -1,7 +1,9 @@
 # Answers one tool call after another inside Limn's `read` container, so a call costs no new docker client
 # (limn.builds.tex_sessions_service). On standard input a request is "<seconds> <bytes>\n" and that many bytes, the tool
-# and its arguments separated by NUL. On standard output the answer is "<status> <late> <bytes out> <bytes err>\n", then
-# the tool's two outputs. A tool still running after <seconds> is killed with its process group and <late> is 1.
+# and its arguments separated by NUL. On standard output the answer is "<status> <late> <bytes out> <bytes err> <packed>\n",
+# then the tool's two outputs. A tool still running after <seconds> is killed with its process group and <late> is 1.
+# <packed> is 0, or the length of the first output as sent: a page picture is 6 MB of mostly white, which takes longer
+# through Docker than to draw, so a long output goes as a zlib stream where this Perl has the module.
 use strict;
 use warnings;
 use Errno ();
@@ -10,6 +12,18 @@ use POSIX ();
 binmode(STDIN);
 binmode(STDOUT);
 $| = 1;
+
+my $PACK_FROM = 1 << 16;    # bytes of output from which packing is worth its time
+my $packs     = eval { require Compress::Raw::Zlib; 1 };
+
+sub packed {    # a text as a zlib stream, or '' when it goes as it is
+    my ($text) = @_;
+    return '' if !$packs || length($text) < $PACK_FROM;
+    my $zlib = Compress::Raw::Zlib::Deflate->new( -Level => 1, -AppendOutput => 1 ) or return '';
+    my $sent = '';
+    return '' if $zlib->deflate( $text, $sent ) != 0 || $zlib->flush($sent) != 0;
+    return $sent;
+}
 
 sub whole {    # a file's bytes from its start
     my ($file) = @_;
@@ -47,5 +61,7 @@ while ( defined( my $head = <STDIN> ) ) {
     alarm(0);
     $status = ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8;
     my ( $said, $warned ) = ( whole($out), whole($err) );
-    print "$status $late ", length($said), ' ', length($warned), "\n", $said, $warned;
+    my $sent = packed($said);
+    print join( ' ', $status, $late, length($said), length($warned), length($sent) ), "\n",
+      length($sent) ? $sent : $said, $warned;
 }

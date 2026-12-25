@@ -49,6 +49,7 @@ SyncTeX로, Typst라면 컴파일러의 배치 정보로 찾습니다. 한글과
 TeX 대신 [Docker](https://docs.docker.com/get-started/get-docker/)만 있어도 됩니다. 이때는 아래의 TeX와 Poppler 설치를
 건너뜁니다. `limn serve`는 `latexmk`를 찾지 못하면 TeX를 컨테이너에서 실행합니다. 처음에는 이미지를 만드느라 몇 분이
 걸리고(회선이 느리면 더 걸립니다) 디스크를 1.3 GB쯤 씁니다. 다음부터는 만들어 둔 이미지를 씁니다.
+원본 없이 PDF만 열 때도 Poppler 대신 Docker를 쓸 수 있습니다. 이때 만드는 이미지는 0.7 GB쯤입니다.
 
 ### macOS
 
@@ -75,7 +76,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.7.0
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.0
 limn version
 ```
 
@@ -83,7 +84,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.7.0
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.0
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저

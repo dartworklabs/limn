@@ -227,10 +227,11 @@ class Handler(BaseHTTPRequestHandler):
         disposition: str | None = None,
         csp: str | None = None,
         compress: bool = False,
+        reason: str | None = None,
     ) -> None:
         """Send one complete response: status, Content-Type/Length, Cache-Control (no-store unless given; page images
         cache privately for 10 minutes - they are manuscript pages, like the PDFs), the ETag when given, nosniff,
-        WWW-Authenticate on 401, Connection: close on every error, and the anti-framing pair end_headers adds - with
+        WWW-Authenticate on 401, a refusal's reason as X-Limn-Reason, Connection: close on every error, and the anti-framing pair end_headers adds - with
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
         Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. With
@@ -272,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if code == 401:
             self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
+        if reason is not None:
+            self.send_header("X-Limn-Reason", reason)
         if self.close_connection:
             self.send_header("Connection", "close")
         self._pace.begin(len(body))
@@ -307,8 +310,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def _json(self, obj: object, code: int = 200) -> None:
-        """Send obj as a UTF-8 JSON response (non-ASCII kept as is)."""
-        self._send(*_json_reply(obj, code))
+        """Send obj as a UTF-8 JSON response (non-ASCII kept as is), an error's reason in X-Limn-Reason too."""
+        match obj:
+            case {"reason": str(told)} if code >= 400:
+                reason = told
+            case object():
+                reason = None
+        self._send(*_json_reply(obj, code), reason=reason)
 
     def _read_raw(self) -> bytes:
         """Reads the request body to completion before any response, on every path (including GET/403/404).
@@ -476,14 +484,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _refuse(self, e: HTTPError) -> None:
         """Send a refusal: the readable HTML page to a browser opening / (in page_lang's language, with the run's
-        --ui-lang as the default), the JSON error body to everyone else."""
+        --ui-lang as the default), the JSON error body to everyone else. Both carry the reason in X-Limn-Reason: the
+        viewer's service worker reads a refused page or file by its head alone (sw.js refused)."""
         if self._wants_page():
             query = request_input.query_values(urlparse(self.path).query)
             lang = page_lang(
                 self.headers, {} if isinstance(query, InputRejected) else query, self.app.settings().ui_lang
             )
             page = error_page_html(e, lang, self.app.messages())
-            return self._send(e.code, page.encode("utf-8"), "text/html; charset=utf-8", csp=page_csp.page_policy(page))
+            return self._send(
+                e.code,
+                page.encode("utf-8"),
+                "text/html; charset=utf-8",
+                csp=page_csp.page_policy(page),
+                reason=e.reason,
+            )
         self._json(e.body, e.code)
 
     def _run(self, fn: Callable[[ExitStack], None]) -> None:

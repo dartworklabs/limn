@@ -19,11 +19,13 @@ from limn.administration.doctor_rules import (
 from limn.administration.doctor_values import (
     Address,
     AlreadyOpen,
+    AskForDocker,
     BrowserText,
     Candidate,
     ClaimedElsewhere,
     ClaimsUnreadable,
     ContainerToMake,
+    DockerRefuses,
     DocKey,
     FigureMap,
     ForeignPin,
@@ -84,9 +86,11 @@ class Docker:
 
     answers: bool
     image_present: bool
+    refuses: bool = False
 
 
 NO_DOCKER = Docker(answers=False, image_present=False)
+CLOSED = Docker(answers=False, image_present=False, refuses=True)
 
 
 def latex(name: str) -> Candidate:
@@ -297,8 +301,12 @@ def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
         # latexmk is here, so Limn does not turn to the container: what is missing has to be installed.
         (Latex(), (Tool("latexmk"), *POPPLER), Docker(True, True), ToolsMissing((Tool("synctex"),))),
         (Typst(), POPPLER, Docker(True, True), ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (), Docker(True, True), ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (Tool("limn-typst"),), Docker(True, True), ToolsInContainer()),
         (Typst(), (Tool("limn-typst"), *POPPLER), NO_DOCKER, ToolsReady((Tool("limn-typst"), *POPPLER))),
-        (ViewOnlyPdf(), (), Docker(True, True), ToolsMissing(POPPLER)),
+        (ViewOnlyPdf(), (), NO_DOCKER, ToolsMissing(POPPLER)),
+        (ViewOnlyPdf(), (), Docker(True, True), ToolsInContainer()),
+        (FigureMap(), (Tool("pdfinfo"),), Docker(answers=True, image_present=False), ContainerToMake()),
         (FigureMap(), POPPLER, NO_DOCKER, ToolsReady(POPPLER)),
         (BrowserText(), (), NO_DOCKER, ToolsReady(())),
         (Hangul(), HWP, NO_DOCKER, ToolsReady(HWP)),
@@ -306,6 +314,13 @@ def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
         (Hangul(), POPPLER, Docker(answers=True, image_present=False), ContainerToMake()),
         (Word(), DOCX, NO_DOCKER, ToolsReady(DOCX)),
         (Word(), (), NO_DOCKER, ToolsMissing(DOCX)),
+        (Latex(), (), CLOSED, DockerRefuses(TEX)),
+        (Latex(), (Tool("latexmk"), *POPPLER), CLOSED, ToolsMissing((Tool("synctex"),))),
+        (Typst(), (), CLOSED, DockerRefuses((Tool("limn-typst"), *POPPLER), (Tool("limn-typst"),))),
+        (Typst(), POPPLER, CLOSED, ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (Tool("limn-typst"),), CLOSED, DockerRefuses(POPPLER)),
+        (ViewOnlyPdf(), (), CLOSED, DockerRefuses(POPPLER)),
+        (Hangul(), (), CLOSED, DockerRefuses(HWP)),
         # Unlike TeX, the image also stands in where only a part is missing.
         (Word(), (Tool("soffice"), *POPPLER), Docker(True, True), ToolsInContainer()),
     ],
@@ -343,6 +358,8 @@ READY = ToolsReady(TEX)
         ((), READY, HERE, OpenIt(HERE)),
         ((), ContainerToMake(), HERE, OpenIt(HERE)),
         ((), ToolsMissing(TEX), HERE, InstallFirst(TEX)),
+        ((), DockerRefuses(TEX), HERE, AskForDocker()),
+        ((), DockerRefuses(TEX, TEX[:1]), HERE, AskForDocker(TEX[:1])),
         ((), ToolsMissing(TEX), ReadsTooFarUp(REPO, HOME), MoveFirst(ReadsTooFarUp(REPO, HOME))),
         ((), READY, MainInHome(HOME / "main.tex"), MoveFirst(MainInHome(HOME / "main.tex"))),
         ((CLAIM,), READY, HERE, OpenElsewhere(CLAIM)),

@@ -66,9 +66,9 @@ def test_initial_internal_symlink_reads_canonical_file(tmp_path):
 
 
 def test_unreadable_or_removed_source_returns_empty_snapshot(tmp_path):
-    """Invalid UTF-8 and deleted files preserve the nonthrowing source-read contract."""
+    """A file that is no text and a deleted one preserve the nonthrowing source-read contract."""
     source = tmp_path / "main.tex"
-    source.write_bytes(b"\xff")
+    source.write_bytes(b"\xff\xfe\x00")
     checked = file_in_tree(str(source), tmp_path, tmp_path / "state")
     assert checked.snapshot() == ([], 0.0)
     source.unlink()
@@ -137,7 +137,7 @@ def test_read_and_stat_close_every_descriptor(tmp_path, monkeypatch):
     monkeypatch.setattr(files.os, "open", remember_open)
     assert tex_lines(checked) == ["safe"]
     assert checked.metadata().st_size == 4
-    source.write_bytes(b"\xff")
+    source.write_bytes(b"\xff\xfe\x00")
     assert tex_lines(checked) == []
     for descriptor in opened:
         with pytest.raises(OSError):
@@ -306,7 +306,7 @@ def test_checked_snapshot_distinguishes_empty_epoch_file_from_read_failure(tmp_p
     os.utime(source, (0, 0))
     checked = file_in_tree(str(source), tmp_path, tmp_path / "state")
     assert checked.snapshot_checked() == ([], 0.0)
-    source.write_bytes(b"\xff")
+    source.write_bytes(b"\xff\xfe\x00")
     with pytest.raises(ManuscriptReadError):
         checked.snapshot_checked()
     source.unlink()

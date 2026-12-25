@@ -33,7 +33,7 @@ from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs,
 from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
-from limn.platform.text import BibliographyText, SyncTeXInputName, split_lines
+from limn.platform.text import BibliographyText, SyncTeXInputName, manuscript_text, split_lines
 from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
@@ -51,12 +51,11 @@ RECORD_MAX_BYTES = 2 * TOTAL_MAX_BYTES + 1024 * 1024
 
 
 def text_lines(raw: bytes) -> list[str] | None:
-    """The lines of a file's bytes as a pick reads the file itself (limn.platform.files.ManuscriptFile.snapshot: UTF-8,
-    limn.platform.text.split_lines), so the two lists compare line for line; None when the bytes are not UTF-8."""
-    try:
-        return split_lines(raw.decode("utf-8"))
-    except UnicodeDecodeError:
-        return None
+    """The lines of a file's bytes as a pick reads the file itself (limn.platform.files.ManuscriptFile.snapshot:
+    limn.platform.text.manuscript_text and split_lines), so the two lists compare line for line; None when the bytes are
+    no text."""
+    text = manuscript_text(raw)
+    return None if text is None else split_lines(text)
 
 
 def lines_below(root: Path, rel: str) -> list[str] | None:
@@ -78,7 +77,7 @@ def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> di
     sources are files of the manuscript's source list: kept when they carry a suffix of LINE_SUFFIXES (any case).
     named are files the build's own line numbers name - SyncTeX's inputs, the scripts of a figure's map: kept whatever
     their suffix, except REFUSED_SUFFIXES. Either way a file is kept only when read_below reads it within
-    FILE_MAX_BYTES and it is UTF-8, while the bytes kept stay within TOTAL_MAX_BYTES. The sources are read first, in
+    FILE_MAX_BYTES and it is text, while the bytes kept stay within TOTAL_MAX_BYTES. The sources are read first, in
     name order, then the named files in name order, so a bulky named file (a drawing written as .pgf) cannot crowd the
     manuscript's own text out of the record. A name that is not UTF-8 (a file named in another encoding, which the
     file system hands over with surrogates) is left out: the record is written as UTF-8 and could not hold it. A file

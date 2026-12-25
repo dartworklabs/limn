@@ -331,8 +331,9 @@ def _print_error(answer: "Future[Answer]") -> None:
 class PullShare:
     """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull while it is fresh
     enough to stand for a new one. Its age is measured on the system's clock, which goes on while the computer sleeps;
-    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. Owned by the
-    composition root; held_checkout and SyncWatch.once share it."""
+    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. A pull that began
+    before somebody asked for a rebuild (ask) never stands for that rebuild's: the commit they mean may have been
+    pushed in between. Owned by the composition root; held_checkout and SyncWatch.once share it."""
 
     def __init__(self, clock: Clock = time.time) -> None:
         """No pull yet: the next shared pull runs."""
@@ -340,14 +341,24 @@ class PullShare:
         self.clock: Clock = clock
         self.at = 0.0
         self.last: PullOutcome | None = None
+        self.asks: object = object()  # a new object for every ask, so that no two are ever taken for one another
+        self.answers: object = None  # the ask that had been made when the last pull began
 
-    def remember(self, outcome: PullOutcome) -> None:
-        """Record a pull that just ran; the caller holds the lock."""
-        self.at, self.last = self.clock(), outcome
+    def ask(self) -> None:
+        """Somebody asks for a rebuild now: only a pull that begins from here on is shared (fresh). Takes no lock, so
+        a request never waits here for a running pull."""
+        self.asks = object()
+
+    def remember(self, outcome: PullOutcome, asks: object) -> None:
+        """Record a pull that just ran; asks is self.asks as read before it began. The caller holds the lock."""
+        self.at, self.last, self.answers = self.clock(), outcome, asks
 
     def fresh(self) -> PullOutcome | None:
-        """The last pull when it is less than PULL_SHARE_S old, else None. A pull that seems to come from the future
-        (the clock was set back) has no known age and is not fresh. The caller holds the lock."""
+        """The last pull when it is less than PULL_SHARE_S old and nobody asked for a rebuild since it began, else
+        None. A pull that seems to come from the future (the clock was set back) has no known age and is not fresh.
+        The caller holds the lock."""
+        if self.answers is not self.asks:
+            return None
         return self.last if 0 <= self.clock() - self.at < PULL_SHARE_S else None
 
 
@@ -370,8 +381,9 @@ def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome
         if last is not None:
             yield dict(pull_record(last), shared=True)
             return
+        asks = share.asks
         outcome = run()
-        share.remember(outcome)
+        share.remember(outcome, asks)
         yield pull_record(outcome)
 
 
@@ -525,9 +537,10 @@ class SyncWatch:
                 return out
             held.append(lock)
         try:
+            asks = share.asks
             outcome = run()
             if concerns_builds(outcome, in_budget=deadline is not None):
-                share.remember(outcome)
+                share.remember(outcome, asks)
         finally:
             for lock in reversed(held):
                 lock.release()

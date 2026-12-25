@@ -1029,6 +1029,9 @@ BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]
 # The \end line of an environment TeX reads whole and sets there, so that SyncTeX names it for each word of the
 # environment (last_words_above): a beamer frame, a verbatim block, a display or a table.
 WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
+# What prints the title a manuscript gives above it (whole_blocks): the command, or the environment holding \title.
+MAKES_TITLE_RE = re.compile(r"\\(?:maketitle|titlepage)(?![A-Za-z@])")
+TITLE_RE = re.compile(r"\\title(?![A-Za-z@])")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What stands beside an environment's \\begin or \\end and puts no ink on the page (sets_no_ink): a size, shape, family or
@@ -1098,6 +1101,8 @@ SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|pa
 RUN_IN_HEADING_RE = re.compile(r"\s*\\(?:sub)?paragraph(?![A-Za-z@])")
 # A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
 ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
+# A line that only names a place, which belongs to the heading above it (heading_piece).
+LABEL_LINE_RE = re.compile(r"\s*\\label\s*\{[^{}]*\}\s*")
 # Environments whose lines TeX prints as they are written: an \item at the head of one of their lines is text, not a list
 # item (rung_ladder).
 VERBATIM_ENVS = frozenset(
@@ -1536,9 +1541,106 @@ def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None
     return above if above and _printed(printable(lines[above - 1]))[-len(said) :] == said else None
 
 
+def whole_blocks(lines: Sequence[str], number: int) -> list[tuple[int, int]]:
+    """The lines (1-based, inclusive) TeX read before it set any of them at line number of a file, so that SyncTeX names
+    that line for each word they print; the block to look in first comes first, and the list is empty where line number
+    is no such line.
+
+    They are the environment that closes on the line, where TeX reads it whole (WHOLE_END_RE) or it holds the \\title,
+    and all that stands above a command that prints the title (MAKES_TITLE_RE), on the line or in that environment (a
+    beamer frame's \\titlepage)."""
+    if not 1 <= number <= len(lines):
+        return []
+    code = strip_comment(lines[number - 1])
+    blocks: list[tuple[int, int]] = []
+    if ENV_TOK_RE.search(code):
+        closing = [(a, b) for a, b, name in env_spans(lines) if b == number and name != "document"]
+        blocks = [
+            (a, b)
+            for a, b in closing[-1:]
+            if WHOLE_END_RE.fullmatch(code) or any(TITLE_RE.search(strip_comment(line)) for line in lines[a - 1 : b])
+        ]
+    first = blocks[0][0] if blocks else number
+    if any(MAKES_TITLE_RE.search(strip_comment(line)) for line in lines[first - 1 : number]):
+        blocks.append((1, number))
+    return blocks
+
+
+def said_once(lines: Sequence[str], blocks: Sequence[tuple[int, int]], text: str) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) that write what a drag printed (text) in the first of blocks that writes it at all,
+    None where it writes it twice, no block does, or the drag printed no word.
+
+    What was printed is sought whole, the shortest words and the numbers too: its words in their order with nothing
+    printed between them. Of several words the first and the last may be cut, as a box cuts them; a word alone is a word
+    of its own. Where no block writes it whole - names a class sets side by side stand in commands of their own, and a
+    mark is printed after them - its runs of two words or more that a block writes once are its places, all of them
+    together, if they hold most of its words. A place in an option ([Short title], which a page's header prints) counts
+    only where there is no other, and a word printed in capitals is sought in any case, as a class prints a name
+    written otherwise."""
+    said = _PRINTED_RE.findall(text)
+    written = [_Written.of(lines, *block, read) for block in blocks for read in (strip_options, str)]
+    for place in written if said else ():
+        found = place.places(said)
+        if found:
+            return found[0] if len(found) == 1 else None
+    return next((runs for place in written if (runs := _runs_said(place, said)) is not None), None)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """The words some lines of a file print, in order and each followed by a space (words), first the number (1-based) of
+    the first of the lines, and starts where in words each line begins."""
+
+    words: str
+    first: int
+    starts: Sequence[int]
+
+    @classmethod
+    def of(cls, lines: Sequence[str], first: int, last: int, read: Callable[[str], str]) -> "_Written":
+        """The words lines first..last print (printable) as read takes each line."""
+        words = ""
+        starts: list[int] = []
+        for line in lines[first - 1 : last]:
+            starts.append(len(words))
+            words += "".join(m.group() + " " for m in _PRINTED_RE.finditer(printable(read(line))))
+        return cls(words, first, starts)
+
+    def places(self, said: Sequence[str]) -> list[tuple[int, int]]:
+        """The lines (1-based, inclusive) of each place that writes the words said in their order (said_once)."""
+        asked = " ".join(f"(?i:{re.escape(w)})" if len(w) > 1 and w.isupper() else re.escape(w) for w in said)
+        if len(said) == 1:
+            asked = r"(?<!\S)" + asked + r"(?!\S)"
+        spans = (m.span() for m in re.finditer(asked, self.words))
+        return [(self._line(start), self._line(end - 1)) for start, end in spans]
+
+    def _line(self, at: int) -> int:
+        """The number of the line that holds index at of words."""
+        return self.first + bisect_right(self.starts, at) - 1
+
+
+def _runs_said(written: _Written, said: Sequence[str]) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) from the first to the last of the runs of said, of two words or more and each as
+    long as it can be, that written holds at one place, None where they hold no more than half of said's words."""
+    found: list[tuple[int, int]] = []
+    held = start = 0
+    while start < len(said) - 1:
+        end = start + 2
+        while end < len(said) and written.places(said[start : end + 1]):
+            end += 1
+        places = written.places(said[start:end])
+        if len(places) == 1:
+            found += places
+            held += end - start
+        start = end if places else start + 1
+    return (min(a for a, _ in found), max(b for _, b in found)) if held * 2 > len(said) else None
+
+
+_PRINTED_RE = re.compile(r"[^\W_]+")  # a word or a number, the shortest too
+
+
 def _printed(text: str) -> list[str]:
     """The words and numbers of a text in order, in lower case, the shortest too."""
-    return [word.group().lower() for word in re.finditer(r"[^\W_]+", text)]
+    return [m.group().lower() for m in _PRINTED_RE.finditer(text)]
 
 
 def leaves_paragraph(lines: Iterable[str]) -> bool:
@@ -1922,6 +2024,85 @@ def para_bounds(lines: Sequence[str], lo: int, hi: int, *, verbatim: bool = Fals
     return a, b
 
 
+def title_line(lines: Sequence[str], spans: Sequence[tuple[int, int, str]]) -> int:
+    """The line (1-based) down to which a file gives its front matter, 0 for none: the last command that prints the title
+    (MAKES_TITLE_RE) or the \\end of an environment that holds the \\title, and the line above the document's \\begin
+    where neither is. spans are the file's environments (env_spans)."""
+    code = [strip_comment(line) for line in lines]
+    made = [n for n, line in enumerate(code, 1) if MAKES_TITLE_RE.search(line)]
+    made += [b for a, b, name in spans if name != "document" and any(map(TITLE_RE.search, code[a - 1 : b]))]
+    return max(made or [a - 1 for a, _b, name in spans if name == "document"], default=0)
+
+
+def command_piece(lines: Sequence[str], first: int, number: int) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) of the commands, with their options and arguments, that line number holds a part
+    of, where nothing else is written on them; None where text stands beside a command there. first is a line at or
+    above number that no group opened above it runs on to.
+
+    A title, an author and an affiliation are such commands: each is set by itself, though no blank line parts them."""
+    start = first
+    while start <= number:
+        end, depth = start, brace_depth(lines[start - 1])[0]
+        while depth > 0 and end < len(lines):
+            depth += brace_depth(lines[end])[0]
+            end += 1
+        if number <= end:
+            beside = _outside_groups("\n".join(strip_comment(line) for line in lines[start - 1 : end]))
+            written = COMMAND_RE.sub("", strip_options(beside)).strip(" \t\n*")
+            return (start, end) if beside.lstrip().startswith("\\") and not written else None
+        start = end + 1
+    return None
+
+
+def _outside_groups(code: str) -> str:
+    """A source text without its groups in braces, each left as an empty one; an escaped brace is left out too."""
+    kept: list[str] = []
+    depth = 0
+    for char in re.sub(r"\\[{}]", " ", code):
+        if char == "}":
+            depth = max(depth - 1, 0)
+        elif not depth and char != "{":
+            kept.append(char)
+        depth += char == "{"
+    return "".join(kept)
+
+
+def heading_piece(lines: Sequence[str], number: int) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) of the heading line number holds a part of, down to the \\label lines right below
+    it; None where that line is no heading's, or the heading is run in with the text after it."""
+    first = number
+    while first > 1 and lines[first - 1].strip() and not SECTION_RE.match(lines[first - 1]):
+        first -= 1
+    heads = SECTION_RE.match(lines[first - 1]) and not RUN_IN_HEADING_RE.match(lines[first - 1])
+    piece = command_piece(lines, first, first) if heads else None
+    if piece is None:
+        return None
+    last = piece[1]
+    while last < len(lines) and LABEL_LINE_RE.fullmatch(strip_comment(lines[last])):
+        last += 1
+    return (first, last) if number <= last else None
+
+
+def _own_piece(
+    lines: Sequence[str], spans: Sequence[tuple[int, int, str]], a: int, b: int, lo: int, hi: int
+) -> tuple[int, int]:
+    """The paragraph a..b around the lines lo..hi without what is set apart from them though no blank line parts it: what
+    stands above a heading that lo is on, and below it where it is set on lines of its own (heading_piece) that hold hi
+    too; and in the front matter
+    (title_line) the commands above lo's and below hi's (command_piece). The line that prints the title stands for all
+    of it, and keeps the paragraph."""
+    heading = heading_piece(lines, lo)
+    if heading is not None:
+        return heading[0], (heading[1] if hi <= heading[1] else b)
+    if SECTION_RE.match(lines[lo - 1]):
+        return lo, b
+    end = title_line(lines, spans)
+    if hi > end or MAKES_TITLE_RE.search(strip_comment(lines[hi - 1])):
+        return a, b
+    above, below = command_piece(lines, a, lo), command_piece(lines, a, hi)
+    return (above[0] if above else a), (min(b, below[1]) if below else b)
+
+
 def item_bounds(
     lines: Sequence[str], spans: Sequence[tuple[int, int, str]], first: int, last: int, lo: int, hi: int
 ) -> tuple[int, int] | None:
@@ -2217,6 +2398,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         elif a > raw_hi and a <= pb and (pb < b or ends_paragraph(lines, spans, k, raw_lo, start)):
             pb = a - 1
     pa, pb = min(pa, raw_lo), max(pb, raw_hi)
+    pa, pb = _own_piece(lines, spans, pa, pb, raw_lo, raw_hi) if not verbatim else (pa, pb)
     pa, pb = trim_comments(lines, pa, pb)
     add("para", pa, pb, "문단")
     # If the outer environment wraps the inner one by exactly one line on each side (a single tabular inside
@@ -2260,6 +2442,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word", "bib"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
+PART_SCORE_MAX = 0.99  # the most that a match says of itself whose selection may hold words of another file
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing
 
 
@@ -2750,6 +2933,43 @@ def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], 
     if inside < score_range(tw, lines, first, last):
         return True
     return score_range(tw, lines, min(first, default[0]), max(last, default[1])) - inside >= WEAK_SCORE
+
+
+def known_range(
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    envs: Sequence[str],
+    held: Callable[[int, int], float],
+    also: int | None = None,
+    is_part: bool = False,
+) -> Traced:
+    """The range ladder around lines lo..hi that every word of a selection is known to come from: nothing is weighed, so
+    no match is weak. held answers the share of the selection's letters that come from a range of lines, the score of
+    each rung. also: the first line of another place the selection is on; split names it where the default range does
+    not hold it. is_part: whether the selection may hold words of another file: then the match is weak, and no score says
+    that these lines hold all of it, unless a line of this file is named already."""
+    levels, _, _ = rung_ladder(lines, lo, hi, envs)
+    for level in levels:
+        level["score"] = round(held(*_ends(level)), 2)
+    default, kind = holding_default(lines, lo, hi, envs)
+    first, last = _ends(default)
+    split = None if also is None or first <= also <= last else (lo, also)
+    weak = is_part and split is None
+    score = min(held(first, last), PART_SCORE_MAX) if weak else held(first, last)
+    return Traced("synctex", lo, hi, score, first, last, kind, levels, _name(default), weak, split)
+
+
+def _ends(level: Mapping[str, object]) -> tuple[int, int]:
+    """The first and the last line of a rung, which rung_ladder always puts in."""
+    first, last = level["lo"], level["hi"]
+    assert is_int(first) and is_int(last)
+    return first, last
+
+
+def _name(level: Mapping[str, object]) -> str:
+    """What a rung is called, which rung_ladder always puts in."""
+    return str(level["level"])
 
 
 def trace_range(

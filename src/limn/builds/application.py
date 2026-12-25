@@ -158,6 +158,7 @@ def assemble_builds(
     marks: MarkComputation = no_marks,
     entry_marks: EntryMarkComputation = no_entry_marks,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
+    rebuild_asked: Callable[[], None] = lambda: None,
 ) -> BuildSubsystem:
     """Assemble build reads, commands, routes, and startup without import-time adapters.
 
@@ -167,12 +168,12 @@ def assemble_builds(
     for an entry of a .bib, whose lines SyncTeX does not know (limn.pins.location.resolve.entry_marks). The cache the
     answers are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
-    the queries keep one of their own."""
+    the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests)."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
     from limn.web.routes import PostDocRoute, RouteBundle
 
     commands = BuildCommands(
-        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry)
+        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry, rebuild_asked)
     )
     routes = RouteBundle(
         get=(lambda request: get(request.path, request.query, request.doc, header_text),),

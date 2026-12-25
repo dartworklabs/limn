@@ -173,7 +173,7 @@ class StubbedEntryPick(Base):
         self.refused()
 
     def test_a_bib_that_does_not_hold_the_key_once_is_refused(self):
-        """Gone, there twice in one file, there in two files of the build, and in a file that is not UTF-8."""
+        """Gone, there twice in one file, there in two files of the build, and in a file that is no text."""
         entry = "@article{Kim2024,\n}\n"
         for text in ("", BIB + entry):
             with self.subTest(text=text[-30:]):
@@ -184,7 +184,7 @@ class StubbedEntryPick(Base):
         self.publish(BIBTEX, ("refs.bib", "more.bib"))
         self.refused()
         self.publish(BIBTEX)
-        self.bib.write_bytes(BIB.encode() + b"\xff")
+        self.bib.write_bytes(BIB.encode("utf-16"))
         self.refused()
 
     def test_an_edited_bib_is_answered_where_the_key_is_now(self):

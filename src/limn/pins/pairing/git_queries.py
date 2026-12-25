@@ -16,9 +16,10 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from limn.pins.pairing.block_rules import may_bound_block
 from limn.pins.pairing.model import (
     Base,
     Changed,
@@ -30,6 +31,7 @@ from limn.pins.pairing.model import (
     LineNo,
     Rank,
     Since,
+    SourceLine,
     Worktree,
 )
 from limn.platform.git import read_git
@@ -294,6 +296,7 @@ class _Found:
     lines: set[tuple[FileRel, LineNo]]
     removed_after: set[tuple[FileRel, LineNo]]
     removed_in_text: set[tuple[FileRel, LineNo]]
+    removed_running: set[tuple[FileRel, LineNo]]
     hunks: list[Hunk]
 
 
@@ -308,7 +311,10 @@ def _hunk(
     line took their place or the hunk lost text lines or blank lines does it also stand right at the two ends, and
     only when no blank line went with them (the first or last sentence of a paragraph went): marking the ends of
     every rewritten line would list the block beside each edited first or last line. Text lines are counted as the
-    blocks are numbered (_text_lines): a sentence may share git's line with the next paragraph, which keeps the line."""
+    blocks are numbered (_text_lines): a sentence may share git's line with the next paragraph, which keeps the line.
+    Lines that went without a blank line or a command that may make a block among them were running text
+    (removed_running). All of them are asked, not those at the ends alone: git may show the same removal shifted by lines
+    that repeat, and the lines it then names are the same ones in another order."""
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
@@ -323,7 +329,11 @@ def _hunk(
     if text_gone == 0:
         return
     first, last = (start, start) if count == 0 else (start - 1, start + count - 1)
-    found.removed_after.update((file, LineNo(k)) for k in range(first, last + 1))
+    after = {(file, LineNo(k)) for k in range(first, last + 1)}
+    found.removed_after.update(after)
+    own = [part for line in removed for part in split_lines(line) or [""]]
+    if all(part.strip() and not may_bound_block(SourceLine(_text(part))) for part in own):
+        found.removed_running.update(after)
     lost = text_came == 0 or text_gone > text_came or blank_gone > blank_came
     if lost and blank_gone == 0:
         found.removed_in_text.update(((file, LineNo(first)), (file, LineNo(last))))
@@ -386,7 +396,7 @@ class _HunkReader:
 
 def _read_diff(repo: Repository, out: str, files: Sequence[FileRel]) -> Changed:
     """The changes a `diff -U0` output of files names, by the newer version's lines of the manuscript files."""
-    found = _Found(set(), set(), set(), [])
+    found = _Found(set(), set(), set(), set(), [])
     file: FileRel | None = None
     hunk: _HunkReader | None = None
     for line in out.split("\n"):
@@ -412,6 +422,7 @@ def _read_diff(repo: Repository, out: str, files: Sequence[FileRel]) -> Changed:
         frozenset(found.removed_after),
         frozenset(found.removed_in_text),
         hunks=tuple(found.hunks),
+        removed_running=frozenset(found.removed_running),
     )
 
 
@@ -456,7 +467,7 @@ def uncommitted(
         case str() as error:
             return error
         case Changed():
-            return Changed(read.lines, read.removed_after, read.removed_in_text, new, read.hunks)
+            return replace(read, whole=new)
 
 
 def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], budget: Budget) -> Changed | LagError:
@@ -465,6 +476,35 @@ def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], 
     if repo.head is None or not files:
         return Changed(frozenset(), frozenset(), frozenset())
     return _diff(repo, [base, repo.head], files, budget)
+
+
+def edits_since(
+    repo: Repository, base: CommitId, file: FileRel, budget: Budget
+) -> tuple[tuple[CommitId, CommitId], ...] | LagError:
+    """The commits of HEAD's history made on top of base that changed file, newest first, each with the commit whose file
+    it changed: the one before it that changed file too, or base. A commit of a branch that left before base is not one:
+    history does not say which of the two came first. Merges are left out, as is a file's life under another name."""
+    if repo.head is None:
+        return ()
+    asked = [
+        "rev-list",
+        "--topo-order",
+        "--no-merges",
+        "--ancestry-path",
+        "--parents",
+        "%s..%s" % (base, repo.head),
+        "--",
+        repo.path(file),
+    ]
+    got = _run(repo.top, asked, budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            named = [line.split() for line in out.splitlines()]
+            return tuple((CommitId(n[0]), CommitId(n[1]) if len(n) > 1 else base) for n in named if n)
+        case (_code, _out):
+            return "git_failed"
 
 
 def commit_facts(repo: Repository, commits: Iterable[CommitId], budget: Budget) -> Mapping[CommitId, Since] | LagError:

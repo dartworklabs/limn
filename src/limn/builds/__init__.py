@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     )
     from .office_container_service import (
         container_office as container_office,
+        container_poppler as container_poppler,
         set_up_office as set_up_office,
         start_office as start_office,
     )
@@ -33,6 +34,7 @@ __all__ = [
     "TexContainers",
     "assemble_builds",
     "container_office",
+    "container_poppler",
     "container_tex",
     "document_build_queries",
     "pin_build_queries",
@@ -51,6 +53,7 @@ _EXPORTS = {
     "TexContainers": ("tex_container_service", "TexContainers"),
     "assemble_builds": ("application", "assemble_builds"),
     "container_office": ("office_container_service", "container_office"),
+    "container_poppler": ("office_container_service", "container_poppler"),
     "container_tex": ("tex_container_service", "container_tex"),
     "document_build_queries": ("queries", "document_build_queries"),
     "pin_build_queries": ("queries", "pin_build_queries"),

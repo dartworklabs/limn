@@ -221,10 +221,10 @@ def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
     return read
 
 
-_FileKey: TypeAlias = tuple[Path, int, int, int, int]
+FileVersion: TypeAlias = tuple[Path, int, int, int, int]
 
 
-def _file_key(file: Path) -> _FileKey | None:
+def file_version(file: Path) -> FileVersion | None:
     """Distinguish a published PDF or SyncTeX file and replacements of a mutable legacy one at the same path; None when
     there is none."""
     try:
@@ -238,10 +238,10 @@ def _file_key(file: Path) -> _FileKey | None:
 class PageGeometryCache:
     """One run's last 16 PDF versions; None records a successful report with no turned and no cropped page."""
 
-    _entries: dict[_FileKey, PageGeometry | None] = field(default_factory=dict)
+    _entries: dict[FileVersion, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def _keep(self, key: _FileKey, report: bytes) -> PageGeometry | None:
+    def _keep(self, key: FileVersion, report: bytes) -> PageGeometry | None:
         """Keep only parsed geometry, never the full report. Called under the cache lock."""
         geometry = _reported_geometry(key[0], report)
         self._entries[key] = geometry
@@ -251,14 +251,14 @@ class PageGeometryCache:
 
     def remember(self, pdf: Path, report: bytes) -> None:
         """Seed from the renderer's own pdfinfo call after its staged PDF acquires the published path."""
-        key = _file_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 self._keep(key, report)
 
     def read(self, pdf: Path) -> PageGeometry | None:
         """Read all pages once after a restart, eviction or legacy file change. Tool failures can be retried."""
-        key = _file_key(pdf)
+        key = file_version(pdf)
         if key is None:
             return None
         with self._lock:
@@ -268,7 +268,7 @@ class PageGeometryCache:
                 report = page_report(pdf, 10)
             except (OSError, subprocess.TimeoutExpired):
                 return None
-            if report.returncode != 0 or _file_key(pdf) != key:
+            if report.returncode != 0 or file_version(pdf) != key:
                 return None
             return self._keep(key, report.stdout)
 
@@ -402,14 +402,14 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
 
 
 @lru_cache(maxsize=16)
-def _read_pages(key: _FileKey) -> PagesRecord:
+def _read_pages(key: FileVersion) -> PagesRecord:
     """What a SyncTeX file records of its pages (read_pages), read once per version of the file."""
     return read_pages(key[0])
 
 
 def _pages_record(pdf: Path) -> PagesRecord:
     """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
-    key = _file_key(pdf.with_suffix(".synctex.gz"))
+    key = file_version(pdf.with_suffix(".synctex.gz"))
     return PagesRecord() if key is None else _read_pages(key)
 
 
@@ -792,8 +792,15 @@ def held_words(
     SyncTeX has them: in a frame whose lines of text are level."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
-        words = [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
+    words = level_words(words, turned)
     return [w for w in words if w.left < x1 and x0 < w.right and y0 <= (w.top + w.bottom) / 2 <= y1]
+
+
+def level_words(words: Sequence[PageWord], turned: TurnedPage | None) -> Sequence[PageWord]:
+    """The words of a page as displayed, put where SyncTeX has them: the same but on a turned page."""
+    if turned is None:
+        return words
+    return [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
 
 
 def named_lines(
@@ -905,12 +912,12 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_file_key) its own entry, as they stand
+    """The words of one run's last 16 pages read, each page of each PDF version (file_version) its own entry, as they stand
     on the whole paper. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
-    _entries: dict[tuple[_FileKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
+    _entries: dict[tuple[FileVersion, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def read(self, pdf: Path, page: int, turned: TurnedPage | None) -> tuple[PageWord, ...]:
@@ -924,7 +931,7 @@ class PageWordsCache:
         out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
-        key = _file_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 kept = self._entries.get((key, page))
@@ -941,7 +948,7 @@ class PageWordsCache:
             PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
             for m in WORD_BOX_RE.finditer(run.stdout)
         )
-        if key is not None and run.returncode == 0 and _file_key(pdf) == key:
+        if key is not None and run.returncode == 0 and file_version(pdf) == key:
             with self._lock:
                 self._entries[key, page] = words
                 if len(self._entries) > 16:

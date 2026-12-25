@@ -252,13 +252,38 @@ To open your own Markdown or text file without TeX, see [review other documents]
 | --- | --- |
 | You don't know what is wrong or how to open a manuscript | Run `limn doctor` in its folder. It says what is missing, whether the manuscript is open already, and which command to run next. |
 | `limn: command not found` after installing | Run `uv tool update-shell`, then open a new terminal. |
+| Limn says this account may not use Docker | Docker runs, but only for administrators. [Give your account access](https://docs.docker.com/engine/install/linux-postinstall/), sign out and in, then start Limn again. |
 | Limn can't find the file named by `--main` | Check that `--manuscript` points to the folder containing the file and give `--main` just its filename. For a nested `.tex` file, [use `--doc`](../README.md#review-other-documents). |
 | The rebuild fails or the previous PDF stays on screen | Read the error panel. On desktop, **Build error · View again** reopens it. Fix the error in the manuscript or install the missing tool, then choose **Rebuild PDF**. |
+| The error panel says the Docker image has no package or font | See [a LaTeX package or font is missing](#a-latex-package-or-font-is-missing). |
 | A PDF pin has no source line | Pins on a view-only PDF point to a page and region. For LaTeX, check that the build produces a `.synctex.gz` file, then rebuild the PDF. |
 | Port `18300` is in use | Omit `--port 18300` and open the address Limn prints. |
 | `tailscale: command not found` on macOS | See [where the Tailscale CLI is on your Mac](https://tailscale.com/kb/1080/cli). |
 | An agent gets `401` | The agent sent no API token or an invalid one. See [work with an agent](../README.md#work-with-an-agent). |
 | An agent gets `403` | Read the `reason` in the response. Usually the agent tried something its role doesn't allow, such as confirming a pin, giving a verdict or an owner-only action. Other reasons concern the address or headers the request used. |
+
+### A LaTeX package or font is missing
+
+When Limn runs LaTeX in Docker, a build sees the packages and fonts of the Docker image, not those on your computer. If one
+is missing, the error panel ends with a line that starts with `Limn:` and names it. There are two ways out.
+
+**Put the file in the manuscript folder.** This suits a journal's class or style file. For a font, copy the font file there and
+use its file name, such as `\setmainfont{MyFont.ttf}`.
+
+**Add the package to the image.** Find the Debian package that holds the file with the
+[package search](https://packages.debian.org/#search_contents). `texlive-fonts-extra` holds `newtx`, `libertine`,
+`fontawesome5`, `bbm` and `dsfont`, and takes 1.7 GB. Languages come one by one, such as `texlive-lang-german`. Then make an
+image from Limn's and start Limn with it:
+
+```bash
+docker build --tag my-tex - <<EOF
+FROM $(docker images --format '{{.Repository}}:{{.Tag}}' limn-tex | head -n 1)
+RUN apt-get update && apt-get install -y --no-install-recommends texlive-lang-german
+EOF
+limn serve --main main.tex --tex-image my-tex
+```
+
+Give `--tex-image my-tex` at every start. After an update of Limn that makes a new image, make yours again.
 
 ## More help
 

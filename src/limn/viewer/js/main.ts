@@ -213,6 +213,7 @@ import {
   offStash,
   offStashed,
   offlineBack,
+  offlineRefused,
   offlineMayServe,
   offlineAskDown,
   offlineBoot,
@@ -380,6 +381,7 @@ setRequestFallback({
   stashed: offStashed,
   staleSaid: offStaleSaid,
   back: offlineBack,
+  refused: (endpoint, body) => void offlineRefused(endpoint, body),
   stash: offStash,
 });
 setNoticeStatusLine({

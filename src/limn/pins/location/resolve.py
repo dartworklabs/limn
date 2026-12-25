@@ -2,7 +2,7 @@
 
 import os
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -11,11 +11,25 @@ from typing import Any, NamedTuple, Protocol, TypeAlias
 from limn.pins.editing.values import PDF_QUOTE_MAX
 from limn.pins.element import PinElement
 from limn.pins.location import entry_service, figure, source
+from limn.pins.location.box_lines_rules import (
+    AmongLines,
+    BoxLines,
+    CalledOn,
+    NotTold,
+    OfAnotherFile,
+    OfNoLine,
+    OnLines,
+    TracedWord,
+    box_lines,
+    is_number,
+    sides,
+)
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, named_bbl
+from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, entry_read, named_bbl
 from limn.pins.location.mapping import (
     BOX_LIMIT,
     NO_CALLS,
+    WEAK_SCORE,
     Box,
     BuiltRange,
     InOtherFile,
@@ -31,6 +45,7 @@ from limn.pins.location.mapping import (
     held_share,
     input_names,
     input_spans,
+    known_range,
     last_words_above,
     leaves_paragraph,
     line_map_mark,
@@ -42,11 +57,13 @@ from limn.pins.location.mapping import (
     prints_nothing,
     reaching,
     reads_files,
+    said_once,
     snippet,
     stands_beside,
     synctex_range,
     trace_range,
     truncate_quote,
+    whole_blocks,
 )
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.rotation_values import TurnedPage
@@ -62,6 +79,7 @@ from limn.platform.files import (
     tex_lines,
 )
 from limn.platform.text import PageNumber, SourceLine
+from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source
 
 
@@ -109,9 +127,10 @@ class PickContext:
     manuscript" check, and never part of the tree), the process's token-weight cache, the overlaps of a range with the
     stored open pins (file, lo, hi) -> [{"id", "lo", "hi", "rel"}], and build-owned queries for the requested
     publication's assets, status and detached figure selection - the run's injected bundle, required of every caller.
-    The run's caches of each PDF version's page geometry and of the words its pages print may be left to a fresh,
-    empty cache of the caller's own, and so may counted, the run's copies of the file versions whose line numbers it
-    answered (RuntimeResources.counted_copies): every answer with lines puts the lines it was read from there."""
+    The run's caches of each PDF version's page geometry, of the words its pages print and of the lines those came from
+    may be left to a fresh, empty cache of the caller's own, and so may counted, the run's copies of the file versions
+    whose line numbers it answered (RuntimeResources.counted_copies): every answer with lines puts the lines it was read
+    from there."""
 
     root: Path
     envs: Sequence[str]
@@ -122,6 +141,7 @@ class PickContext:
     geometry: source.PageGeometryCache = field(default_factory=source.PageGeometryCache)
     words: source.PageWordsCache = field(default_factory=source.PageWordsCache)
     counted: SyncedCopies = field(default_factory=lambda: SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS))
+    traced: TracedPages = field(default_factory=TracedPages)
 
 
 @dataclass(frozen=True)
@@ -355,6 +375,59 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             if placed is not None:
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
+    known, names = _box_lines(D, request, turned, publication, ctx)
+    sure = False
+    match known:
+        case OfNoLine():
+            return NoSourceHere()
+        case OfAnotherFile(input=number, lines=read):
+            references = publication.references()
+            if references is not None and named_bbl(names[number], references):
+                entry = entry_read(read, references, ctx.root, ctx.state)
+                if entry is not None:
+                    return _entry_pick(request, ctx, publication, turned, entry)
+            return _pick_by_points(D, request, turned, publication, ctx)
+        case NotTold():
+            return _pick_by_points(D, request, turned, publication, ctx)
+        case OnLines(also=also):
+            sure = True
+        case CalledOn(also=also):
+            pass
+        case AmongLines():
+            also = None
+    placed = _placed_known(D, names[known.input], known, also, request, publication, ctx)
+    asked = None if sure and placed is not None else _pick_by_points(D, request, turned, publication, ctx)
+    if asked is not None and (placed is None or _stands(asked, placed, known)):
+        return asked
+    assert placed is not None
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
+    return _picked(placed, rtext, request, publication, ctx)
+
+
+def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> bool:
+    """Whether the answer that SyncTeX's points and the drag's text gave (asked) stands beside what the page's record says
+    of the box (known, placed): where the record cannot tell which of its lines the box is on, an answer within those;
+    where a macro's text is in the box, any, as the text may be its definition's; and one in another file, which writes
+    what is printed at those lines. A refusal or a weak match does not."""
+    match asked, known:
+        case Picked(traced=Traced(weak=False)), CalledOn():
+            return True
+        case Picked(file=file, traced=Traced(weak=False, raw_lo=lo, raw_hi=hi)), _known:
+            return file != placed.file.path or placed.raw[0] <= lo <= hi <= placed.raw[1]
+        case Picked() | GeneratedFile() | GeneratedIndex() | GeneratedGlossary() | GeneratedCode(), _:
+            return False
+        case SynctexOutside() | SourceUnreadable() | NoSourceHere(), _:
+            return False
+
+
+def _pick_by_points(
+    D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
+) -> Picked | PickRefusal:
+    """The lines of a drag from what SyncTeX names at points of its box, weighed against the drag's text (trace_range):
+    the answer for a build without a record of the page or of what it read, and for a box whose words do not tell their
+    lines."""
+    page, pdf = request.page, publication.pdf
+    x0, y0, x1, y1 = request.box
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
 
@@ -398,12 +471,18 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
     # print command is what its entries are named by, so there it is not asked.
     only = named or set(ranged)
+    # A line TeX set a whole block at stands for all of it: the drag's words, short and common ones too, tell which line
+    # of the block writes them.
+    whole = whole_blocks(numbered, min(only)) if command is None and len(only) == 1 else []
+    said = said_once(numbered, whole, rtext)
     if command is not None:
         entry = _entry_place(request, ctx, publication, turned)
         if entry is not None:
             return _entry_pick(request, ctx, publication, turned, entry)
         synctex = command
-    elif len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
+    elif said is not None:
+        synctex, named, middle = said, set(range(said[0], said[1] + 1)), [said[0]]
+    elif not whole and len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
         synctex, named, middle = (ended, ended), {ended}, [ended]
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
@@ -448,18 +527,29 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             carried_apart = (carry_range(built, lines, number, number) for number in apart)
             apart = [place.lo for place in carried_apart if place is not None]
         placed = _beside_far(placed, apart)
+    answer = _picked(placed, rtext, request, publication, ctx)
+    if said is None or placed.file.path != found.path:
+        return answer
+    # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they are.
+    share = held_share(rtext, placed.lines, *placed.raw) or 0.0
+    score = max(answer.traced.score or 0.0, round(share, 2))
+    return replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
+
+
+def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:
+    """The answer for the drag's text rtext placed in a manuscript file. Its lines are kept as the version counted in."""
     ctx.counted.put(str(placed.file), placed.mtime, placed.lines)
     traced = placed.traced
     return Picked(
         file=placed.file.path,
-        page=page,
+        page=request.page,
         traced=traced,
         n_lines=len(placed.lines),
         snippet=snippet(placed.lines, traced.lo, traced.hi),
-        frac=frac,
+        frac=request.frac,
         quote=truncate_quote(norm(rtext), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(placed.file), traced.lo, traced.hi),
-        pdf_build=pdir.name,
+        pdf_build=request.pdir.name,
         stale=publication.stale and not (placed.stands and traced.via == "synctex"),
         building=publication.latex_running,
         boxes=placed.boxes,
@@ -500,6 +590,79 @@ class _Placed:
         ]
         covered = sum(1 for px, py in points if any(x <= px <= x + w and y <= py <= y + h for x, y, w, h in here))
         return covered / len(points)
+
+
+def _box_lines(
+    D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
+) -> tuple[BoxLines, Mapping[int, str]]:
+    """The lines the words in request's box came from, by the build's own record of the page, with the inputs' names by
+    their number. NotTold for a build that kept no record of the page or of the lines it read."""
+    built: dict[str, Sequence[str] | None] = {}
+
+    def read(name: str) -> Sequence[str] | None:
+        """The lines of an input as the build read them."""
+        if name not in built:
+            built[name] = publication.built_lines(to_source(D, name))
+        return built[name]
+
+    def printed() -> Sequence[source.PageWord]:
+        """The page's words where SyncTeX has them."""
+        return source.level_words(ctx.words.read(publication.pdf, request.page, turned), turned)
+
+    page = ctx.traced.read(publication.pdf, request.page, printed, read)
+    if page is None:
+        return NotTold(), {}
+    box = request.box if turned is None else turned.source_rect(*request.box)
+    words = [
+        TracedWord(len(word.text), is_number(word), came, side)
+        for word, came, side in zip(page.words, page.came, sides(page.words, *box), strict=True)
+    ]
+    return box_lines(words, page.order), page.names
+
+
+def _line_now(built: Sequence[str], lines: Sequence[str], line: int) -> int | None:
+    """Where a line the build read stands in the file now, None when it is gone."""
+    place = carry_range(built, lines, line, line)
+    return None if place is None else place.lo
+
+
+def _placed_known(
+    D: Doc,
+    name: str,
+    known: OnLines | AmongLines | CalledOn,
+    other: SourceLine | None,
+    request: Selection,
+    publication: BuildOnScreen,
+    ctx: PickContext,
+) -> _Placed | None:
+    """The answer on known's lines of the input `name`, as the build read it, with the line that they leave out and the box
+    may be on (other); None when it is a generated bibliography, no file of the tree, or those lines do not stand whole in
+    the file now."""
+    src = to_source(D, name)
+    if src.suffix in (".bbl", ".bib"):
+        return None
+    match file_in_tree(str(src), ctx.root, ctx.state):
+        case ManuscriptFile() as file:
+            lines, mtime = file.snapshot()
+        case BadPath() | NotAFile() | OutsideTree():
+            return None
+    built = publication.built_lines(file.path)
+    carried = None if built is None or not lines else carry_range(built, lines, known.lo, known.hi)
+    if built is None or carried is None or not carried.whole:
+        return None
+    now = {line: _line_now(built, lines, line) for share in known.shares for line in share.lines}
+    also = None if other is None else _line_now(built, lines, other)
+
+    def held(first: int, last: int) -> float:
+        """The share of the drag's letters that came from lines first..last of the file now."""
+        return sum(
+            share.part
+            for share in known.shares
+            if any(at is not None and first <= at <= last for at in map(now.get, share.lines))
+        )
+
+    traced = known_range(lines, carried.lo, carried.hi, ctx.envs, held, also, known.is_part)
+    return _placed(D, file, lines, mtime, traced, True, request, publication, ctx)
 
 
 def _held(

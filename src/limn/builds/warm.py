@@ -10,9 +10,11 @@ clear them, and the next build is cold. Pure: names and decisions only; limn.bui
 import hashlib
 import os
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
+
+from limn.builds.source_parse import is_object
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
 BYPRODUCT_SUFFIXES = (
@@ -365,18 +367,22 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
     return False
 
 
-def keeps_pages(history: dict[str, Any], current: str, fingerprint: str | None) -> bool:
+def keeps_pages(history: Mapping[str, object], current: str, fingerprint: str | None) -> bool:
     """May a rebuild keep page directory `current` (the one on screen) as far as the history says? Only when the last
     finished build (history["last"], limn.builds.artifacts.load_builds) was ok and made `current`, and `current`'s
     history entry has this fingerprint (not None). A last build that failed or had LaTeX errors never matches, so such a
     manuscript is always rebuilt. The caller also needs the build's recipe to match (recipe_matches)."""
-    last = history.get("last")
-    ent = history.get("by", {}).get(current)
+    by = history.get("by")
+    ent = by.get(current) if is_object(by) else None
     return (
         fingerprint is not None
-        and isinstance(last, dict)
-        and last.get("state") == "ok"
-        and last.get("build") == current
-        and isinstance(ent, dict)
+        and made_last(history, current)
+        and is_object(ent)
         and ent.get("src_hash") == fingerprint
     )
+
+
+def made_last(history: Mapping[str, object], current: str) -> bool:
+    """Was the last finished build ok, and is it the one that made page directory `current`?"""
+    last = history.get("last")
+    return is_object(last) and last.get("state") == "ok" and last.get("build") == current

@@ -44,6 +44,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex, synctex_pieces
 from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
@@ -1041,14 +1042,13 @@ def _compile(
     magic = magic_mode(D)
     cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
     args = latexmk_args(D, magic)
-    if not force and scan is not None and stored_reads is not None and digest_now is not None:
+    pages = len(list(cur.glob("page-*.png")))
+    holds = digest_now is not None and warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
+    if not force and scan is not None and holds:
         cur_reads = build.read_in_scan(scan, build.build_inputs(D, cur.name))
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
-        pages = len(list(cur.glob("page-*.png")))
-        holds = warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
         if (
             pages
-            and holds
             and _signature(cur / D.pdf_name) is not None
             and _signature(cur / (D.main.stem + ".synctex.gz")) is not None
             and warm.keeps_pages(build.load_builds(D), cur.name, seen)
@@ -1088,6 +1088,8 @@ def _compile(
     with contextlib.suppress(OSError):
         atomic_write(D.dir / "build.log", out)
     tail = "\n".join(out.splitlines()[-40:])[-4000:]
+    if (advice := lacking_advice(out)) is not None:
+        tail = "%s\n%s" % (tail, advice)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
@@ -1147,6 +1149,22 @@ def _compile(
         return failed("timeout" if timed_out else "no_pdf")
     if not current(syn):
         return failed("no_synctex")
+    # The other no-change end: a file of the folder changed, so the fingerprint did too, but none this document reads
+    # (another language's section beside it). Its recipe still held over the copy, latexmk found everything up to date,
+    # and what it kept is what is on screen, byte for byte: new pages would be the same pages, told to everyone as a
+    # change.
+    if (
+        not force
+        and holds
+        and pages
+        and settled
+        and not errors
+        and src_hash is not None
+        and warm.made_last(build.load_builds(D), cur.name)
+        and all(as_on_screen(f) for f in (pdf, syn, fls))
+    ):
+        head = keep_head(D, built_head)
+        return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, src_hash, head, cur.name, pages)
 
     extra = [syn]
     if current(aux):

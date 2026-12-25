@@ -60,12 +60,18 @@ class Collect(Folder):
         self.assertEqual(got["main.tex"], ["a", "b"])
         self.assertEqual(got["sec/intro.TEX"], ["intro"])
 
-    def test_a_file_that_is_not_utf_8_or_is_missing_is_left_out(self):
-        """Bytes that are not UTF-8 have no lines a pick could read either; a name without a file is skipped."""
+    def test_a_file_that_is_no_text_or_is_missing_is_left_out(self):
+        """Bytes that are no text have no lines a pick could read either; a name without a file is skipped."""
         self.put("main.tex")
-        self.put("latin.tex", b"caf\xe9\n")
-        got = built_source.collect(self.root, ["main.tex", "latin.tex", "gone.tex"])
+        self.put("wide.tex", "caf\u00e9\n".encode("utf-16"))
+        self.put("picture.tex", b"\x89PNG\r\n\x1a\n\x00\x00\x00\r")
+        got = built_source.collect(self.root, ["main.tex", "wide.tex", "picture.tex", "gone.tex"])
         self.assertEqual(list(got), ["main.tex"])
+
+    def test_the_lines_of_a_file_of_before_utf_8_are_kept(self):
+        """TeX reads bytes, so a manuscript in Latin-1 builds, and a pick finds its lines."""
+        self.put("latin.tex", b"un caf\xe9\n\nsuite\n")
+        self.assertEqual(built_source.collect(self.root, ["latin.tex"]), {"latin.tex": ["un caf\u00e9", "", "suite"]})
 
     def test_a_link_is_never_followed_out_of_the_copy(self):
         """A file that is a link, a file under a folder that is a link, a path that climbs and a dot-named part are

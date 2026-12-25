@@ -47,6 +47,24 @@ def entry_at(
     return None if entry is None else _place(entry.key, bibliography.keys, references.files, root, state)
 
 
+def entry_read(
+    lines: Iterable[SourceLine], references: PrintedReferences, root: Path, state: Path
+) -> EntryPlace | None:
+    """The .bib entry that TeX was reading on those lines of the build's .bbl; None when it is not one entry's, or its key
+    does not stand once in the .bib files that build read."""
+    bibliography = read_bibliography(references.text)
+    if bibliography is None:
+        return None
+    read = [
+        next((entry for entry in bibliography.entries.values() if entry.lines[0] <= line <= entry.lines[1]), None)
+        for line in lines
+    ]
+    first = read[0] if read else None
+    if first is None or any(entry is not first for entry in read):
+        return None
+    return _place(first.key, bibliography.keys, references.files, root, state)
+
+
 def _place(key: EntryKey, matching: KeyMatching, files: Sequence[Path], root: Path, state: Path) -> EntryPlace | None:
     """Where files hold the entry of that key: None when none does or two do, and when a file cannot be looked into,
     since it may hold the key as well."""

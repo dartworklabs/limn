@@ -14,7 +14,10 @@ def cmd_doctor(
     own_listener: Callable[[int], bool],
     ask_tex: Callable[[], DockerImage],
     ask_office: Callable[[], DockerImage],
+    ask_poppler: Callable[[], DockerImage],
 ) -> int:
-    """`limn doctor` -> exit status. `ask_tex` tells whether TeX could run in a container and `ask_office` whether the
-    tools for HWP and Word documents could; each may take seconds."""
-    return doctor_command_service.cmd_doctor(argv, own_listener, AskDocker(ask_tex, ask_office), served_documents)
+    """`limn doctor` -> exit status. `ask_tex` tells whether TeX could run in a container, `ask_office` whether the
+    tools for HWP and Word documents could, and `ask_poppler` whether Poppler alone could; each may take seconds."""
+    return doctor_command_service.cmd_doctor(
+        argv, own_listener, AskDocker(ask_tex, ask_office, ask_poppler), served_documents
+    )

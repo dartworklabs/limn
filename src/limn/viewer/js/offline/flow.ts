@@ -599,6 +599,19 @@ function offlineBack() {
   setLastPinsRevision(null);
 }
 
+/** The server refused endpoint to this person. A document read is open to everyone it lets in, so a refused one says
+ * that it no longer lets this person in, and the kept copy goes: the worker drops it (sw.js 'forget'), the stored reads
+ * with it, and leaves what was written and not sent. Said by the open page because these reads do not pass through the
+ * worker, which sees a refused page or file for itself. The record of what is kept is then read again, so that a
+ * person let in again is kept current as before. A write or an owner's read is refused for the role, and says nothing;
+ * nor does a server that cannot read its own member files, which the body's reason tells (sw.js UNTOLD). */
+async function offlineRefused(endpoint: ApiEndpoint, body: unknown) {
+  const reason = isRecord(body) ? body.reason : null;
+  if (!OFF_READS.includes(endpoint) || reason === 'access_unreadable' || reason === 'people_unreadable') return;
+  await offlineAsk({ type: 'forget' });
+  if (OFF.kept) OFF.kept = await offKept();
+}
+
 // ---------------- The service worker
 // The worker is registered for every visit, not only where notifications are allowed (pins/flow-notification.ts
 // asks it for those): it is what answers when the network does not. A browser without one still works online, and says
@@ -613,9 +626,9 @@ async function offlineWorker(): Promise<ServiceWorkerRegistration | null> {
     return null;
   }
 }
-// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, and
-// whether its copies are answering because the network did not (offlineAskDown).
-type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' };
+// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, whether
+// its copies are answering because the network did not (offlineAskDown), and drop everything (offlineRefused).
+type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' | 'forget' };
 // The worker's answer to keep: how many of the files it kept, and the address of each it could not.
 interface KeepAnswer {
   kept: number;
@@ -682,6 +695,27 @@ async function offlineAskDown() {
     }
   });
   if (isRecord(answer) && answer.down === true) setApiOut(true);
+}
+// Hands the worker what this page loaded without it (sw.js 'adopt'). A browser's first visit loads the page before its
+// worker exists, and only what passes through the worker is kept: without this a tab opened once and never loaded again
+// could not be opened again cut off. A file's timing says whether a worker carried it (workerStart, 0 for none), so the
+// files that were still on their way when the worker took over are handed over too, as they come. On a visit the worker
+// carried from the start nothing is handed over.
+async function offlineAdopt() {
+  if (!(await offlineWorker()) || !('PerformanceObserver' in window)) return;
+  const worker = (await navigator.serviceWorker.ready).active;
+  const [visit] = performance.getEntriesByType('navigation');
+  if (!worker || !(visit instanceof PerformanceNavigationTiming) || visit.workerStart) return;
+  worker.postMessage({ type: 'adopt', page: window.location.pathname + window.location.search, urls: [] });
+  new PerformanceObserver((list) => {
+    const urls = list
+      .getEntries()
+      .filter((entry) => entry instanceof PerformanceResourceTiming && !entry.workerStart)
+      .map((entry) => new URL(entry.name, window.location.href))
+      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith('/api/'))
+      .map((address) => address.href);
+    if (urls.length) worker.postMessage({ type: 'adopt', urls });
+  }).observe({ type: 'resource', buffered: true });
 }
 // What the page needs to open with no network: the page itself and everything it has already loaded from this origin
 // (its script /viewer.js, the vendored PDF.js, fonts, KaTeX and the Markdown worker). Nothing is hardcoded, so a
@@ -2141,7 +2175,7 @@ async function offlineFlush() {
 function offlineBoot() {
   // The first reads are done: from here a read that fails while connected is a failure again.
   OFF.boot = false;
-  void offlineWorker();
+  void offlineAdopt().catch(() => {}); // it registers the worker first
   void offlineSync().then(() => {
     if (OFF.n && !offlineNow()) void offlineFlush();
   });
@@ -2167,6 +2201,7 @@ export {
   offStashed,
   offlineAskDown,
   offlineBack,
+  offlineRefused,
   offlineBoot,
   offlineFlush,
   offlineKey,
