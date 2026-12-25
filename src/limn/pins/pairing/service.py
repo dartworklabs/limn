@@ -932,17 +932,20 @@ def _point_blocks(
 ) -> tuple[BlockIndex, ...] | NoPlace:
     """The blocks of the document read that a point traces to: each probe point (PROBES, a point already asked is not
     asked again) is traced in turn (placing.locate) and the first whose lines overlap a block wins - lines in no block,
-    or in a file the read did not reach, are passed over. A build that is gone ends the probing (pdf_build_gone);
+    or in a file the read did not reach, are passed over. So is a float that prints elsewhere (_beside_float): the
+    first of those wins only when no other probe does. A build that is gone ends the probing (pdf_build_gone);
     otherwise, with no win, the first of PROBE_FAILURES a probe met (a file past the limit of a partial read counts as
     pair_too_large), else no_text_here."""
     met: set[NoPlace] = set()
     asked: set[tuple[float, float]] = set()
+    elsewhere: tuple[BlockIndex, ...] = ()
     for dx, dy in PROBES:
         at = (_clamped(point.x + dx), _clamped(point.y + dy))
         if at in asked:
             continue
         asked.add(at)
-        match placing.locate(doc, PointRequest(point.page, at[0], at[1], point.pdf_build)):
+        probe = PointRequest(point.page, at[0], at[1], point.pdf_build)
+        match placing.locate(doc, probe):
             case BuildGone():
                 return "pdf_build_gone"
             case Located(file=file, lo=lo, hi=hi):
@@ -951,7 +954,9 @@ def _point_blocks(
                         met.add("pair_too_large")
                     continue
                 blocks = overlapping(read.by_line, Span(file, lo, hi))
-                if blocks:
+                if blocks and _beside_float(read, doc, blocks, probe, placing):
+                    elsewhere = elsewhere or blocks
+                elif blocks:
                     return blocks
             case NoTextHere():
                 pass
@@ -959,10 +964,32 @@ def _point_blocks(
                 met.add("no_source_here")
             case SourceUnreadable():
                 met.add("source_unreadable")
+    if elsewhere:
+        return elsewhere
     for why in PROBE_FAILURES:
         if why in met:
             return why
     return "no_text_here"
+
+
+def _beside_float(
+    read: ReadDoc, doc: Doc, blocks: tuple[BlockIndex, ...], probe: PointRequest, placing: PairPlacing
+) -> bool:
+    """Whether blocks are one floating block (a figure, a table) that prints away from probe. SyncTeX answers a point
+    with no text at it - the gap between two columns - with the lines read last beside it, and those may be a float's,
+    set in the other column or on another page. False where the build on screen, the one that can be measured, is not
+    the probe's or does not print the float."""
+    block = read.blocks[blocks[0]]
+    if len(blocks) > 1 or not block.floating:
+        return False
+    match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+        case Printed(pdf_build=build, boxes=boxes) if probe.pdf_build in (None, build):
+            return not any(
+                box.page == probe.page and box.x <= probe.x <= box.x + box.w and box.y <= probe.y <= box.y + box.h
+                for box in boxes
+            )
+        case _:
+            return False
 
 
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
