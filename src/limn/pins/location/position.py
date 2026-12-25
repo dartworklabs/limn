@@ -21,7 +21,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
-from pathlib import PurePath
 from typing import Any, Literal, TypeAlias, final
 
 from limn.pins.location.mapping import (
@@ -1353,7 +1352,7 @@ def resync(
     if moved:
         out["file"] = path  # the new numbers describe this file
     if renamed:
-        out["name"] = PurePath(path).name  # what a card shows
+        out["name"] = path.rpartition("/")[2]  # what a card shows
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
 
