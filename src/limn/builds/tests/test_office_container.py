@@ -19,8 +19,9 @@ from limn.builds import office_build_service, office_container_service as office
 from limn.builds.compiler_run import CompilerFailed, Produced
 from limn.builds.office_parse import coloured_pieces
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
-from limn.builds.tex_container_service import Docker, image_name as tex_image_name
+from limn.builds.tex_container_service import Docker, image_name as tex_image_name, start_tex
 from limn.platform.docx_marking import marked_copy
+from limn.runtime.startup import StartupRefused
 
 from helpers_docker import refusing_docker
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
@@ -199,6 +200,20 @@ def test_the_first_start_at_a_terminal_makes_the_image(machine, tmp_path, capfd)
     assert (folder / "made").read_bytes() == (office.IMAGE_DIR / "Dockerfile").read_bytes()
     said = capfd.readouterr().out
     assert "first time only" in said and "older" not in said
+
+
+def test_an_image_that_cannot_be_made_points_to_dockers_reason(machine, tmp_path, capsys):
+    """Without a network Docker prints a screen of package errors, and the last line is Limn's: it says where the reason
+    is and that the start can be tried again, at every place that makes an image."""
+    folder = machine()
+    (folder / "docker").write_text('#!/bin/sh\ntest "$1" = version\n')
+    (folder / "docker").chmod(0o755)
+    (tmp_path / "build").mkdir()
+    refused = start_tex("docker", None, tmp_path, [tmp_path / "build"])
+    assert isinstance(refused, StartupRefused)
+    office.start_office(["hwp"], tmp_path)
+    for said in (refused.message, office.set_up_office() or "", capsys.readouterr().out):
+        assert "Docker says why above" in said and "try again" in said
 
 
 def test_an_image_made_after_an_update_names_the_ones_it_replaces(machine, tmp_path, capfd):

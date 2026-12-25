@@ -19,6 +19,7 @@ from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseCo
 from limn.builds.tex_container_service import (
     ACCESS_PAGE,
     IMAGE_DIR as TEX_IMAGE_DIR,
+    IMAGE_FAILED,
     POPPLER,
     RUNNER,
     SERVER,
@@ -230,7 +231,7 @@ def set_up_office() -> str | None:
         return "Docker does not answer: install it or start it, then try again"
     print("making the image %s (takes minutes the first time)" % image_name(), flush=True)
     if make_office_image(docker) is None:
-        return "the image %s could not be made" % image_name()
+        return IMAGE_FAILED % image_name()
     print("the image %s is ready" % image_name())
     return None
 
@@ -271,7 +272,7 @@ def start_office(served: Iterable[DocKind], state: Path) -> TexContainers | None
         print("office      making the image %s (first time only, takes minutes)" % image, flush=True)
         image_id = make_office_image(docker)
     if image_id is None:
-        print("warning     the image %s could not be made" % image)
+        print("warning     %s" % (IMAGE_FAILED % image))
         return None
     print("office      Docker image %s" % image)
     if not poppler:

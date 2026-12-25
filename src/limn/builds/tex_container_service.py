@@ -52,6 +52,8 @@ ASK_S = 15.0  # seconds a question to the Docker daemon may take
 # Docker's own page on letting an account use it, which says what that account may then do.
 ACCESS_PAGE = "https://docs.docker.com/engine/install/linux-postinstall/"
 LACKING_PAGE = "https://github.com/dartworklabs/limn/blob/main/docs/README.md#a-latex-package-or-font-is-missing"
+# Docker's own words stand above this line on the terminal, and are many.
+IMAGE_FAILED = "the image %s could not be made. Docker says why above, often no network or no space. Then try again"
 START_S = 60.0  # seconds a container may take to run its first command
 STOP_S = 5.0  # seconds a container gets to end by itself once its pipe closed
 AGAIN_S = 1.0  # seconds before a container that ended is started again; doubled each time that does not last
@@ -465,7 +467,7 @@ def start_tex(
                     print("tex         making the TeX image %s (first time only, takes minutes)" % name, flush=True)
                     image_id = docker.image_id(name) if docker.make_image(name, own=image is None) else None
                     if image_id is None:
-                        raise OSError("the image %s could not be made" % name)
+                        raise OSError(IMAGE_FAILED % name)
                     if image is None:
                         say_older(docker, name)
                 tex = start_containers(docker, name, image_id, state, builds)
