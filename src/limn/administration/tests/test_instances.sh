@@ -328,6 +328,10 @@ for pair in \
 done
 chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
 git -C "$ms" remote remove origin
+# An agent compares this line with its own checkout, and a repository without a remote is still a repository.
+out=$("$PV" snippet paper-a 2>&1)
+chk "the snippet of a repository without a remote says so, not that it is no repository" \
+    "grep -qF '(this git repo has no origin remote)' <<< \"\$out\" && ! grep -qF 'not a git repo' <<< \"\$out\""
 # The label the server would show for the same repository: its name, cut to 40 characters (limn.runtime.startup.run_label).
 for name in proceedings-of-the-example-society-2025-paper "논문 가나다라마바사아자차카타파하 가나다라마바사아자차카타파하 가나다라마바사아"; do
     git -C "$ms" remote add origin "https://example.com/lab/$name.git"

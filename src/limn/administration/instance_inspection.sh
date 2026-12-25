@@ -103,6 +103,8 @@ cmd_snippet() {
     tokfile=$(shell_path "$(token_file_of "$n")")
     if origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null); then
         origin=$(redact_url "$origin") || die "could not read the manuscript's origin URL"
+    elif git -C "$C_MANUSCRIPT" rev-parse --git-dir > /dev/null 2>&1; then
+        origin='(this git repo has no origin remote)'
     else
         origin='(manuscript dir is not a git repo)'
     fi
