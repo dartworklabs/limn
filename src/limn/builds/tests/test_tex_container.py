@@ -187,7 +187,7 @@ def test_an_account_that_may_not_use_docker_is_told_so(private_env, monkeypatch,
     refused = tex.start_tex("docker", None, private_env / "state", builds)
     assert isinstance(refused, StartupRefused)
     for said in (warned, refused.message):
-        assert "this account may not use it" in said and "https://docs.docker.com/" in said
+        assert "this account may not use it" in said and tex.ACCESS_PAGE in said
         assert "start Docker" not in said and "no Docker answers" not in said
 
 

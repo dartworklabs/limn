@@ -20,6 +20,7 @@ from limn.builds.compiler_run import CompilerFailed, Produced
 from limn.builds.office_parse import coloured_pieces
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
 from limn.builds.tex_container_service import (
+    ACCESS_PAGE,
     Docker,
     command_folder,
     image_name as tex_image_name,
@@ -306,7 +307,7 @@ def test_an_account_that_may_not_use_docker_is_told_so(machine, tmp_path, kind, 
     if kind != "pdf":
         tools = office.find_tools(kind)
         assert isinstance(tools, office.NoOfficeTools) and "권한이 없습니다" in tools.advice
-        assert "Docker를 설치" not in tools.advice and "https://docs.docker.com/" in tools.advice
+        assert "Docker를 설치" not in tools.advice and ACCESS_PAGE in tools.advice
     for said in told:
         assert said is not None and "this account may not use it" in said and "start it" not in said
 
