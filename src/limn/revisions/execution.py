@@ -94,6 +94,9 @@ INNER_PICTURE = b"LimnInner"
 # The line of latexdiff's preamble that loads ulem, and one that leaves a document's own ulem alone.
 LOADS_ULEM = b"\n\\RequirePackage[normalem]{ulem}"
 LOADS_ULEM_ONCE = b"\n\\makeatletter\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\\makeatother"
+# Where a byte that is no UTF-8 stands while latexdiff reads the file as UTF-8: letters of a private plane, from this one.
+STRAY_BYTE = 0x10F700
+STRAY_BYTES = re.compile(rb"\xf4\x8f[\x9e\x9f][\x80-\xbf]")
 # What latexdiff --flatten says of a file it does not find; the groups: the snapshot's side, the file under it, the command.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\(input|include)\{"
@@ -556,23 +559,37 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
 
+def hide_stray_bytes(data: bytes) -> bytes:
+    """A source that reads as UTF-8: each byte that is none stands as a letter of its own (STRAY_BYTE), which spelled_back
+    turns back into the byte."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        letters = data.decode("utf-8", errors="surrogateescape")
+        return re.sub("[\udc80-\udcff]", lambda m: chr(ord(m[0]) - 0xDC00 + STRAY_BYTE), letters).encode("utf-8")
+    return data
+
+
 def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX, and with
     latexdiff's preamble loading ulem only where the document has not."""
+    diff = STRAY_BYTES.sub(lambda m: bytes((ord(m[0].decode("utf-8")) - STRAY_BYTE,)), diff)
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
     diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
     return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
 
-def spell_snapshot_for_latexdiff(side: Path, folder: bytes, short_verbs: bytes) -> dict[Path, bytes]:
-    """Write spell_for_latexdiff (its folder and short_verbs) of every source of a written snapshot over the file. Returns
-    the files it changed with their bytes from before, for the caller to write back: TeX reads some of them itself."""
+def spell_snapshot_for_latexdiff(side: Path, folder: bytes, short_verbs: bytes, encoding: str) -> dict[Path, bytes]:
+    """Write spell_for_latexdiff (its folder and short_verbs) of every source of a written snapshot over the file, as text
+    of the encoding latexdiff is told (source_encoding, hide_stray_bytes). Returns the files it changed with their bytes from before, for the caller to write back: TeX reads some of them itself."""
     before: dict[Path, bytes] = {}
     for path in side.rglob("*"):
         if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
             data = path.read_bytes()
             spelled = spell_for_latexdiff(data, folder, short_verbs)
+            if encoding == "utf8":
+                spelled = hide_stray_bytes(spelled)
             if spelled != data:
                 before[path] = data
                 path.write_bytes(spelled)
@@ -583,7 +600,7 @@ def source_encoding(work: Path) -> str:
     """What to tell latexdiff the two snapshots are written in: utf8, or latin1 when they hold letters outside ASCII and
     none of them as UTF-8. Every byte is a letter in Latin-1 and is written back as it was, so this serves any 8-bit
     encoding (cp1252, latin9); TeX reads the one the preamble declares. Files of both kinds stay utf8, as latin1 could
-    set a mark inside a UTF-8 letter."""
+    set a mark inside a UTF-8 letter: hide_stray_bytes makes the others readable."""
     found = "utf8"
     for path in work.rglob("*"):
         if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
@@ -680,8 +697,9 @@ def _diff_and_build(
     main = spec.main.as_posix()
     head_label = spec.head[:8] + ("+scoped" if spec.scope else "")
     listings = verbatim_environments(tex_sources(work))
+    encoding = source_encoding(work)
     args = [
-        "--encoding=" + source_encoding(work),
+        "--encoding=" + encoding,
         "--flatten",
         "--math-markup=off",
         "--add-to-config",
@@ -699,8 +717,8 @@ def _diff_and_build(
         return cmd
     folders = [os.fsencode("/work/%s/%s/" % (side, spec.main.parent.as_posix())) for side in ("old", "new")]
     short_verbs = short_verb_characters(tex_sources(work))
-    before = spell_snapshot_for_latexdiff(work / "old", folders[0], short_verbs)
-    before |= spell_snapshot_for_latexdiff(work / "new", folders[1], short_verbs)
+    before = spell_snapshot_for_latexdiff(work / "old", folders[0], short_verbs, encoding)
+    before |= spell_snapshot_for_latexdiff(work / "new", folders[1], short_verbs, encoding)
     ran = core.revision_exec(cmd, work, 60)
     for path, data in before.items():
         path.write_bytes(data)

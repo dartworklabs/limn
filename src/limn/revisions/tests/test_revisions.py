@@ -1172,6 +1172,22 @@ class ManuscriptRevisions(Base):
                 self.assertNotIn("Limn", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_with_one_file_in_another_encoding_is_compared(self):
+        """One old chapter in Latin-1 among UTF-8 ones, or a stray byte, stopped latexdiff, so the manuscript had no
+        comparison at all. Every file is compared and TeX reads its own bytes."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\begin{document}\n"
+            "Déjà oldword.\n\n\\inputencoding{latin1}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé firstword.\n".encode("latin-1")})
+        files = {"main.tex": main.replace("oldword", "newword").encode()}
+        files["one.tex"] = "Le résumé très lastword.\n".encode("latin-1")
+        text = self.comparison_text(self.commit_files(files))
+        for word in ("Déjà", "oldword", "newword", "résumé", "très", "firstword", "lastword"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_included_chapter_the_commit_lacks_is_named(self):
         """TeX only warns of an \\include it has no file for, so such a manuscript has a PDF without the chapter; it had no
         comparison. The comparison comes, and its warnings name the chapter that is not in it."""
