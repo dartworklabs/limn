@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from types import FrameType
-from typing import final
+from typing import TypeAlias, final
 
 DRAIN_S = 5.0  # seconds a killed group's output is still read before the pipes are closed unread
 
@@ -114,6 +114,16 @@ def end_running() -> None:
 
 
 OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output; an ordinary one is shorter
+INTERRUPT_S = 2.0  # seconds a command that is being ended gets to say where it stood
+ASK_EVERY_S = 1.0  # seconds between two questions whether a running command is to be ended before its time
+
+# Whether to end a running command now, given for how many seconds it has got nowhere (_Output.still_s).
+GiveUp: TypeAlias = Callable[[float], bool]
+
+
+def _patient(_still_s: float) -> bool:
+    """The GiveUp of a command that has all its time."""
+    return False
 
 
 @final
@@ -126,35 +136,59 @@ class _Output:
         self._head = bytearray()
         self._tail = bytearray()
         self._size = 0
+        self._got_on = time.monotonic()
 
     def add(self, data: bytes) -> None:
         """Take what was printed next."""
         self._size += len(data)
+        if self._size <= 2 * OUTPUT_END:
+            self._got_on = time.monotonic()
         room = OUTPUT_END - len(self._head)
         self._head += data[:room]
         self._tail += data[room:]
         if len(self._tail) > 2 * OUTPUT_END:
             del self._tail[:-OUTPUT_END]
 
-    def read(self, process: subprocess.Popen[str], timeout: float) -> bool:
-        """Take all that process prints on its piped stdout until the pipe closes and process ends. Whether both came
-        within timeout seconds."""
+    def still_s(self) -> float:
+        """For how many seconds the command has got nowhere: since it last printed something, or since it had printed
+        more than any ordinary one does. Endless printing is no more of a sign of progress than silence."""
+        return time.monotonic() - self._got_on
+
+    def _drain(self, process: subprocess.Popen[str], deadline: float, give_up: GiveUp) -> bool:
+        """Take what process prints on its piped stdout until the pipe closes. Whether it did so before the deadline
+        and before give_up, asked every ASK_EVERY_S, said to end it."""
         assert process.stdout is not None, "stdout is piped"
-        deadline = time.monotonic() + timeout
         source = process.stdout.fileno()
         ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
         ready.register(source, select.POLLIN)
-        while (left := deadline - time.monotonic()) > 0:
-            if ready.poll(left * 1000):
+        ask_at = time.monotonic() + ASK_EVERY_S
+        while (now := time.monotonic()) < deadline:
+            if now >= ask_at:
+                if give_up(self.still_s()):
+                    return False
+                ask_at = time.monotonic() + ASK_EVERY_S
+            if ready.poll(max(0.0, min(deadline, ask_at) - now) * 1000):
                 data = os.read(source, 1 << 16)
                 if not data:
-                    break
+                    return True
                 self.add(data)
-        try:
-            process.wait(max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            return False
-        return left > 0
+        return False
+
+    def read(self, process: subprocess.Popen[str], timeout: float, give_up: GiveUp) -> bool:
+        """Take all that process prints on its piped stdout until the pipe closes and process ends. Whether both came
+        within timeout seconds, and before give_up said to end it. When not, the process group has been interrupted, as
+        Ctrl+C does, and had INTERRUPT_S to print what it has to say to that; the caller ends it."""
+        deadline = time.monotonic() + timeout
+        if self._drain(process, deadline, give_up):
+            try:
+                process.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                return False
+            return True
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGINT)
+        self._drain(process, time.monotonic() + INTERRUPT_S, _patient)
+        return False
 
     def text(self) -> str:
         """What is kept of it, a line telling of the bytes dropped between the two ends when there are any. Bytes that are
@@ -173,10 +207,13 @@ def run_logged(
     *,
     env: Mapping[str, str] | None = None,
     stdin: int | None = None,
+    give_up: GiveUp = _patient,
 ) -> tuple[int | None, str, bool]:
-    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
+    """Runs the whole process group, and ends the whole group on timeout (including pdflatex spawned by latexmk): first
+    an interrupt, to which TeX answers by writing the log it still holds and naming the line it is at, then a kill. The
     output left after the kill is read for a bounded time only (end_group), so a process that
-    left the group cannot hold the build open. The group ends with the server too (ends_with_limn).
+    left the group cannot hold the build open. The group ends with the server too (ends_with_limn). give_up can end it
+    the same way before its time; whoever passes it knows that it did, and the answer is that of a timeout.
 
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
     inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
@@ -198,7 +235,7 @@ def run_logged(
                 env=env,
             )
         ) as p:
-            ended = output.read(p, timeout)
+            ended = output.read(p, timeout, give_up)
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
     if ended:

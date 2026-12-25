@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, NamedTuple, TypeAlias
+from typing import BinaryIO, NamedTuple, TypeAlias, final
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -334,6 +334,40 @@ def _untold(_told: object) -> None:
     """Nobody asked what this build took or read."""
 
 
+# How many seconds latexmk may stand still while a newer manuscript waits for it. An ordinary one tells of every page and
+# file it comes to, and is quiet for longer only in a slow figure or a big bibliography.
+STILL_S = 30.0
+
+
+@dataclass(frozen=True)
+class _MadeWay:
+    """latexmk was ended because it stood still and the manuscript has been edited since its copy was taken."""
+
+
+@final
+class _Waiting:
+    """Whether a newer manuscript waits for a latexmk that stands still: run_logged's give_up for one compile."""
+
+    def __init__(self, D: BuildDoc, state: Path, copied_mtime: float, patience_s: float) -> None:
+        """copied_mtime is the manuscript's before the copy (build.src_mtime_reading_none_apart), and patience_s how
+        long latexmk may stand still."""
+        self._doc = D
+        self._state = state
+        self._copied_mtime = copied_mtime
+        self._patience_s = patience_s
+        self.ended = False
+        """Whether latexmk was told to make way."""
+
+    def __call__(self, still_s: float) -> bool:
+        """Whether latexmk, which has got nowhere for still_s seconds, is to make way. A manuscript that cannot be
+        measured now is not known to be newer."""
+        if still_s >= self._patience_s:
+            with contextlib.suppress(OSError):
+                now, _apart = build.src_mtime_reading_none_apart(self._doc, self._state)
+                self.ended = now > self._copied_mtime
+        return self.ended
+
+
 def compile_tex(
     D: BuildDoc,
     cfg: BuildConfig,
@@ -360,6 +394,11 @@ def compile_tex(
     and BuildUnchanged, and a build that raises, clears them afterwards, so the next build is cold (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경
     없는 재빌드).
 
+    A mistake can keep TeX busy for ever, and until its time is up nobody could build the corrected manuscript. So a
+    latexmk that stands still for STILL_S makes way once the manuscript has been edited: the same build starts over with
+    what is there now. The next one may stand still for twice as long, and so on, so a manuscript that is only slow is
+    built however often it is edited.
+
     attempted hears the signature of the files this build takes (copied_signature), right before the copy; read_outside
     hears, when the build failed, which files outside the manuscript its run had read.
 
@@ -374,20 +413,27 @@ def compile_tex(
     only whole seconds and the baseline must not fall below the source's mtime."""
     if force:
         clear_byproducts(D)
-    try:
-        res = _compile(D, cfg, pull, force, attempted)
-    except BaseException:
-        clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
-        raise
-    match res:
-        case BuildOk() | BuildUnchanged():
-            pass
-        case BuildFailed():
-            read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").outside)
-            clear_byproducts(D)
-        case BuildOkWithErrors() | CopyFailed() | BuildAborted():
-            clear_byproducts(D)
-    return res
+    patience_s = STILL_S
+    while True:
+        try:
+            res = _compile(D, cfg, pull, force, attempted, patience_s)
+        except BaseException:
+            clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
+            raise
+        match res:
+            case _MadeWay():
+                clear_byproducts(D)
+                patience_s *= 2
+                build.state_update(D, phase="copy")
+                continue
+            case BuildOk() | BuildUnchanged():
+                pass
+            case BuildFailed():
+                read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").outside)
+                clear_byproducts(D)
+            case BuildOkWithErrors() | CopyFailed() | BuildAborted():
+                clear_byproducts(D)
+        return res
 
 
 def clear_byproducts(D: BuildDoc) -> None:
@@ -985,12 +1031,18 @@ def _signature(f: Path) -> tuple[int, int, int] | None:
 
 
 def _compile(
-    D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool, attempted: Callable[[bytes], None]
-) -> FinishedBuild:
+    D: BuildDoc,
+    cfg: BuildConfig,
+    pull: Checkout | None,
+    force: bool,
+    attempted: Callable[[bytes], None],
+    patience_s: float,
+) -> FinishedBuild | _MadeWay:
     """Pull and copy the manuscript, skip a proven unchanged build, otherwise compile and publish its pages.
 
     Changed or unknown recorded inputs force latexmk's rules while retaining warm byproducts, so unchanged file
-    metadata cannot hide an input edit. Copy, compilation, and rendering failures return their build outcomes.
+    metadata cannot hide an input edit. Copy, compilation, and rendering failures return their build outcomes. A latexmk
+    that stands still for patience_s seconds while the manuscript is newer than the copy is ended, and nothing is made.
     """
     t0 = time.time()
     D.build.mkdir(parents=True, exist_ok=True)
@@ -1011,6 +1063,7 @@ def _compile(
         # The files another document owns count only once latexmk has said this build read them (newest_read_apart
         # below), not because the build on screen read them.
         compiled_at, apart_mtimes = build.src_mtime_reading_none_apart(D, cfg.state)
+        waiting = _Waiting(D, cfg.state, compiled_at, patience_s)
 
         keep = _kept(D)
         attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
@@ -1084,7 +1137,17 @@ def _compile(
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
     rerun = ["-g"] if digest_now is None or changed_reads or before[syn] is None else []
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
-    rc, out, timed_out = run_logged(["latexmk", *args, *rerun, D.main.name], D.out, cfg.timeout, env=latexmk_env(D))
+    # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
+    rc, out, timed_out = run_logged(
+        ["latexmk", *args, *rerun, D.main.name],
+        D.out,
+        cfg.timeout,
+        env=latexmk_env(D),
+        stdin=subprocess.DEVNULL,
+        give_up=waiting,
+    )
+    if waiting.ended:
+        return _MadeWay()
     with contextlib.suppress(OSError):
         atomic_write(D.dir / "build.log", out)
     tail = "\n".join(out.splitlines()[-40:])[-4000:]

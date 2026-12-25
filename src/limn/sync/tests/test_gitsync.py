@@ -1200,11 +1200,11 @@ class GitPullBuildIntegration(Base):
         set_config(git_pull=True)
         original_run_logged = build_engine.run_logged
 
-        def bump_then_run(cmd, cwd, timeout, env=None):
+        def bump_then_run(cmd, cwd, timeout, **how):
             """Change source mtime at the compile boundary, then run the real command."""
             # edit the source after copy finishes (during the latex phase)
             os.utime(self.main, (time.time() + 50, time.time() + 50))
-            return original_run_logged(cmd, cwd, timeout, env=env)
+            return original_run_logged(cmd, cwd, timeout, **how)
 
         @contextlib.contextmanager
         def fake_pull():
@@ -1263,7 +1263,7 @@ class UpstreamCheckout(Base):
         """Keep real workers running at the external compiler boundary, then await lock cleanup."""
         release = threading.Event()
 
-        def compile_failure(cmd, cwd, timeout, env=None):
+        def compile_failure(cmd, cwd, timeout, env=None, **_how):
             """Return a deterministic compiler failure once running state has been observed."""
             if not release.wait(10):
                 raise TimeoutError("test did not release compiler")
@@ -1491,11 +1491,11 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         original = build_engine.run_logged
         pulled = []
 
-        def pull_then_compile(cmd, cwd, timeout, env=None):
+        def pull_then_compile(cmd, cwd, timeout, **how):
             """B's rebuild pulls once, as A's latexmk starts on the copy of X."""
             if not pulled:
                 pulled.append(self._other_rebuild_pulls())
-            return original(cmd, cwd, timeout, env=env)
+            return original(cmd, cwd, timeout, **how)
 
         with mock.patch.object(build_engine, "run_logged", side_effect=pull_then_compile):
             res = ps.APP.build_requests.build_all(built)

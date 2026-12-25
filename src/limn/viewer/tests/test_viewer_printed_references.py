@@ -438,7 +438,9 @@ class OtherDocumentWhileReading(FiveDocsBase):
         page = self.view()
         # asks for a plain value: a locator's wait keeps a handle on the node it found
         page.wait_for_function("!!document.querySelector('#p1 .ref-layer')")
-        page.evaluate("window.__left = [...document.querySelectorAll('.pg, .ref-layer')].map(node => new WeakRef(node))")
+        page.evaluate(
+            "window.__left = [...document.querySelectorAll('.pg, .ref-layer')].map(node => new WeakRef(node))"
+        )
         other = page.evaluate("DOCS.map(doc => doc.key).find(key => key !== DOC)")
         page.evaluate("key => switchDoc(key)", other)
         page.wait_for_function("!window.__left.some(node => node.deref()?.isConnected)")
@@ -446,4 +448,3 @@ class OtherDocumentWhileReading(FiveDocsBase):
         page.context.new_cdp_session(page).send("HeapProfiler.collectGarbage")
         kept = "window.__left.flatMap(node => node.deref()?.className ?? [])"
         self.assertEqual(page.evaluate(kept), [])
-
