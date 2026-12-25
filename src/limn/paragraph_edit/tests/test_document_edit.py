@@ -327,6 +327,35 @@ def test_a_new_paragraph_takes_the_looks_of_the_one_before_it():
     ) in parts(new)["Contents/section0.xml"][2].decode()
 
 
+BOLD = "<w:rPr><w:b/></w:rPr>"
+RAISED = '<w:rPr><w:rStyle w:val="Mark"/><w:vertAlign w:val="superscript"/></w:rPr>'
+TURN = '<w:r>%s<w:fldChar w:fldCharType="%%s"/></w:r>' % RAISED
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        '<w:r>%s<w:footnoteReference w:id="2"/></w:r>' % RAISED,
+        '<w:r>%s<w:commentReference w:id="2"/></w:r>' % RAISED,
+        '<w:hyperlink w:anchor="a"><w:r>%s<w:t>a link</w:t></w:r></w:hyperlink>' % RAISED,
+        "%s<w:r>%s<w:instrText>CITE</w:instrText></w:r>%s<w:r>%s<w:t>[1]</w:t></w:r>%s"
+        % (TURN % "begin", RAISED, TURN % "separate", RAISED, TURN % "end"),
+        '<w:fldSimple w:instr="CITE"><w:r>%s<w:t>[1]</w:t></w:r></w:fldSimple>' % RAISED,
+        "<w:r>%s<w:t>2</w:t></w:r>" % RAISED,
+    ],
+    ids=["footnote", "comment", "link", "field", "simple-field", "superscript"],
+)
+def test_a_new_word_paragraph_does_not_look_as_the_mark_at_the_end_of_the_one_before_it(end):
+    """The raised number of a footnote or a citation, the small sign of a comment and the blue of a link are the look of
+    what they mark, not of the paragraph. One that has nothing else gives the look of its own mark."""
+    raw = word_body("<w:p><w:r>%s<w:t>Text</w:t></w:r>%s</w:p>" % (BOLD, end))
+    new, _ = changed("a.docx", raw, InsertParagraph(1, "New"))
+    run = '<w:p><w:r>%s<w:t xml:space="preserve">New</w:t></w:r></w:p>'
+    assert run % BOLD in parts(new)["word/document.xml"][2].decode()
+    alone, _ = changed("a.docx", word_body("<w:p>%s</w:p>" % end), InsertParagraph(1, "New"))
+    assert run % "" in parts(alone)["word/document.xml"][2].decode()
+
+
 def rezipped(raw, entry, new):
     """The zipped document with one entry replaced by the text new, or by what new makes of it."""
     out = BytesIO()
@@ -765,6 +794,26 @@ def test_the_only_paragraph_of_a_content_control_is_not_deleted():
         assert isinstance(edited("a.docx", word_body(form % content), DeleteParagraph(1, "글")), CannotChange)
     changed("a.docx", word_body(form % two), DeleteParagraph(1, "글"))
     changed("a.docx", word_body(form % ("<w:p/>" + one)), DeleteParagraph(2, "글"))
+
+
+@pytest.mark.parametrize("space", ["w", "w15"])
+def test_the_words_of_a_control_bound_to_a_value_elsewhere_are_never_changed(space):
+    """Word and LibreOffice print the value the control is bound to, such as the document's title, so words written in
+    its place would be lost while the command says it changed them. The words around it can be changed."""
+    named = "xmlns:w15='http://schemas.microsoft.com/office/word/2012/wordml'"
+    control = "<w:sdt><w:sdtPr><%s:dataBinding %s w:xpath='/a'/></w:sdtPr><w:sdtContent>%%s</w:sdtContent></w:sdt>" % (
+        space,
+        named,
+    )
+    title = "<w:r><w:t>Title</w:t></w:r>"
+    raw = word_body("<w:p><w:r><w:t>A </w:t></w:r>%s<w:r><w:t> end</w:t></w:r></w:p>" % (control % title))
+    assert isinstance(edited("a.docx", raw, SetWording(1, "A Title end", "A Topic end")), CannotChange)
+    new, _ = changed("a.docx", raw, SetWording(1, "A Title end", "The Title end"))
+    new, _ = changed("a.docx", new, SetWording(1, "The Title end", "The Title end."))
+    assert texts("a.docx", new)[0] == "The Title end."
+    block = word_body(control % ("<w:p>%s</w:p>" % title) + "<w:p/>")
+    for edit in (SetWording(1, "Title", "Topic"), SetWording(1, "Title", "Title 2"), InsertParagraph(1, "More")):
+        assert isinstance(edited("a.docx", block, edit), CannotChange), edit
 
 
 def test_a_new_word_paragraph_does_not_begin_a_page():
