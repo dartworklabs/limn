@@ -31469,6 +31469,7 @@ async function restoreDroppedPin(
   return ok || done;
 }
 
+const LIST_CARDS = '.pin.card,#done-list>[data-id]';
 let LAZY_IO = null,
   LAZY_ROOT = null,
   LAZY_WIDTH = 0,
@@ -31478,15 +31479,19 @@ const CARD_MARKUP = new WeakMap();
 function drawCards(box, rows, cards) {
   const heights = new Map();
   if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
-    for (const card of findAll(box, '.pin.card.lazy', HTMLElement))
+    for (const card of findAll(box, '.lazy', HTMLElement))
       heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
   setHtml(box, rows);
-  for (const card of findAll(box, '.pin.card', HTMLElement)) {
+  for (const card of findAll(box, LIST_CARDS, HTMLElement)) {
     const markup = cards.get(Number(card.dataset.id)) || '',
       height = markup && heights.get(markup);
     CARD_MARKUP.set(card, markup);
     if (height) skipCard(card, height);
   }
+}
+function drawDoneRows(pins, row) {
+  const rows = pins.map(row);
+  drawCards($('#done-list'), html`${rows}`, new Map(pins.map((pin, index) => [pin.id, rows[index].text])));
 }
 function lazyCards(keep) {
   const scroller = listScroller();
@@ -31512,7 +31517,7 @@ function lazyWatch() {
     LAZY_HEIGHT = height;
     LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
   }
-  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
+  for (const card of findAll($('#list'), LIST_CARDS, HTMLElement)) LAZY_IO.observe(card);
 }
 function lazySort(entries) {
   const far = [];
@@ -31547,7 +31552,7 @@ function skipCard(card, height) {
 }
 function lazyAgain() {
   const keep = listKeep();
-  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
+  $$('#list .lazy').forEach((card) => card.classList.remove('lazy'));
   lazyCards(keep);
 }
 function listScroller() {
@@ -32564,7 +32569,7 @@ function drawDoneRead(list, open, listed = list.length) {
   button.setAttribute('aria-pressed', String(DONE_READ));
   setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
   $('#sec-done').classList.toggle('rv-reading', DONE_READ);
-  if (DONE_READ) setHtml($('#done-list'), html`${list.map((pin) => resultRow(pin, true))}`);
+  if (DONE_READ) drawDoneRows(list, (pin) => resultRow(pin, true));
   restoreRowFocus(keep, [$('#done-read'), $('#done-toggle')]);
   return DONE_READ;
 }
@@ -33547,11 +33552,10 @@ function drawPins() {
   drawSheetTabs(openCount, reviewCount, doneCount);
   const elsewhere = MENTION_ONLY || (multiDoc() && !SHOW_ALL);
   drawFindNone(currentSection(), elsewhere ? FIND.hits.size - openCount - reviewCount - doneCount : 0);
-  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
-    setHtml(
-      $('#done-list'),
-      doneRows.length || finding() ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
-    );
+  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done')) {
+    if (doneRows.length || finding()) drawDoneRows(doneRows, doneCard);
+    else setHtml($('#done-list'), html`<div class="dim">없습니다.</div>`);
+  }
   if ($('#trash').open) drawTrash();
   syncMarkReview();
   if (REPLY) {
@@ -34004,7 +34008,7 @@ function watchPinPlacement() {
     const facesIn = listFacesIn(),
       cameIn = facesIn !== knownFaces;
     knownFaces = facesIn;
-    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
+    if (cameIn && $$('#list .lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
@@ -46485,6 +46489,7 @@ function applyOrientation() {
     share = SPLIT.share;
   const grip = $('#split-grip');
   grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  body.dataset.splitWay = orient;
   if (!SPLIT.open) return orient;
   const changed = orient !== SPLIT.orient;
   setSplitOrient(orient);
