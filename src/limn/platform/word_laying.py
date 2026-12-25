@@ -80,16 +80,18 @@ class PlacedWord:
 
 
 class _Best:
-    """The best way down to a run and an atom at most, of the ways laid so far: a prefix maximum by atom."""
+    """The best way down to a run and an atom at most, of the ways laid so far: a prefix maximum by atom. It holds no more
+    than was put in, for there is one for each list of a page."""
 
     def __init__(self, size: int) -> None:
-        self._tree: list[float] = [0.0] * (size + 1)
+        self._size: int = size
+        self._tree: dict[int, float] = {}
 
     def put(self, atom: int, best: float) -> None:
         """Add a way that ends on atom."""
         at = atom + 1
-        while at < len(self._tree):
-            if self._tree[at] < best:
+        while at <= self._size:
+            if self._tree.get(at, 0.0) < best:
                 self._tree[at] = best
             at += at & -at
 
@@ -97,8 +99,7 @@ class _Best:
         """What the best way that ends before atom weighs, 0 when there is none."""
         best, at = 0.0, atom
         while at > 0:
-            if self._tree[at] > best:
-                best = self._tree[at]
+            best = max(best, self._tree.get(at, 0.0))
             at -= at & -at
         return best
 
@@ -351,12 +352,8 @@ class Text:
     laid: list[list[int]]
     rest: list[list[int]]
 
-    def told(self, claims: Mapping[int, int]) -> list[list[int]]:
-        """What each run is: that of the caption or the note whose number is printed with the text, where no other text may
-        be that (claims: how many may be each list), or else of every list that this one may be."""
-        for home in sorted(self.numbered):
-            if claims.get(home, 1) < 2:
-                return self.lists[home]
+    def told(self) -> list[list[int]]:
+        """What each run is, in every list that the text may be of."""
         if not self.numbered and not self.others:
             return self.laid
         out = [set(run) for run in self.rest]
@@ -367,18 +364,21 @@ class Text:
 
 
 def claimed(texts: Sequence[Text]) -> dict[int, int]:
-    """How many texts of a page may be each float, caption and note of the source, which is printed once: one that can only
-    be that one, for its number is printed with it, takes it from the others."""
+    """How many texts of a page may be each float, caption and note of the source, which is printed once: the one that can
+    only be that one, for its number is printed with it, takes it from the others. One that is left with none is told by
+    what else its words may be."""
     left = [text for text in texts if text.lists.keys() != {0}]
     sure = True
     while sure:
         sure = False
+        owners: dict[int, list[Text]] = {}
         for text in left:
-            if len(text.lists) != 1 or not text.numbered:
-                continue
-            (home,) = text.lists
-            for other in left:
-                if other is not text and home in other.lists and len(other.lists) > 1:
+            if len(text.lists) == 1 and text.numbered:
+                (home,) = text.numbered
+                owners.setdefault(home, []).append(text)
+        for home, owned in owners.items():
+            for other in left if len(owned) == 1 else ():
+                if other is not owned[0] and home in other.lists:
                     del other.lists[home]
                     other.numbered.discard(home)
                     other.others.add(home)  # so that it is told by the lists that are left
@@ -423,7 +423,7 @@ class Laying:
             if any(not refers.isdisjoint(may) for may in mays)
         }
         out: list[list[list[int]]] = [[] for _ in self._words]
-        for number, run in zip(self._owner, chain.from_iterable(text.told(claims) for text in self.texts), strict=True):
+        for number, run in zip(self._owner, chain.from_iterable(text.told() for text in self.texts), strict=True):
             out[number].append(run)
         self._laid = [[run if any(self._holds(at) for at in run) else [] for run in runs] for runs in out]
         self._unwritten = [
@@ -479,7 +479,7 @@ class Laying:
         if len(text) < 2 or len(atoms) > PART_ATOMS_MAX:
             return []
         out: list[Pair] = []
-        for atom in atoms:
+        for atom in self._order.atoms.alike(text, atoms):
             if not self._is_open(atom):
                 continue
             written = self._order.atoms.texts[atom]
@@ -602,7 +602,7 @@ class Laying:
                 }
                 named = {at: weight for at, weight in printed.items() if at not in marks}  # no reference prints a mark
                 chance = max(sum(weight for at, weight in named.items() if at not in known) for known in told)
-                if chance >= APART_WEIGHT_MIN or loss > sum(printed.values()) + 2 * NEXT_BONUS * len(printed):
+                if chance > APART_WEIGHT_MIN or loss > sum(printed.values()) + 2 * NEXT_BONUS * len(printed):
                     continue
             label = atoms.labels.get(home, -1) - base
             if any(label in run and bounds.home(at, label) == home for at, run in zip(runs, here, strict=True)):
@@ -905,14 +905,16 @@ class Laying:
             short = match.weight - NEXT_BONUS * match.size < REFERRED_WEIGHT_MAX
             if referred and short:
                 continue
-            referred |= short and not self._referring.isdisjoint(range(first, last))
+            referred |= short and any(
+                self._unwritten[number] or number in self._referring for number in range(first, last)
+            )
             if match.weight < self._value(laid[first:last]) + gain or self._is_known(first, last, laid, apart):
                 continue
             name = max(apart) + 1
             for number in range(first, last):
                 laid[number] = [[] for _ in texts[number - start]]
                 apart[number] = name
-                if many or referred or (light and self._may_refer(number)):
+                if many or referred or (short and self._may_refer(number)):
                     self._unsure.add(number)
             for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
                 laid[number][at] = sorted(set(chosen))
@@ -1015,8 +1017,6 @@ class Laying:
         runs = runs_in(word.text)
         looked_for = self._common.isdisjoint([*runs, *word.text])
         written = self._out_of_turn(word) if looked_for else []
-        if written and not word.text.isdigit():
-            return written
         if looked_for and runs and (written or not any(self._whole(run, self._atoms) for run in runs)):
             atoms, texts = self._order.atoms.between(first, last), self._order.atoms.texts
             inner = range(
@@ -1024,19 +1024,18 @@ class Laying:
                 atoms.stop if after is None else min(atoms.stop, after),
             )
             if unknown := [atom for atom in inner if not texts[atom]]:
-                return sorted(
-                    {*written, *(places[atom] for atom in unknown)}
-                )  # one may print a number that a line holds
+                return sorted({*written, *(places[atom] for atom in unknown)})
         if written:
             return written
         every = [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
-        return [place for place in every if self._may_print(place, word.text)] or every
+        literal = self._order.literal
+        return [place for place in every if not literal[place] or self._may_print(place, word.text)] or every
 
     def _may_print(self, place: int, text: str) -> bool:
-        """Whether the line at place may print text: one that is printed as it is written holds each of its signs, but for
-        a number that counts the lines."""
+        """Whether the line at place, which is printed as it is written, may print text: it holds each of its signs, but
+        for a number that counts the lines."""
         order = self._order
-        lines = order.source.files.get(order.tags[place], ()) if order.literal[place] else ()
+        lines = order.source.files.get(order.tags[place], ())
         if text.isdigit() or not 0 < order.lines[place] <= len(lines):
             return True
         return {sign for sign in text if sign.isascii()} <= {*folded(lines[order.lines[place] - 1])}
@@ -1089,13 +1088,18 @@ def _without_lone(
         ranks.append(seen[home])
         seen[home] += 1
 
+    def follows(one: Iterable[int], other: Sequence[int]) -> bool:
+        """Whether a number of other, which ascend, is at most LONE_REACH more than one of `one`."""
+        return any((at := bisect_left(other, a)) < len(other) and other[at] - a <= LONE_REACH for a in one)
+
     def beside(one: Sequence[int], other: Sequence[int]) -> bool:
         """Whether an atom of other is at most LONE_REACH after one of `one`, in the code or in the list both are of."""
-        return any(
-            0 <= b - a <= LONE_REACH or (homes[a] == homes[b] and 0 <= ranks[b] - ranks[a] <= LONE_REACH)
-            for a in one
-            for b in other
-        )
+        if follows(one, other):
+            return True
+        by_home: dict[int, list[int]] = {}
+        for atom in other:
+            by_home.setdefault(homes[atom], []).append(ranks[atom])
+        return any(follows((ranks[atom],), by_home.get(homes[atom], ())) for atom in one)
 
     group: list[int] = []  # the runs laid one beside another
     lone: set[int] = set()

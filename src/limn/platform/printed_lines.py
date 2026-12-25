@@ -69,8 +69,11 @@ def _labels(box: Node) -> bool:
     for one, outer in pairwise(boxes_around(box)):
         if outer.kind != "(":
             break
-        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in "kg$")), None)
-        if first is not one:
+        kids = [kid for kid in outer.kids if kid.kind not in "kg$"]
+        # The box of the number itself may hold nothing that the record tells; one before it is a paragraph's indent.
+        if one is not next(iter(kids), None) and one is not next(
+            (kid for kid in kids if kid.kids or not kid.is_box), None
+        ):
             return False
         inner = True
     return inner

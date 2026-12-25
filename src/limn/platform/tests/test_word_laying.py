@@ -6,6 +6,7 @@ The search counts the best ways with a table; here every way is tried, so the tw
 Run: uv run pytest -q src/limn/platform/tests/test_word_laying.py
 """
 
+import time
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
@@ -312,16 +313,24 @@ def test_a_kept_text_that_stands_in_two_places_is_told_both_and_not_as_sure():
 
 def test_a_kept_text_within_a_paragraph_is_told_its_own_line_and_the_numbers_beside_it_the_command():
     """What the paragraph writes around it stays where it is written."""
+    kept = "heat loss of old walls measured during every winter"
+    lines = ["\\keep{%s}" % kept, "", "see", "\\printkept", "for"]
+    came = told([f"see 3 {kept} 4 for"], *lines, window=(3, 5))
+    assert [how for _, how in came] == ["written 3", "between 4", *["written 1"] * 9, "between 4", "written 5"]
+
+
+def test_few_words_that_an_unknown_command_may_print_are_told_its_line_too():
+    """They may be its own as well as those of the kept text that they agree with."""
     lines = ["\\keep{heat loss of old walls}", "", "see", "\\printkept", "for"]
     came = told(["see 3 heat loss of old walls 4 for"], *lines, window=(3, 5))
-    assert [how for _, how in came] == ["written 3", "between 4", *["written 1"] * 5, "between 4", "written 5"]
+    assert [how for _, how in came] == ["written 3", "between 4", *["between 1 4"] * 5, "between 4", "written 5"]
 
 
 def test_a_kept_text_takes_the_words_that_were_laid_where_the_paragraph_holds_some_of_them():
     """All of it is told from the one place that holds it whole."""
-    lines = ["the walls", "\\printkept of old was", "", "conductivity of old walls"]
-    came = told(["the conductivity of old walls was measured"], *lines, window=(1, 2))
-    assert [how for _, how in came] == ["written 1", *["written 4"] * 4, "written 2", "between 2"]
+    lines = ["the walls", "\\printkept of old was", "", "conductivity of old walls during every winter"]
+    came = told(["the conductivity of old walls during every winter was measured"], *lines, window=(1, 2))
+    assert [how for _, how in came] == ["written 1", *["written 4"] * 7, "between 2", "between 2"]
 
 
 def test_the_words_of_a_macro_are_told_the_line_that_calls_it():
@@ -375,6 +384,12 @@ def test_a_number_that_fills_a_page_is_told_by_the_words_around_it():
     assert {how for _, how in told(noughts, *noughts)} == {f"between {' '.join(map(str, range(1, 41)))}"}
 
 
+def _many_notes(number: int) -> list[str]:
+    """A manuscript of as many notes, each behind thirty words of its own, and a reference."""
+    words = [" ".join(f"w{at}x{also}" for also in range(30)) for at in range(number)]
+    return ["\\ref{a}", *(f"p{at} {text}\\footnote{{note{at}}}" for at, text in enumerate(words))]
+
+
 def _numbered(*homes: int) -> Text:
     """A text of one word that is printed with a number, which may be that of each of these lists of the page."""
     return Text({home: [[home]] for home in homes}, set(homes), others=set(), laid=[[*homes]], rest=[[]])
@@ -385,4 +400,23 @@ def test_a_note_whose_number_only_one_text_may_hold_is_taken_from_the_others():
     the third: each is one of its own."""
     texts = [_numbered(1), _numbered(1, 2), _numbered(2, 3)]
     assert claimed(texts) == {1: 1, 2: 1, 3: 1}
-    assert [text.told({1: 1, 2: 1, 3: 1}) for text in texts] == [[[1]], [[2]], [[3]]]
+    assert [text.told() for text in texts] == [[[1]], [[2]], [[3]]]
+
+
+SECONDS_MAX = 6.0  # of the processor's time, for a page that takes one or two on a busy machine
+
+
+@pytest.mark.parametrize(
+    ("rows", "lines"),
+    [
+        (["aa bb"], ["aa " * 10_000, "cc " * 10, "bb " * 10_000]),
+        ([f"note{at}" for at in range(250)], _many_notes(250)),
+        ([" ".join(f"zzz{at}qqq" for at in range(1_000))], [f"word{at}alpha" for at in range(5_900)]),
+    ],
+    ids=["two words that stand on every line", "a page of notes", "words that no line holds"],
+)
+def test_a_page_is_laid_without_a_search_through_all_the_manuscript_for_each_word(rows, lines):
+    """What a word may be is looked up, and each text is asked for in the lists that may hold it."""
+    begun = time.process_time()
+    assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
+    assert time.process_time() - begun < SECONDS_MAX

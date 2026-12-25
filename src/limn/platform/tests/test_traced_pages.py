@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from limn.platform.traced_pages import TracedPage, TracedPages
-from tests.support.helpers_model_tex import Word
+
+from helpers_model_tex import Word
 
 SP = 65781.76  # SyncTeX's units in a point of the page
 HEAT = Word(10.0, 12.0, 30.0, 22.0, "heat", frozenset({3}))

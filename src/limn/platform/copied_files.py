@@ -146,9 +146,10 @@ def _lines_of(words: Sequence[ReadWord], place: Line, source: SourceLines) -> di
         held = {word.index: _held(word, tag, begin, source) for word in row if words_in(word.text)}
         first, last = _ends(row)
         shared = {read for read in _shared(held.values()) if first <= read <= last}
-        whole = shared.intersection(*(word.lines for word in row if word.index in held)) or shared
+        whole = shared.intersection(*(word.lines for word in row if word.index in held))
         for word in row:
-            if reads := whole or held.get(word.index, set()).intersection(word.lines):
+            own = held.get(word.index, set()).intersection(word.lines)
+            if reads := whole or (shared | own if word.index in held else shared or own):
                 known[word.index] = reads
     for number, word in enumerate(words):
         beside = [*words[number + 1 : number + 2], *words[max(0, number - 1) : number]]

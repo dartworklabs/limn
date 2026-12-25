@@ -17,7 +17,8 @@ from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
 from limn.platform.word_matches import APART_WEIGHT_MIN, weight_of
-from tests.support.helpers_model_tex import Sheet, Word, Writer
+
+from helpers_model_tex import Sheet, Word, Writer
 
 COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
 WORDS = st.sampled_from(COMMON)
@@ -44,8 +45,8 @@ def answered(folder, writer: Writer, sheet: Sheet) -> list[tuple[Word, WordLines
 
 @st.composite
 def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
-    """A manuscript of paragraphs, footnotes, floats, macros and formulas, and the page TeX puts out of it. unique: each
-    word of the text is written once. The references that stand in a row there print less together than what another text
+    """A manuscript of paragraphs, footnotes, floats, macros and formulas, and the page TeX puts out of it: some floats and
+    the first paragraphs may be on another, and leave their notes here. unique: each word of the text is written once. The references that stand in a row there print less together than what another text
     must hold to be taken for theirs (APART_WEIGHT_MIN): no record tells such a row from that text."""
     counts_from = draw(st.integers(1, 12) | st.integers(2020, 2026))
     writer = Writer(counts_from)  # so that TeX soon counts the 12 or the 2026 that the text writes too
@@ -88,6 +89,8 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
                 items += writer.command(kind)
             items.append(writer.space(breaks=draw(st.integers(0, 4)) == 0))
         writer.close(items[:-1])
+    writer.floats = [each for each in writer.floats if draw(st.integers(0, 3))]
+    writer.text = writer.text[draw(st.integers(0, len(writer.text) - 1)) :]
     strays = draw(st.lists(st.integers(1, writer.line), max_size=5))
     return writer, writer.page(strays, begins=draw(st.booleans()))
 
@@ -109,13 +112,17 @@ def test_the_line_a_word_is_written_on_is_among_those_answered(folder, made):
 @settings(deadline=None, max_examples=80)
 @given(made=manuscripts(unique=True))
 def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
-    """Of a manuscript that writes each word once: that word is answered with one line, its own."""
+    """Of a manuscript that writes each word once: that word is answered with its own line, and with no other but those of
+    a command that may print any text."""
     writer, sheet = made
     source = "\n".join(writer.source)
     for word, came in answered(folder, writer, sheet):
         if word.text.startswith("q") and word.text in source:
             assert source.count(word.text) == 1
-            assert {line for _tag, line in came.at} == word.truth, (word, came, writer.source)
+            lines = {line for _tag, line in came.at}
+            assert word.truth <= lines, (word, came, writer.source)
+            others = [writer.source[line - 1] for line in lines - word.truth]
+            assert all("ref{" in other for other in others), (word, came, writer.source)
 
 
 def _told(folder, writer: Writer) -> list[tuple[str, frozenset[int], set[int]]]:
@@ -164,6 +171,25 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     items += [writer.word("12"), writer.note([("the", True), ("12", False)], whole=whole)]
     writer.close(items)
     assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_a_caption_of_which_the_page_holds_one_of_two_is_told_both_lines(folder):
+    """Two figures have the same caption, and only the second is on this page: nothing on it says which one that is."""
+    writer = Writer()
+    for _ in range(2):
+        writer.figure([("same", False), ("caption", False)])
+    writer.floats = writer.floats[1:]
+    told = [(truth, lines) for text, truth, lines in _told(folder, writer) if text in ("same", "caption")]
+    assert told == [({8}, {5, 8})] * 2
+
+
+def test_the_words_of_a_reference_that_are_those_of_a_caption_are_told_the_line_of_the_reference(folder):
+    """The caption is printed once, above them, with its number: these are not its words."""
+    writer = Writer()
+    writer.figure([("this", False), ("model", False)])
+    writer.close(writer.name(["this", "model"]))
+    told = [(truth, lines) for _, truth, lines in _told(folder, writer) if truth == {7}]
+    assert told == [({7}, {7})] * 2
 
 
 def test_the_mark_of_a_note_makes_the_words_of_a_reference_beside_it_no_text_of_their_own(folder):

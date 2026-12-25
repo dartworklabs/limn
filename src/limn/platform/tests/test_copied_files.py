@@ -63,6 +63,14 @@ def test_the_row_tells_a_word_that_the_next_line_holds_too() -> None:
     assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2], [2]]
 
 
+def test_a_row_of_several_lines_is_not_told_the_one_line_that_happens_to_hold_all_its_words() -> None:
+    """A paragraph of the copy prints two lines in a row; the third holds both words too, and no node names it."""
+    manuscript = ["unique header sentence here", "", "alpha", "beta", "alpha beta"]
+    words = words_of(manuscript[:1])
+    words += [ReadWord(4 + at, text, 3, (3 + at,)) for at, text in enumerate(("alpha", "beta"))]
+    assert {3, 4} <= {line for _, lines, _ in told(words, manuscript)[4:] for line in lines}
+
+
 def test_a_sign_is_told_with_the_word_beside_it_in_its_row() -> None:
     """A bracket stands on many lines; it is on that of the word in its row, if it may be. One in a row of its own is not
     told the line of the row beside it, but all it may be on."""
