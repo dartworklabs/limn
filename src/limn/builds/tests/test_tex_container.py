@@ -81,6 +81,7 @@ def test_a_command_hands_its_arguments_and_folder_to_the_container(private_env):
     )
     argv, ended = json.loads(done.stdout)
     assert argv[argv.index("-w") + 1] == str(work)
+    assert "max_print_line" in argv, "TeX in the container would break the lines of its log"
     assert argv[-len(given) - 4 :] == ["box", "perl", tex.RUNNER, "latexmk", *given]
     assert not ended
 

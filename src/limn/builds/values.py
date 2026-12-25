@@ -9,7 +9,8 @@ from typing import Any, Literal, TypeAlias, get_args
 BuildState: TypeAlias = Literal["idle", "running", "ok", "ok_errors", "fail"]
 BUILD_STATES: tuple[BuildState, ...] = get_args(BuildState)
 FinishedState: TypeAlias = Literal["ok", "ok_errors", "fail"]
-# One LaTeX error of the error panel: {"line": <int or None>, "msg": <text>} (latex_errors).
+# One error of a LaTeX manuscript: {"line": <int or None>, "msg": <text>}, the line to change and the tool's
+# words, which begin with "<file>: " when the line is not the main file's (limn.builds.mistake_parse).
 LatexError: TypeAlias = dict[str, Any]
 Json: TypeAlias = dict[str, Any]
 
@@ -71,7 +72,7 @@ class BuildOk:
 
 @dataclass(frozen=True)
 class BuildOkWithErrors:
-    """A LaTeX build that made new page images although the log has errors ('! ' lines, at most five in errors).
+    """A LaTeX build that made new page images although TeX found errors (at most five).
     The other fields are BuildOk's."""
 
     errors: list[LatexError]

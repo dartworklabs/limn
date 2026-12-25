@@ -203,7 +203,8 @@ interface RevisionOverlay {
   prev_pages: PageImage[];
 }
 
-// One LaTeX error of a build: the manuscript line when the log names one.
+// One error of a build: the line of the manuscript to change, null when it is not known. msg begins with "<file>: " when
+// the line is another file's than the main one.
 interface LatexError {
   line: number | null;
   msg: string;

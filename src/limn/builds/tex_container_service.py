@@ -294,7 +294,7 @@ def write_command(folder: Path, tool: str, docker: str, container: str, image_id
     where = '"$PWD"' if in_folder else "/tmp"
     text = (
         "#!/bin/sh\n# Written by limn serve; image %s\n"
-        'exec %s exec -i -w %s -e LATEXMKRCSYS -e LIMN_LATEXMKRCSYS %s perl %s %s "$@" 0<>%s\n'
+        'exec %s exec -i -w %s -e LATEXMKRCSYS -e LIMN_LATEXMKRCSYS -e max_print_line %s perl %s %s "$@" 0<>%s\n'
         % (image_id, shlex.quote(docker), where, container, RUNNER, tool, shlex.quote(str(folder / "hold")))
     )
     file = folder / tool

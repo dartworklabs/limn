@@ -20,7 +20,7 @@ Run `limn doctor <manuscript folder>` on the machine that serves the manuscript.
 | --- | --- |
 | "No access" or `403` in the browser | The server admits named people. Ask the owner whether to let this login in, then `limn member add <name> <login>` |
 | They can read but cannot save a pin | Their role is `viewer`. An owner changes it: `limn member role <name> <login> editor` |
-| The PDF is older than the source, or a build error | `curl -s <base>/api/build` has `state` and `errors`. An error in the manuscript is the manuscript's: show it to the user, and fix it when they ask. Then `POST <base>/api/rebuild?async=1` |
+| The PDF is older than the source, or a build error | `curl -s <base>/api/build` has `state` and `errors`. In each, `line` is the line to change (`null`: not known), in the file that `msg` begins with (`sections/one.tex: ...`), or in the main file when it begins with none. An error in the manuscript is the manuscript's: show it to the user, and fix it when they ask. Then `POST <base>/api/rebuild?async=1` |
 | No page at all, and `latexmk not found` in the log | `limn doctor` says what to install, or that Docker can stand in for TeX |
 | Pins carry a page and a region but no lines | The document is a PDF without its sources. Open the `.tex` or `.typ` main file instead, if there is one |
 

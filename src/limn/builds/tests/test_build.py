@@ -238,11 +238,11 @@ class LatexErrors(unittest.TestCase):
     """latex_errors turns a TeX log into the error list the viewer's error panel shows."""
 
     def test_error_line_and_its_line_number(self):
-        """Each '! ' line is an error; the first following 'l.<n>' is its line."""
+        """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
             build_engine.latex_errors(log.splitlines()),
-            [{"line": 12, "msg": "Undefined control sequence."}, {"line": None, "msg": "Missing $ inserted."}],
+            [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
@@ -415,7 +415,7 @@ class RunawayOutput(unittest.TestCase):
             "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null"
         )
         self.assertIsInstance(res, BuildFailed)
-        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence."}])
+        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence. \\x"}])
         self.assertLess(peak, 64)
 
     def test_an_error_anywhere_in_a_long_log_is_reported(self):
@@ -814,7 +814,7 @@ class Outcomes(unittest.TestCase):
         """New pages with '! ' lines in the log are BuildOkWithErrors holding those errors."""
         res = self.compile("errors")
         self.assertIsInstance(res, BuildOkWithErrors)
-        self.assertEqual(res.errors, [{"line": 3, "msg": "Undefined control sequence."}])
+        self.assertEqual(res.errors, [{"line": 3, "msg": "Undefined control sequence. \\foo"}])
 
     def test_each_failed_compile_names_its_kind(self):
         """No PDF, no SyncTeX and a failed render are BuildFailed with that kind, latexmk's output kept; a failed
@@ -2133,7 +2133,7 @@ class AsyncBuild(Base):
         res = ps.APP.build_requests.build_all(doc)
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual(res.kind, "timeout")
-        self.assertEqual(res.errors[0], {"line": 3, "msg": "Undefined control sequence."})
+        self.assertEqual(res.errors[0], {"line": 3, "msg": "Undefined control sequence. \\undefinedmacro"})
         self.assertEqual(res.errors[1], {"line": 5, "msg": "Interruption."})
 
     @needs_tex("latexmk", "pdftoppm")
