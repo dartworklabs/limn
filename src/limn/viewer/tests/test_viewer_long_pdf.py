@@ -196,6 +196,8 @@ class SearchBoxes(LongPdf):
         """The first pages show their hits while the rest of the document is still being read; reading it only counts on."""
         page = self.view()
         page.wait_for_function(PDF_READY)
+        # What reads the document's references waits for a search that reads; with the gate shut that would be for ever.
+        page.wait_for_function("INDEXES.get(VECTOR_PDF.doc)?.links")
         page.evaluate("""() => {const doc = VECTOR_PDF.doc, getPage = doc.getPage.bind(doc);
           const gate = new Promise(open => {window.__open = open;});
           doc.getPage = async n => {if (n > 3) await gate; return getPage(n);};}""")

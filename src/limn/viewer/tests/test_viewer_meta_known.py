@@ -56,7 +56,7 @@ class EarlyReaders(unittest.TestCase):
         function sizePages() {} function placeChips() {} function invalidateVectorDraws() {}
         function pageMarks() { return { placeBadges() {} }; } function pageVerdicts() { return { sizeLines() {} }; }
         function savePrefs(value) { saved.push(value); } function drawZoom() { figures.push(Math.round(PAGE_SCALE * 100)); }
-        function updateSectionStripSoon() { strips.push('asked'); }
+        function updateSectionStripSoon() { strips.push('asked'); } function dismissReference() {}
         """
 
     def test_a_wide_zoom_before_the_first_meta_saves_nothing_and_leaves_the_figure(self):
