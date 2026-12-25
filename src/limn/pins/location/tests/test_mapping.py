@@ -14,6 +14,7 @@ from limn.pins.location.mapping import (
     expand_block,
     line_boxes,
     merge_boxes,
+    page_pad,
     range_pad,
     strip_comment,
     trace_range,
@@ -120,6 +121,20 @@ def test_range_pad_follows_loose_line_spacing():
 def test_range_pad_follows_large_text():
     rows = [(1, 72.0, 231.0, 228.6, 21.0), (1, 72.0, 253.0, 228.6, 21.0)]
     assert range_pad(rows) == 0.50
+
+
+def test_page_pad_is_at_most_half_the_pages_blank_and_never_more_than_the_ranges():
+    """Tight lines narrow a lone line's share; loose ones leave the range's own padding; an unknown page changes none."""
+    assert page_pad(1.55, 1.31) == 0.65
+    assert page_pad(1.55, 14.69) == 1.55
+    assert page_pad(1.55, 0.0) == 0.0
+    assert page_pad(1.55, None) == 1.55
+
+
+def test_merge_boxes_joins_by_the_ranges_blank_and_grows_by_the_pages():
+    """A loosely spaced passage on a tightly set page stays one block, and grows only as far as the page allows."""
+    rows = [(1, 72.0, 100.0 + 21.52 * i, 228.6, 8.86) for i in range(3)]
+    assert merge_boxes(rows, 6.33, PAGE_W, PAGE_H, 8, grow=0.5) == [(1, 71.5, 99.5, 229.6, 52.9)]
 
 
 def test_merge_boxes_joins_a_loosely_spaced_paragraph_into_one_piece():

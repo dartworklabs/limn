@@ -1,4 +1,4 @@
-"""pages_shipped: which line TeX was reading as each page left, read from the tags and the nesting of a SyncTeX file.
+"""read_pages: which line TeX was reading as each page left, read from the tags and the nesting of a SyncTeX file.
 
 The files here are written by hand in the shape the three engines write; the real ones are built by
 src/limn/pins/location/tests/test_page_leaves_tex.py.
@@ -11,7 +11,7 @@ import gzip
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from limn.platform.synctex import PageShipped, pages_shipped
+from limn.platform.synctex import PageShipped, PagesRecord, read_pages
 
 MAIN = "/copy/./main.tex"
 HEAD = f"SyncTeX Version:1\nInput:1:{MAIN}\nInput:2:/copy/./part.tex\nOutput:pdf\nContent:\n!120\n"
@@ -33,10 +33,10 @@ def two_columns(right):
 
 
 def shipped(tmp_path, text):
-    """pages_shipped of a SyncTeX file holding `text`."""
+    """The lines the pages left at (read_pages) of a SyncTeX file holding `text`."""
     path = tmp_path / "main.synctex.gz"
     path.write_bytes(gzip.compress(text.encode()))
-    return pages_shipped(path)
+    return read_pages(path).shipped
 
 
 def test_a_page_of_earlier_text_leaves_at_the_line_being_read(tmp_path):
@@ -88,14 +88,49 @@ def test_a_page_that_tells_no_order_is_left_out(tmp_path):
     assert shipped(tmp_path, HEAD + twice + odd + good + unfinished) == (PageShipped(4, "/copy/./part.tex", 9, False),)
 
 
+def gaps(tmp_path, text):
+    """The blank between the lines of each page (read_pages) of a SyncTeX file holding `text`."""
+    path = tmp_path / "main.synctex.gz"
+    path.write_bytes(gzip.compress(text.encode()))
+    return dict(read_pages(path).line_gaps)
+
+
+def lines_at(*placed):
+    """Printed lines of a column, for `sheet`, each (baseline, height, depth) in PDF points."""
+    return "".join(
+        "(1,30:0,%d:9,%d,%d\nx1,30:0,0\n)\n" % tuple(round(value * 65781.76) for value in line) for line in placed
+    )
+
+
+def test_the_blank_between_a_pages_lines_is_its_middle_one(tmp_path):
+    """From a line's lowest edge to the next one's top. One large blank (a paragraph skip) does not move it, a box of
+    no size beside a line and the touching rows of a table are not counted, and each page has its own."""
+    text = lines_at((20, 7, 2), (32, 7, 2), (44, 7, 2), (80, 7, 2)).replace("(1,30", "(1,30:0,0:0,0,0\n)\n(1,30", 1)
+    rows = "[1,30:0,0:9,9,0\n" + lines_at(*((200 + 12 * row, 8.5, 3.5) for row in range(9))) + "]\n"
+    found = gaps(tmp_path, HEAD + sheet(1, text + rows) + sheet(2, lines_at((20, 7, 2), (30, 7, 2))))
+    assert found == {1: pytest.approx(3, abs=0.01), 2: pytest.approx(1, abs=0.01)}
+
+
+def test_overlapping_lines_leave_no_blank_and_one_line_tells_none(tmp_path):
+    """Lines set closer than their height give 0; a page with a single line has no entry."""
+    crowded = sheet(1, lines_at((20, 7, 2), (28, 7, 2))) + sheet(2, lines_at((20, 7, 2)))
+    assert gaps(tmp_path, HEAD + crowded) == {1: 0}
+
+
+def test_the_blank_follows_the_files_magnification(tmp_path):
+    """A document set with \\mag records its sizes before the enlargement."""
+    text = HEAD.replace("Output:pdf\n", "Output:pdf\nMagnification:2000\nUnit:1\n")
+    assert gaps(tmp_path, text + sheet(1, lines_at((20, 7, 2), (32, 7, 2)))) == {1: pytest.approx(6, abs=0.01)}
+
+
 def test_a_file_that_is_not_synctexs_tells_nothing(tmp_path):
     """Missing, not gzip and cut short: no page is answered, never the pages before the damage."""
     path = tmp_path / "main.synctex.gz"
     whole = gzip.compress((HEAD + sheet(1, "(1,30:1,2:8,1,0\n)\n")).encode())
-    assert pages_shipped(path) == ()
+    assert read_pages(path) == PagesRecord()
     for raw in (b"SyncTeX Version:1\n", whole[:-12]):
         path.write_bytes(raw)
-        assert pages_shipped(path) == ()
+        assert read_pages(path) == PagesRecord()
 
 
 LINES = st.sampled_from(

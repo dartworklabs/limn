@@ -13,6 +13,7 @@ from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
+from math import floor
 from typing import Any, Literal, TypeAlias, get_args
 
 from limn.platform.paragraph_parts import holds_paragraphs
@@ -749,6 +750,18 @@ def range_pad(rows: Sequence[Box]) -> float:
     return round(_median([row[4] for row in ordered]) * _LONE_LINE_PAD_SHARE, 2)
 
 
+def page_pad(pad: float, line_gap: float | None) -> float:
+    """How far a mark's piece grows on a page whose printed lines stand line_gap points apart (PagesRecord.line_gaps;
+    None when unknown): pad, the range's own padding (range_pad), but no more than half that blank, to 2 decimals and
+    never rounded up.
+
+    The range's own boxes cannot always tell how near the next line of the page is: a single line shows no blank at all
+    and takes a share of its height, and lines of uneven height show a blank between the middle ones only. In tightly set text
+    the padding taken so reached into the lines above and below, and the marks of two neighbouring pins ran into each
+    other. Half the blank on each side lets them meet at most."""
+    return pad if line_gap is None else min(pad, floor(line_gap * 50) / 100)
+
+
 def _touch(a: Box, b: Box, pad: float) -> bool:
     """True when a and b are one block: the same column on one page, and the blank between them no wider than the
     one between two lines of this range - 2 * pad (the leading) plus the taller box."""
@@ -763,9 +776,17 @@ def _union(a: Box, b: Box) -> Box:
 
 
 def merge_boxes(
-    rows: Sequence[Box], pad: float, page_w: float, page_h: float, limit: int, *, precision: int = 2
+    rows: Sequence[Box],
+    pad: float,
+    page_w: float,
+    page_h: float,
+    limit: int,
+    *,
+    grow: float | None = None,
+    precision: int = 2,
 ) -> list[Box]:
-    """The mark's pieces: line boxes joined into blocks, grown by pad and cut to the page - or [] over limit boxes.
+    """The mark's pieces: line boxes joined into blocks, grown by `grow` (page_pad; pad when None) and cut to the page -
+    or [] over limit boxes.
 
     Boxes join when they lie on one page, their horizontal spans meet and the blank between them is at most the one
     between two lines of the range (2 * pad plus the taller box). The lines of a paragraph become one block, while a
@@ -796,10 +817,11 @@ def merge_boxes(
         root = find(i)
         groups[root] = _union(groups[root], row) if root in groups else row
     blocks = list(groups.values())
+    margin = pad if grow is None else grow
     grown: list[Box] = []
     for page, x, y, w, h in blocks:
-        x0, y0 = max(0.0, x - pad), max(0.0, y - pad)
-        x1, y1 = min(page_w, x + w + pad), min(page_h, y + h + pad)
+        x0, y0 = max(0.0, x - margin), max(0.0, y - margin)
+        x1, y1 = min(page_w, x + w + margin), min(page_h, y + h + margin)
         grown.append(
             (page, round(x0, precision), round(y0, precision), round(x1 - x0, precision), round(y1 - y0, precision))
         )
