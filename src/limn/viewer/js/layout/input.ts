@@ -17,7 +17,9 @@ import {
   applySideWidth,
   currentSideWidth,
   gripKey,
+  SHEET_KEPT,
   keepSheet,
+  setSheetKept,
   outlineBounds,
   sheetFraction,
   showOutlineWidth,
@@ -40,7 +42,7 @@ import {
   frameHost,
   closeTopLayer,
 } from './flow.ts';
-import { $, eventElement, findElement, namesButtons, releaseLost } from '../platform/dom.ts';
+import { $, eventElement, findElement, namesButtons, releaseLost, withModifier } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { watchBackLayer } from './flow-back.ts';
 import { dragSample, dragSpeed } from './rules-release.ts';
@@ -84,6 +86,8 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
   grip.addEventListener('pointerdown', (event: PointerEvent) => {
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
+    // The drag is the first finger's: another that touches the handle meanwhile neither takes it over nor taps it.
+    if (drag && drag.id !== event.pointerId) return;
     hideTip();
     // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
     const closing = document.body.classList.contains('side-closing');
@@ -107,7 +111,7 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
   });
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT === LAYOUT_MODE.NARROW) {
       letHandleGo(grip, event, end);
       return;
     }
@@ -121,10 +125,11 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
-  // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
-  // in the min and blocked zones).
-  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel') => {
+  // The release: a cancel restores the state before the drag, and so does the panel having become the sheet meanwhile
+  // (a phone or a fold turned under the finger); a tap opens the rail or closes the panel; a rail drag opens past half
+  // the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum in the min and
+  // blocked zones).
+  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel' || LAYOUT === LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -152,8 +157,9 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
         applySideWidth();
         return;
       }
+      const width = currentSideWidth(); // opening re-fits the page, and draws the saved width for it
       setSide(true, true);
-      setSideWidth(currentSideWidth());
+      setSideWidth(width);
       return;
     }
     if (released.zone === 'collapse') {
@@ -168,10 +174,12 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
+    // Enter and Space held down are one press; the arrows go on with the key's repeats.
+    if (event.repeat && action.act !== 'width') return;
     if (action.act === 'collapse' || action.act === 'open') toggleSide();
     else if (action.act === 'cycle') cycleSideWidth();
     else {
@@ -243,7 +251,7 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
     handle.addEventListener('pointercancel', end);
   }
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const bounds = outlineBounds(),
       width = Math.round($('#outline').getBoundingClientRect().width);
     const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: bounds.min, End: bounds.max }[event.key];
@@ -293,6 +301,24 @@ function settleSheet(shown: ReturnType<typeof shownSheetFraction>, deltaY: numbe
     setSide(false, true);
   } else setSheetFraction(outcome.f);
 }
+// How the sheet stands when a drag takes it: open or folded, whether a height set while composing keeps it from the
+// composing lift, and whether it is low for a pin's place (pin-room) - all of which the drag changes as it goes.
+interface SheetStand {
+  open: boolean;
+  kept: boolean;
+  room: boolean;
+}
+function sheetStand(): SheetStand {
+  return { open: SIDE_OPEN, kept: SHEET_KEPT, room: document.body.classList.contains('pin-room') };
+}
+// A cancelled drag puts the sheet back to how it stood.
+function putSheetBack(stood: SheetStand) {
+  setSheetKept(stood.kept);
+  if (SIDE_OPEN === stood.open) applySide();
+  else setSide(stood.open);
+  document.body.classList.toggle('pin-room', stood.room);
+  applySheet();
+}
 // The height a dragged sheet shows: never below 12% - or 30% while a draft is open, where it will stop anyway. A drag
 // ends the composing lift (keepSheet): from here the finger sets the height.
 function dragSheetTo(height: number) {
@@ -319,6 +345,7 @@ function dragSheetTo(height: number) {
     lazy: boolean;
     buttons: boolean;
     el: HTMLElement;
+    stood: SheetStand;
     pts: DragSample[];
   } | null = null;
   // grab = the drag owns the pointer (capture, cues); down = the handle grabs at once, the tool bar only once the move
@@ -345,6 +372,7 @@ function dragSheetTo(height: number) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
+      stood: sheetStand(),
       pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
@@ -356,7 +384,7 @@ function dragSheetTo(height: number) {
   bar.addEventListener('pointerdown', (event: PointerEvent) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT !== LAYOUT_MODE.NARROW) {
       letHandleGo(drag.el, event, end);
       return;
     }
@@ -378,14 +406,17 @@ function dragSheetTo(height: number) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel') => {
+  // The sheet having become a panel meanwhile (the screen turned under the finger) ends the drag as a cancel does, but
+  // the panel stands as the new layout has it.
+  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel' || LAYOUT !== LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
     if (cancelled) {
-      if (released.moved) applySheet();
+      if (released.moved && LAYOUT === LAYOUT_MODE.NARROW) putSheetBack(released.stood);
+      else applySheet();
       return;
     }
     if (!released.moved) {
@@ -405,7 +436,7 @@ function dragSheetTo(height: number) {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+    if (LAYOUT !== LAYOUT_MODE.NARROW || withModifier(event)) return;
     const fraction = sheetFraction();
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -415,15 +446,21 @@ function dragSheetTo(height: number) {
       setSheetFraction(fraction - 0.05);
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      cycleSheet();
+      if (!event.repeat) cycleSheet(); // held down it is one press
     }
   });
 })();
+// Whether `from`, or a box between it and `box`, is scrolled down: a pull-down on it scrolls that inner box back first.
+function scrolledWithin(from: Element | null, box: HTMLElement) {
+  for (let element = from; element && element !== box; element = element.parentElement)
+    if (element.scrollTop > 0) return true;
+  return false;
+}
 // A pull-down that a scroll box at its top hands to its sheet (the phone sheet's content, the documents sheet): touch
 // events, because the browser cancels a pointer stream as soon as it starts its own scroll. The first move decides -
-// down, mostly vertical, the box at scrollTop 0, not in a text field or a nested scroller - and from then on the move
-// is the sheet's (preventDefault). ok(event) filters the touchstart; onMove(deltaY) follows; onEnd(deltaY, speed)
-// settles (deltaY null = cancelled; speed in px/ms, down positive).
+// down, mostly vertical, the box and every list inside it under the finger at scrollTop 0 (scrolledWithin), not in a
+// text field - and from then on the move is the sheet's (preventDefault). ok(event) filters the touchstart;
+// onMove(deltaY) follows; onEnd(deltaY, speed) settles (deltaY null = cancelled; speed in px/ms, down positive).
 function pullDown(
   box: HTMLElement,
   ok: (event: TouchEvent) => boolean,
@@ -431,22 +468,19 @@ function pullDown(
   onMove: (deltaY: number) => void,
   onEnd: (deltaY: number | null, speed: number) => void,
 ) {
-  let pull: { x: number; y: number; on: boolean; pts: DragSample[] } | null = null;
+  let pull: { x: number; y: number; on: boolean; from: Element | null; pts: DragSample[] } | null = null;
   box.addEventListener(
     'touchstart',
     (event: TouchEvent) => {
       if (pull && pull.on) onEnd(null, 0);
       pull = null;
-      const touch = event.touches[0];
+      const touch = event.touches[0],
+        from = eventElement(event);
       // A second finger cancels a pull. The order control does not scroll and heads the list, where a pull starts, so
       // it is not skipped like the other segment controls.
-      if (
-        event.touches.length !== 1 ||
-        !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
-      )
+      if (event.touches.length !== 1 || !ok(event) || from?.closest('textarea,input,select:not(#list-order),pre,.seg'))
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, from, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -459,7 +493,8 @@ function pullDown(
         deltaY = touch.clientY - pull.y;
       if (!pull.on) {
         if (Math.hypot(deltaX, deltaY) < 8) return;
-        if (!(deltaY > 0 && deltaY > Math.abs(deltaX) && box.scrollTop <= 0 && event.cancelable)) {
+        const down = deltaY > 0 && deltaY > Math.abs(deltaX);
+        if (!(down && box.scrollTop <= 0 && !scrolledWithin(pull.from, box) && event.cancelable)) {
           pull = null;
           return;
         }
@@ -488,7 +523,8 @@ function pullDown(
 // The phone sheet: pulling its content down at the top lowers the sheet (nested scroll hand-off); the release is
 // sheetRelease().
 (function () {
-  let startHeight = 0;
+  let startHeight = 0,
+    stood = sheetStand();
   pullDown(
     $('#right'),
     (event) => {
@@ -497,6 +533,7 @@ function pullDown(
     },
     () => {
       startHeight = $('#right').getBoundingClientRect().height;
+      stood = sheetStand();
       document.body.classList.add('resizing');
       hideTip();
       endPress();
@@ -504,8 +541,12 @@ function pullDown(
     (deltaY) => dragSheetTo(startHeight - deltaY),
     (deltaY, speed) => {
       document.body.classList.remove('resizing');
-      if (deltaY === null) {
+      if (LAYOUT !== LAYOUT_MODE.NARROW) {
         applySheet();
+        return;
+      } // the sheet became a panel under the finger
+      if (deltaY === null) {
+        putSheetBack(stood);
         return;
       }
       setSwallowClick(Date.now() + 400);
@@ -596,6 +637,8 @@ function dismissOutcome(distance: number, size: number, speed: number) {
     setX(out === 'close' ? currentSideWidth() : 0);
     setTimeout(done, ms);
   };
+  // The panel lies over the page, where a swipe dismisses it.
+  const overlaid = () => LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN;
   panel.addEventListener('pointerdown', (event: PointerEvent) => {
     // A second finger ends the swipe.
     if (!event.isPrimary) {
@@ -604,7 +647,7 @@ function dismissOutcome(distance: number, size: number, speed: number) {
       return;
     }
     swipe = null;
-    if (event.pointerType === 'mouse' || !(LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN)) return;
+    if (event.pointerType === 'mouse' || !overlaid()) return;
     if (eventElement(event)?.closest(SKIP)) return;
     swipe = {
       id: event.pointerId,
@@ -643,7 +686,8 @@ function dismissOutcome(distance: number, size: number, speed: number) {
     const released = swipe;
     swipe = null;
     if (released.axis !== 'x') return;
-    if (event.type === 'pointercancel' || draftOpen()) {
+    // Not overlaid any more: the screen turned under the finger, and the panel it became is not the swipe's to close.
+    if (event.type === 'pointercancel' || draftOpen() || !overlaid()) {
       settle('back');
       return;
     }

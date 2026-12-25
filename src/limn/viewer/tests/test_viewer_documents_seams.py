@@ -828,6 +828,7 @@ class QueuedPins(unittest.TestCase):
         node_or_skip(self)
 
     def test_the_status_input_counts_the_queued_and_held_pins(self):
+        """statusInput takes both counts from the queue, also before any document's meta has come."""
         got = run(
             r"""
             const OFF={n:3,held:1}; const LINE=[],SHOWN_BUILD={cur:null,error:null,unchanged:null};
@@ -835,6 +836,7 @@ class QueuedPins(unittest.TestCase):
             function versionOutdated(){return false;} function $(){return {hidden:true};}
             function buildsFromSource(){return false;} function isViewer(){return false;}
             """,
+            extract_js_fn("noPdfYet"),
             extract_js_fn("statusInput"),
             "const input=statusInput(); console.log(JSON.stringify([input.queued,input.held]));",
         )

@@ -16,6 +16,7 @@ import { translateTemplate } from '../platform/i18n.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
 import { noticeFocus, noticeRefocus, placeChips } from '../platform/notices.ts';
 import { invalidateVectorDraws, observeVectorPages } from './view-draw.ts';
+import { dismissReference } from './view-reference.ts';
 import { $, badgeFocus, badgeRefocus, findAll, findMaybe } from '../platform/dom.ts';
 import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, withDocQuery } from '../documents/state.ts';
@@ -153,8 +154,10 @@ function fitScale() {
 // (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
 // count are read again at the next frame: at the document's top a zoom brings another page under the reading line
 // without a scroll.
+// A new scale closes an open reference preview.
 function setScale(scale: number, save?: boolean) {
-  const widest = widestPagePoints(),
+  const before = PAGE_SCALE,
+    widest = widestPagePoints(),
     bounds = widthBounds(fitWidth(), widest * POINT_PX);
   setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
   SCALE_UNBOUNDED = false;
@@ -168,6 +171,7 @@ function setScale(scale: number, save?: boolean) {
     if (!META) return;
     saveScale();
   }
+  if (PAGE_SCALE !== before) dismissReference(); // its link moved, as at a scroll
   invalidateVectorDraws();
   drawZoom();
   if (META) updateSectionStripSoon();

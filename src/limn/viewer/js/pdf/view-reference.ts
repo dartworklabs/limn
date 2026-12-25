@@ -41,18 +41,21 @@ let preview: Preview | null = null;
 let dwell = 0,
   leave = 0;
 
+/** Close the open preview and tell whether there was one. Its link takes the focus when restore asks for it, and when the
+ * preview held the focus: the focus would go with it to the document's start. */
 function dismissReference(restore = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   const old = preview;
   preview = null;
   if (!old) return false;
+  const held = old.panel.contains(document.activeElement);
   old.link.source.setAttribute('aria-expanded', 'false');
   old.task?.cancel();
   old.panel.remove();
   const canvas = old.panel.querySelector('canvas');
   if (canvas) canvas.width = canvas.height = 0;
-  if (restore) old.link.source.focus({ preventScroll: true });
+  if (restore || held) old.link.source.focus({ preventScroll: true });
   return true;
 }
 

@@ -4,9 +4,9 @@ import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
-import { $, eventElement, findAll } from '../platform/dom.ts';
+import { $, SCROLL_KEYS, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
-import { isMarkdownDoc, docInfo } from '../documents/state.ts';
+import { isMarkdownDoc, noPdfYet, docInfo } from '../documents/state.ts';
 import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { viewportPoint } from './rules-geometry.ts';
@@ -76,6 +76,17 @@ function outlineForget() {
 // Whether OUTLINE_ENTRIES were read for the build on screen.
 function outlineOnScreen() {
   return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
 }
 // The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
 // after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
@@ -841,7 +852,6 @@ $('#left').addEventListener(
 for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
   $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
 // A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 window.addEventListener('keydown', (event) => {
   const focused = document.activeElement;
   if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
@@ -880,7 +890,6 @@ export {
   OUTLINE_ACTIVE_PAGE,
   OUTLINE_ENTRIES,
   OUTLINE_SELECTED,
-  SCROLL_KEYS,
   applyPdfOutline,
   OUTLINE_MAX_ENTRIES,
   OUTLINE_MAX_DEPTH,
@@ -891,6 +900,7 @@ export {
   markOutline,
   outlineForget,
   outlineOnScreen,
+  outlineUnread,
   pickOutline,
   renderOutline,
   setOutlineBuild,

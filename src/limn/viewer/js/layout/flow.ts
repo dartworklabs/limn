@@ -38,6 +38,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
 import { lineNote, noticeSeen } from '../platform/notices.ts';
 import { hideTip } from '../platform/tooltip.ts';
+import { onFontsIn } from '../platform/fonts.ts';
 import {
   SHEET_KEPT,
   applySheet,
@@ -334,7 +335,9 @@ function applySide() {
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
 // (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
-// opening. Opening counts as seeing the list (noticeSeen).
+// opening. In wide the page is fitted again to the PDF area either way (relayout): at once without a slide, before a
+// caller scrolls to a place on it, else as the slide ends; compact does so when it sees the area's size change. Opening
+// counts as seeing the list (noticeSeen).
 function setSide(open: boolean, remember?: boolean, slide?: boolean) {
   if (open) {
     $('#list').hidden = false;
@@ -380,9 +383,11 @@ function setPanelOpen(open: boolean, remember?: boolean, slide?: boolean) {
   applySide();
   if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
+  // Wide: the PDF area has its new width now, or once the slide ends (finishSideSlide).
+  if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_SLIDE) relayout();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).
-  if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
+  else if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
 }
 // The panel's slide (0.18s; none with reduced motion, and none beside the document at 901-1099px, where the page
 // re-fits instead). While it slides out the body keeps side-open, so the layout does not jump until it is gone.
@@ -398,13 +403,15 @@ function startSideSlide(kind: string, ms: number) {
   document.body.classList.add('side-' + kind);
   SIDE_SLIDE = { kind, t: setTimeout(finishSideSlide, ms) };
 }
-// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back) -
-// a handle pressed mid-slide starts from the settled state, not from a half-slid one.
+// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back;
+// in wide the page is fitted to the room left either way) - a handle pressed mid-slide starts from the settled state,
+// not from a half-slid one.
 function finishSideSlide() {
   if (!SIDE_SLIDE) return;
   endSideSlide();
   applySide();
-  if (!SIDE_OPEN) applySideWidth();
+  if (LAYOUT === LAYOUT_MODE.WIDE) relayout();
+  else if (!SIDE_OPEN) applySideWidth();
 }
 // Stops a running slide at once without settling anything - the caller re-applies the panel (setSide, applyLayout); a
 // handle drag uses finishSideSlide() instead.
@@ -547,8 +554,8 @@ function bandStale() {
 }
 // Even a mere #left width change from expanding/collapsing the panel (compact) re-fits the page width. The layout is
 // never changed directly in the callback - it is deferred to the next frame (avoids a ResizeObserver loop warning).
-// wide reacts only to window-size changes. Never re-fit while the handle is being dragged (body.resizing) -
-// setSideWidth fits it once on release.
+// wide re-fits when the window's size changes and when its panel opens or collapses (setPanelOpen). Never re-fit while
+// the handle is being dragged (body.resizing) - setSideWidth fits it once on release.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     if (LAYOUT && LAYOUT !== LAYOUT_MODE.WIDE && !document.body.classList.contains('resizing')) scheduleRelayout();
@@ -652,7 +659,7 @@ document.addEventListener('keydown', holdCaret, true);
 // caret there as in a writable field - five lines a page - and lines it up with the scrollers outside as well, so the
 // pane would move from the middle of the field on either key. So their default is dropped there too, and the field
 // scrolls by Chromium's own page step (7/8 of what it shows), the caret where it stands.
-// pdf/view-outline.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
+// platform/dom.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
 const PAGE_KEYS = new Set(['PageUp', 'PageDown']);
 // Chromium's page scroll: 7/8 of what the scroller shows, in whole pixels.
 const PAGE_STEP = 0.875;
@@ -1122,8 +1129,8 @@ function watchFrameSize() {
   // The interface font arrives after the first layout (docs/handbook/viewer.md §글꼴): font-display: swap draws a text in
   // a fallback until its slice of Pretendard has loaded, and a slice loads when a character of its range first shows.
   // What was measured from text in the meantime - the sheet bar's steps (fitBarWords) and an open sheet's ink line
-  // (footInk, headInk) - is measured again each time a load finishes.
-  document.fonts.addEventListener('loadingdone', () => {
+  // (footInk, headInk) - is measured again each time fonts that began to load are in.
+  onFontsIn(() => {
     frameHost().fitBarWords();
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();

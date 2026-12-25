@@ -12,10 +12,10 @@ import {
   setLastScrollAt,
   endJumpForScroll,
 } from '../layout/flow-scroll.ts';
-import { SCROLL_KEYS } from '../pdf/view-outline.ts';
 import {
   eventElement,
   findClosest,
+  SCROLL_KEYS,
   typingNow,
   searchToPage,
   $,

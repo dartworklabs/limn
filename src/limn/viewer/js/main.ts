@@ -126,6 +126,7 @@ import {
 import { dropLeftLayer } from './layout/flow-back.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
 import { arrivalLetGo } from './layout/flow-scroll.ts';
+import { listenToScrollKeys } from './layout/input-scroll-keys.ts';
 import {
   actualSize,
   fitToWidth,
@@ -227,7 +228,7 @@ import { stickSoon, setVerdictLineRenderer } from './verdict/state-line-renderer
 import { watchVerdictFold } from './verdict/input-typing-fold.ts';
 import { cancelLineVerdict, undoFromLine, verdictUndo, withdrawPin } from './verdict/flow-cancel.ts';
 import { verdictPress } from './verdict/flow-save.ts';
-import { watchVerdictFonts } from './verdict/view-line-fit.ts';
+import { refitForFonts } from './verdict/view-line-fit.ts';
 import { sizeLinesAtScale } from './verdict/view-line-fit.ts';
 import { renderVerdictRow, figureVerdictBody, figureVerdictRoot, verdictDropped } from './verdict/flow-words.ts';
 import {
@@ -316,6 +317,7 @@ import { useLevel } from './documents/rules.ts';
 import { cycleDoc, pressLagRow, pressPairSwitch, showPairPlace, switchDocByTab } from './documents/flow-pair.ts';
 import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
+import { onFontsIn } from './platform/fonts.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
 import { watchReaderActivity } from './pdf/flow-printed-references.ts';
@@ -577,7 +579,7 @@ watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);
@@ -1372,9 +1374,12 @@ document.addEventListener('keydown', (event) => {
         target.tagName === 'INPUT' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable);
-  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser inside an input
-  // field.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && !isMarkdownDoc()) {
+  // The page's shortcuts are for the page: never inside an input field, nor behind an open dialog, which covers the page
+  // until it is closed (every dialog here is modal).
+  const onPage = !inField && !document.querySelector('dialog[open]');
+  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser off the page:
+  // it enlarges a dialog's text.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && onPage && !isMarkdownDoc()) {
     const zoomAction = zoomKey(event); // a Markdown document's text zooms with the browser
     if (zoomAction) {
       if (document.body.classList.contains('revision-open')) {
@@ -1386,9 +1391,8 @@ document.addEventListener('keydown', (event) => {
     }
   }
   // Document switching (multiple documents): Ctrl+PgUp/PgDn is previous/next, Alt+1...9 is that index (event.code -
-  // Option+digit on Mac produces a different character). The selector uses default keyboard handling. Global shortcuts
-  // are never used inside an input field.
-  if (multiDoc() && !inField) {
+  // Option+digit on Mac produces a different character). The selector uses default keyboard handling.
+  if (multiDoc() && onPage) {
     if (event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault();
       closePageList(false);
@@ -1407,16 +1411,15 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
-  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이) - not
-  // inside a text field.
+  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이).
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
-    !inField &&
+    onPage &&
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
     return;
   }
   // A save key held down is one press: while the place is still being found the next press takes the queued save back
@@ -1735,4 +1738,5 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+listenToScrollKeys(); // the last key listener: a key any other one took is left alone
 boot();

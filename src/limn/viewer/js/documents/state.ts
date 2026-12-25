@@ -26,6 +26,11 @@ function isTextDoc() {
 function isParagraphDoc() {
   return numbersParagraphs(META?.kind);
 }
+// Whether the document on screen has no PDF to show: none of its builds has succeeded yet. A Markdown or text document,
+// which never has one, is not meant.
+function noPdfYet() {
+  return !!META && !rendersInBrowser(META.kind) && !META.pages.length;
+}
 function docInfo(doc: string | null) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
@@ -109,6 +114,7 @@ export {
   isMarkdownDoc,
   isTextDoc,
   isParagraphDoc,
+  noPdfYet,
   docInfo,
   pdoc,
   pinHasComparison,

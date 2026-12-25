@@ -254,3 +254,142 @@ class LostHandle(LostGesture, FiveDocsBase):
                 mouse("mouseReleased", 2, 0)
                 self.assertTrue(page.evaluate("window.__hit"))
                 page.context.close()
+
+
+# The panel: open or not, and its width.
+PANEL = "() => ({open: SIDE_OPEN, wide: Math.round($('#right').getBoundingClientRect().width)})"
+# The sheet: open or not, and where its top stands.
+SHEET = "() => ({open: SIDE_OPEN, top: Math.round($('#right').getBoundingClientRect().top)})"
+LANDSCAPE = {"viewport": {"width": 841, "height": 673}, "has_touch": True, "is_mobile": True}
+
+
+class HandleByTouch(LostGesture):
+    """A finger on the panel's handle or on the sheet's, and what comes between its press and its release."""
+
+    def fingers(self, page):
+        """touch(kind, *points): one touch event with a finger on each of points, the first finger first."""
+        cdp = page.context.new_cdp_session(page)
+
+        def touch(kind, *points):
+            """Dispatch the event through the browser's own input."""
+            at = [{"x": x, "y": y, "id": number} for number, (x, y) in enumerate(points)]
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": at})
+
+        return touch
+
+    def middle(self, page, handle):
+        """The middle of the handle, in the viewport."""
+        box = page.locator(handle).bounding_box()
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    def test_a_second_finger_on_the_panels_handle_leaves_the_drag_to_the_first(self):
+        """The hand that holds a fold touches the handle too: the panel follows the first finger on, and is not closed
+        as by a tap when the two lift."""
+        page = self.open_viewer(LANDSCAPE)
+        page.evaluate("setSide(true)")
+        settle(page)
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#grip")
+        began = page.evaluate(PANEL)["wide"]
+        touch("touchStart", (x, y))
+        touch("touchMove", (x - 40, y))
+        touch("touchStart", (x - 40, y), (x - 40, y + 60))
+        touch("touchMove", (x - 60, y), (x - 40, y + 60))
+        self.assertAlmostEqual(page.evaluate(PANEL)["wide"], began + 60, delta=1)
+        touch("touchEnd")
+        settle(page)
+        now = page.evaluate(PANEL)
+        self.assertTrue(now["open"])
+        self.assertAlmostEqual(now["wide"], began + 60, delta=1)
+
+    def test_a_cancelled_drag_folds_again_the_sheet_it_unfolded(self):
+        """The system takes the finger after it has pulled the folded sheet up: the sheet is folded, as it was."""
+        page = self.open_viewer(PHONE)
+        began = page.evaluate(SHEET)
+        self.assertFalse(began["open"])
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#sheet-grip")
+        touch("touchStart", (x, y))
+        touch("touchMove", (x, y - 80))
+        touch("touchMove", (x, y - 240))
+        self.assertTrue(page.evaluate(SHEET)["open"])
+        touch("touchCancel")
+        settle(page)
+        self.assertEqual(page.evaluate(SHEET), began)
+
+    def test_a_cancelled_drag_gives_the_composer_its_height_back(self):
+        """A note is being written and the sheet stands high for it: a drag of its handle, or a pull of what it holds,
+        that the system takes leaves it that high."""
+        for held in ("#sheet-grip", "#c-loc"):
+            with self.subTest(held=held):
+                page = self.open_viewer(PHONE)
+                page.evaluate("setSelectMode(true)")
+                start = self.spot(page, 0.1, 0.05)
+                touch = self.fingers(page)
+                touch("touchStart", start)
+                touch("touchMove", self.spot(page, 0.5, 0.15))
+                touch("touchMove", self.spot(page, 0.8, 0.2))
+                touch("touchEnd")
+                page.wait_for_function("!!COMPOSE.current")
+                page.evaluate("setSide(true)")
+                settle(page)
+                began = page.evaluate(SHEET)
+                self.assertTrue(page.evaluate("document.body.classList.contains('sheet-up')"))
+                x, y = self.middle(page, held)
+                touch("touchStart", (x, y))
+                for step in range(1, 6):
+                    touch("touchMove", (x, y + 24 * step))
+                self.assertGreater(page.evaluate(SHEET)["top"], began["top"] + 60)
+                touch("touchCancel")
+                settle(page)
+                self.assertEqual(page.evaluate(SHEET), began)
+
+    def test_a_drag_ends_with_the_layout_its_handle_belongs_to(self):
+        """The phone turns under the finger that drags the sheet by its handle or pulls it down by what it holds, and the
+        sheet is a panel beside the page: the release neither opens it nor keeps a height, or a fold, that nobody chose."""
+        for held, way in (("#sheet-grip", -1), ("#right", 1)):
+            with self.subTest(held=held):
+                page = self.open_viewer(PHONE)
+                page.evaluate("setSide(true)")
+                settle(page)
+                touch = self.fingers(page)
+                x, y = self.middle(page, held)
+                touch("touchStart", (x, y))
+                touch("touchMove", (x, y + 15 * way))
+                touch("touchMove", (x, y + 30 * way))
+                self.assertTrue(page.evaluate("document.body.classList.contains('resizing')"))
+                page.set_viewport_size({"width": 841, "height": 673})
+                page.wait_for_function("LAYOUT === LAYOUT_MODE.MID")
+                settle(page)
+                turned = page.evaluate(PANEL)
+                touch("touchMove", (x, y + 40 * way))
+                touch("touchEnd")
+                settle(page)
+                self.assertEqual(page.evaluate(PANEL), turned)
+                self.assertFalse(page.evaluate("document.body.classList.contains('resizing')"))
+                self.assertEqual(page.evaluate("[prefs().sheetF ?? null, prefs().midClosed ?? null]"), [None, None])
+
+    def test_a_swipe_ends_with_the_overlay_it_would_dismiss(self):
+        """The tablet turns under the finger that swipes the overlay panel away, and the panel stands beside the page,
+        where no swipe closes it: the release leaves it open and remembers no fold."""
+        page = self.open_viewer({**PHONE, "viewport": {"width": 841, "height": 673}})
+        page.evaluate("setSide(true)")
+        settle(page)
+        self.assertTrue(page.evaluate("MID_OVERLAY && SIDE_OPEN"))
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#pins")
+        touch("touchStart", (x, y))
+        for moved in (20, 60, 150):
+            touch("touchMove", (x + moved, y))
+        self.assertTrue(page.evaluate("document.body.classList.contains('side-swiping')"))
+        page.set_viewport_size({"width": 1000, "height": 800})
+        page.wait_for_function("LAYOUT === LAYOUT_MODE.MID && !MID_OVERLAY")
+        settle(page)
+        turned = page.evaluate(PANEL)
+        touch("touchMove", (x + 155, y))
+        touch("touchEnd")
+        page.wait_for_function("!/side-(swiping|settling)/.test(document.body.className)")
+        settle(page)
+        self.assertEqual(page.evaluate(PANEL), turned)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertIsNone(page.evaluate("prefs().midClosed ?? null"))

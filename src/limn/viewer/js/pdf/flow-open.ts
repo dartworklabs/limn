@@ -15,7 +15,7 @@ import { DOC, META } from '../app/state.ts';
 import { pageMarks, pageSelection } from './state-seams.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { loadOutline } from './flow-outline.ts';
-import { outlineForget } from './view-outline.ts';
+import { outlineForget, outlineUnread } from './view-outline.ts';
 import { cancelVectorDraw, closeVectorDocument, drawOpenedDocument, failVector } from './view-draw.ts';
 import { searchClear, searchOffer } from './flow.ts';
 import { $ } from '../platform/dom.ts';
@@ -124,8 +124,17 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
+/** Leave a document that has no PDF yet without one: its pages are not PNG in place of anything, there is no text to
+ * search, and the outline says why it is empty. */
+function showNoPdf() {
+  setVectorFailed(null);
+  $('#vec-chip').hidden = true;
+  searchOffer();
+  outlineUnread();
+}
 /** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
- * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. A document with
+ * no PDF yet asks for none. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -134,7 +143,10 @@ async function openVectorDocument() {
     cancelVectorDraw();
     return;
   }
-  if (!VECTOR_PDF.lib || !META) return;
+  if (!VECTOR_PDF.lib || !META) {
+    if (VECTOR_PDF.failed) outlineUnread(); // PDF.js did not load: no document's outline is read in this page
+    return;
+  }
   const gen = advanceVectorGeneration(),
     build = META.pages_build || '',
     pageCount = META.pages.length,
@@ -152,6 +164,10 @@ async function openVectorDocument() {
     setVectorDocument(null);
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
+    if (!pageCount) {
+      showNoPdf();
+      return;
+    }
     try {
       const opened = await trackVectorOpening(
         loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),

@@ -41,6 +41,7 @@ import {
   IME_ON_FREE,
 } from '../app/state.ts';
 import { imeOpen } from '../platform/composition.ts';
+import { PAGE_FONTS, onFontsIn } from '../platform/fonts.ts';
 import { historyLines } from './flow-history.ts';
 import { sourceObject } from './flow-source-place.ts';
 import { clearPassage, readPassage } from './flow-reading.ts';
@@ -1068,10 +1069,19 @@ function watchPinPlacement() {
       if (cover) coverResize.observe(cover, { box: 'border-box' });
     }
   }
-  document.fonts.addEventListener('loadingdone', (event) => {
-    if (!$$('#list .pin.card.lazy').length) return;
+  // How many of the faces the list is set in are in; the fonts PDF.js adds are not the list's.
+  const listFacesIn = () => {
     const listFonts = getComputedStyle($('#list')).fontFamily;
-    if (event.fontfaces.some((face) => listFonts.includes(face.family.replace(/^["']|["']$/g, '')))) lazyAgain();
+    return [...PAGE_FONTS].filter(
+      (face) => face.status === 'loaded' && listFonts.includes(face.family.replace(/^["']|["']$/g, '')),
+    ).length;
+  };
+  let knownFaces = listFacesIn();
+  onFontsIn(() => {
+    const facesIn = listFacesIn(),
+      cameIn = facesIn !== knownFaces;
+    knownFaces = facesIn;
+    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',

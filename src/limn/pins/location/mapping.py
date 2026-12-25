@@ -1012,6 +1012,15 @@ BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]
 WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
+# What stands beside an environment's \\begin or \\end and puts no ink on the page (sets_no_ink): a size, shape, family or
+# alignment declaration, a label, a space, a length given a value and the options of the captions.
+NO_INK_RE = re.compile(
+    r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
+    r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|centering|raggedright|raggedleft|noindent|par"
+    r"|smallskip|medskip|bigskip|hfill|vfill|relax)(?![A-Za-z@])"
+    r"|" + SPACE_RE.pattern + r"|\\label\s*\{[^{}]*\}|\\captionsetup\*?\s*(?:\[[^][]*\]\s*)?\{[^{}]*\}"
+    r"|\\(?:setlength|addtolength)\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)\s*\{[^{}]*\}"
+)
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
@@ -2918,6 +2927,12 @@ def sets_nothing(line: str) -> bool:
     """Whether a source line sets nothing by itself: a blank one, or one that opens an environment. SyncTeX names what
     stands beside it by such a line."""
     return OPENS_OR_BLANK_RE.match(strip_comment(line)) is not None
+
+
+def sets_no_ink(code: str) -> bool:
+    """Whether a piece of a source line, its comment stripped, holds nothing but commands that put no ink on the page
+    (NO_INK_RE), or nothing at all. A command not known to print nothing counts as ink."""
+    return not NO_INK_RE.sub("", code).strip()
 
 
 def drawing_lines(lines: Mapping[int, str]) -> set[int]:

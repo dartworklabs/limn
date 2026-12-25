@@ -864,6 +864,11 @@ function namesButtons(press) {
 function releaseLost(named, move) {
   return named && !move.buttons;
 }
+// Whether a key is held with Alt, Ctrl or ⌘: another key than the one alone, which a control that answers the plain key
+// leaves to the browser (Alt+← is its Back) or to the viewer's own shortcuts.
+function withModifier(event) {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 // The first element under scope that matches selector, which the code needs there and of that class: none, or one of
@@ -895,6 +900,8 @@ function eventClosest(event, selector, type) {
   const target = eventElement(event);
   return target ? findClosest(target, selector, type) : null;
 }
+// The keys a browser scrolls by, with nothing in focus that has its own use for them.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 // Whether a text field has focus - a textarea, a text input or editable content - which on a touch screen means the
 // keyboard is up.
 function typingNow() {
@@ -1164,10 +1171,11 @@ function hoverTip(event) {
   const target = eventElement(event);
   const element = target ? findClosest(target, '[data-tip]', HTMLElement) : null;
   // Opening a panel can send mouseover for a new control under a stationary pointer.
-  // Dismiss the covered description and wait for intentional motion within the new control.
+  // Dismiss the covered description and wait for intentional motion within the new control. The description the
+  // keyboard's focus shows is not the pointer's: what appears under a resting mouse leaves it.
   if (MOUSE_AT && event.type === 'mouseover' && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) {
     if (element === armedTipElement) return;
-    hideTip();
+    if (!keyInput() || !armedTipElement?.contains(document.activeElement)) hideTip();
     waitForMotion = !!element;
     return;
   }
@@ -3550,16 +3558,24 @@ function placeChips() {
     chipInRoom(chip, anchor);
   });
 }
-let CHIP_FRAME = 0;
+let CHIP_FRAME = 0,
+  CHIP_PLACINGS = 0;
+// The next frame places the chips, for as many frames as are still asked for (CHIP_PLACINGS).
+function placeChipsNextFrame() {
+  CHIP_FRAME = requestAnimationFrame(() => {
+    CHIP_FRAME = 0;
+    placeChips();
+    chipsClearOfBar();
+    if (--CHIP_PLACINGS > 0) placeChipsNextFrame();
+  });
+}
+// Twice for a scroll: in its own frame Safari's engine still gives a floating verdict line's place from before the
+// scroll, and a chip that keeps off that line's words (chipInRoom) stayed on them after the last one.
 $('#left').addEventListener(
   'scroll',
   () => {
-    if (!CHIP_FRAME)
-      CHIP_FRAME = requestAnimationFrame(() => {
-        CHIP_FRAME = 0;
-        placeChips();
-        chipsClearOfBar();
-      });
+    CHIP_PLACINGS = 2;
+    if (!CHIP_FRAME) placeChipsNextFrame();
   },
   { passive: true },
 );
@@ -4214,6 +4230,25 @@ function readingDepth(pane) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
 }
 
+// ------------------------------------------------ Web fonts that come in late
+// The page's FontFaceSet and one way to hear that fonts have come in (onFontsIn), the same in every browser.
+
+/** The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds
+ * it, often while the page still starts, and the listeners on it go with it: no font that came after that was heard of. */
+const PAGE_FONTS = document.fonts;
+
+/** Call listener each time the web fonts that began to load are in: those on their way as the page starts, and later
+ * ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts begin to load and
+ * never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
+ * FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had. */
+function onFontsIn(listener) {
+  const callOnceIn = () => {
+    void PAGE_FONTS.ready.then(listener);
+  };
+  PAGE_FONTS.addEventListener('loading', callOnceIn);
+  callOnceIn();
+}
+
 // The width last shown and its bounds - the handle's ARIA value while the panel is open (gripAria).
 let SIDE_SHOWN = null;
 // Shows a panel width without saving it: #right, --side-w, and the handle's ARIA while the panel is open.
@@ -4830,7 +4865,9 @@ function applySide() {
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
 // (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
-// opening. Opening counts as seeing the list (noticeSeen).
+// opening. In wide the page is fitted again to the PDF area either way (relayout): at once without a slide, before a
+// caller scrolls to a place on it, else as the slide ends; compact does so when it sees the area's size change. Opening
+// counts as seeing the list (noticeSeen).
 function setSide(open, remember, slide) {
   if (open) {
     $('#list').hidden = false;
@@ -4876,9 +4913,11 @@ function setPanelOpen(open, remember, slide) {
   applySide();
   if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
+  // Wide: the PDF area has its new width now, or once the slide ends (finishSideSlide).
+  if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_SLIDE) relayout();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).
-  if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
+  else if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
 }
 // The panel's slide (0.18s; none with reduced motion, and none beside the document at 901-1099px, where the page
 // re-fits instead). While it slides out the body keeps side-open, so the layout does not jump until it is gone.
@@ -4894,13 +4933,15 @@ function startSideSlide(kind, ms) {
   document.body.classList.add('side-' + kind);
   SIDE_SLIDE = { kind, t: setTimeout(finishSideSlide, ms) };
 }
-// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back) -
-// a handle pressed mid-slide starts from the settled state, not from a half-slid one.
+// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back;
+// in wide the page is fitted to the room left either way) - a handle pressed mid-slide starts from the settled state,
+// not from a half-slid one.
 function finishSideSlide() {
   if (!SIDE_SLIDE) return;
   endSideSlide();
   applySide();
-  if (!SIDE_OPEN) applySideWidth();
+  if (LAYOUT === LAYOUT_MODE.WIDE) relayout();
+  else if (!SIDE_OPEN) applySideWidth();
 }
 // Stops a running slide at once without settling anything - the caller re-applies the panel (setSide, applyLayout); a
 // handle drag uses finishSideSlide() instead.
@@ -5043,8 +5084,8 @@ function bandStale() {
 }
 // Even a mere #left width change from expanding/collapsing the panel (compact) re-fits the page width. The layout is
 // never changed directly in the callback - it is deferred to the next frame (avoids a ResizeObserver loop warning).
-// wide reacts only to window-size changes. Never re-fit while the handle is being dragged (body.resizing) -
-// setSideWidth fits it once on release.
+// wide re-fits when the window's size changes and when its panel opens or collapses (setPanelOpen). Never re-fit while
+// the handle is being dragged (body.resizing) - setSideWidth fits it once on release.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     if (LAYOUT && LAYOUT !== LAYOUT_MODE.WIDE && !document.body.classList.contains('resizing')) scheduleRelayout();
@@ -5148,7 +5189,7 @@ document.addEventListener('keydown', holdCaret, true);
 // caret there as in a writable field - five lines a page - and lines it up with the scrollers outside as well, so the
 // pane would move from the middle of the field on either key. So their default is dropped there too, and the field
 // scrolls by Chromium's own page step (7/8 of what it shows), the caret where it stands.
-// pdf/view-outline.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
+// platform/dom.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
 const PAGE_KEYS = new Set(['PageUp', 'PageDown']);
 // Chromium's page scroll: 7/8 of what the scroller shows, in whole pixels.
 const PAGE_STEP = 0.875;
@@ -5618,8 +5659,8 @@ function watchFrameSize() {
   // The interface font arrives after the first layout (docs/handbook/viewer.md §글꼴): font-display: swap draws a text in
   // a fallback until its slice of Pretendard has loaded, and a slice loads when a character of its range first shows.
   // What was measured from text in the meantime - the sheet bar's steps (fitBarWords) and an open sheet's ink line
-  // (footInk, headInk) - is measured again each time a load finishes.
-  document.fonts.addEventListener('loadingdone', () => {
+  // (footInk, headInk) - is measured again each time fonts that began to load are in.
+  onFontsIn(() => {
     frameHost().fitBarWords();
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();
@@ -6641,6 +6682,11 @@ function isTextDoc() {
 function isParagraphDoc() {
   return numbersParagraphs(META?.kind);
 }
+// Whether the document on screen has no PDF to show: none of its builds has succeeded yet. A Markdown or text document,
+// which never has one, is not meant.
+function noPdfYet() {
+  return !!META && !rendersInBrowser(META.kind) && !META.pages.length;
+}
 function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
@@ -6926,7 +6972,7 @@ function timeAbs(stamp, now) {
 // knows the paragraph again, and the markup is in the way of that. readableHead shows the words instead: escaped
 // characters as themselves, ties and spacing commands as spaces, a reference as its label key (`fig:arch`, an
 // equation's `(eq:loss)`), a citation as its keys in brackets (`[smith2020]`), a command around words as those words,
-// a link as its words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
+// a link or coloured words as the words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
 // \includegraphics, a command with no argument) dropped. The head is cut at a character count, so its end may cut a
 // command short: what is left of one is dropped, and the words of a group left open are kept. Pairs are LaTeX
 // documents only (docs/handbook/operations.md --pair), so the head is always LaTeX.
@@ -6940,6 +6986,7 @@ const CITATION_COMMAND = /^(?:[Cc]ite\w*|[Pp]arencite|[Tt]extcite|[Aa]utocite|[F
 // paragraph is known by.
 const DROPPED_COMMANDS = new Set([
   'label',
+  'color',
   'begin',
   'end',
   'includegraphics',
@@ -6950,8 +6997,9 @@ const DROPPED_COMMANDS = new Set([
   'bibliography',
   'bibliographystyle',
 ]);
-// Commands whose first argument is dropped and whose words after it are kept: a link's address before its words.
-const ADDRESS_COMMANDS = new Set(['href']);
+// Commands whose first argument is dropped and whose words after it are kept: a link's address or a colour's name
+// before its words.
+const SECOND_KEPT_COMMANDS = new Set(['href', 'textcolor', 'colorbox']);
 // Commands outside the tables above that take optional arguments ([...]) before their braced one: sectioning, a
 // caption, an item's label, a footnote's mark. No other command takes any, so a bracket after one is the paragraph's
 // own (`$x \in [0,1)$`, `\noindent [a, b] is`).
@@ -7115,7 +7163,7 @@ function headWords(text) {
       args = headArguments(
         text,
         after,
-        reference || DROPPED_COMMANDS.has(bare) || ADDRESS_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
+        reference || DROPPED_COMMANDS.has(bare) || SECOND_KEPT_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
       );
     if (!args) break; // cut short inside an optional argument: nothing of the command is shown
     if (reference) {
@@ -7150,12 +7198,12 @@ function headWords(text) {
       index = tail;
       continue;
     }
-    if (ADDRESS_COMMANDS.has(bare)) {
+    if (SECOND_KEPT_COMMANDS.has(bare)) {
       if (args.group < 0) {
         index = args.end;
         continue;
       }
-      // The address goes; the words' group after it starts where it opens, past any white space between the two.
+      // The first argument goes; the words' group after it starts where it opens, past any white space between the two.
       const end = headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
       const words = headSkipSpace(text, end);
@@ -8057,7 +8105,7 @@ if (window.ResizeObserver) {
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
-document.fonts.addEventListener('loadingdone', docFit);
+onFontsIn(docFit);
 // The row is a scroll box only for how it is painted (frame.css): it never scrolls. The current link's bar reaches 1px
 // under it, which a browser lets keys scroll after a press in the row (moving the links up 1px) - undone at once - and
 // for which Firefox gives the row a Tab stop of its own, a ring round all the links (index.html takes it out of the Tab
@@ -8740,6 +8788,8 @@ function updateStaleBadge(meta) {
   badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
   rebuildButton.classList.add('btn-default');
 }
+// Why main sync did not happen, in words, by the reason that the server names (limn.sync.rules: every SkipReason and
+// FailReason, and the reasons of the statuses that no pull answers).
 const SYNC_REASON = {
   not_git: 'Git 저장소가 아닙니다',
   no_upstream: 'main 업스트림이 없습니다',
@@ -8749,10 +8799,18 @@ const SYNC_REASON = {
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
+  merge_timeout: '받은 main을 합치는 시간이 초과됐습니다',
+  locked: 'Git 저장소가 잠겨 있습니다(index.lock)',
+  merge_failed: '받은 main을 원고 폴더에 합치지 못했습니다',
   unexpected: '동기화 중 오류가 났습니다',
   building: '다른 PDF 빌드가 진행 중입니다',
   build_failed: '새 원고의 PDF 빌드가 실패했습니다',
 };
+// What follows the reason of a sync that did not happen: that the PDF built before may be on screen. Nothing in a document
+// the browser draws from its source, which has no PDF.
+function oldPdfNote() {
+  return isMarkdownDoc() ? '' : ' · ' + translate('기존 PDF가 보일 수 있습니다');
+}
 // The main sync badge (--git-pull) from a meta's `sync` {state, reason}: hidden when off or current, a warning when
 // blocked or failed. It also keeps the sync for the status line (STATUS_SYNC), which words the same state on compact
 // bands.
@@ -8778,9 +8836,7 @@ function updateSyncBadge(sync) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason
-    ? badge.textContent + ' · ' + reason + ' · ' + translate('기존 PDF가 보일 수 있습니다')
-    : badge.textContent;
+  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
 }
 // An agent identity (role agent): it neither deletes nor restores a verdict pin (D16, 403 verdict_human), so it is
 // offered neither.
@@ -9557,14 +9613,13 @@ function rebuildSources(doc) {
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build) {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).
@@ -10389,7 +10444,7 @@ function reloadForUpdate() {
 // of platform/notices.ts (LINE): background events, first-visit hints and an undo whose place has left the screen - the
 // only items the desktop's line shows besides a rebuild's 'no changes', a new Limn and the pins kept while cut off,
 // since its chips say the rest (statusShown).
-let STATUS_SIG = ''; // the drawn item's kind, action and count
+let STATUS_SIG = ''; // what the line's marks and buttons were drawn from (statusSig); its text is written at every draw
 // the number of the message the line shows (0: none, or another item): lineNote reads out one it does not
 let STATUS_TOP = 0;
 // a passing answer (no changes) stays on the line as long as an undo's window (NOTICE_MS)
@@ -10406,10 +10461,10 @@ function statusProgress(progress) {
     : null;
 }
 
-// The items the status line shows for an input {notices, build, buildErr, offline, sync, stale, png, canRebuild,
+// The items the status line shows for an input {notices, build, buildErr, noPdf, offline, sync, stale, png, canRebuild,
 // unchanged} (statusInput), highest priority first - errors before information (docs/handbook/viewer.md §알림 자리,
 // rule 1): the line's error messages (alert, or kind ERR), newest first (notices, platform/notices.ts LINE; act
-// 'notice'); the last build failed or had LaTeX errors; the connection is lost; the server runs another Limn than this
+// 'notice'); the last build failed (noPdf: with no earlier PDF to show) or had LaTeX errors; the connection is lost; the server runs another Limn than this
 // page (outdated: its version, [새로 고침], documents/flow-updates.ts); the line's other messages, newest first; a
 // build runs (rendering in the page render, else building); main sync is blocked; this tab's rebuild changed nothing
 // (unchanged, for STATUS_TRANSIENT_MS); the PDF is older than its source - not while a build runs, which clears it, nor
@@ -10431,7 +10486,7 @@ function statusList(input) {
     .filter(alert)
     .forEach((notice) => out.push({ kind: STATUS_KIND.NOTICE, notice: notice, act: 'notice' }));
   if (buildError && buildError.state === BUILD_STATE.FAIL)
-    out.push({ kind: STATUS_KIND.FAILED, act: 'build-err-reopen' });
+    out.push({ kind: STATUS_KIND.FAILED, noPdf: !!input.noPdf, act: 'build-err-reopen' });
   else if (buildError && buildError.state === BUILD_STATE.OK_ERRORS)
     out.push({ kind: STATUS_KIND.ERRORS, n: (buildError.errors || []).length, act: 'build-err-reopen' });
   if (input.offline) out.push({ kind: STATUS_KIND.OFFLINE, act: null });
@@ -10536,7 +10591,11 @@ function statusText(item, fit) {
       return [long && notice.desc ? notice.title + ' · ' + notice.desc : notice.title, ''];
     } // already in the UI language
     case STATUS_KIND.FAILED:
-      return [long ? translate('빌드 실패 · 이전 PDF를 보는 중') : translate('빌드 실패'), ''];
+      if (!long) return [translate('빌드 실패'), ''];
+      return [
+        item.noPdf ? translate('빌드 실패 · 아직 PDF가 없습니다') : translate('빌드 실패 · 이전 PDF를 보는 중'),
+        '',
+      ];
     case STATUS_KIND.ERRORS:
       return [
         long
@@ -10684,6 +10743,7 @@ function statusInput() {
     notices: LINE,
     build: SHOWN_BUILD.cur,
     buildErr: SHOWN_BUILD.error,
+    noPdf: noPdfYet(),
     offline: POLL_FAILS >= 2,
     queued: offlineQueue().queued(),
     held: offlineQueue().held(),
@@ -10710,11 +10770,30 @@ function buildUnchanged(build) {
   }, STATUS_TRANSIENT_MS);
 }
 
+// What the marks and buttons of a line drawn from list depend on - all but the ticking text: the first item with what its
+// icon and its action's tip come from, how many wait behind it, and whether a build runs (the bar). A build can begin
+// or end behind a message that stays first with as many items as before. Pure.
+function statusSig(list, running) {
+  const [top] = list,
+    notice = itemNotice(top);
+  return JSON.stringify([
+    top.kind,
+    top.act,
+    list.length,
+    running,
+    // a message turned into a warning (noticeLate) takes its icon
+    notice && [notice.n, notice.kind],
+    top.kind === STATUS_KIND.SYNC && top.state,
+    top.kind === STATUS_KIND.SYNC_BLOCKED && top.reason,
+    top.kind === STATUS_KIND.QUEUED && top.held > 0,
+  ]);
+}
+
 // Draws the status line from statusInput() - the items the band shows (statusShown): the first item with its icon, its
 // text (the long form, the short one where the long does not fit and always in the short band's top row, then an
 // ellipsis), '+N' for the rest and its action (a message's and its [x]), and a 2px progress bar while a build runs -
-// counted when the build gives its progress, else one that does not know its end, all in .st-body, drawn again when the
-// item, its action or the count changes. The spoken label is a separate live node (.st-sr) that stays: every draw puts
+// counted when the build gives its progress, else one that does not know its end, whichever item is first - all in
+// .st-body, drawn again when what it is drawn from changes (statusSig). The spoken label is a separate live node (.st-sr) that stays: every draw puts
 // the item's label there, and its text changes - and is read out - only when the label does, never for a redraw or the
 // ticking numbers; an alert (an error message, a warning whose banner had no place on screen, a failed build, a lost
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
@@ -10759,17 +10838,7 @@ function drawStatus() {
     lineVisible(false);
     return;
   } // hidden: it holds nothing
-  const sig =
-    top.kind +
-    '|' +
-    (top.act || '') +
-    '|' +
-    list.length +
-    '|' +
-    ((top.kind === STATUS_KIND.SYNC && top.state) || '') +
-    '|' +
-    // a message turned into a warning (noticeLate) takes its icon
-    (topNotice ? topNotice.n + '|' + topNotice.kind : '');
+  const sig = statusSig(list, running);
   if (sig !== STATUS_SIG) {
     STATUS_SIG = sig;
     const more =
@@ -10803,7 +10872,7 @@ function drawStatus() {
   refocusStatus(focused);
   const bar = box.querySelector('.st-bar');
   if (!bar) return;
-  const progress = top.kind === STATUS_KIND.BUILDING || top.kind === STATUS_KIND.RENDERING ? top.progress : null,
+  const progress = statusProgress(SHOWN_BUILD.cur && SHOWN_BUILD.cur.progress),
     { done, total } = progress || { done: 0, total: 0 },
     percent = progress ? Math.round((done / total) * 100) : null;
   bar.classList.toggle('indet', percent === null);
@@ -10856,16 +10925,10 @@ function drawStatusList(list) {
   );
 }
 // The sentence [이유] of blocked main sync explains: main sync is blocked, why (SYNC_REASON), and that the previous PDF
-// may be showing. Only translate/translateTemplate beyond its argument.
+// may be showing where there is one (oldPdfNote).
 function syncWhyText(sync) {
   const reason = (sync && sync.reason) || '';
-  return (
-    translate('main 동기화 막힘') +
-    ' — ' +
-    translate(SYNC_REASON[reason] || reason) +
-    ' · ' +
-    translate('기존 PDF가 보일 수 있습니다')
-  );
+  return translate('main 동기화 막힘') + ' — ' + translate(SYNC_REASON[reason] || reason) + oldPdfNote();
 }
 // [이유] of blocked main sync: its sentence (syncWhyText, also the button's description) shown right at the button -
 // or, pressed in the '+N' list, which has just folded, at the line - and read out.
@@ -12062,6 +12125,15 @@ function switchPending(doc) {
   const pending = SWITCH_TO;
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
+// Ends the switch that still waits for its document's meta, if one does: the reader stays on the document on screen, whose
+// draft and address come back as they do when the other document cannot be opened, and the late answer opens nothing.
+function endPendingSwitch() {
+  if (!SWITCH_TO || !switchPending(SWITCH_TO.k)) return;
+  SWITCH_TO = null;
+  setSwitchseq(SWITCHSEQ + 1);
+  documentWork().restoreDraft();
+  if (DOC) setHash(DOC);
+}
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
 // background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
 // was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
@@ -12240,6 +12312,27 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
+// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
+function isFrac(box) {
+  return (
+    Array.isArray(box) &&
+    box.length === 4 &&
+    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+  );
+}
+// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
+// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
+// is not an object must leave the rest of the answer drawn.
+function isPiece(piece) {
+  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+}
+// Where a point of a PDF page (x, y in its own units, y up) is on the page as it is shown, as fractions of its width and
+// height from the top left: view is the page's viewport at any scale, which knows its crop, its origin and its turn.
+function viewportPoint(view, x, y) {
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
+  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
+
 // ------------------------------------------------ What the page surface asks the features above it
 // pdf draws a document's pages, sizes them, takes a selection on them and goes to a page; the pins' marks on them, the
 // verdict's page lines and reason field, the composer that takes a selection, the Markdown surface a document drawn in
@@ -12315,25 +12408,954 @@ function pageChanges() {
   return PAGE_CHANGES;
 }
 
-// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
-function isFrac(box) {
-  return (
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
+// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
+// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
+function popoverFreeArea() {
+  const leftPane = $('#left'),
+    paneRect = leftPane.getBoundingClientRect(),
+    frameRect = $('#sel-mode').getBoundingClientRect(),
+    bar = $('#sel-bar');
+  const area = {
+    left: Math.max(paneRect.left, frameRect.left),
+    top: Math.max(paneRect.top, frameRect.top),
+    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
+    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
+  };
+  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
+  return area;
+}
+
+// ------------------------------------------------ Going to a page, or a spot on one
+// Where a page, a figure or a picked heading lands in the PDF area: under the free area's top with the reading line on
+// it, a figure page at its figure. The outline, the page field and list, and a card's [보기] go through these.
+// Px between the top of the free PDF area and a picked heading.
+const OUTLINE_PICK_GAP = 8;
+// #left's scrollTop that puts the place `frac` down a page box `gap` px under the top of the free PDF area
+// (popoverFreeArea: under the section strip, the instance band or the select mode's bar) - lower when it stands near
+// its page's bottom, so that the reading line (readingDepth) still falls on its page and the strip names it - as far as
+// the pages scroll.
+function spotTop(pageBox, frac, gap) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    y = rect.top + frac * rect.height,
+    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
+  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
+  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
+}
+// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
+// jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
+// other page at its top.
+// The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
+// (docs/handbook/viewer.md §그림 쪽 도착). Each is a glide (glideTo, glideInto), so the keys wait for it to end.
+function arrivePage(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber);
+  if (!pageBox) return;
+  const to = figureTop(pageNumber),
+    pdfArea = $('#left');
+  const pageTop = () => {
+    const currentBox = document.getElementById('p' + pageNumber);
+    return currentBox ? scrollTopFor(currentBox) : null;
+  };
+  if (to === null) {
+    glideInto(pageBox);
+    arrivalWatch(pageTop);
+    return;
+  }
+  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
+  if (top) glideInto(pageBox);
+  else glideTo(to);
+  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
+}
+// The points of the page kept above an arrived figure at most: its label line ('PL18 · 지금 판') has no element.
+const FIGURE_ROOM_POINTS = 24;
+// Whether the last jump is still on its way to its place: gliding (the guard, as above) or owed its settling - its
+// watch has neither found the pages at the place nor let it go, and may glide the rest. A stop between scrolls is no
+// rest while either holds, however long: a busy machine's frames come late. An outline pick waits on this before it
+// lets go (outlinePickRest).
+function jumpOnItsWay() {
+  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
+}
+// #left's scrollTop of a page's figure arrival - its figure's top edge under the free PDF area's top (spotTop) with up
+// to FIGURE_ROOM_POINTS of the page above it, down to the element above (figure_above) or else the page's top, and at
+// least OUTLINE_PICK_GAP px - or null for a page without a figure body. In page points, so the room is the label line's
+// at every zoom. Room past the page's top would stand the page below the reading line at a large zoom: the line would
+// read the page before it.
+function figureTop(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber),
+    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
+  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
+  const height = pageBox.getBoundingClientRect().height,
+    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
+  return spotTop(
+    pageBox,
+    pageFacts.figure_top,
+    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
   );
 }
-// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
-// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
-// is not an object must leave the rest of the answer drawn.
-function isPiece(piece) {
-  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+// The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
+// empty or non-number entry, which goes nowhere. Pure.
+function clampPage(entry, pageCount) {
+  const text = String(entry == null ? '' : entry).trim();
+  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
+  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
 }
-// Where a point of a PDF page (x, y in its own units, y up) is on the page as it is shown, as fractions of its width and
-// height from the top left: view is the page's viewport at any scale, which knows its crop, its origin and its turn.
-function viewportPoint(view, x, y) {
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
-  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+
+// ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
+// One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
+// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
+// One label of GET /api/outline-labels: the LaTeX number, title, printed page, sectioning level and anchor of a heading.
+// How much of a PDF's outline the viewer reads (docs/handbook/viewer.md §모바일 레이아웃): the first
+// OUTLINE_MAX_ENTRIES entries in outline order, down to level OUTLINE_MAX_DEPTH (0 is the top level, so five levels).
+// What is left unread is counted (OUTLINE_CUT) and said at the end of the outline and of its filter's results
+// (outlineCutNote) - never dropped without a word.
+const OUTLINE_MAX_ENTRIES = 2000,
+  OUTLINE_MAX_DEPTH = 4;
+// Which document and build the entries in OUTLINE_ENTRIES were read for (outlineForget drops them when another document
+// comes on screen; the page list names a figure's pages by them only while they are those of the build on screen,
+// outlineOnScreen).
+let OUTLINE_DOC = null,
+  OUTLINE_BUILD = '';
+function applyPdfOutline(entries, cut, docName, build) {
+  OUTLINE_ENTRIES = entries;
+  OUTLINE_CUT = cut;
+  OUTLINE_DOC = docName;
+  OUTLINE_BUILD = build;
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  renderOutline();
+  updateSectionStrip();
+}
+// Drops the outline of the document that was on screen before, when another one comes on screen (openVectorDocument):
+// the page list and the section strip would otherwise name its pages by the old document's headings until the new
+// outline is read. The same document's new build keeps the old build's entries until its own are read - a rebuilt
+// manuscript's strip does not blank meanwhile.
+function outlineForget() {
+  if (OUTLINE_DOC === DOC) return;
+  OUTLINE_ENTRIES = [];
+  OUTLINE_CUT = 0;
+  OUTLINE_DOC = DOC;
+  OUTLINE_BUILD = '';
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  OUTLINE_MARKED = -1;
+  OUTLINE_SNAP = true;
+  OUTLINE_AIM = null;
+  // The sheet's outline rows are the old document's.
+  $('#ns-outline').hidden = true;
+}
+// Whether OUTLINE_ENTRIES were read for the build on screen.
+function outlineOnScreen() {
+  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
+}
+// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
+// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
+// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
+function mergeOutlineLabels(entries, labels) {
+  const normalize = (text) =>
+    String(text || '')
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+  const depthGuard = labels.some(
+    (label) =>
+      label.level === 'section' &&
+      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
+  );
+  let cursor = 0;
+  return entries.map((entry) => {
+    const title = normalize(entry.title);
+    let matched = null;
+    if (title)
+      for (let i = cursor; i < labels.length; i++) {
+        const label = labels[i];
+        if (normalize(label.title) !== title) continue;
+        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
+        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
+        matched = label;
+        cursor = i + 1;
+        break;
+      }
+    return Object.assign({}, entry, {
+      number: matched ? String(matched.number || '') : '',
+      pageLabel: matched ? String(matched.page || '') : '',
+    });
+  });
+}
+// OUTLINE_CUT: entries the PDF has that were not read.
+let OUTLINE_ENTRIES = [],
+  OUTLINE_CUT = 0,
+  OUTLINE_SELECTED = -1,
+  OUTLINE_ACTIVE_PAGE = 0;
+// Draws the outline into both of its lists - the outline panel and the phone's navigation sheet - each filtered by its
+// own search field; the sheet leaves its outline section out when the PDF has no outline.
+function renderOutline() {
+  outlineList($('#outline-items'), $('#outline-search').value);
+  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
+  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
+}
+/** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
+ * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
+ * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
+ * (outlineGrouped), on a line of its own above the row, small, muted and cut to one line: the results are a flat list,
+ * and `채택 › PL64` and `본문 그림 › PL64` are two places, and a long group name must not push the names down.
+ * Entries keep manuscript wording unchanged; empty-state sentences remain translatable UI text.
+ * A row's name is its number and title: the dot that stands in for no number is not read. A Markdown document's line
+ * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
+ */
+function outlineList(box, filterText) {
+  const query = String(filterText || '')
+    .trim()
+    .toLowerCase();
+  if (!OUTLINE_ENTRIES.length) {
+    // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
+    box.className = 'outline-empty';
+    const note = outlineCutNote(false);
+    if (note) setHtml(box, note);
+    else
+      box.textContent = isMarkdownDoc()
+        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
+        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
+    return;
+  }
+  const rows = [];
+  OUTLINE_ENTRIES.forEach((entry, index) => {
+    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
+  });
+  const note = outlineCutNote(!!query);
+  if (!rows.length) {
+    box.className = 'outline-empty';
+    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
+    else box.textContent = '찾은 장·절이 없습니다.';
+    return;
+  }
+  box.className = '';
+  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
+  setHtml(
+    box,
+    html`${rows.map((index) => {
+      const entry = OUTLINE_ENTRIES[index],
+        on = index === OUTLINE_SELECTED;
+      const page = entry.pageLabel || String(entry.page),
+        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
+      const isMarkdown = isMarkdownDoc(),
+        line = isMarkdown
+          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
+          : null;
+      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
+    })}${note}`,
+  );
+}
+// The name of an outline entry as a group: its number and title.
+function outlineGroupName(entry) {
+  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
+}
+// The indices of the entries that a filter's flat results must say the group of: those under a group (up >= 0) whose
+// number and title another entry has too under another group - a figure listed under its status and under the
+// manuscript figure that holds it. Entries that differ in number or title tell themselves apart, and a title said twice
+// under one group, or at the top, has no group to say. Over all the entries, not the rows found, so a row reads the
+// same whatever is typed. Memoised on the entries.
+let OUTLINE_GROUPED = { for: null, set: new Set() };
+function outlineGrouped(entries) {
+  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
+  const normalize = (text) =>
+    String(text || '')
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase(); // as mergeOutlineLabels reads a title
+  const under = new Map(),
+    several = new Set(),
+    set = new Set();
+  entries.forEach((entry) => {
+    const key = normalize((entry.number || '') + ' ' + entry.title),
+      up = typeof entry.up === 'number' ? entry.up : -1;
+    if (!under.has(key)) under.set(key, up);
+    else if (under.get(key) !== up) several.add(key);
+  });
+  entries.forEach((entry, index) => {
+    if (
+      typeof entry.up === 'number' &&
+      entry.up >= 0 &&
+      several.has(normalize((entry.number || '') + ' ' + entry.title))
+    )
+      set.add(index);
+  });
+  OUTLINE_GROUPED = { for: entries, set };
+  return set;
+}
+// The outline's last line when the PDF has entries that were not read (OUTLINE_CUT): how many, and what the viewer
+// reads at most. Under a filter it says the unread entries were not searched (it does not say they are not there).
+// Quiet text, not a row: it names no place. Html, or '' with no cut.
+function outlineCutNote(filtered) {
+  if (!OUTLINE_CUT) return '';
+  const values = {
+    n: OUTLINE_CUT.toLocaleString('en-US'),
+    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
+    depth: OUTLINE_MAX_DEPTH + 1,
+  };
+  return html`<p class="ol-more" role="note">${
+    filtered
+      ? translateTemplate(
+          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
+          values,
+        )
+      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
+  }</p>`;
+}
+// Moves the current-section mark to OUTLINE_SELECTED in both lists without drawing them again. The section strip
+// follows the reading line, so scrolling through a long document changes the section at every page, and redrawing
+// thousands of rows each time is what a long outline cannot afford. A row is found by its data-index; one the filter
+// hides has no row to mark. The panel follows the mark when it moves to another entry (outlineFollow) - not at every
+// page of one entry, and not when a new build's list comes with the same entry current: then nothing has moved, and a
+// list the person left somewhere stays there.
+function markOutline() {
+  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
+    for (const button of box.querySelectorAll('.ol-active')) {
+      button.classList.remove('ol-active');
+      button.setAttribute('aria-current', 'false');
+    }
+    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
+    if (on) {
+      on.classList.add('ol-active');
+      on.setAttribute('aria-current', 'location');
+    }
+  }
+  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
+    OUTLINE_MARKED = OUTLINE_SELECTED;
+    outlineFollow();
+  }
+}
+// The outline panel keeps the current section in view (docs/handbook/viewer.md §모바일 레이아웃, 목차가 지금 절을
+// 따라간다). The panel (#outline: the wide layout's panel, the overlay of mid and the tablet sheet) is its own scroller
+// and a figure document's list is many times taller than it, so the mark alone would move out of sight. Only #outline
+// scrolls - Element.scrollIntoView moves every scrolling ancestor too, the pages among them - and the focus stays where
+// it is. A row clear of the margin moves nothing. The phone has no panel: its sheet is modal, so nothing moves under
+// it, and it brings its own row up as it opens (revealSheetOutline).
+// The list stays put this long after the person's own wheel, press, key or scroll in it.
+const OUTLINE_FOLLOW_HOLD_MS = 3000;
+// Px of the list kept between the current row and the panel's edges, at the least.
+const OUTLINE_FOLLOW_MARGIN = 48;
+// Whole rows kept over the current row on the way up - and over its section's head where that fits.
+const OUTLINE_FOLLOW_ROWS_UP = 2;
+// How long a smooth follow can still be under way: a next one reckons from where it is heading.
+const OUTLINE_FOLLOW_FLIGHT_MS = 600;
+// OUTLINE_MARKED: the entry last marked. OUTLINE_SNAP: the next follow jumps (a new document's list), it does not
+// glide. OUTLINE_FOLLOW_DUE, OUTLINE_FOLLOW_TIMER: a follow the person held back (or a list the filter drew again) is
+// owed when they let go. OUTLINE_OVER: the mouse is over the panel; OUTLINE_HANDLED: when they last handled it;
+// OUTLINE_SHOWN: the panel is on screen. OUTLINE_AIM: where a smooth follow is heading, and since when.
+let OUTLINE_MARKED = -1,
+  OUTLINE_SNAP = true,
+  OUTLINE_FOLLOW_DUE = false,
+  OUTLINE_FOLLOW_TIMER = 0,
+  OUTLINE_OVER = false,
+  OUTLINE_HANDLED = -Infinity,
+  OUTLINE_SHOWN = false,
+  OUTLINE_AIM = null;
+// Where the list (scrollTop, view height viewHeight, content height contentHeight) scrolls to bring a row at [top,
+// bottom] of its content into view: null when the row stands margin px clear of both edges - else the nearest place
+// where it does (less on a view too short for that, and a row taller than the view by its top). The view's top edge is
+// cover px down: the filter's band stays there, so a row is only in view below it. The margin holds from the moment a
+// row enters it: following only once a row has left the view would bring it in with the margin, let the next rows use
+// it up and then move the list by all of it at once. Coming up, the list goes further than the margin: to what starts
+// at near (the rows just above the row) where that fits with the row and the margin under it - the margin alone would
+// leave the row a row and a half under the band, and from a section's second entry on its head out of sight - and to
+// group (the row's section head and the rows above that) where that fits too, so the head shows and the rows up to it
+// then move nothing. Only the landing changes: whether the list moves at all is the margin's alone, so two rows next to
+// each other cannot send a short panel back and forth. Going up, the very top where only part of the panel's head would
+// be left over the row (head: where the rows start), as long as the row keeps the margin over the view's foot there:
+// from the section's head the very top lies lower, and on the tablet sheet it would take the row under the folded
+// sheet's bar. Within what the list can scroll, so the list's two ends are as near as a row gets. Pure.
+function outlineRevealTop(
+  scrollTop,
+  viewHeight,
+  contentHeight,
+  top,
+  bottom,
+  margin,
+  head,
+  cover = 0,
+  near = top,
+  group = top,
+) {
+  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
+    edge = scrollTop + cover;
+  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
+  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
+  const up = top < edge + room || bottom - top > viewHeight - cover,
+    want = up
+      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
+      : bottom - viewHeight + room;
+  const to = Math.round(
+    Math.max(
+      0,
+      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
+    ),
+  );
+  return to === Math.round(scrollTop) ? null : to;
+}
+// Whether the filter is narrowing the list: its rows are the results, not the outline, and the current row is likely
+// not among them.
+function outlineFiltered() {
+  return !!$('#outline-search').value.trim();
+}
+// Whether the person has the list in hand, so it stays where they put it: the filter has text, the mouse is over the
+// panel, its width grip is being dragged, they wheeled, pressed, touched, scrolled or typed in it in the last
+// OUTLINE_FOLLOW_HOLD_MS, or the keyboard is on a row. Neither a focus left in an empty filter holds anything - a tap
+// on the pages does not take it away, so the outline would wait for good - nor a row a mouse pressed, which keeps the
+// focus after its pick: reading on must not leave the outline behind.
+function outlineHeld() {
+  const focused = document.activeElement;
+  const onRow = !!focused && !!focused.closest('#outline-items');
+  return (
+    outlineFiltered() ||
+    OUTLINE_OVER ||
+    $('#outline-grip').classList.contains('on') ||
+    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
+    (onRow && document.documentElement.dataset.input === 'key')
+  );
+}
+/** Brings the current row into the panel's view (outlineRevealTop), gliding unless the reader asked for reduced motion,
+ * the list is new or the way is longer than the panel is high - an outline out of page order sends a row a thousand px
+ * off, and rows racing past read as noise. One read of the row's place, at a move of the mark. A glide reckons from
+ * where a glide under way is heading (OUTLINE_AIM); a jump lands at once, so it reckons from where the list is. Held
+ * back (outlineHeld), it is owed until they let go. A panel closed or absent has nothing to show: it starts at the
+ * current row when it opens.
+ * @param [open] the panel has just come on screen: nobody has the list in hand yet, whatever the pointer rests on */
+function outlineFollow(open) {
+  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
+  if (open ? outlineFiltered() : outlineHeld()) {
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+    return;
+  }
+  const list = $('#outline-items'),
+    row = list.querySelector('.ol-active');
+  if (!row) return;
+  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
+  OUTLINE_FOLLOW_DUE = false;
+  OUTLINE_SNAP = false;
+  const box = $('#outline'),
+    panelRect = box.getBoundingClientRect(),
+    rowRect = row.getBoundingClientRect(),
+    now = performance.now(),
+    scrollTop = box.scrollTop;
+  const from = panelRect.top + box.clientTop - scrollTop,
+    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
+  // Where the rows OUTLINE_FOLLOW_ROWS_UP above a row start (the first row's top when there are fewer), and the section
+  // head of the current row (its entry's up): read in the same pass as the row, so no further layout.
+  const over = (start) => {
+    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
+      start = start.previousElementSibling;
+    return start.getBoundingClientRect().top - from;
+  };
+  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
+    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
+  // The tablet sheet's bar and the status line on it stand over the overlay's foot (frame.css: the overlay runs to the
+  // screen's bottom): what they cover is out of view, so the view is that much shorter and so is what the list can
+  // scroll to bring a row up.
+  const foot = outlineFoot(panelRect),
+    viewHeight = box.clientHeight,
+    to = outlineRevealTop(
+      at,
+      viewHeight - foot,
+      box.scrollHeight - foot,
+      rowRect.top - from,
+      rowRect.bottom - from,
+      OUTLINE_FOLLOW_MARGIN,
+      list.getBoundingClientRect().top - from,
+      $('#outline-find').offsetHeight,
+      over(row),
+      sectionHead ? over(sectionHead) : undefined,
+    );
+  if (to === null) return;
+  const land = jump || Math.abs(to - scrollTop) > viewHeight;
+  OUTLINE_AIM = land ? null : { top: to, at: now };
+  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
+}
+// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
+function outlineFoot(panelRect) {
+  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
+}
+// When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
+// event of their own.
+function outlineFollowLater() {
+  clearTimeout(OUTLINE_FOLLOW_TIMER);
+  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
+  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
+}
+// Makes the follow that is owed, if any.
+function outlineCatchUp() {
+  if (OUTLINE_FOLLOW_DUE) outlineFollow();
+}
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination) {
+  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination, view) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
+}
+// The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
+// page's two columns are two spots, not one.
+function destinationLeft(destination) {
+  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
+  return typeof left === 'number' ? left : null;
+}
+// The outline entry the reader is in at (page, frac), from the entries that start at or above that point. The
+// outline's order need not be the pages' order - a figure set's outline grouped by status lists page 3 before page 1 -
+// so the page decides first: the latest page any of them starts on, which is this page when a heading on it starts
+// above the reading line, else the nearest earlier page with an entry. On that page the outline's order is the reading
+// order (a two-column page lists its left column's headings first), so the last of them wins; entries that start at
+// the same spot - the same height and the same left edge (destinationLeft), as a group heading and its first figure at
+// a page's top - have no reading order between them, so of those only the deepest counts, and of equally deep ones the
+// first the outline lists. An outline in page order thus gets the last heading that starts at or above the point.
+// Before the first heading (a title page, the top of page 1) it is the first entry on the earliest page - never a later
+// heading on the same page: at the very top of page 1 it is "1", not "1.2", though 1, 1.1 and 1.2 all start on page 1.
+// -1 without entries. Pure.
+function outlineIndexAt(entries, page, frac) {
+  const at = (entry) => entry.frac || 0,
+    deep = (entry) => entry.depth || 0,
+    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
+  // edgeAt reads the left edge of an entry known to have one (those in byLeftEdge) as a number.
+  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
+    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
+    sameLeftEdge = (first, second) => {
+      const firstEdge = leftEdge(first),
+        secondEdge = leftEdge(second);
+      return firstEdge === null || secondEdge === null
+        ? firstEdge === secondEdge
+        : Math.abs(firstEdge - secondEdge) <= 1e-3;
+    };
+  let top = 0;
+  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
+  if (!top) {
+    let first = -1;
+    entries.forEach((entry, index) => {
+      if (first < 0 || entry.page < entries[first].page) first = index;
+    });
+    return first;
+  }
+  // Of the entries on that page above the point only the last that nothing at its spot outranks counts. An entry is
+  // outranked by one at the same spot (the same height within 1e-6 and the same left edge) that is deeper, or as deep
+  // and listed earlier. Comparing every pair would cost a figure document's page with hundreds of distinct entries tens
+  // of ms a scroll frame, so: at an exactly equal spot the winner (deepest, the first of them) outranks the rest, and
+  // only the winners are compared with one another - and each only with the winners that could share its spot. Those
+  // are found in two lists, the winners sorted by height and those with a left edge sorted by it (a finite one): a
+  // spot's rivals lie in its height window (+-1e-6) and, if it has a left edge, in its edge window (+-1e-3) too, so the
+  // shorter window is walked and the other test made on its members. A page of entries at one height and spread along
+  // it (a window of one in the edge list), or at one edge and spread down it (a window of one in the height list), is
+  // walked in linear time; only winners crowded into one such box (more distinct spots than there are in a 1e-6 x 1e-3
+  // box of a real page) cost a walk of the box each. A winner outranked by a loser of a neighbouring spot is outranked
+  // by that spot's winner too (it is as deep and as early or better), so the answer is the one the pairwise rule gives.
+  const spotWinner = new Map();
+  entries.forEach((entry, index) => {
+    if (entry.page !== top || !above(entry)) return;
+    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
+      winner = spotWinner.get(key);
+    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
+  });
+  // The last listed first: the first of them nothing outranks is the answer.
+  const winners = [...spotWinner.values()].sort((first, second) => second - first);
+  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
+    byLeftEdge = winners
+      .filter((index) => Number.isFinite(leftEdge(entries[index])))
+      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
+  // [from, to) in list (sorted by key) for the members whose key lies within tolerance of value, a little wider to be
+  // safe from the rounding of a difference; each is tested exactly below.
+  const near = (list, key, value, tolerance) => {
+    const lower = (target) => {
+      let low = 0,
+        high = list.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (key(entries[list[middle]]) < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
+  };
+  const beats = (other, index) =>
+    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
+  const outranked = (index) => {
+    const entry = entries[index];
+    let list = byAt,
+      [low, high] = near(byAt, at, at(entry), 1e-6);
+    if (Number.isFinite(leftEdge(entry))) {
+      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
+      if (edgeHigh - edgeLow < high - low) {
+        list = byLeftEdge;
+        low = edgeLow;
+        high = edgeHigh;
+      }
+    }
+    for (let position = low; position < high; position++) {
+      const other = list[position];
+      if (
+        other !== index &&
+        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
+        sameLeftEdge(entry, entries[other]) &&
+        beats(other, index)
+      )
+        return true;
+    }
+    return false;
+  };
+  for (const i of winners) if (!outranked(i)) return i;
+  // Not reached: the winner of the deepest, first spot is outranked by nothing.
+  return -1;
+}
+// An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
+// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
+// let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
+// takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
+// when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
+let OUTLINE_PINNED = null,
+  OUTLINE_PICK_WAIT = 0;
+// A smooth scroll moves the pages every frame; this long without a scroll, the pick looks whether they rest.
+const OUTLINE_PICK_SETTLE_MS = 250;
+// Picks an entry of the outline: the strip and the highlight name it, and the pages scroll to it (outlinePickTop).
+function pickOutline(index) {
+  // A heading of the Markdown surface.
+  if (isMarkdownDoc()) {
+    pageMarkdown().goToHeading(index);
+    return;
+  }
+  const entry = OUTLINE_ENTRIES[index];
+  if (!entry) return;
+  OUTLINE_SELECTED = index;
+  OUTLINE_ACTIVE_PAGE = entry.page;
+  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
+  outlinePickWait();
+  markOutline();
+  updateSectionStrip();
+  pageChanges().setMode('manuscript');
+  const top = outlinePickTop(entry);
+  if (top === null) {
+    arrivePage(entry.page);
+    return;
+  }
+  glideTo(top);
+  arrivalWatch(() => outlinePickTop(entry));
+}
+// Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
+// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
+// page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
+// figure document, whose pages are its figures.
+function outlinePickTop(entry) {
+  const pageBox = document.getElementById('p' + entry.page),
+    docEntry = docInfo(DOC);
+  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
+  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
+}
+// (Re)starts the wait after which a pick still on its way looks whether the pages rest (any scroll of the pages
+// restarts it).
+function outlinePickWait() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
+    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
+}
+// No scroll was heard for OUTLINE_PICK_SETTLE_MS. That alone is no rest: the viewer hears of a scroll in a frame, and a
+// busy machine runs this before the frame that carries the glide's next scroll - even its first, after a slow click -
+// and letting go then would leave the strip naming the page's own entry where the pick lands (a figure set's adopted
+// entry for a pick of the candidate at the same spot). So while the jump is on its way (jumpOnItsWay) the pick waits
+// on; at rest the reading line decides, measured now rather than in a frame still to come: on the pick's page the pick
+// has reached it (updateSectionStrip), anywhere else it is let go.
+function outlinePickRest() {
+  const pin = OUTLINE_PINNED;
+  if (!pin || pin.reached) return;
+  if (jumpOnItsWay()) {
+    outlinePickWait();
+    return;
+  }
+  updateSectionStrip();
+  if (!pin.reached) dropOutlinePick();
+}
+// Lets go of a pick that has not reached its page; one that has keeps to the end of its page.
+function dropOutlinePick() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
+  OUTLINE_PINNED = null;
+  updateSectionStrip();
+}
+// The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
+// position button (drawPos). Both page counts open the page list (openPageList).
+function updateSectionStrip() {
+  // The Markdown surface's strip and position button.
+  if (isMarkdownDoc()) {
+    pageMarkdown().updateStrip();
+    return;
+  }
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
+  const pin = OUTLINE_PINNED;
+  if (pin && pin.page === page) {
+    pin.reached = true;
+    clearTimeout(OUTLINE_PICK_WAIT);
+  } else if (pin && pin.reached) OUTLINE_PINNED = null;
+  const selected =
+    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
+  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
+    OUTLINE_ACTIVE_PAGE = page;
+    OUTLINE_SELECTED = selected;
+    markOutline();
+  }
+  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
+  $('#section-current').textContent = entry
+    ? (entry.number ? entry.number + '  ' : '') + entry.title
+    : translate('원고');
+  const pageCount = META && META.pages ? META.pages.length : 0,
+    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
+  $('#section-page-t').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
+  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
+  $('#section-page').setAttribute('aria-label', name);
+  $('#nav-page').setAttribute('aria-label', name);
+  drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+}
+// The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
+// its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
+// while nothing is typed: an empty filter lists every entry, and Enter must not pick the first of them - and ↓ moves
+// the focus onto it without choosing. On a result, ↑/↓ move between the results (↑ on the first goes back to the
+// field), Enter chooses (the row is a button), and Esc goes back to the field - and is not also taken by what Esc
+// closes (the overlay panel, the navigation sheet). An Enter or an arrow that an input method is composing with (Korean
+// typing commits its last syllable with Enter) is the method's, not ours. A key that moves the focus here makes the
+// keyboard the input the focus ring answers (html[data-input], platform/tooltip.ts): a field is clicked with the mouse
+// and typed in, and the first ↓ must show where the focus went.
+/** @returns the result rows (the unread-entries note is not one) */
+function outlineRows(box) {
+  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
+}
+// Wires one filter field to its list and its live region (outlineSay).
+function outlineFilter(field, box, status) {
+  const input = field,
+    keyed = () => {
+      document.documentElement.dataset.input = 'key';
+    },
+    mine = (event) =>
+      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
+  field.addEventListener('input', () => {
+    outlineList(box, input.value);
+    outlineSay(box, input.value, status);
+  });
+  field.addEventListener('keydown', (event) => {
+    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
+    // Nothing typed: the whole outline is listed, and none of it was asked for.
+    if (event.key === 'Enter' && !input.value.trim()) return;
+    const first = outlineRows(box)[0];
+    // Nothing found: the key is the field's own.
+    if (!first) return;
+    event.preventDefault();
+    keyed();
+    // The focus first: choosing in the sheet closes it and gives the focus back to where it was.
+    first.focus();
+    if (event.key === 'Enter') first.click();
+  });
+  box.addEventListener('keydown', (event) => {
+    const target = eventElement(event),
+      row = target ? target.closest('button[data-act="outline-page"]') : null;
+    if (!(row instanceof HTMLElement) || !mine(event)) return;
+    const rows = outlineRows(box),
+      at = rows.indexOf(row);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      keyed();
+      field.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      keyed();
+      if (rows[at + 1]) rows[at + 1].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      keyed();
+      if (at > 0) rows[at - 1].focus();
+      else field.focus();
+    }
+  });
+}
+// What a screen reader is told after each keystroke of a filter (a polite status): how many results, or that there are
+// none; nothing while the field is empty. The unread-entries note is not a result.
+function outlineSay(box, filterText, status) {
+  const count = outlineRows(box).length,
+    words = !String(filterText || '').trim()
+      ? ''
+      : count
+        ? translateTemplate('결과 {n}개', { n: count })
+        : translate('찾은 장·절이 없습니다.');
+  // The same words are not set again: a live region would read '없습니다' at every keystroke.
+  if (status.textContent !== words) status.textContent = words;
+}
+outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
+// each filter works on its own list only
+outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
+// The sheet's filter draws its list again with rows of other heights (a group's line): the open sheet is fitted to them
+// (refitFilteredSheet), so none is left cut. After the filter's own drawing, which is set up just above.
+$('#ns-outline-search').addEventListener('input', () => {
+  refitFilteredSheet();
+});
+// The person's hand on the panel (outlineHeld). A scroll inside a hold is theirs going on - a fling, a smooth wheel -
+// and extends it; a follow never runs inside one, so its own scroll does not hold anything. A hand on the panel stops a
+// glide, so nothing is heading anywhere any more (OUTLINE_AIM), and so do its end, a filter's new list, a panel closing
+// and another document (outlineForget).
+(function () {
+  const box = $('#outline'),
+    grip = $('#outline-grip'),
+    handled = () => {
+      OUTLINE_HANDLED = performance.now();
+      OUTLINE_AIM = null;
+    };
+  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
+    box.addEventListener(eventType, handled, { passive: true });
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
+    },
+    { passive: true },
+  );
+  box.addEventListener(
+    'scrollend',
+    () => {
+      OUTLINE_AIM = null;
+    },
+    { passive: true },
+  );
+  box.addEventListener('pointerenter', (event) => {
+    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
+  });
+  box.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'touch') {
+      OUTLINE_OVER = false;
+      outlineCatchUp();
+    }
+  });
+  // A task after a focusout, the focus has landed: it may be on another row.
+  box.addEventListener('focusout', () => {
+    setTimeout(outlineCatchUp, 0);
+  });
+  // The width grip stands beside the panel, and its press and keys are a hand on the panel all the same. A drag holds
+  // until it ends (outlineHeld), whatever its length; the timed hold runs from the release or the cancel, so an owed
+  // follow is made after it.
+  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
+    grip.addEventListener(eventType, () => {
+      handled();
+      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
+    });
+  // A press ends the keyboard's hold (html[data-input], platform/tooltip.ts) without a focusout when it lands where a
+  // press takes no focus: the pages leave it on the row. Not at once: this runs first of all, and a press in the panel
+  // or on its grip must hold before it looks.
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
+    },
+    true,
+  );
+  // Typing is a hand on the panel, and the list drawn again owes its row. Emptied, the filter ends with no event of its
+  // own: it is made when this hold is over, with the focus left in the field.
+  $('#outline-search').addEventListener('input', () => {
+    handled();
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+  });
+  // Display none to shown: a panel opening, here and not in its toggle, so that a band change that brings it back
+  // counts too.
+  if (window.ResizeObserver)
+    new ResizeObserver(([event]) => {
+      const shown = event.contentRect.height > 0;
+      if (!shown) {
+        OUTLINE_OVER = false;
+        OUTLINE_AIM = null;
+      }
+      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
+      OUTLINE_SHOWN = shown;
+    }).observe(box);
+  // A row the keyboard walks to stops below the filter's band (frame.css), which the hint makes taller while it shows.
+  if (window.ResizeObserver) {
+    const find = $('#outline-find');
+    new ResizeObserver(() => {
+      box.style.scrollPaddingTop = find.offsetHeight + 'px';
+    }).observe(find);
+  }
+})();
+$('#left').addEventListener(
+  'scroll',
+  () => {
+    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
+    updateSectionStripSoon();
+  },
+  { passive: true },
+);
+// The reader taking over the pages lets go of a pick still on its way (dropOutlinePick); so does a new size of the
+// window.
+for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
+  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
+// A key scrolls the pages when nothing else has the focus, or something on the pages has it.
+window.addEventListener('keydown', (event) => {
+  const focused = document.activeElement;
+  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
+    dropOutlinePick();
+});
+// Sets OUTLINE_BUILD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineBuild(value) {
+  OUTLINE_BUILD = value;
+  return value;
+}
+// Sets OUTLINE_CUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineCut(value) {
+  OUTLINE_CUT = value;
+  return value;
+}
+// Sets OUTLINE_DOC, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setOutlineDoc(value) {
+  OUTLINE_DOC = value;
+  return value;
+}
+// Sets OUTLINE_ENTRIES, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setOutlineEntries(value) {
+  OUTLINE_ENTRIES = value;
+  return value;
+}
+// Sets OUTLINE_SELECTED, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setOutlineSelected(value) {
+  OUTLINE_SELECTED = value;
+  return value;
 }
 
 /** Text as the viewer's finds compare it, with the way back to the text it came from (the page search, the pin list's
@@ -12377,24 +13399,6 @@ function searchFold(text) {
   }
   at.push(text.length);
   return { t: folded.join(''), at };
-}
-
-// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
-// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
-// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
-function popoverFreeArea() {
-  const leftPane = $('#left'),
-    paneRect = leftPane.getBoundingClientRect(),
-    frameRect = $('#sel-mode').getBoundingClientRect(),
-    bar = $('#sel-bar');
-  const area = {
-    left: Math.max(paneRect.left, frameRect.left),
-    top: Math.max(paneRect.top, frameRect.top),
-    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
-    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
-  };
-  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
-  return area;
 }
 
 // ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
@@ -13956,7 +14960,7 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributes: true,
   attributeFilter: ['hidden'],
 });
-document.fonts.addEventListener('loadingdone', searchFit);
+onFontsIn(searchFit);
 /** Dismiss an empty main field on an outside press, even on pages that take no focus.
  * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
@@ -17325,18 +18329,21 @@ let preview = null;
 let dwell = 0,
   leave = 0;
 
+/** Close the open preview and tell whether there was one. Its link takes the focus when restore asks for it, and when the
+ * preview held the focus: the focus would go with it to the document's start. */
 function dismissReference(restore = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   const old = preview;
   preview = null;
   if (!old) return false;
+  const held = old.panel.contains(document.activeElement);
   old.link.source.setAttribute('aria-expanded', 'false');
   old.task?.cancel();
   old.panel.remove();
   const canvas = old.panel.querySelector('canvas');
   if (canvas) canvas.width = canvas.height = 0;
-  if (restore) old.link.source.focus({ preventScroll: true });
+  if (restore || held) old.link.source.focus({ preventScroll: true });
   return true;
 }
 
@@ -18142,7 +19149,8 @@ function closeVectorDocument(doc) {
     doc.loadingTask.destroy();
   } catch (error) {}
 }
-// Gives up on vector drawing for the document on screen: the pages stay PNG, and #vec-chip says why.
+// Gives up on vector drawing for the document on screen: the pages stay PNG, #vec-chip says why, and an outline that was
+// still to be read says that it was not (outlineUnread).
 function failVector(message, cause) {
   setVectorFailed(message);
   advanceVectorGeneration();
@@ -18151,8 +19159,9 @@ function failVector(message, cause) {
   forgetVectorDocument(VECTOR_PDF.doc);
   closeVectorDocument(VECTOR_PDF.doc);
   setVectorDocument(null);
-  // No PDF to read: no search.
+  // No PDF to read: no search, and no outline.
   searchOffer();
+  outlineUnread();
   const chip = $('#vec-chip');
   chip.hidden = false;
   chip.dataset.tip = translateTemplate(
@@ -18536,928 +19545,6 @@ function watchVectorViewport() {
     });
 }
 
-// ------------------------------------------------ Going to a page, or a spot on one
-// Where a page, a figure or a picked heading lands in the PDF area: under the free area's top with the reading line on
-// it, a figure page at its figure. The outline, the page field and list, and a card's [보기] go through these.
-// Px between the top of the free PDF area and a picked heading.
-const OUTLINE_PICK_GAP = 8;
-// #left's scrollTop that puts the place `frac` down a page box `gap` px under the top of the free PDF area
-// (popoverFreeArea: under the section strip, the instance band or the select mode's bar) - lower when it stands near
-// its page's bottom, so that the reading line (readingDepth) still falls on its page and the strip names it - as far as
-// the pages scroll.
-function spotTop(pageBox, frac, gap) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    y = rect.top + frac * rect.height,
-    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
-  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
-  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
-}
-// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
-// jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
-// other page at its top.
-// The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
-// (docs/handbook/viewer.md §그림 쪽 도착). Each is a glide (glideTo, glideInto), so the keys wait for it to end.
-function arrivePage(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber);
-  if (!pageBox) return;
-  const to = figureTop(pageNumber),
-    pdfArea = $('#left');
-  const pageTop = () => {
-    const currentBox = document.getElementById('p' + pageNumber);
-    return currentBox ? scrollTopFor(currentBox) : null;
-  };
-  if (to === null) {
-    glideInto(pageBox);
-    arrivalWatch(pageTop);
-    return;
-  }
-  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
-  if (top) glideInto(pageBox);
-  else glideTo(to);
-  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
-}
-// The points of the page kept above an arrived figure at most: its label line ('PL18 · 지금 판') has no element.
-const FIGURE_ROOM_POINTS = 24;
-// Whether the last jump is still on its way to its place: gliding (the guard, as above) or owed its settling - its
-// watch has neither found the pages at the place nor let it go, and may glide the rest. A stop between scrolls is no
-// rest while either holds, however long: a busy machine's frames come late. An outline pick waits on this before it
-// lets go (outlinePickRest).
-function jumpOnItsWay() {
-  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
-}
-// #left's scrollTop of a page's figure arrival - its figure's top edge under the free PDF area's top (spotTop) with up
-// to FIGURE_ROOM_POINTS of the page above it, down to the element above (figure_above) or else the page's top, and at
-// least OUTLINE_PICK_GAP px - or null for a page without a figure body. In page points, so the room is the label line's
-// at every zoom. Room past the page's top would stand the page below the reading line at a large zoom: the line would
-// read the page before it.
-function figureTop(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber),
-    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
-  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
-  const height = pageBox.getBoundingClientRect().height,
-    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
-  return spotTop(
-    pageBox,
-    pageFacts.figure_top,
-    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
-  );
-}
-// The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
-// empty or non-number entry, which goes nowhere. Pure.
-function clampPage(entry, pageCount) {
-  const text = String(entry == null ? '' : entry).trim();
-  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
-  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
-}
-
-// ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
-// One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
-// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
-// One label of GET /api/outline-labels: the LaTeX number, title, printed page, sectioning level and anchor of a heading.
-// How much of a PDF's outline the viewer reads (docs/handbook/viewer.md §모바일 레이아웃): the first
-// OUTLINE_MAX_ENTRIES entries in outline order, down to level OUTLINE_MAX_DEPTH (0 is the top level, so five levels).
-// What is left unread is counted (OUTLINE_CUT) and said at the end of the outline and of its filter's results
-// (outlineCutNote) - never dropped without a word.
-const OUTLINE_MAX_ENTRIES = 2000,
-  OUTLINE_MAX_DEPTH = 4;
-// Which document and build the entries in OUTLINE_ENTRIES were read for (outlineForget drops them when another document
-// comes on screen; the page list names a figure's pages by them only while they are those of the build on screen,
-// outlineOnScreen).
-let OUTLINE_DOC = null,
-  OUTLINE_BUILD = '';
-function applyPdfOutline(entries, cut, docName, build) {
-  OUTLINE_ENTRIES = entries;
-  OUTLINE_CUT = cut;
-  OUTLINE_DOC = docName;
-  OUTLINE_BUILD = build;
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  renderOutline();
-  updateSectionStrip();
-}
-// Drops the outline of the document that was on screen before, when another one comes on screen (openVectorDocument):
-// the page list and the section strip would otherwise name its pages by the old document's headings until the new
-// outline is read. The same document's new build keeps the old build's entries until its own are read - a rebuilt
-// manuscript's strip does not blank meanwhile.
-function outlineForget() {
-  if (OUTLINE_DOC === DOC) return;
-  OUTLINE_ENTRIES = [];
-  OUTLINE_CUT = 0;
-  OUTLINE_DOC = DOC;
-  OUTLINE_BUILD = '';
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  OUTLINE_MARKED = -1;
-  OUTLINE_SNAP = true;
-  OUTLINE_AIM = null;
-  // The sheet's outline rows are the old document's.
-  $('#ns-outline').hidden = true;
-}
-// Whether OUTLINE_ENTRIES were read for the build on screen.
-function outlineOnScreen() {
-  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
-}
-// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
-// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
-// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
-function mergeOutlineLabels(entries, labels) {
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
-  let cursor = 0;
-  return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched = null;
-    if (title)
-      for (let i = cursor; i < labels.length; i++) {
-        const label = labels[i];
-        if (normalize(label.title) !== title) continue;
-        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
-        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
-        cursor = i + 1;
-        break;
-      }
-    return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
-    });
-  });
-}
-// OUTLINE_CUT: entries the PDF has that were not read.
-let OUTLINE_ENTRIES = [],
-  OUTLINE_CUT = 0,
-  OUTLINE_SELECTED = -1,
-  OUTLINE_ACTIVE_PAGE = 0;
-// Draws the outline into both of its lists - the outline panel and the phone's navigation sheet - each filtered by its
-// own search field; the sheet leaves its outline section out when the PDF has no outline.
-function renderOutline() {
-  outlineList($('#outline-items'), $('#outline-search').value);
-  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
-  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
-}
-/** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
- * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
- * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
- * (outlineGrouped), on a line of its own above the row, small, muted and cut to one line: the results are a flat list,
- * and `채택 › PL64` and `본문 그림 › PL64` are two places, and a long group name must not push the names down.
- * Entries keep manuscript wording unchanged; empty-state sentences remain translatable UI text.
- * A row's name is its number and title: the dot that stands in for no number is not read. A Markdown document's line
- * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
- */
-function outlineList(box, filterText) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
-  if (!OUTLINE_ENTRIES.length) {
-    // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
-    box.className = 'outline-empty';
-    const note = outlineCutNote(false);
-    if (note) setHtml(box, note);
-    else
-      box.textContent = isMarkdownDoc()
-        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
-        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
-    return;
-  }
-  const rows = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
-  const note = outlineCutNote(!!query);
-  if (!rows.length) {
-    box.className = 'outline-empty';
-    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
-    else box.textContent = '찾은 장·절이 없습니다.';
-    return;
-  }
-  box.className = '';
-  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
-  setHtml(
-    box,
-    html`${rows.map((index) => {
-      const entry = OUTLINE_ENTRIES[index],
-        on = index === OUTLINE_SELECTED;
-      const page = entry.pageLabel || String(entry.page),
-        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
-      const isMarkdown = isMarkdownDoc(),
-        line = isMarkdown
-          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
-          : null;
-      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
-    })}${note}`,
-  );
-}
-// The name of an outline entry as a group: its number and title.
-function outlineGroupName(entry) {
-  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
-}
-// The indices of the entries that a filter's flat results must say the group of: those under a group (up >= 0) whose
-// number and title another entry has too under another group - a figure listed under its status and under the
-// manuscript figure that holds it. Entries that differ in number or title tell themselves apart, and a title said twice
-// under one group, or at the top, has no group to say. Over all the entries, not the rows found, so a row reads the
-// same whatever is typed. Memoised on the entries.
-let OUTLINE_GROUPED = { for: null, set: new Set() };
-function outlineGrouped(entries) {
-  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase(); // as mergeOutlineLabels reads a title
-  const under = new Map(),
-    several = new Set(),
-    set = new Set();
-  entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
-      up = typeof entry.up === 'number' ? entry.up : -1;
-    if (!under.has(key)) under.set(key, up);
-    else if (under.get(key) !== up) several.add(key);
-  });
-  entries.forEach((entry, index) => {
-    if (
-      typeof entry.up === 'number' &&
-      entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
-    )
-      set.add(index);
-  });
-  OUTLINE_GROUPED = { for: entries, set };
-  return set;
-}
-// The outline's last line when the PDF has entries that were not read (OUTLINE_CUT): how many, and what the viewer
-// reads at most. Under a filter it says the unread entries were not searched (it does not say they are not there).
-// Quiet text, not a row: it names no place. Html, or '' with no cut.
-function outlineCutNote(filtered) {
-  if (!OUTLINE_CUT) return '';
-  const values = {
-    n: OUTLINE_CUT.toLocaleString('en-US'),
-    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
-    depth: OUTLINE_MAX_DEPTH + 1,
-  };
-  return html`<p class="ol-more" role="note">${
-    filtered
-      ? translateTemplate(
-          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
-          values,
-        )
-      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
-  }</p>`;
-}
-// Moves the current-section mark to OUTLINE_SELECTED in both lists without drawing them again. The section strip
-// follows the reading line, so scrolling through a long document changes the section at every page, and redrawing
-// thousands of rows each time is what a long outline cannot afford. A row is found by its data-index; one the filter
-// hides has no row to mark. The panel follows the mark when it moves to another entry (outlineFollow) - not at every
-// page of one entry, and not when a new build's list comes with the same entry current: then nothing has moved, and a
-// list the person left somewhere stays there.
-function markOutline() {
-  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
-    for (const button of box.querySelectorAll('.ol-active')) {
-      button.classList.remove('ol-active');
-      button.setAttribute('aria-current', 'false');
-    }
-    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
-    if (on) {
-      on.classList.add('ol-active');
-      on.setAttribute('aria-current', 'location');
-    }
-  }
-  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
-    OUTLINE_MARKED = OUTLINE_SELECTED;
-    outlineFollow();
-  }
-}
-// The outline panel keeps the current section in view (docs/handbook/viewer.md §모바일 레이아웃, 목차가 지금 절을
-// 따라간다). The panel (#outline: the wide layout's panel, the overlay of mid and the tablet sheet) is its own scroller
-// and a figure document's list is many times taller than it, so the mark alone would move out of sight. Only #outline
-// scrolls - Element.scrollIntoView moves every scrolling ancestor too, the pages among them - and the focus stays where
-// it is. A row clear of the margin moves nothing. The phone has no panel: its sheet is modal, so nothing moves under
-// it, and it brings its own row up as it opens (revealSheetOutline).
-// The list stays put this long after the person's own wheel, press, key or scroll in it.
-const OUTLINE_FOLLOW_HOLD_MS = 3000;
-// Px of the list kept between the current row and the panel's edges, at the least.
-const OUTLINE_FOLLOW_MARGIN = 48;
-// Whole rows kept over the current row on the way up - and over its section's head where that fits.
-const OUTLINE_FOLLOW_ROWS_UP = 2;
-// How long a smooth follow can still be under way: a next one reckons from where it is heading.
-const OUTLINE_FOLLOW_FLIGHT_MS = 600;
-// OUTLINE_MARKED: the entry last marked. OUTLINE_SNAP: the next follow jumps (a new document's list), it does not
-// glide. OUTLINE_FOLLOW_DUE, OUTLINE_FOLLOW_TIMER: a follow the person held back (or a list the filter drew again) is
-// owed when they let go. OUTLINE_OVER: the mouse is over the panel; OUTLINE_HANDLED: when they last handled it;
-// OUTLINE_SHOWN: the panel is on screen. OUTLINE_AIM: where a smooth follow is heading, and since when.
-let OUTLINE_MARKED = -1,
-  OUTLINE_SNAP = true,
-  OUTLINE_FOLLOW_DUE = false,
-  OUTLINE_FOLLOW_TIMER = 0,
-  OUTLINE_OVER = false,
-  OUTLINE_HANDLED = -Infinity,
-  OUTLINE_SHOWN = false,
-  OUTLINE_AIM = null;
-// Where the list (scrollTop, view height viewHeight, content height contentHeight) scrolls to bring a row at [top,
-// bottom] of its content into view: null when the row stands margin px clear of both edges - else the nearest place
-// where it does (less on a view too short for that, and a row taller than the view by its top). The view's top edge is
-// cover px down: the filter's band stays there, so a row is only in view below it. The margin holds from the moment a
-// row enters it: following only once a row has left the view would bring it in with the margin, let the next rows use
-// it up and then move the list by all of it at once. Coming up, the list goes further than the margin: to what starts
-// at near (the rows just above the row) where that fits with the row and the margin under it - the margin alone would
-// leave the row a row and a half under the band, and from a section's second entry on its head out of sight - and to
-// group (the row's section head and the rows above that) where that fits too, so the head shows and the rows up to it
-// then move nothing. Only the landing changes: whether the list moves at all is the margin's alone, so two rows next to
-// each other cannot send a short panel back and forth. Going up, the very top where only part of the panel's head would
-// be left over the row (head: where the rows start), as long as the row keeps the margin over the view's foot there:
-// from the section's head the very top lies lower, and on the tablet sheet it would take the row under the folded
-// sheet's bar. Within what the list can scroll, so the list's two ends are as near as a row gets. Pure.
-function outlineRevealTop(
-  scrollTop,
-  viewHeight,
-  contentHeight,
-  top,
-  bottom,
-  margin,
-  head,
-  cover = 0,
-  near = top,
-  group = top,
-) {
-  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
-    edge = scrollTop + cover;
-  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
-  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
-  const up = top < edge + room || bottom - top > viewHeight - cover,
-    want = up
-      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
-      : bottom - viewHeight + room;
-  const to = Math.round(
-    Math.max(
-      0,
-      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
-    ),
-  );
-  return to === Math.round(scrollTop) ? null : to;
-}
-// Whether the filter is narrowing the list: its rows are the results, not the outline, and the current row is likely
-// not among them.
-function outlineFiltered() {
-  return !!$('#outline-search').value.trim();
-}
-// Whether the person has the list in hand, so it stays where they put it: the filter has text, the mouse is over the
-// panel, its width grip is being dragged, they wheeled, pressed, touched, scrolled or typed in it in the last
-// OUTLINE_FOLLOW_HOLD_MS, or the keyboard is on a row. Neither a focus left in an empty filter holds anything - a tap
-// on the pages does not take it away, so the outline would wait for good - nor a row a mouse pressed, which keeps the
-// focus after its pick: reading on must not leave the outline behind.
-function outlineHeld() {
-  const focused = document.activeElement;
-  const onRow = !!focused && !!focused.closest('#outline-items');
-  return (
-    outlineFiltered() ||
-    OUTLINE_OVER ||
-    $('#outline-grip').classList.contains('on') ||
-    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
-    (onRow && document.documentElement.dataset.input === 'key')
-  );
-}
-/** Brings the current row into the panel's view (outlineRevealTop), gliding unless the reader asked for reduced motion,
- * the list is new or the way is longer than the panel is high - an outline out of page order sends a row a thousand px
- * off, and rows racing past read as noise. One read of the row's place, at a move of the mark. A glide reckons from
- * where a glide under way is heading (OUTLINE_AIM); a jump lands at once, so it reckons from where the list is. Held
- * back (outlineHeld), it is owed until they let go. A panel closed or absent has nothing to show: it starts at the
- * current row when it opens.
- * @param [open] the panel has just come on screen: nobody has the list in hand yet, whatever the pointer rests on */
-function outlineFollow(open) {
-  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
-  if (open ? outlineFiltered() : outlineHeld()) {
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-    return;
-  }
-  const list = $('#outline-items'),
-    row = list.querySelector('.ol-active');
-  if (!row) return;
-  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
-  OUTLINE_FOLLOW_DUE = false;
-  OUTLINE_SNAP = false;
-  const box = $('#outline'),
-    panelRect = box.getBoundingClientRect(),
-    rowRect = row.getBoundingClientRect(),
-    now = performance.now(),
-    scrollTop = box.scrollTop;
-  const from = panelRect.top + box.clientTop - scrollTop,
-    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
-  // Where the rows OUTLINE_FOLLOW_ROWS_UP above a row start (the first row's top when there are fewer), and the section
-  // head of the current row (its entry's up): read in the same pass as the row, so no further layout.
-  const over = (start) => {
-    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
-      start = start.previousElementSibling;
-    return start.getBoundingClientRect().top - from;
-  };
-  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
-    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
-  // The tablet sheet's bar and the status line on it stand over the overlay's foot (frame.css: the overlay runs to the
-  // screen's bottom): what they cover is out of view, so the view is that much shorter and so is what the list can
-  // scroll to bring a row up.
-  const foot = outlineFoot(panelRect),
-    viewHeight = box.clientHeight,
-    to = outlineRevealTop(
-      at,
-      viewHeight - foot,
-      box.scrollHeight - foot,
-      rowRect.top - from,
-      rowRect.bottom - from,
-      OUTLINE_FOLLOW_MARGIN,
-      list.getBoundingClientRect().top - from,
-      $('#outline-find').offsetHeight,
-      over(row),
-      sectionHead ? over(sectionHead) : undefined,
-    );
-  if (to === null) return;
-  const land = jump || Math.abs(to - scrollTop) > viewHeight;
-  OUTLINE_AIM = land ? null : { top: to, at: now };
-  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
-}
-// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
-function outlineFoot(panelRect) {
-  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  const rect = $('#right').getBoundingClientRect();
-  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
-    return 0;
-  return Math.max(0, panelRect.bottom - rect.top);
-}
-// When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
-// event of their own.
-function outlineFollowLater() {
-  clearTimeout(OUTLINE_FOLLOW_TIMER);
-  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
-  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
-}
-// Makes the follow that is owed, if any.
-function outlineCatchUp() {
-  if (OUTLINE_FOLLOW_DUE) outlineFollow();
-}
-// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
-// top of its page.
-function destinationTop(destination) {
-  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  return typeof top === 'number' ? top : null;
-}
-// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
-// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
-function destinationFraction(destination, view) {
-  const top = destinationTop(destination);
-  if (top === null || !view) return 0;
-  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
-  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
-}
-// The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
-// page's two columns are two spots, not one.
-function destinationLeft(destination) {
-  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
-  return typeof left === 'number' ? left : null;
-}
-// The outline entry the reader is in at (page, frac), from the entries that start at or above that point. The
-// outline's order need not be the pages' order - a figure set's outline grouped by status lists page 3 before page 1 -
-// so the page decides first: the latest page any of them starts on, which is this page when a heading on it starts
-// above the reading line, else the nearest earlier page with an entry. On that page the outline's order is the reading
-// order (a two-column page lists its left column's headings first), so the last of them wins; entries that start at
-// the same spot - the same height and the same left edge (destinationLeft), as a group heading and its first figure at
-// a page's top - have no reading order between them, so of those only the deepest counts, and of equally deep ones the
-// first the outline lists. An outline in page order thus gets the last heading that starts at or above the point.
-// Before the first heading (a title page, the top of page 1) it is the first entry on the earliest page - never a later
-// heading on the same page: at the very top of page 1 it is "1", not "1.2", though 1, 1.1 and 1.2 all start on page 1.
-// -1 without entries. Pure.
-function outlineIndexAt(entries, page, frac) {
-  const at = (entry) => entry.frac || 0,
-    deep = (entry) => entry.depth || 0,
-    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
-  // edgeAt reads the left edge of an entry known to have one (those in byLeftEdge) as a number.
-  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
-    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
-    sameLeftEdge = (first, second) => {
-      const firstEdge = leftEdge(first),
-        secondEdge = leftEdge(second);
-      return firstEdge === null || secondEdge === null
-        ? firstEdge === secondEdge
-        : Math.abs(firstEdge - secondEdge) <= 1e-3;
-    };
-  let top = 0;
-  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
-  if (!top) {
-    let first = -1;
-    entries.forEach((entry, index) => {
-      if (first < 0 || entry.page < entries[first].page) first = index;
-    });
-    return first;
-  }
-  // Of the entries on that page above the point only the last that nothing at its spot outranks counts. An entry is
-  // outranked by one at the same spot (the same height within 1e-6 and the same left edge) that is deeper, or as deep
-  // and listed earlier. Comparing every pair would cost a figure document's page with hundreds of distinct entries tens
-  // of ms a scroll frame, so: at an exactly equal spot the winner (deepest, the first of them) outranks the rest, and
-  // only the winners are compared with one another - and each only with the winners that could share its spot. Those
-  // are found in two lists, the winners sorted by height and those with a left edge sorted by it (a finite one): a
-  // spot's rivals lie in its height window (+-1e-6) and, if it has a left edge, in its edge window (+-1e-3) too, so the
-  // shorter window is walked and the other test made on its members. A page of entries at one height and spread along
-  // it (a window of one in the edge list), or at one edge and spread down it (a window of one in the height list), is
-  // walked in linear time; only winners crowded into one such box (more distinct spots than there are in a 1e-6 x 1e-3
-  // box of a real page) cost a walk of the box each. A winner outranked by a loser of a neighbouring spot is outranked
-  // by that spot's winner too (it is as deep and as early or better), so the answer is the one the pairwise rule gives.
-  const spotWinner = new Map();
-  entries.forEach((entry, index) => {
-    if (entry.page !== top || !above(entry)) return;
-    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
-      winner = spotWinner.get(key);
-    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
-  });
-  // The last listed first: the first of them nothing outranks is the answer.
-  const winners = [...spotWinner.values()].sort((first, second) => second - first);
-  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
-    byLeftEdge = winners
-      .filter((index) => Number.isFinite(leftEdge(entries[index])))
-      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
-  // [from, to) in list (sorted by key) for the members whose key lies within tolerance of value, a little wider to be
-  // safe from the rounding of a difference; each is tested exactly below.
-  const near = (list, key, value, tolerance) => {
-    const lower = (target) => {
-      let low = 0,
-        high = list.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (key(entries[list[middle]]) < target) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
-  };
-  const beats = (other, index) =>
-    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
-  const outranked = (index) => {
-    const entry = entries[index];
-    let list = byAt,
-      [low, high] = near(byAt, at, at(entry), 1e-6);
-    if (Number.isFinite(leftEdge(entry))) {
-      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
-      if (edgeHigh - edgeLow < high - low) {
-        list = byLeftEdge;
-        low = edgeLow;
-        high = edgeHigh;
-      }
-    }
-    for (let position = low; position < high; position++) {
-      const other = list[position];
-      if (
-        other !== index &&
-        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
-        sameLeftEdge(entry, entries[other]) &&
-        beats(other, index)
-      )
-        return true;
-    }
-    return false;
-  };
-  for (const i of winners) if (!outranked(i)) return i;
-  // Not reached: the winner of the deepest, first spot is outranked by nothing.
-  return -1;
-}
-// An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
-// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
-// let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
-// takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
-// when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
-let OUTLINE_PINNED = null,
-  OUTLINE_PICK_WAIT = 0;
-// A smooth scroll moves the pages every frame; this long without a scroll, the pick looks whether they rest.
-const OUTLINE_PICK_SETTLE_MS = 250;
-// Picks an entry of the outline: the strip and the highlight name it, and the pages scroll to it (outlinePickTop).
-function pickOutline(index) {
-  // A heading of the Markdown surface.
-  if (isMarkdownDoc()) {
-    pageMarkdown().goToHeading(index);
-    return;
-  }
-  const entry = OUTLINE_ENTRIES[index];
-  if (!entry) return;
-  OUTLINE_SELECTED = index;
-  OUTLINE_ACTIVE_PAGE = entry.page;
-  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
-  outlinePickWait();
-  markOutline();
-  updateSectionStrip();
-  pageChanges().setMode('manuscript');
-  const top = outlinePickTop(entry);
-  if (top === null) {
-    arrivePage(entry.page);
-    return;
-  }
-  glideTo(top);
-  arrivalWatch(() => outlinePickTop(entry));
-}
-// Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
-// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
-// page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
-// figure document, whose pages are its figures.
-function outlinePickTop(entry) {
-  const pageBox = document.getElementById('p' + entry.page),
-    docEntry = docInfo(DOC);
-  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
-  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
-}
-// (Re)starts the wait after which a pick still on its way looks whether the pages rest (any scroll of the pages
-// restarts it).
-function outlinePickWait() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
-    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
-}
-// No scroll was heard for OUTLINE_PICK_SETTLE_MS. That alone is no rest: the viewer hears of a scroll in a frame, and a
-// busy machine runs this before the frame that carries the glide's next scroll - even its first, after a slow click -
-// and letting go then would leave the strip naming the page's own entry where the pick lands (a figure set's adopted
-// entry for a pick of the candidate at the same spot). So while the jump is on its way (jumpOnItsWay) the pick waits
-// on; at rest the reading line decides, measured now rather than in a frame still to come: on the pick's page the pick
-// has reached it (updateSectionStrip), anywhere else it is let go.
-function outlinePickRest() {
-  const pin = OUTLINE_PINNED;
-  if (!pin || pin.reached) return;
-  if (jumpOnItsWay()) {
-    outlinePickWait();
-    return;
-  }
-  updateSectionStrip();
-  if (!pin.reached) dropOutlinePick();
-}
-// Lets go of a pick that has not reached its page; one that has keeps to the end of its page.
-function dropOutlinePick() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
-  OUTLINE_PINNED = null;
-  updateSectionStrip();
-}
-// The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
-// position button (drawPos). Both page counts open the page list (openPageList).
-function updateSectionStrip() {
-  // The Markdown surface's strip and position button.
-  if (isMarkdownDoc()) {
-    pageMarkdown().updateStrip();
-    return;
-  }
-  const spot = readingSpot(),
-    page = spot ? spot.page : 1,
-    frac = spot ? spot.frac : 0;
-  const pin = OUTLINE_PINNED;
-  if (pin && pin.page === page) {
-    pin.reached = true;
-    clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached) OUTLINE_PINNED = null;
-  const selected =
-    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
-  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
-    OUTLINE_ACTIVE_PAGE = page;
-    OUTLINE_SELECTED = selected;
-    markOutline();
-  }
-  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
-  $('#section-current').textContent = entry
-    ? (entry.number ? entry.number + '  ' : '') + entry.title
-    : translate('원고');
-  const pageCount = META && META.pages ? META.pages.length : 0,
-    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
-  $('#section-page-t').textContent = pageText;
-  $('#nav-page-text').textContent = pageText;
-  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
-  $('#section-page').setAttribute('aria-label', name);
-  $('#nav-page').setAttribute('aria-label', name);
-  drawPos();
-}
-// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
-// view hides them.
-function updateSectionStripSoon() {
-  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
-}
-// The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
-// its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
-// while nothing is typed: an empty filter lists every entry, and Enter must not pick the first of them - and ↓ moves
-// the focus onto it without choosing. On a result, ↑/↓ move between the results (↑ on the first goes back to the
-// field), Enter chooses (the row is a button), and Esc goes back to the field - and is not also taken by what Esc
-// closes (the overlay panel, the navigation sheet). An Enter or an arrow that an input method is composing with (Korean
-// typing commits its last syllable with Enter) is the method's, not ours. A key that moves the focus here makes the
-// keyboard the input the focus ring answers (html[data-input], platform/tooltip.ts): a field is clicked with the mouse
-// and typed in, and the first ↓ must show where the focus went.
-/** @returns the result rows (the unread-entries note is not one) */
-function outlineRows(box) {
-  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
-}
-// Wires one filter field to its list and its live region (outlineSay).
-function outlineFilter(field, box, status) {
-  const input = field,
-    keyed = () => {
-      document.documentElement.dataset.input = 'key';
-    },
-    mine = (event) =>
-      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
-  field.addEventListener('input', () => {
-    outlineList(box, input.value);
-    outlineSay(box, input.value, status);
-  });
-  field.addEventListener('keydown', (event) => {
-    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
-    // Nothing typed: the whole outline is listed, and none of it was asked for.
-    if (event.key === 'Enter' && !input.value.trim()) return;
-    const first = outlineRows(box)[0];
-    // Nothing found: the key is the field's own.
-    if (!first) return;
-    event.preventDefault();
-    keyed();
-    // The focus first: choosing in the sheet closes it and gives the focus back to where it was.
-    first.focus();
-    if (event.key === 'Enter') first.click();
-  });
-  box.addEventListener('keydown', (event) => {
-    const target = eventElement(event),
-      row = target ? target.closest('button[data-act="outline-page"]') : null;
-    if (!(row instanceof HTMLElement) || !mine(event)) return;
-    const rows = outlineRows(box),
-      at = rows.indexOf(row);
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      keyed();
-      field.focus();
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      keyed();
-      if (rows[at + 1]) rows[at + 1].focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      keyed();
-      if (at > 0) rows[at - 1].focus();
-      else field.focus();
-    }
-  });
-}
-// What a screen reader is told after each keystroke of a filter (a polite status): how many results, or that there are
-// none; nothing while the field is empty. The unread-entries note is not a result.
-function outlineSay(box, filterText, status) {
-  const count = outlineRows(box).length,
-    words = !String(filterText || '').trim()
-      ? ''
-      : count
-        ? translateTemplate('결과 {n}개', { n: count })
-        : translate('찾은 장·절이 없습니다.');
-  // The same words are not set again: a live region would read '없습니다' at every keystroke.
-  if (status.textContent !== words) status.textContent = words;
-}
-outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
-// each filter works on its own list only
-outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
-// The sheet's filter draws its list again with rows of other heights (a group's line): the open sheet is fitted to them
-// (refitFilteredSheet), so none is left cut. After the filter's own drawing, which is set up just above.
-$('#ns-outline-search').addEventListener('input', () => {
-  refitFilteredSheet();
-});
-// The person's hand on the panel (outlineHeld). A scroll inside a hold is theirs going on - a fling, a smooth wheel -
-// and extends it; a follow never runs inside one, so its own scroll does not hold anything. A hand on the panel stops a
-// glide, so nothing is heading anywhere any more (OUTLINE_AIM), and so do its end, a filter's new list, a panel closing
-// and another document (outlineForget).
-(function () {
-  const box = $('#outline'),
-    grip = $('#outline-grip'),
-    handled = () => {
-      OUTLINE_HANDLED = performance.now();
-      OUTLINE_AIM = null;
-    };
-  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
-    box.addEventListener(eventType, handled, { passive: true });
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
-    },
-    { passive: true },
-  );
-  box.addEventListener(
-    'scrollend',
-    () => {
-      OUTLINE_AIM = null;
-    },
-    { passive: true },
-  );
-  box.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
-  });
-  box.addEventListener('pointerleave', (event) => {
-    if (event.pointerType !== 'touch') {
-      OUTLINE_OVER = false;
-      outlineCatchUp();
-    }
-  });
-  // A task after a focusout, the focus has landed: it may be on another row.
-  box.addEventListener('focusout', () => {
-    setTimeout(outlineCatchUp, 0);
-  });
-  // The width grip stands beside the panel, and its press and keys are a hand on the panel all the same. A drag holds
-  // until it ends (outlineHeld), whatever its length; the timed hold runs from the release or the cancel, so an owed
-  // follow is made after it.
-  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
-    grip.addEventListener(eventType, () => {
-      handled();
-      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
-    });
-  // A press ends the keyboard's hold (html[data-input], platform/tooltip.ts) without a focusout when it lands where a
-  // press takes no focus: the pages leave it on the row. Not at once: this runs first of all, and a press in the panel
-  // or on its grip must hold before it looks.
-  document.addEventListener(
-    'pointerdown',
-    () => {
-      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
-    },
-    true,
-  );
-  // Typing is a hand on the panel, and the list drawn again owes its row. Emptied, the filter ends with no event of its
-  // own: it is made when this hold is over, with the focus left in the field.
-  $('#outline-search').addEventListener('input', () => {
-    handled();
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-  });
-  // Display none to shown: a panel opening, here and not in its toggle, so that a band change that brings it back
-  // counts too.
-  if (window.ResizeObserver)
-    new ResizeObserver(([event]) => {
-      const shown = event.contentRect.height > 0;
-      if (!shown) {
-        OUTLINE_OVER = false;
-        OUTLINE_AIM = null;
-      }
-      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
-      OUTLINE_SHOWN = shown;
-    }).observe(box);
-  // A row the keyboard walks to stops below the filter's band (frame.css), which the hint makes taller while it shows.
-  if (window.ResizeObserver) {
-    const find = $('#outline-find');
-    new ResizeObserver(() => {
-      box.style.scrollPaddingTop = find.offsetHeight + 'px';
-    }).observe(find);
-  }
-})();
-$('#left').addEventListener(
-  'scroll',
-  () => {
-    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    updateSectionStripSoon();
-  },
-  { passive: true },
-);
-// The reader taking over the pages lets go of a pick still on its way (dropOutlinePick); so does a new size of the
-// window.
-for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
-  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
-// A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
-window.addEventListener('keydown', (event) => {
-  const focused = document.activeElement;
-  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
-    dropOutlinePick();
-});
-// Sets OUTLINE_BUILD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineBuild(value) {
-  OUTLINE_BUILD = value;
-  return value;
-}
-// Sets OUTLINE_CUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineCut(value) {
-  OUTLINE_CUT = value;
-  return value;
-}
-// Sets OUTLINE_DOC, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setOutlineDoc(value) {
-  OUTLINE_DOC = value;
-  return value;
-}
-// Sets OUTLINE_ENTRIES, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setOutlineEntries(value) {
-  OUTLINE_ENTRIES = value;
-  return value;
-}
-// Sets OUTLINE_SELECTED, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setOutlineSelected(value) {
-  OUTLINE_SELECTED = value;
-  return value;
-}
-
 // ------------------------------------------------ How wide each page of a document is drawn beside the others
 // Pages keep the sizes they have on paper relative to each other (docs/handbook/viewer.md §PDF 영역 전용 확대), but a
 // page lying on its side in a manuscript of upright pages would make every other page smaller: fit-width fits the
@@ -19602,8 +19689,10 @@ function fitScale() {
 // (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
 // count are read again at the next frame: at the document's top a zoom brings another page under the reading line
 // without a scroll.
+// A new scale closes an open reference preview.
 function setScale(scale, save) {
-  const widest = widestPagePoints(),
+  const before = PAGE_SCALE,
+    widest = widestPagePoints(),
     bounds = widthBounds(fitWidth(), widest * POINT_PX);
   setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
   SCALE_UNBOUNDED = false;
@@ -19617,6 +19706,7 @@ function setScale(scale, save) {
     if (!META) return;
     saveScale();
   }
+  if (PAGE_SCALE !== before) dismissReference(); // its link moved, as at a scroll
   invalidateVectorDraws();
   drawZoom();
   if (META) updateSectionStripSoon();
@@ -20337,8 +20427,17 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
+/** Leave a document that has no PDF yet without one: its pages are not PNG in place of anything, there is no text to
+ * search, and the outline says why it is empty. */
+function showNoPdf() {
+  setVectorFailed(null);
+  $('#vec-chip').hidden = true;
+  searchOffer();
+  outlineUnread();
+}
 /** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
- * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. A document with
+ * no PDF yet asks for none. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -20347,7 +20446,10 @@ async function openVectorDocument() {
     cancelVectorDraw();
     return;
   }
-  if (!VECTOR_PDF.lib || !META) return;
+  if (!VECTOR_PDF.lib || !META) {
+    if (VECTOR_PDF.failed) outlineUnread(); // PDF.js did not load: no document's outline is read in this page
+    return;
+  }
   const gen = advanceVectorGeneration(),
     build = META.pages_build || '',
     pageCount = META.pages.length,
@@ -20365,6 +20467,10 @@ async function openVectorDocument() {
     setVectorDocument(null);
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
+    if (!pageCount) {
+      showNoPdf();
+      return;
+    }
     try {
       const opened = await trackVectorOpening(
         loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
@@ -20984,6 +21090,8 @@ function letHandleGo(handle, event, cancel) {
   grip.addEventListener('pointerdown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
+    // The drag is the first finger's: another that touches the handle meanwhile neither takes it over nor taps it.
+    if (drag && drag.id !== event.pointerId) return;
     hideTip();
     // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
     const closing = document.body.classList.contains('side-closing');
@@ -21007,7 +21115,7 @@ function letHandleGo(handle, event, cancel) {
   });
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT === LAYOUT_MODE.NARROW) {
       letHandleGo(grip, event, end);
       return;
     }
@@ -21021,10 +21129,11 @@ function letHandleGo(handle, event, cancel) {
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
-  // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
-  // in the min and blocked zones).
-  const end = (event, cancelled = event.type === 'pointercancel') => {
+  // The release: a cancel restores the state before the drag, and so does the panel having become the sheet meanwhile
+  // (a phone or a fold turned under the finger); a tap opens the rail or closes the panel; a rail drag opens past half
+  // the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum in the min and
+  // blocked zones).
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT === LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -21052,8 +21161,9 @@ function letHandleGo(handle, event, cancel) {
         applySideWidth();
         return;
       }
+      const width = currentSideWidth(); // opening re-fits the page, and draws the saved width for it
       setSide(true, true);
-      setSideWidth(currentSideWidth());
+      setSideWidth(width);
       return;
     }
     if (released.zone === 'collapse') {
@@ -21068,10 +21178,12 @@ function letHandleGo(handle, event, cancel) {
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
+    // Enter and Space held down are one press; the arrows go on with the key's repeats.
+    if (event.repeat && action.act !== 'width') return;
     if (action.act === 'collapse' || action.act === 'open') toggleSide();
     else if (action.act === 'cycle') cycleSideWidth();
     else {
@@ -21143,7 +21255,7 @@ function letHandleGo(handle, event, cancel) {
     handle.addEventListener('pointercancel', end);
   }
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const bounds = outlineBounds(),
       width = Math.round($('#outline').getBoundingClientRect().width);
     const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: bounds.min, End: bounds.max }[event.key];
@@ -21192,6 +21304,19 @@ function settleSheet(shown, deltaY, speed) {
     setSide(false, true);
   } else setSheetFraction(outcome.f);
 }
+// How the sheet stands when a drag takes it: open or folded, whether a height set while composing keeps it from the
+// composing lift, and whether it is low for a pin's place (pin-room) - all of which the drag changes as it goes.
+function sheetStand() {
+  return { open: SIDE_OPEN, kept: SHEET_KEPT, room: document.body.classList.contains('pin-room') };
+}
+// A cancelled drag puts the sheet back to how it stood.
+function putSheetBack(stood) {
+  setSheetKept(stood.kept);
+  if (SIDE_OPEN === stood.open) applySide();
+  else setSide(stood.open);
+  document.body.classList.toggle('pin-room', stood.room);
+  applySheet();
+}
 // The height a dragged sheet shows: never below 12% - or 30% while a draft is open, where it will stop anyway. A drag
 // ends the composing lift (keepSheet): from here the finger sets the height.
 function dragSheetTo(height) {
@@ -21234,6 +21359,7 @@ function dragSheetTo(height) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
+      stood: sheetStand(),
       pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
@@ -21245,7 +21371,7 @@ function dragSheetTo(height) {
   bar.addEventListener('pointerdown', (event) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT !== LAYOUT_MODE.NARROW) {
       letHandleGo(drag.el, event, end);
       return;
     }
@@ -21267,14 +21393,17 @@ function dragSheetTo(height) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event, cancelled = event.type === 'pointercancel') => {
+  // The sheet having become a panel meanwhile (the screen turned under the finger) ends the drag as a cancel does, but
+  // the panel stands as the new layout has it.
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT !== LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
     if (cancelled) {
-      if (released.moved) applySheet();
+      if (released.moved && LAYOUT === LAYOUT_MODE.NARROW) putSheetBack(released.stood);
+      else applySheet();
       return;
     }
     if (!released.moved) {
@@ -21294,7 +21423,7 @@ function dragSheetTo(height) {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+    if (LAYOUT !== LAYOUT_MODE.NARROW || withModifier(event)) return;
     const fraction = sheetFraction();
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -21304,15 +21433,21 @@ function dragSheetTo(height) {
       setSheetFraction(fraction - 0.05);
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      cycleSheet();
+      if (!event.repeat) cycleSheet(); // held down it is one press
     }
   });
 })();
+// Whether `from`, or a box between it and `box`, is scrolled down: a pull-down on it scrolls that inner box back first.
+function scrolledWithin(from, box) {
+  for (let element = from; element && element !== box; element = element.parentElement)
+    if (element.scrollTop > 0) return true;
+  return false;
+}
 // A pull-down that a scroll box at its top hands to its sheet (the phone sheet's content, the documents sheet): touch
 // events, because the browser cancels a pointer stream as soon as it starts its own scroll. The first move decides -
-// down, mostly vertical, the box at scrollTop 0, not in a text field or a nested scroller - and from then on the move
-// is the sheet's (preventDefault). ok(event) filters the touchstart; onMove(deltaY) follows; onEnd(deltaY, speed)
-// settles (deltaY null = cancelled; speed in px/ms, down positive).
+// down, mostly vertical, the box and every list inside it under the finger at scrollTop 0 (scrolledWithin), not in a
+// text field - and from then on the move is the sheet's (preventDefault). ok(event) filters the touchstart;
+// onMove(deltaY) follows; onEnd(deltaY, speed) settles (deltaY null = cancelled; speed in px/ms, down positive).
 function pullDown(
   box,
   ok,
@@ -21326,16 +21461,13 @@ function pullDown(
     (event) => {
       if (pull && pull.on) onEnd(null, 0);
       pull = null;
-      const touch = event.touches[0];
+      const touch = event.touches[0],
+        from = eventElement(event);
       // A second finger cancels a pull. The order control does not scroll and heads the list, where a pull starts, so
       // it is not skipped like the other segment controls.
-      if (
-        event.touches.length !== 1 ||
-        !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
-      )
+      if (event.touches.length !== 1 || !ok(event) || from?.closest('textarea,input,select:not(#list-order),pre,.seg'))
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, from, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -21348,7 +21480,8 @@ function pullDown(
         deltaY = touch.clientY - pull.y;
       if (!pull.on) {
         if (Math.hypot(deltaX, deltaY) < 8) return;
-        if (!(deltaY > 0 && deltaY > Math.abs(deltaX) && box.scrollTop <= 0 && event.cancelable)) {
+        const down = deltaY > 0 && deltaY > Math.abs(deltaX);
+        if (!(down && box.scrollTop <= 0 && !scrolledWithin(pull.from, box) && event.cancelable)) {
           pull = null;
           return;
         }
@@ -21377,7 +21510,8 @@ function pullDown(
 // The phone sheet: pulling its content down at the top lowers the sheet (nested scroll hand-off); the release is
 // sheetRelease().
 (function () {
-  let startHeight = 0;
+  let startHeight = 0,
+    stood = sheetStand();
   pullDown(
     $('#right'),
     (event) => {
@@ -21386,6 +21520,7 @@ function pullDown(
     },
     () => {
       startHeight = $('#right').getBoundingClientRect().height;
+      stood = sheetStand();
       document.body.classList.add('resizing');
       hideTip();
       endPress();
@@ -21393,8 +21528,12 @@ function pullDown(
     (deltaY) => dragSheetTo(startHeight - deltaY),
     (deltaY, speed) => {
       document.body.classList.remove('resizing');
-      if (deltaY === null) {
+      if (LAYOUT !== LAYOUT_MODE.NARROW) {
         applySheet();
+        return;
+      } // the sheet became a panel under the finger
+      if (deltaY === null) {
+        putSheetBack(stood);
         return;
       }
       setSwallowClick(Date.now() + 400);
@@ -21477,6 +21616,8 @@ function dismissOutcome(distance, size, speed) {
     setX(out === 'close' ? currentSideWidth() : 0);
     setTimeout(done, ms);
   };
+  // The panel lies over the page, where a swipe dismisses it.
+  const overlaid = () => LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN;
   panel.addEventListener('pointerdown', (event) => {
     // A second finger ends the swipe.
     if (!event.isPrimary) {
@@ -21485,7 +21626,7 @@ function dismissOutcome(distance, size, speed) {
       return;
     }
     swipe = null;
-    if (event.pointerType === 'mouse' || !(LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN)) return;
+    if (event.pointerType === 'mouse' || !overlaid()) return;
     if (eventElement(event)?.closest(SKIP)) return;
     swipe = {
       id: event.pointerId,
@@ -21524,7 +21665,8 @@ function dismissOutcome(distance, size, speed) {
     const released = swipe;
     swipe = null;
     if (released.axis !== 'x') return;
-    if (event.type === 'pointercancel' || draftOpen()) {
+    // Not overlaid any more: the screen turned under the finger, and the panel it became is not the swipe's to close.
+    if (event.type === 'pointercancel' || draftOpen() || !overlaid()) {
       settle('back');
       return;
     }
@@ -30650,7 +30792,12 @@ function sayArrival(answer) {
 // the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
 // of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
 // that comes before the draw (a document whose meta is still being read) lands at the draw.
+// The document on screen asked for while another is on its way ends that switch (endPendingSwitch).
 async function switchDocByTab(doc) {
+  if (doc === DOC) {
+    endPendingSwitch();
+    return;
+  }
   const ask = placeAsk(doc);
   if (!ask) {
     await switchDoc(doc, { keepMode: true });
@@ -30715,8 +30862,8 @@ function showManuscript() {
 }
 // Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
 // range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
-// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
-// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, beside the list the row was
+// pressed in (makePinRoom), flashing its boxes only when the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
 // not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
 // is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
 // nowhere, and a side with no line at all just switches.
@@ -30747,6 +30894,7 @@ async function goToSide(doc, side) {
     if (note)
       lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
   };
+  makePinRoom();
   if (doc === DOC) {
     showManuscript();
     land(false);
@@ -38418,7 +38566,7 @@ function skipCard(card, height) {
 // Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
 // they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
 // is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+// fallback face. The fonts PDF.js adds are not the list's.
 function lazyAgain() {
   const keep = listKeep();
   $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
@@ -39047,7 +39195,8 @@ function openMarkReview(id, keyboard, actions, piece) {
   );
   document.body.append(panel);
   const size = new ResizeObserver(placeMarkReview);
-  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  // The document's own size changes with a zoom that scrolls nothing, which moves the mark all the same.
+  for (const target of [panel, $('#left'), $('#doc'), $('#sel-mode')]) size.observe(target);
   signal.addEventListener('abort', () => size.disconnect());
   $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
@@ -40190,7 +40339,9 @@ function markBadgeSides() {
 // that moment passed over, Tab from #3 would go past #4 and #5 to #6, whose scroll then shows the two it passed. No
 // stop: a badge under the overlay panel (it runs the pages' height), one at the last page's foot the pages end before
 // bringing above the sheet, every badge with the sheet pulled up to the document bar. A scroll moves a badge and the
-// room it can go to alike, so it moves no stop. A badge whose centre a cover is over now (or one out of view with
+// room it can go to alike, so it moves no stop. A badge off the view's side, on a page zoomed wider than the view, is
+// judged where a sideways scroll brings it (markSlide): off to the side it has no cover in its columns, and brought in
+// by the browser alone it came to stand under one. A badge whose centre a cover is over now (or one out of view with
 // nowhere to show) is hidden (MARK_HIDDEN): a script's focus or the person's scroll can leave the focus on it, and its
 // description does not show (platform/tooltip.ts showTip) - one standing over it goes. The boxes are compared, not
 // hit-tested: a hit test per badge is too slow for a pass that a scroll pays every frame with many badges on screen;
@@ -40265,13 +40416,54 @@ function markShift(
   }
   return best;
 }
-function markCoverSkip() {
+// How far the pages scroll sideways (px, left negative) to bring the badge's box into the view's columns, MARK_EDGE px
+// clear of their ends where there is room, the scroll kept within [minSlide, maxSlide]: 0 for a badge that stands in them
+// already. The columns of a cover that runs the view's height (the overlay panel) are not among them. Pure.
+function markSlide(
+  badge,
+  view,
+  covers,
+  minSlide,
+  maxSlide,
+) {
+  if (badge.left >= view.left && badge.right <= view.right) return 0;
+  let { left, right } = view;
+  for (const cover of covers) {
+    if (cover.top > view.top || cover.bottom < view.bottom) continue;
+    if (cover.left > left) right = Math.min(right, cover.left);
+    else left = Math.max(left, cover.right);
+  }
+  const margin = Math.max(0, Math.min(MARK_EDGE, (right - left - (badge.right - badge.left)) / 2));
+  const slide = badge.left < left + margin ? badge.left - left - margin : Math.max(0, badge.right - right + margin);
+  return Math.min(maxSlide, Math.max(minSlide, slide));
+}
+/** What the pages can still scroll, up and to the left negative. */
+function markReach() {
   const pane = $('#left');
-  if (!pane) return;
+  return {
+    left: -pane.scrollLeft,
+    right: pane.scrollWidth - pane.clientWidth - pane.scrollLeft,
+    up: -pane.scrollTop,
+    down: pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+  };
+}
+/** How far the pages scroll sideways (markSlide) and down (markShift) to bring a badge to where it shows; down is null
+ * where they cannot. Pure. */
+function markWay(
+  badge,
+  view,
+  covers,
+  reach,
+) {
+  const slide = markSlide(badge, view, covers, reach.left, reach.right),
+    slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
+  return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
+}
+function markCoverSkip() {
+  if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
-    minScroll = -pane.scrollTop,
-    maxScroll = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+    reach = markReach();
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
@@ -40279,7 +40471,7 @@ function markCoverSkip() {
     const centerX = rect.left + rect.width / 2,
       centerY = rect.top + rect.height / 2;
     // a stop while the pages can bring it to where it shows, whether in view or not
-    const stop = markShift(rect, view, covers, minScroll, maxScroll) === null ? -1 : 0;
+    const stop = markWay(rect, view, covers, reach).shift === null ? -1 : 0;
     return {
       stop,
       hid:
@@ -40303,23 +40495,17 @@ function markCoverSkip() {
       break;
     }
 }
-// Scrolls the pages to bring a badge to where it shows (markShift), when they can. It shows something, so a jump on its
+// Scrolls the pages to bring a badge to where it shows (markWay), when they can. It shows something, so a jump on its
 // way ends first (endJumpForScroll): its settling would glide the pages back.
 function markReveal(badge) {
   const pane = $('#left'),
     view = markView(),
     rect = badge.getBoundingClientRect();
   if (!rect.width) return;
-  const shift = markShift(
-    rect,
-    view,
-    markCoverBoxes(view),
-    -pane.scrollTop,
-    pane.scrollHeight - pane.clientHeight - pane.scrollTop,
-  );
-  if (!shift) return;
+  const { slide, shift } = markWay(rect, view, markCoverBoxes(view), markReach());
+  if (shift === null || !(shift || slide)) return;
   endJumpForScroll();
-  pane.scrollBy({ top: shift, behavior: 'instant' });
+  pane.scrollBy({ left: slide, top: shift, behavior: 'instant' });
 }
 // Tab and Shift+Tab bring the badge they reach to where it shows. The browser scrolls a focused control into the pages'
 // box only, and on the tablet's or the phone's sheet, under its status line or its closed bar, that can be out of
@@ -41256,10 +41442,19 @@ function watchPinPlacement() {
       if (cover) coverResize.observe(cover, { box: 'border-box' });
     }
   }
-  document.fonts.addEventListener('loadingdone', (event) => {
-    if (!$$('#list .pin.card.lazy').length) return;
+  // How many of the faces the list is set in are in; the fonts PDF.js adds are not the list's.
+  const listFacesIn = () => {
     const listFonts = getComputedStyle($('#list')).fontFamily;
-    if (event.fontfaces.some((face) => listFonts.includes(face.family.replace(/^["']|["']$/g, '')))) lazyAgain();
+    return [...PAGE_FONTS].filter(
+      (face) => face.status === 'loaded' && listFonts.includes(face.family.replace(/^["']|["']$/g, '')),
+    ).length;
+  };
+  let knownFaces = listFacesIn();
+  onFontsIn(() => {
+    const facesIn = listFacesIn(),
+      cameIn = facesIn !== knownFaces;
+    knownFaces = facesIn;
+    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
@@ -46095,6 +46290,73 @@ function leaveReasonOffPage(page) {
   if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
 }
 
+/** Scroll keys pressed where nothing scrolls by them: the document on screen takes them (viewer.md §문서의 스크롤 키). */
+
+/** The changes view's scrollers; one is on screen at a time, and on a narrow screen the body around them may scroll. */
+const CHANGES_SCROLLERS = [
+  '#revision-pdf',
+  '#revision-overlay',
+  '#revision-rendered',
+  '#revision-diff',
+  '#revision-source',
+  '#revision-body',
+];
+/** The buttons of the bars around the document: its tabs, the views, the tools. */
+const BAR_BUTTONS = '#doc-nav button,#section-strip button,#revision-controls button,.panel-reopen,.outline-close';
+/** What the last press of the pointer landed on, or null before the first. */
+let pressed = null;
+
+/** Whether an element has more than it shows and scrolls it up and down. */
+function scrollsDown(element) {
+  return element.scrollHeight > element.clientHeight + 1 && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY);
+}
+/** The scroller of the document on screen: the changes' while they are open, else the pages'; null when it has no more
+ * than it shows. */
+function documentScroller() {
+  if (!document.body.classList.contains('revision-open')) return scrollsDown($('#left')) ? $('#left') : null;
+  return (
+    CHANGES_SCROLLERS.map((selector) => findMaybe(document, selector, HTMLElement)).find(
+      (scroller) =>
+        !!scroller && scroller.getClientRects().length > 0 && scrollsDown(scroller),
+    ) || null
+  );
+}
+/** The nearest scroller around an element: the one a browser scrolls by a key that goes to that element. */
+function scrollerAround(from) {
+  for (let at = from?.isConnected ? from : null; at && at !== document.body; at = at.parentElement)
+    if (at.getClientRects().length > 0 && scrollsDown(at)) return at;
+  return null;
+}
+/** Give the document's scroller the focus before the key's own default, so that the browser scrolls it by its own steps.
+ * A browser gives a scroll key to what has the focus, else to the last press (not Firefox), else to the window, which
+ * does not scroll here: no key moved a document that had just been opened, nor one chosen by its tab, whose button
+ * keeps the focus. Space presses a button, a key in a field is the field's, and a dialog or a list laid over the
+ * document keeps its keys. */
+function scrollDocumentByKey(event) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || imeKey(event)) return;
+  if (!SCROLL_KEYS.has(event.key) || (event.shiftKey && event.key !== ' ')) return;
+  if (findMaybe(document, 'dialog[open]', HTMLElement) || typingNow()) return;
+  const focused = document.activeElement === document.body ? null : document.activeElement;
+  if (focused && (event.key === ' ' || !focused.matches(BAR_BUTTONS))) return;
+  const scroller = documentScroller(),
+    own = scrollerAround(focused || pressed);
+  if (!scroller || (own && own !== scroller)) return;
+  if (scroller === $('#left')) searchToPage();
+  else focusHold(scroller);
+}
+
+/** Register the rule. After the other key listeners, so that a key one of them took is left alone. */
+function listenToScrollKeys() {
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      pressed = event.target instanceof Element ? event.target : null;
+    },
+    true,
+  );
+  window.addEventListener('keydown', scrollDocumentByKey);
+}
+
 // ------------------------------------------------ PDF-area-only zoom - docs/handbook/viewer.md §PDF 영역 전용 확대
 // Browser zoom would also enlarge the sidebar and tool bar, so zoom input over the PDF area is intercepted to change
 // only the pages' scale (PAGE_SCALE).
@@ -46699,7 +46961,8 @@ function pickSelection(tapTarget) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let startLines = linesAt(range.startContainer),
+    let start = range.startContainer,
+      startLines = linesAt(start),
       endLines = linesAt(range.endContainer);
     if (!startLines || !endLines) return false;
     // A selection that ends before any character of its last line (a triple click ends at the start of the next block)
@@ -46710,6 +46973,16 @@ function pickSelection(tapTarget) {
     if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
       const before = endLines.lo - 1;
       endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
+    }
+    // Nor does one that starts past everything its first line shows: a drag from a line's first letter starts, in
+    // Safari, at the end of the line before. It starts at the next line that it takes something of.
+    if (endLines.lo > startLines.hi && takesNothingOfStart(range)) {
+      const next = lineAfter(start),
+        nextLines = next ? linesAt(next) : null;
+      if (next && nextLines && nextLines.lo <= endLines.lo) {
+        start = next;
+        startLines = nextLines;
+      }
     }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
@@ -46723,7 +46996,7 @@ function pickSelection(tapTarget) {
     const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
-      blockAt(range.startContainer),
+      blockAt(start),
       blockAt(range.endContainer),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
@@ -46865,16 +47138,44 @@ function showInertTip(element) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-// Whether the range takes no visible character of the line (or block) its end is in.
+// The line (or block) element a point stands in.
+function lineHost(node) {
+  const element = node instanceof Element ? node : node.parentElement;
+  return element && (element.closest('[data-line]') || element.closest('[data-lo]'));
+}
+// Whether part, a range inside host, shows nothing: no visible character, and nothing that is drawn without one.
+function showsNothing(part, host) {
+  if (part.toString().trim()) return false;
+  return !Array.from(host.querySelectorAll('img,svg,canvas,hr')).some((drawn) => part.intersectsNode(drawn));
+}
+// Whether the range takes nothing of the line (or block) its end is in.
 function takesNothingOfEnd(range) {
-  const element = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
-  if (!element) return false;
-  const host = element.closest('[data-line]') || element.closest('[data-lo]');
+  const host = lineHost(range.endContainer);
   if (!host) return false;
   const head = document.createRange();
   head.setStart(host, 0);
   head.setEnd(range.endContainer, range.endOffset);
-  return !head.toString().trim();
+  return showsNothing(head, host);
+}
+// Whether the range takes nothing of the line (or block) its start is in.
+function takesNothingOfStart(range) {
+  const host = lineHost(range.startContainer);
+  if (!host) return false;
+  const tail = document.createRange();
+  tail.setStart(range.startContainer, range.startOffset);
+  tail.setEnd(host, host.childNodes.length);
+  return showsNothing(tail, host);
+}
+// The first line (or block without lines of its own) after the one node stands in; undefined after the last.
+function lineAfter(node) {
+  const host = lineHost(node);
+  return lineElements().find(
+    (element) =>
+      !!host &&
+      !!(host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      !host.contains(element) &&
+      !element.querySelector('[data-line],[data-lo]'),
+  );
 }
 /** Register the mouse and touch handlers that turn picks in the document into source ranges. */
 function listenToMarkdownSelection() {
@@ -51558,11 +51859,6 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
   return width;
 }
 
-// The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds it,
-// often while the page still starts, and the listeners on it go with it: no font that came after that was heard of
-// (watchVerdictFonts).
-const PAGE_FONTS = document.fonts;
-
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
@@ -51810,18 +52106,6 @@ function measureInsetRight() {
   const inset = Math.max(0, Math.round(edge - right));
   if (!message) CARDS_ROOM = { width: isClosed ? window.innerWidth : 0, inset };
   return inset;
-}
-
-// Fits the lines again (refitForFonts) each time the web fonts that began to load are in: those on their way as the page
-// starts, and later ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts
-// begin to load and never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
-// FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had.
-function watchVerdictFonts() {
-  const fitOnceIn = () => {
-    PAGE_FONTS.ready.then(refitForFonts);
-  };
-  PAGE_FONTS.addEventListener('loading', fitOnceIn);
-  fitOnceIn();
 }
 
 // Digits typed into a focused field are text. Update the reading line's key marks after focus moves.
@@ -57739,6 +58023,7 @@ function listenToSplitGrip() {
   });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
+    if (withModifier(event)) return;
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',
@@ -58143,7 +58428,7 @@ watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);
@@ -58938,9 +59223,12 @@ document.addEventListener('keydown', (event) => {
         target.tagName === 'INPUT' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable);
-  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser inside an input
-  // field.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && !isMarkdownDoc()) {
+  // The page's shortcuts are for the page: never inside an input field, nor behind an open dialog, which covers the page
+  // until it is closed (every dialog here is modal).
+  const onPage = !inField && !document.querySelector('dialog[open]');
+  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser off the page:
+  // it enlarges a dialog's text.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && onPage && !isMarkdownDoc()) {
     const zoomAction = zoomKey(event); // a Markdown document's text zooms with the browser
     if (zoomAction) {
       if (document.body.classList.contains('revision-open')) {
@@ -58952,9 +59240,8 @@ document.addEventListener('keydown', (event) => {
     }
   }
   // Document switching (multiple documents): Ctrl+PgUp/PgDn is previous/next, Alt+1...9 is that index (event.code -
-  // Option+digit on Mac produces a different character). The selector uses default keyboard handling. Global shortcuts
-  // are never used inside an input field.
-  if (multiDoc() && !inField) {
+  // Option+digit on Mac produces a different character). The selector uses default keyboard handling.
+  if (multiDoc() && onPage) {
     if (event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault();
       closePageList(false);
@@ -58973,16 +59260,15 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
-  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이) - not
-  // inside a text field.
+  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이).
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
-    !inField &&
+    onPage &&
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
     return;
   }
   // A save key held down is one press: while the place is still being found the next press takes the queued save back
@@ -59301,4 +59587,5 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+listenToScrollKeys(); // the last key listener: a key any other one took is left alone
 boot();

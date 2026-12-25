@@ -38,6 +38,8 @@ function updateStaleBadge(meta: Meta) {
   badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
   rebuildButton.classList.add('btn-default');
 }
+// Why main sync did not happen, in words, by the reason that the server names (limn.sync.rules: every SkipReason and
+// FailReason, and the reasons of the statuses that no pull answers).
 const SYNC_REASON: Record<string, string> = {
   not_git: 'Git 저장소가 아닙니다',
   no_upstream: 'main 업스트림이 없습니다',
@@ -47,10 +49,18 @@ const SYNC_REASON: Record<string, string> = {
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
+  merge_timeout: '받은 main을 합치는 시간이 초과됐습니다',
+  locked: 'Git 저장소가 잠겨 있습니다(index.lock)',
+  merge_failed: '받은 main을 원고 폴더에 합치지 못했습니다',
   unexpected: '동기화 중 오류가 났습니다',
   building: '다른 PDF 빌드가 진행 중입니다',
   build_failed: '새 원고의 PDF 빌드가 실패했습니다',
 };
+// What follows the reason of a sync that did not happen: that the PDF built before may be on screen. Nothing in a document
+// the browser draws from its source, which has no PDF.
+function oldPdfNote() {
+  return isMarkdownDoc() ? '' : ' · ' + translate('기존 PDF가 보일 수 있습니다');
+}
 // The main sync badge (--git-pull) from a meta's `sync` {state, reason}: hidden when off or current, a warning when
 // blocked or failed. It also keeps the sync for the status line (STATUS_SYNC), which words the same state on compact
 // bands.
@@ -76,9 +86,7 @@ function updateSyncBadge(sync: SyncStatus | null | undefined) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason
-    ? badge.textContent + ' · ' + reason + ' · ' + translate('기존 PDF가 보일 수 있습니다')
-    : badge.textContent;
+  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
 }
 // An agent identity (role agent): it neither deletes nor restores a verdict pin (D16, 403 verdict_human), so it is
 // offered neither.
@@ -180,4 +188,13 @@ function commitShown(head: string) {
   const text = String(head == null ? '' : head).trim();
   return text === '-' || text === '?' ? '' : text;
 }
-export { SYNC_REASON, canConfirmReview, confirmAccessText, drawMeta, isAgentRole, updateStaleBadge, updateSyncBadge };
+export {
+  SYNC_REASON,
+  canConfirmReview,
+  confirmAccessText,
+  drawMeta,
+  isAgentRole,
+  oldPdfNote,
+  updateStaleBadge,
+  updateSyncBadge,
+};

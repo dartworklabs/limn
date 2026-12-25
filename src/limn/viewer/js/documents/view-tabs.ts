@@ -16,6 +16,7 @@ import { LANG, translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
+import { onFontsIn } from '../platform/fonts.ts';
 import { $, $$, eventElement, findAll, findElement, findMaybe, focusedElement, isDisabled } from '../platform/dom.ts';
 import { docInfo, pdoc, isMarkdownDoc } from './state.ts';
 import { pageNavigation, markdownSurface, documentNavigation, splitPane } from './state-seams.ts';
@@ -493,7 +494,7 @@ if (window.ResizeObserver) {
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
-document.fonts.addEventListener('loadingdone', docFit);
+onFontsIn(docFit);
 // The row is a scroll box only for how it is painted (frame.css): it never scrolls. The current link's bar reaches 1px
 // under it, which a browser lets keys scroll after a press in the row (moving the links up 1px) - undone at once - and
 // for which Firefox gives the row a Tab stop of its own, a ring round all the links (index.html takes it out of the Tab

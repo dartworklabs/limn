@@ -118,7 +118,7 @@ function skipCard(card: HTMLElement, height: string) {
 // Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
 // they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
 // is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+// fallback face. The fonts PDF.js adds are not the list's.
 function lazyAgain() {
   const keep = listKeep();
   $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));

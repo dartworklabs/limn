@@ -19,6 +19,7 @@ import {
   setVectorCurrent,
   setVectorFirstDrawn,
 } from './state-vector.ts';
+import { outlineUnread } from './view-outline.ts';
 import { readMarkedPage } from './view-quote.ts';
 import { dismissReference } from './view-reference.ts';
 import { readReferences, releaseReferences } from './view-reference-links.ts';
@@ -31,7 +32,8 @@ function closeVectorDocument(doc: PdfDocument | null) {
     doc.loadingTask.destroy();
   } catch (error) {}
 }
-// Gives up on vector drawing for the document on screen: the pages stay PNG, and #vec-chip says why.
+// Gives up on vector drawing for the document on screen: the pages stay PNG, #vec-chip says why, and an outline that was
+// still to be read says that it was not (outlineUnread).
 function failVector(message: string, cause?: unknown) {
   setVectorFailed(message);
   advanceVectorGeneration();
@@ -40,8 +42,9 @@ function failVector(message: string, cause?: unknown) {
   forgetVectorDocument(VECTOR_PDF.doc);
   closeVectorDocument(VECTOR_PDF.doc);
   setVectorDocument(null);
-  // No PDF to read: no search.
+  // No PDF to read: no search, and no outline.
   searchOffer();
+  outlineUnread();
   const chip = $('#vec-chip');
   chip.hidden = false;
   chip.dataset.tip = translateTemplate(

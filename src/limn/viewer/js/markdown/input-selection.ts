@@ -19,7 +19,8 @@ function pickSelection(tapTarget: EventTarget | null) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let startLines = linesAt(range.startContainer),
+    let start = range.startContainer,
+      startLines = linesAt(start),
       endLines = linesAt(range.endContainer);
     if (!startLines || !endLines) return false;
     // A selection that ends before any character of its last line (a triple click ends at the start of the next block)
@@ -30,6 +31,16 @@ function pickSelection(tapTarget: EventTarget | null) {
     if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
       const before = endLines.lo - 1;
       endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
+    }
+    // Nor does one that starts past everything its first line shows: a drag from a line's first letter starts, in
+    // Safari, at the end of the line before. It starts at the next line that it takes something of.
+    if (endLines.lo > startLines.hi && takesNothingOfStart(range)) {
+      const next = lineAfter(start),
+        nextLines = next ? linesAt(next) : null;
+      if (next && nextLines && nextLines.lo <= endLines.lo) {
+        start = next;
+        startLines = nextLines;
+      }
     }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
@@ -43,7 +54,7 @@ function pickSelection(tapTarget: EventTarget | null) {
     const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
-      blockAt(range.startContainer),
+      blockAt(start),
       blockAt(range.endContainer),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
@@ -185,16 +196,44 @@ function showInertTip(element: HTMLElement) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-// Whether the range takes no visible character of the line (or block) its end is in.
-function takesNothingOfEnd(range: Range) {
-  const element = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
-  if (!element) return false;
-  const host = element.closest('[data-line]') || element.closest('[data-lo]');
+// The line (or block) element a point stands in.
+function lineHost(node: Node): Element | null {
+  const element = node instanceof Element ? node : node.parentElement;
+  return element && (element.closest('[data-line]') || element.closest('[data-lo]'));
+}
+// Whether part, a range inside host, shows nothing: no visible character, and nothing that is drawn without one.
+function showsNothing(part: Range, host: Element): boolean {
+  if (part.toString().trim()) return false;
+  return !Array.from(host.querySelectorAll('img,svg,canvas,hr')).some((drawn) => part.intersectsNode(drawn));
+}
+// Whether the range takes nothing of the line (or block) its end is in.
+function takesNothingOfEnd(range: Range): boolean {
+  const host = lineHost(range.endContainer);
   if (!host) return false;
   const head = document.createRange();
   head.setStart(host, 0);
   head.setEnd(range.endContainer, range.endOffset);
-  return !head.toString().trim();
+  return showsNothing(head, host);
+}
+// Whether the range takes nothing of the line (or block) its start is in.
+function takesNothingOfStart(range: Range): boolean {
+  const host = lineHost(range.startContainer);
+  if (!host) return false;
+  const tail = document.createRange();
+  tail.setStart(range.startContainer, range.startOffset);
+  tail.setEnd(host, host.childNodes.length);
+  return showsNothing(tail, host);
+}
+// The first line (or block without lines of its own) after the one node stands in; undefined after the last.
+function lineAfter(node: Node): HTMLElement | undefined {
+  const host = lineHost(node);
+  return lineElements().find(
+    (element) =>
+      !!host &&
+      !!(host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      !host.contains(element) &&
+      !element.querySelector('[data-line],[data-lo]'),
+  );
 }
 /** Register the mouse and touch handlers that turn picks in the document into source ranges. */
 function listenToMarkdownSelection() {

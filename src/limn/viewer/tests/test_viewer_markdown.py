@@ -959,6 +959,36 @@ class Picking(MarkdownBase):
             ["raw", fixture_line("인용 첫"), fixture_line("인용 둘째")],
         )
 
+    def test_an_end_that_takes_nothing_of_its_line_leaves_that_line_out(self):
+        """A selection takes the lines it shows something of. Safari puts the start of a drag that begins at a line's first
+        letter at the end of the line before, so the pick began a line too early there and its block with it; an end at a
+        line's first letter left that line out already. A picture has no letters and is something all the same: a selection
+        that ends after one or begins before one takes its line."""
+        page = self.open_md()
+        picture = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>'
+        page.route("**/api/asset?**", lambda route: route.fulfill(body=picture, content_type="image/svg+xml"))
+        self.write("첫째 줄\n둘째 줄 ![그림](p.png)\n![그림](p.png) 셋째 줄\n\n다음 문단.\n넷째 줄\n")
+        self.redraw(page)
+        until(page, "[...document.querySelectorAll('#md img')].filter(i=>i.complete&&i.naturalWidth).length===2")
+        pick = (
+            "([from,to])=>{const line=n=>document.querySelector(`#md [data-line='${n}']`),r=document.createRange();"
+            "const put=([n,at],start)=>{const l=line(n),img=l.querySelector('img');let e=img;while(e&&e.parentNode!==l)e=e.parentNode;"
+            "const k=at==='first'?0:at==='last'?l.childNodes.length:[...l.childNodes].indexOf(e)+(at==='after'?1:0);"
+            "start?r.setStart(l,k):r.setEnd(l,k);};put(from,true);put(to,false);"
+            "const s=getSelection();s.removeAllRanges();s.addRange(r);discardSelection();s.removeAllRanges();s.addRange(r);"
+            "const c=pickSelection(null)&&COMPOSE.current;return c&&[[c.lo,c.hi],c.levels.map(l=>[l.lo,l.hi])];}"
+        )
+        for name, ends, lines, levels in (
+            ("start past a line", ((1, "last"), (3, "last")), [2, 3], [[2, 3], [1, 3]]),
+            ("start past a paragraph", ((3, "last"), (6, "last")), [5, 6], [[5, 6]]),
+            ("start before a line's last picture", ((2, "before"), (3, "last")), [2, 3], [[2, 3], [1, 3]]),
+            ("end after a line's first picture", ((2, "first"), (3, "after")), [2, 3], [[2, 3], [1, 3]]),
+            ("end before a line's first picture", ((1, "first"), (3, "before")), [1, 2], [[1, 2], [1, 3]]),
+            ("nothing but the break between two lines", ((1, "last"), (2, "first")), [1, 1], [[1, 1], [1, 3]]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(page.evaluate(pick, [list(end) for end in ends]), [lines, levels])
+
     def test_a_triple_click_picks_its_lines_when_each_press_lands_before_the_last_ones_pick(self):
         """A triple click on the quote's first line picks the quote's two lines at the chosen-lines rung even when each
         press lands before the page has run the pick the release before it deferred - a busy page, where the browser takes

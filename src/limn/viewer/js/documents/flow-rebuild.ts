@@ -26,7 +26,7 @@ import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
 import { $, badgeFocus, badgeRefocus, findAll, findElement } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
-import { docInfo, withDocQuery } from './state.ts';
+import { docInfo, noPdfYet, withDocQuery } from './state.ts';
 import { drawDocTabs } from './view-tabs.ts';
 import { changesView, documentPins, documentWork, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
 import { topAnchor, restoreAnchor } from '../layout/flow.ts';
@@ -177,14 +177,13 @@ function rebuildSources(doc: string | null): string[] {
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build: BuildStatus): string {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).

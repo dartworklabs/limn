@@ -12,16 +12,16 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { LINE, announce, holdLine, lineVisible, noticeButtons, noticeIcon } from '../platform/notices.ts';
 import { hideTip, showTipText } from '../platform/tooltip.ts';
-import { SYNC_REASON } from './view-meta.ts';
+import { SYNC_REASON, oldPdfNote } from './view-meta.ts';
 import { POLL_FAILS, versionOutdated } from './flow-connection.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildUnchanged, SHOWN_BUILD } from './state-build.ts';
 import { EVENT_TYPE, NOTICE_DOT, NOTICE_KIND, tableEntry } from '../platform/tables.ts';
 import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
 import { BUILD_STATE, LAYOUT_BAND, LAYOUT_MODE, STATUS_KIND, SYNC_STATE } from '../app/rules-tables.ts';
-import { isViewer, STATUS_SYNC } from './state.ts';
+import { isViewer, noPdfYet, STATUS_SYNC } from './state.ts';
 import { offlineQueue } from './state-seams.ts';
-let STATUS_SIG = ''; // the drawn item's kind, action and count
+let STATUS_SIG = ''; // what the line's marks and buttons were drawn from (statusSig); its text is written at every draw
 // the number of the message the line shows (0: none, or another item): lineNote reads out one it does not
 let STATUS_TOP = 0;
 // a passing answer (no changes) stays on the line as long as an undo's window (NOTICE_MS)
@@ -38,10 +38,10 @@ function statusProgress(progress: PagesDrawn | null | undefined) {
     : null;
 }
 
-// The items the status line shows for an input {notices, build, buildErr, offline, sync, stale, png, canRebuild,
+// The items the status line shows for an input {notices, build, buildErr, noPdf, offline, sync, stale, png, canRebuild,
 // unchanged} (statusInput), highest priority first - errors before information (docs/handbook/viewer.md §알림 자리,
 // rule 1): the line's error messages (alert, or kind ERR), newest first (notices, platform/notices.ts LINE; act
-// 'notice'); the last build failed or had LaTeX errors; the connection is lost; the server runs another Limn than this
+// 'notice'); the last build failed (noPdf: with no earlier PDF to show) or had LaTeX errors; the connection is lost; the server runs another Limn than this
 // page (outdated: its version, [새로 고침], documents/flow-updates.ts); the line's other messages, newest first; a
 // build runs (rendering in the page render, else building); main sync is blocked; this tab's rebuild changed nothing
 // (unchanged, for STATUS_TRANSIENT_MS); the PDF is older than its source - not while a build runs, which clears it, nor
@@ -52,7 +52,7 @@ function statusProgress(progress: PagesDrawn | null | undefined) {
 // of total - is looked up, not compared. Pure. One item of the status line (statusList), by its kind.
 type StatusItem =
   | { kind: 'notice'; notice: Notice; act: string }
-  | { kind: 'failed'; act: string }
+  | { kind: 'failed'; noPdf: boolean; act: string }
   | { kind: 'errors'; n: number; act: string }
   | { kind: 'offline'; act: null }
   | { kind: 'queued'; n: number; held: number; act: string | null }
@@ -83,7 +83,7 @@ function statusList(input: ReturnType<typeof statusInput>) {
     .filter(alert)
     .forEach((notice: Notice) => out.push({ kind: STATUS_KIND.NOTICE, notice: notice, act: 'notice' }));
   if (buildError && buildError.state === BUILD_STATE.FAIL)
-    out.push({ kind: STATUS_KIND.FAILED, act: 'build-err-reopen' });
+    out.push({ kind: STATUS_KIND.FAILED, noPdf: !!input.noPdf, act: 'build-err-reopen' });
   else if (buildError && buildError.state === BUILD_STATE.OK_ERRORS)
     out.push({ kind: STATUS_KIND.ERRORS, n: (buildError.errors || []).length, act: 'build-err-reopen' });
   if (input.offline) out.push({ kind: STATUS_KIND.OFFLINE, act: null });
@@ -188,7 +188,11 @@ function statusText(item: StatusItem, fit: 'long' | 'short') {
       return [long && notice.desc ? notice.title + ' · ' + notice.desc : notice.title, ''];
     } // already in the UI language
     case STATUS_KIND.FAILED:
-      return [long ? translate('빌드 실패 · 이전 PDF를 보는 중') : translate('빌드 실패'), ''];
+      if (!long) return [translate('빌드 실패'), ''];
+      return [
+        item.noPdf ? translate('빌드 실패 · 아직 PDF가 없습니다') : translate('빌드 실패 · 이전 PDF를 보는 중'),
+        '',
+      ];
     case STATUS_KIND.ERRORS:
       return [
         long
@@ -336,6 +340,7 @@ function statusInput() {
     notices: LINE,
     build: SHOWN_BUILD.cur,
     buildErr: SHOWN_BUILD.error,
+    noPdf: noPdfYet(),
     offline: POLL_FAILS >= 2,
     queued: offlineQueue().queued(),
     held: offlineQueue().held(),
@@ -362,11 +367,30 @@ function buildUnchanged(build: BuildStatus) {
   }, STATUS_TRANSIENT_MS);
 }
 
+// What the marks and buttons of a line drawn from list depend on - all but the ticking text: the first item with what its
+// icon and its action's tip come from, how many wait behind it, and whether a build runs (the bar). A build can begin
+// or end behind a message that stays first with as many items as before. Pure.
+function statusSig(list: StatusItem[], running: boolean) {
+  const [top] = list,
+    notice = itemNotice(top);
+  return JSON.stringify([
+    top.kind,
+    top.act,
+    list.length,
+    running,
+    // a message turned into a warning (noticeLate) takes its icon
+    notice && [notice.n, notice.kind],
+    top.kind === STATUS_KIND.SYNC && top.state,
+    top.kind === STATUS_KIND.SYNC_BLOCKED && top.reason,
+    top.kind === STATUS_KIND.QUEUED && top.held > 0,
+  ]);
+}
+
 // Draws the status line from statusInput() - the items the band shows (statusShown): the first item with its icon, its
 // text (the long form, the short one where the long does not fit and always in the short band's top row, then an
 // ellipsis), '+N' for the rest and its action (a message's and its [x]), and a 2px progress bar while a build runs -
-// counted when the build gives its progress, else one that does not know its end, all in .st-body, drawn again when the
-// item, its action or the count changes. The spoken label is a separate live node (.st-sr) that stays: every draw puts
+// counted when the build gives its progress, else one that does not know its end, whichever item is first - all in
+// .st-body, drawn again when what it is drawn from changes (statusSig). The spoken label is a separate live node (.st-sr) that stays: every draw puts
 // the item's label there, and its text changes - and is read out - only when the label does, never for a redraw or the
 // ticking numbers; an alert (an error message, a warning whose banner had no place on screen, a failed build, a lost
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
@@ -411,17 +435,7 @@ function drawStatus() {
     lineVisible(false);
     return;
   } // hidden: it holds nothing
-  const sig =
-    top.kind +
-    '|' +
-    (top.act || '') +
-    '|' +
-    list.length +
-    '|' +
-    ((top.kind === STATUS_KIND.SYNC && top.state) || '') +
-    '|' +
-    // a message turned into a warning (noticeLate) takes its icon
-    (topNotice ? topNotice.n + '|' + topNotice.kind : '');
+  const sig = statusSig(list, running);
   if (sig !== STATUS_SIG) {
     STATUS_SIG = sig;
     const more =
@@ -455,7 +469,7 @@ function drawStatus() {
   refocusStatus(focused);
   const bar = box.querySelector('.st-bar');
   if (!bar) return;
-  const progress = top.kind === STATUS_KIND.BUILDING || top.kind === STATUS_KIND.RENDERING ? top.progress : null,
+  const progress = statusProgress(SHOWN_BUILD.cur && SHOWN_BUILD.cur.progress),
     { done, total } = progress || { done: 0, total: 0 },
     percent = progress ? Math.round((done / total) * 100) : null;
   bar.classList.toggle('indet', percent === null);
@@ -508,16 +522,10 @@ function drawStatusList(list: StatusItem[]) {
   );
 }
 // The sentence [이유] of blocked main sync explains: main sync is blocked, why (SYNC_REASON), and that the previous PDF
-// may be showing. Only translate/translateTemplate beyond its argument.
+// may be showing where there is one (oldPdfNote).
 function syncWhyText(sync: SyncStatus | null) {
   const reason = (sync && sync.reason) || '';
-  return (
-    translate('main 동기화 막힘') +
-    ' — ' +
-    translate(SYNC_REASON[reason] || reason) +
-    ' · ' +
-    translate('기존 PDF가 보일 수 있습니다')
-  );
+  return translate('main 동기화 막힘') + ' — ' + translate(SYNC_REASON[reason] || reason) + oldPdfNote();
 }
 // [이유] of blocked main sync: its sentence (syncWhyText, also the button's description) shown right at the button -
 // or, pressed in the '+N' list, which has just folded, at the line - and read out.

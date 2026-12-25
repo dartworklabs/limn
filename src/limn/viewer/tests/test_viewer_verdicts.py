@@ -2298,6 +2298,17 @@ BORDER = """() => {const b = document.querySelector('#doc .pv .vd-btns');
     separate: [...b.querySelectorAll('.vd-b')].some(btn=>getComputedStyle(btn).borderTopColor!=='rgba(0, 0, 0, 0)')};}"""
 
 
+class FloatingLineWebKit(VerdictBase):
+    """In Safari's engine, which gives the floating line's place from before a scroll in that scroll's own frame, the
+    save chip of a mark keeps off the line's words after a scroll all the same."""
+
+    BROWSER_ENGINE = "webkit"
+    tall, at = FloatingLine.tall, FloatingLine.at
+    test_the_floating_line_is_under_save_chips_and_over_marks = (
+        FloatingLine.test_the_floating_line_is_under_save_chips_and_over_marks
+    )
+
+
 class LineLayout(VerdictBase):
     """The line's row, its targets and its outline."""
 

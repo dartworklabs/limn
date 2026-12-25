@@ -1959,6 +1959,27 @@ class PairLag(PairDocsBase):
         self.lands(page, SIDES["en"]["y"])
         self.assertEqual(self.place_requests(), [{"doc": ["en"], "file": [TRANSLATION_FILE], "lo": ["4"], "hi": ["4"]}])
 
+    def test_a_row_pressed_on_a_touch_screen_shows_its_place_beside_the_list(self):
+        """The list covers the whole page, a sheet at its highest or a panel over it: the press makes room as a pin's does,
+        and the paragraph's first line rests clear of the list, on this document and on the other."""
+        for name in ("phone 390x844", "fold inner 673x841", "fold inner 841x673"):
+            for button, doc in ((FIRST_GO, "ms"), (FIRST_PAIR, "en")):
+                with self.subTest(screen=name, goes_to=doc):
+                    page = self.view(VIEWPORTS[name])
+                    page.evaluate("setSide(true), setSheetFraction(1)")
+                    settle(page)
+                    page.tap(button)
+                    page.wait_for_function("doc => DOC === doc", arg=doc)
+                    until(page, "%s > 0" % FLASHING)
+                    settle(page)
+                    clear = page.evaluate(
+                        """y => {const box = id => document.getElementById(id).getBoundingClientRect();
+                          const pane = box('left'), sheet = box('p1'), list = box('right'), line = sheet.top + y * sheet.height;
+                          return line >= pane.top && (line + 20 <= list.top || sheet.right <= list.left);}""",
+                        SIDES[doc]["y"],
+                    )
+                    self.assertTrue(clear)
+
     def test_a_press_on_the_document_on_screen_places_without_a_switch(self):
         """On the source, a row's press stays on the source and glides the paragraph to the reading depth, flashing it;
         the viewer role, who cannot change the link, can press it."""
