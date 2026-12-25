@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Protocol
 
+from limn.platform.tex_code import Groups
 from limn.platform.tex_macros import GIVEN
 from limn.platform.tex_words import (
     ACCENTS,
@@ -57,6 +58,8 @@ _MATH_ENVIRONMENT = re.compile(
     r"eqnarray\*?|split|cases|[pbvBV]?(?:small)?matrix\*?|array|IEEEeqnarray\*?|dmath\*?"
 )
 _ENVIRONMENT_NAME = re.compile(r"\s*\{\s*([^{}]*?)\s*\}")
+_SPACE = re.compile(r"\s*")
+_CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)")
 _VERB = re.compile(r"\*?([^A-Za-z*\s{}\[\]])(.*?)\1")
 _WORD = re.compile(r"[^\W_]+")
 _WORD_OR_GIVEN = re.compile(r"[^\W_]+|[%s-%s]" % (chr(GIVEN + 1), chr(GIVEN + 9)))
@@ -537,7 +540,7 @@ class Reader:
                 self._stored = None
             return
         at = 0
-        code = _exponents_first(code)
+        code = exponents_first(code)
         while (token := _TOKEN.match(code, at)) is not None:
             at = self._take(token, code, place, below)
 
@@ -1006,33 +1009,57 @@ def _is_silent_option(name: str, code: str, at: int) -> bool:
     return known or _FLOAT_PLACES.match(code, at) is not None
 
 
-def _argument_end(code: str, at: int) -> int | None:
-    """Where the argument that begins at `at` in code ends: a group, a command or one character; None when it does not end
-    in code."""
-    at += len(code[at:]) - len(code[at:].lstrip())
+def _argument_end(groups: Groups, at: int) -> int | None:
+    """Where the argument that begins at `at` in the code of groups ends: a group, a command or one character; None when it
+    does not end there."""
+    code = groups.text
+    at = _past_space(code, at)
     if at >= len(code):
         return None
-    if code[at] != "{":
-        command = re.compile(r"\\(?:[A-Za-z@]+|.)").match(code, at)
-        return at + 1 if command is None else command.end()
-    depth = 0
-    for m in re.compile(r"\\.|[{}]").finditer(code, at):
-        depth += (m[0] == "{") - (m[0] == "}")
-        if not depth:
-            return m.end()
-    return None
+    if code[at] == "{":
+        return groups.end(at)
+    command = _CONTROL_SEQUENCE.match(code, at)
+    return at + 1 if command is None else command.end()
 
 
-def _exponents_first(code: str) -> str:
-    """code with the exponent of a letter before its index: TeX prints them in this order, whichever is written first."""
-    at = code.find("_") if "^" in code else -1
-    while at >= 0:
-        index_end = _argument_end(code, at + 1)
+def _past_space(code: str, at: int) -> int:
+    """Where the space that may stand at `at` in code ends."""
+    space = _SPACE.match(code, at)
+    return at if space is None else space.end()
+
+
+def exponents_first(code: str) -> str:
+    """code with the exponent of a letter before its index: TeX prints them in this order, whichever is written first. What
+    stands behind an index that does not end in code is left as it is."""
+    if "^" not in code or "_" not in code:
+        return code
+    groups = Groups(code)
+    out: list[str] = []
+    waiting = [
+        (0, len(code), 0)
+    ]  # stretches of code, the next one last, and where the next index is looked for in each
+    while waiting:
+        start, end, since = waiting.pop()
+        at = code.find("_", since, end)
+        index_end = _argument_end(groups, at + 1) if at >= 0 else None
         if index_end is None:
-            break
-        gap = len(code[index_end:]) - len(code[index_end:].lstrip())
-        power = index_end + gap
-        if code[power : power + 1] == "^" and (power_end := _argument_end(code, power + 1)) is not None:
-            code = code[:at] + code[power:power_end] + code[at:index_end] + code[power_end:]
-        at = code.find("_", at + 1)
-    return code
+            out.append(code[start:end])
+            if at >= 0:
+                out += (code[first:last] for first, last, _ in reversed(waiting))
+                break
+            continue
+        powers: list[tuple[int, int]] = []
+        done = index_end
+        while (power := _past_space(code, done)) < end and code[power] == "^":
+            power_end = _argument_end(groups, power + 1)
+            if power_end is None or power_end > end:
+                break
+            powers.append((power, power_end))
+            done = power_end
+        if not powers:
+            waiting.append((start, end, at + 1))
+            continue
+        out.append(code[start:at])
+        waiting += (done, end, done), (at, index_end, at + 1)
+        waiting += ((first, last, first + 1) for first, last in reversed(powers))
+    return "".join(out)

@@ -12,7 +12,7 @@ import time
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
-from limn.platform.tex_reader import folded
+from limn.platform.tex_reader import exponents_first, folded
 
 
 def order_of(*files: str) -> ReadingOrder:
@@ -284,3 +284,40 @@ def test_a_blank_line_ends_the_formulas_and_leaves_the_groups_around_them_open()
     """What closes behind it closes what was opened before the formula."""
     order = order_of("\\begin{document}\nx {\\emph{$a {b\n\nc}\nd}\n$e$}\nf}\n\\end{document}")
     assert [order.lines[place] for place in order.opened[1:8]] == [2, 3, 2, 2, 2, 7, 1]
+
+
+@pytest.mark.parametrize(
+    ("code", "read"),
+    [
+        ("$x_a^b$", "$x^b_a$"),
+        ("$x_a ^b c$", "$x^b_a c$"),
+        ("$x_{a_i^2}^{b_j^3} y$", "$x^{b^3_j}_{a^2_i} y$"),
+        ("$x_\\alpha^\\beta y^2_i$", "$x^\\beta_\\alpha y^2_i$"),
+        ("$x_a^b^c$", "$x^b^c_a$"),
+        ("$x_a_b^c$", "$x_a^c_b$"),
+        ("$x_{a^b y_c^d$", "$x_{a^b y_c^d$"),
+        ("$x_\\{^\\} z$", "$x^\\}_\\{ z$"),
+        ("a_b ^", "a_b ^"),
+        ("a_", "a_"),
+    ],
+)
+def test_an_exponent_is_read_before_the_index_it_is_written_behind(code: str, read: str) -> None:
+    """So TeX prints them. Behind an index whose group ends on another line the code stays as it is."""
+    assert exponents_first(code) == read
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "$x^2$ " + "x_a " * 80_000,
+        "$" + "x_a^b " * 30_000 + "$",
+        "$^2 " + "x_{" * 6_000 + "}" * 6_000 + "$",
+        "$" + "x_{" * 3_000 + "}^2" * 3_000 + "$",
+    ],
+    ids=["indices", "indices with exponents", "nested indices", "nested with exponents"],
+)
+def test_the_indices_of_a_line_are_gone_through_once(code: str) -> None:
+    """The line is not copied for each of them."""
+    begun = time.process_time()
+    exponents_first(code)
+    assert time.process_time() - begun < SECONDS_MAX
