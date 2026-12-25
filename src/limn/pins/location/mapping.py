@@ -2930,13 +2930,13 @@ def known_range(
     default, kind = holding_default(lines, lo, hi, envs)
     first, last = _ends(default)
     split = None if also is None or first <= also <= last else (lo, also)
-    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, default["level"], False, split)
+    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, str(default["level"]), False, split)
 
 
-def _ends(level: Level) -> tuple[int, int]:
-    """The first and the last line of a rung."""
-    first: int = level["lo"]
-    last: int = level["hi"]
+def _ends(level: Mapping[str, object]) -> tuple[int, int]:
+    """The first and the last line of a rung, which rung_ladder always puts in."""
+    first, last = level["lo"], level["hi"]
+    assert is_int(first) and is_int(last)
     return first, last
 
 

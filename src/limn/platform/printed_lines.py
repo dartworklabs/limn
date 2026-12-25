@@ -17,9 +17,10 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import accumulate, islice, takewhile
+from pathlib import PurePath
 
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
-from limn.platform.tex_order import ReadingOrder, folded
+from limn.platform.tex_order import LISTS, ReadingOrder, folded
 
 REACH = 0.7  # points a word may stand out of the box it is in: a rounded edge, a letter's overhang
 EDGE = 2.0  # points the kids around a word are from its two edges, at most, where the row is the word's own
@@ -32,12 +33,16 @@ AGAIN_COST = 0.5  # what a second long word on one word of the source weighs les
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
 APART_WEIGHT_MIN = 9.0  # what a text laid on its own weighs at least: two words that are not common ones
+WORD_SPACE = 0.9  # the widest space between two words of one text, in heights of a word
 SPACE_MIN = 1.5  # points a kern of XeTeX is wide at least that is a space between two words
 MOVED_SHARE = (
     0.2  # of the words of a column, how many must not fit the rows they are over for the column to be a moved one
 )
 TELLING = frozenset("kg$[(hv")  # the kinds of nodes that name the line TeX was reading as it made them (_Bounds)
 WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tell nothing (_Bounds.of_page)
+# The endings of the files that TeX writes what an environment holds to and reads again where that ends: a slide with code
+# (beamer), a listing (tcolorbox), coloured code (minted), an argument with verbatim text (cprotect).
+READ_RIGHT_BACK = (".vrb", ".listing", ".pygtex", ".minted", ".cpt")
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
 
 _RUN = re.compile(r"[^\W_]+|[∑∏∂∇∞≤≥×±→∈≈≠∆]")
@@ -137,9 +142,13 @@ class _Bounds:
         first, last = self.order.first(node.tag, node.line), self.order.last(node.tag, node.line)
         return None if first is None or last is None else (first, last)
 
-    def foreign(self, node: Node) -> bool:
-        """Whether a node that tells the line it was made at names an input that is not the manuscript's own."""
-        return not node.late and node.kind in TELLING and self.order.first(node.tag, node.line) is None
+    def foreign(self, node: Node) -> tuple[int, int] | None:
+        """The input and the line that a node which tells the line it was made at names, when the input is not the
+        manuscript's own; None for any other, and for one that holds what the line that reads it closes
+        (READ_RIGHT_BACK)."""
+        if node.late or node.kind not in TELLING or self.order.first(node.tag, node.line) is not None:
+            return None
+        return None if self.record.names.get(node.tag, "").endswith(READ_RIGHT_BACK) else (node.tag, node.line)
 
     def _told(self, nodes: Iterable[Node], ends: frozenset[tuple[int, int]]) -> _Told:
         """What nodes, a list in its order, tell. A node made as the list was closed (its line is one of ends) stands
@@ -394,22 +403,36 @@ def _spotted(words: Sequence[OnPage], record: PageRecord) -> list[_Spot | None]:
     return spots
 
 
-def _placed(words: Sequence[OnPage], record: PageRecord, order: ReadingOrder) -> list[_Placed]:
-    """The words of a page that a row or a box holds and that can be told a window."""
-    bounds = _Bounds(record, order)
-    spots = _spotted(words, record)
+@dataclass(frozen=True, slots=True)
+class _OfAnother:
+    """Words of one paragraph (their numbers) that a file which is not the manuscript's prints, that file's number among
+    the inputs, and the line of it."""
+
+    input: int
+    line: int
+    words: tuple[int, ...]
+
+
+def _placed(
+    words: Sequence[OnPage],
+    bounds: _Bounds,
+    spots: Sequence[_Spot | None],
+    others: Iterable[_OfAnother],
+) -> list[_Placed]:
+    """The words of a page that stand somewhere (spots), that no other file prints (others), and that can be told a
+    window."""
+    record, order = bounds.record, bounds.order
     shipped = order.last(*record.shipped)
     placed: list[_Placed] = []
     here: list[tuple[int, _Spot | None]] = []  # the words that are not another file's
-    others = _of_other_files(bounds, spots)
+    skipped = {index for other in others for index in other.words}
     for index, (word, spot) in enumerate(zip(words, spots, strict=True)):
-        if spot is None:
-            here.append((index, None))
-            continue
-        row, loose = spot.row, spot.before < 0 and spot.after == len(spot.row.kids)
-        if index in others:
+        if index in skipped:
             continue
         here.append((index, spot))
+        if spot is None:
+            continue
+        row, loose = spot.row, spot.before < 0 and spot.after == len(spot.row.kids)
         text = folded(word.text)
         at = (row.at, float(index)) if loose else (row.kids[spot.before].at if spot.before >= 0 else row.at, word.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
@@ -424,21 +447,55 @@ def _placed(words: Sequence[OnPage], record: PageRecord, order: ReadingOrder) ->
     return placed
 
 
-def _of_other_files(bounds: _Bounds, spots: Sequence[_Spot | None]) -> set[int]:
-    """The numbers of the words that a file which is not the manuscript's prints: those made as TeX read one, and all of
-    a paragraph half of whose words were."""
+def _of_other_files(bounds: _Bounds, spots: Sequence[_Spot | None]) -> list[_OfAnother]:
+    """The words that a file which is not the manuscript's prints, paragraph by paragraph: those made as TeX read one, and
+    all of a paragraph half of whose words were."""
     paragraphs: dict[int, list[int]] = {}
-    read: set[int] = set()
+    read: dict[int, tuple[int, int]] = {}
     for index, spot in enumerate(spots):
         if spot is not None:
             paragraphs.setdefault(bounds.paragraph(spot.row)[0].at, []).append(index)
             beside = _nearest(spot.row.kids, spot.before, spot.after)
-            if any(bounds.foreign(node) for node in (spot.row, *beside)):
-                read.add(index)
+            named = [line for node in (*beside, spot.row) if (line := bounds.foreign(node)) is not None]
+            if named:
+                read[index] = named[0]
+    out: list[_OfAnother] = []
     for words in paragraphs.values():
-        if 2 * sum(index in read for index in words) >= len(words):
-            read.update(words)
-    return read
+        made = [index for index in words if index in read]
+        if made:
+            out.append(_OfAnother(*read[made[0]], tuple(words if 2 * len(made) >= len(words) else made)))
+    return out
+
+
+def _entries(words: Sequence[OnPage], bounds: _Bounds, others: Iterable[_OfAnother]) -> Iterator[tuple[int, WordLines]]:
+    """The words of a table of contents or another list by their number, and the headings or captions that the entries
+    are of. TeX wrote each entry as a line of a file as it read the heading, so the entries of a page are laid on the
+    headings' words together, in the order of their lines; what an entry says beside its heading, a number, a dot, is of
+    that heading too."""
+    order = bounds.order
+    inputs: dict[int, dict[int, list[int]]] = {}
+    for other in others:
+        if PurePath(bounds.record.names.get(other.input, "")).suffix in LISTS:
+            inputs.setdefault(other.input, {}).setdefault(other.line, []).extend(other.words)
+    for number, lines in inputs.items():
+        by = _named(order, order.lists.get(PurePath(bounds.record.names[number]).suffix, ()))
+        entries = [sorted(lines[line]) for line in sorted(lines)]
+        runs = [[run for index in entry for run in _runs_in(folded(words[index].text))] for entry in entries]
+        pairs = [[(atom, _weight(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry]
+        laid = iter(_choices(pairs, len(order.listed.texts)))
+        for entry, texts in zip(entries, runs, strict=True):
+            chosen = [(run, atoms) for run, atoms in zip(texts, islice(laid, len(texts)), strict=True) if atoms]
+            letters = sum(len(run) for run, _ in chosen if not run.isdigit())
+            known = 2 * letters > sum(len(run) for run in texts if not run.isdigit())
+            places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms}) if known else ()
+            at = _named(order, places) or by
+            for index in entry if at else ():
+                yield index, WordLines(at, "listed", -1 - entry[0], (0, float(index)), by)
+
+
+def _named(order: ReadingOrder, places: Iterable[int]) -> tuple[tuple[int, int], ...]:
+    """The input and the line of each place, each once."""
+    return tuple(dict.fromkeys((order.tags[place], order.lines[place]) for place in places))
 
 
 def _placed_on_whole(
@@ -503,6 +560,11 @@ def _choices(pairs: Sequence[Sequence[Pair]], size: int) -> list[list[int]]:
     return out
 
 
+def _weight(run: str) -> float:
+    """What it weighs that a run is where its text stands: its letters, a Hangul syllable or a Chinese letter for two."""
+    return min(float(sum(2 if letter >= "\u1100" else 1 for letter in run)), RUN_WEIGHT_MAX)
+
+
 class _Laying:
     """Lays the words of one unit on the atoms of the source between their windows."""
 
@@ -517,7 +579,7 @@ class _Laying:
     def _whole(self, text: str, atoms: range) -> list[Pair]:
         """The atoms that are text."""
         hits = self._order.atoms.where.get(text, ())
-        weight = min(float(sum(2 if letter >= "\u1100" else 1 for letter in text)), RUN_WEIGHT_MAX)
+        weight = _weight(text)
         return [(atom, weight) for atom in hits[bisect_left(hits, atoms.start) : bisect_left(hits, atoms.stop)]]
 
     def _parts(self, text: str, atoms: range) -> list[Pair]:
@@ -568,11 +630,11 @@ class _Laying:
             if held:
                 places = sorted({self._order.atoms.places[atom] for atom in held})
                 lent = all(self._order.atoms.lent[atom] for atom in held)
-                yield WordLines(self._at(places), "called" if lent else "written")
+                yield WordLines(_named(self._order, places), "called" if lent else "written")
             elif furniture:
                 yield WordLines((), "page")
             else:
-                yield WordLines(self._at(self._open(word, *between)), "between")
+                yield WordLines(_named(self._order, self._open(word, *between)), "between")
 
     def _lay_apart(
         self, texts: Sequence[Sequence[Sequence[Pair]]], laid: list[list[list[int]]], words: range, *, once: bool
@@ -624,10 +686,6 @@ class _Laying:
                 # Those no word of the source parts from the words around in print, where there are any.
                 return sorted({places[atom] for atom in {*since, *until} or unknown})
         return [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
-
-    def _at(self, places: Iterable[int]) -> tuple[tuple[int, int], ...]:
-        """The input and line of each place."""
-        return tuple(dict.fromkeys((self._order.tags[place], self._order.lines[place]) for place in places))
 
 
 def _without_lone(pairs: Sequence[Sequence[Pair]], chosen: Sequence[list[int]]) -> Iterator[list[int]]:
@@ -703,10 +761,14 @@ def _running(values: Iterable[int | None], choose: Callable[[int, int], int]) ->
 
 def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrder) -> tuple[WordLines | None, ...]:
     """Where each of a page's words came from, None for one that no row or box of the record holds (the words of an image)
-    and for one of a file that is not the manuscript's own (a table of contents). record is the page's, and order that of
-    the build's inputs."""
+    and for one of a file that is not the manuscript's own (a bibliography another program wrote). record is the page's,
+    and order that of the build's inputs."""
     out: list[WordLines | None] = [None] * len(words)
-    placed = _placed(words, record, order)
+    bounds, spots = _Bounds(record, order), _spotted(words, record)
+    others = _of_other_files(bounds, spots)
+    for index, lines in _entries(words, bounds, others):
+        out[index] = lines
+    placed = _placed(words, bounds, spots, others)
     _lay(placed, order, out)
     if placed and placed[0].unit == WHOLE_PAGE:
         frame = list(_frame(placed, out, placed[0].window.last))
@@ -715,7 +777,40 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
         for word in frame:
             if word.row not in kept:
                 out[word.index] = None  # as likely a formula as a page number
+    _tell_heads(words, placed, out)
     return tuple(out)
+
+
+def _tell_heads(words: Sequence[OnPage], placed: Iterable[_Placed], out: list[WordLines | None]) -> None:
+    """Put into out where the words of a head or a foot came from that no line holds, where they stand a word's space from
+    one that a line does: the "CHAPTER 1." before a chapter's title. A number at the end of the row is the page's."""
+    rows: dict[int, list[int]] = {}
+    for word in placed:
+        if word.furniture:
+            rows.setdefault(word.unit, []).append(word.index)
+    for row in rows.values():
+        row.sort(key=lambda index: words[index].left)
+        for run in _close_runs(words, row):
+            while run and words[run[0]].text.isdigit() and run[0] == row[0]:
+                del run[0]
+            while run and words[run[-1]].text.isdigit() and run[-1] == row[-1]:
+                del run[-1]
+            known = [index for index in run if (at := out[index]) is not None and at.at]
+            for index in run if known else ():
+                here, near = out[index], out[min(known, key=lambda each: abs(each - index))]
+                if here is not None and not here.at and near is not None:
+                    out[index] = replace(near, how="between", seat=here.seat)
+
+
+def _close_runs(words: Sequence[OnPage], row: Sequence[int]) -> Iterator[list[int]]:
+    """The words of a row, from left to right, cut where more than a word's space parts two."""
+    run: list[int] = []
+    for index in row:
+        if run and words[index].left - words[run[-1]].right > WORD_SPACE * (words[index].bottom - words[index].top):
+            yield run
+            run = []
+        run.append(index)
+    yield run
 
 
 def _lay(words: Iterable[_Placed], order: ReadingOrder, out: list[WordLines | None]) -> None:

@@ -469,6 +469,26 @@ _NUMBERED = frozenset(
         "item",
     ]
 )
+# Commands whose text TeX writes to the file of a list too - a table of contents, a list of figures - and which of its
+# arguments that is (0 the first).
+_LISTED = {
+    **dict.fromkeys(
+        ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "caption"], 0
+    ),
+    **dict.fromkeys(["addpart", "addchap", "addsec"], 0),
+    "captionof": 1,
+    "addcontentsline": 2,
+}
+# Commands that print such a list, and the ending of the file TeX reads it from.
+_PRINTS_LIST = {
+    "tableofcontents": ".toc",
+    "listoffigures": ".lof",
+    "listoftables": ".lot",
+    "listofalgorithms": ".loa",
+    "lstlistoflistings": ".lol",
+    "listoflistings": ".lol",
+}
+LISTS = frozenset(_PRINTS_LIST.values())
 # Environments that print nothing of their own.
 _SILENT_ENV = frozenset(
     [
@@ -545,6 +565,33 @@ class Atoms:
     def between(self, first: int, last: int) -> range:
         """The atoms of the places first to last."""
         return range(bisect_left(self.places, first), bisect_right(self.places, last))
+
+
+@dataclass(slots=True)
+class _Texts:
+    """Atoms while they are read."""
+
+    texts: list[str] = field(default_factory=list)
+    places: list[int] = field(default_factory=list)
+    lent: list[bool] = field(default_factory=list)
+    joins: bool = False  # whether a letter right here goes on the word before it
+
+    def put(self, place: int, text: str, *, lent: bool = False, joined: bool = False) -> None:
+        """Add what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
+        if joined and self.joins and self.places and self.places[-1] == place:
+            self.texts[-1] += text
+            return
+        self.texts.append(text)
+        self.places.append(place)
+        self.lent.append(lent)
+        self.joins = joined
+
+    def atoms(self) -> Atoms:
+        """Them as they are looked up."""
+        where: dict[str, list[int]] = {}
+        for atom, text in enumerate(self.texts):
+            where.setdefault(text, []).append(atom)
+        return Atoms(tuple(self.texts), tuple(self.places), tuple(self.lent), where)
 
 
 @dataclass(slots=True)
@@ -657,7 +704,9 @@ class ReadingOrder:
     """The places of a build's inputs in the order TeX read them (reading_order). A place is a number; what no place is
     known for is None. `opened[p]` is the first place of what closes on p, `starts[p]` the first place a text can stand at
     that is in one paragraph with p's, `stretch[p]` the run of places p is in: two places compare only within one.
-    `prints[p]` tells whether p's code may print anything, a sign or a mark too."""
+    `prints[p]` tells whether p's code may print anything, a sign or a mark too. `listed` are the words of its headings
+    and captions, which a table of contents or a list of figures prints again, and `lists` the places of the commands that
+    print one, by the ending of the file TeX reads it from."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
@@ -666,6 +715,8 @@ class ReadingOrder:
     starts: tuple[int, ...]
     prints: tuple[bool, ...]
     atoms: Atoms
+    listed: Atoms
+    lists: Mapping[str, Sequence[int]]
     _first: Mapping[tuple[int, int], int]
     _last: Mapping[tuple[int, int], int]
 
@@ -745,7 +796,8 @@ def _words_in(text: str) -> list[str]:
 class _Call:
     """A command whose arguments may still follow: its place and name, how many of its next arguments are no text, whether
     it had one, and, for a command that defines another, how many groups are still to come with the last its text
-    (`defines`, 0 for any other command) and whether its name is still to come. A definition prints nothing."""
+    (`defines`, 0 for any other command) and whether its name is still to come. A definition prints nothing. `groups`: how
+    many arguments in braces it had; `lists`: whether it is a macro that hands what it is given to a heading."""
 
     place: int
     name: str
@@ -753,28 +805,33 @@ class _Call:
     argued: bool = False
     defines: int = 0
     names: bool = False
+    groups: int = 0
+    lists: bool = False
 
 
 @dataclass(slots=True)
 class _Open:
     """Something the code opened and has not closed: what closes it ("}", "]", "$", "$$", ")", "\\]", or an environment's
     name after "e:"), the place where it, or the call it is an argument of, began, whether it holds no text, whether it
-    is set as mathematics, and that call."""
+    is set as mathematics, that call, and whether its text goes to the file of a list."""
 
     closes: str
     place: int
     mute: bool
     math: bool
     call: _Call | None = None
+    listed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class _Macro:
-    """What a call of a manuscript's own macro puts in: its words, and the environments it closes and leaves open."""
+    """What a call of a manuscript's own macro puts in: its words, the environments it closes and leaves open, and whether
+    a heading or a caption is among it."""
 
     words: tuple[str, ...] = ()
     closes: tuple[str, ...] = ()
     opens: tuple[str, ...] = ()
+    lists: bool = False
 
 
 # The arguments of an environment that are no text, by how many.
@@ -840,15 +897,15 @@ class _Reader:
     def __init__(self, macros: Callable[[str], _Macro | None]) -> None:
         """macros answers what a command of the manuscript's own puts in, None for one it does not define."""
         self.opened: list[int] = []
-        self.texts: list[str] = []
-        self.places: list[int] = []
-        self.lent: list[bool] = []
+        self.printed: _Texts = _Texts()
+        self.listed: _Texts = _Texts()
+        self.lists: dict[str, list[int]] = {}
+        self.heads: bool = False  # whether a command that writes to a list was read
         self.prints: list[bool] = []
         self.closed: list[str] = []  # the environments closed here that were not opened here
         self._macros: Callable[[str], _Macro | None] = macros
         self._stack: list[_Open] = []
         self._call: _Call | None = None
-        self._joins: bool = False  # whether a letter right here goes on the word before it
 
     @property
     def left_open(self) -> tuple[str, ...]:
@@ -861,7 +918,7 @@ class _Reader:
         place = len(self.opened)
         self.opened.append(place)
         self.prints.append(False)
-        self._joins = False
+        self._part()
         if literal:
             for word in _words_in(code):
                 self._print(place, folded(word))
@@ -879,7 +936,7 @@ class _Reader:
         """Take one token; where reading goes on."""
         kind = token.lastgroup
         if kind == "space":
-            self._joins = False
+            self._part()
             return token.end()
         if kind == "word":
             return self._command(token["word"], code, token.end(), place)
@@ -900,6 +957,10 @@ class _Reader:
             self._mark(token["mark"], code, token.start(), place, below)
         return token.end()
 
+    def _part(self) -> None:
+        """Let a letter right here begin a word of its own."""
+        self.printed.joins = self.listed.joins = False
+
     def _end_call(self) -> None:
         """What comes now is no argument: the call before it is over, but for \\def, whose text is still to come."""
         if self._call is not None and not self._call.defines:
@@ -907,24 +968,20 @@ class _Reader:
 
     def _print(self, place: int, text: str, *, lent: bool = False, joined: bool = False) -> None:
         """Note what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
-        if (self._stack and self._stack[-1].mute) or (self._call is not None and self._call.defines):
+        if self._call is not None and self._call.defines:
             return
-        self.prints[place] = True
-        if joined and self._joins and self.places and self.places[-1] == place:
-            self.texts[-1] += text
-            return
-        self.texts.append(text)
-        self.places.append(place)
-        self.lent.append(lent)
-        self._joins = joined
+        if text and self._stack and self._stack[-1].listed:
+            self.listed.put(place, text, lent=lent, joined=joined)
+        if not (self._stack and self._stack[-1].mute):
+            self.prints[place] = True
+            self.printed.put(place, text, lent=lent, joined=joined)
 
     def _open(self, closes: str, place: int, *, mute: bool = False, math: bool | None = None) -> None:
         """Open something; math as around it when None."""
         above = self._stack[-1] if self._stack else None
         inherited = above is not None and above.math
-        self._stack.append(
-            _Open(closes, place, mute or (above is not None and above.mute), inherited if math is None else math)
-        )
+        muted, listed = above is not None and above.mute, above is not None and above.listed
+        self._stack.append(_Open(closes, place, mute or muted, inherited if math is None else math, listed=listed))
 
     def _close(self, closes: str, place: int, walls: tuple[str, ...] = ()) -> _Open | None:
         """Close the innermost thing that `closes` closes, and all it holds; None when there is none this side of walls."""
@@ -950,7 +1007,7 @@ class _Reader:
         if name in _TEXT_LETTERS and not (self._stack and self._stack[-1].math):
             self._print(place, folded(_LETTERS[name]), joined=True)
             return end + len(code[end:]) - len(code[end:].lstrip(" "))
-        self._joins = False
+        self._part()
         if name in ("begin", "end"):
             named = _ENV_NAME.match(code, end)
             if named is not None:
@@ -968,26 +1025,34 @@ class _Reader:
             self._print(place, "")
             self._call = _Call(place, name, 99)
             return end
+        if name in _PRINTS_LIST:
+            self.lists.setdefault(_PRINTS_LIST[name], []).append(place)
+        lists = name in _LISTED
         if name in _NUMBERED:
             self._print(place, "")
         elif name not in _KEYS and name not in _SILENT and name not in _DEFINING:
-            self._own(name, place)
+            lists = self._own(name, place) or lists
+        self.heads = self.heads or lists
         defines = _DEFINING.get(name, 0)
-        self._call = _Call(place, name, _KEYS.get(name, 0), defines=defines, names=defines > 0)
+        self._call = _Call(
+            place, name, _KEYS.get(name, 0), defines=defines, names=defines > 0, lists=lists and name not in _LISTED
+        )
         return end
 
-    def _own(self, name: str, place: int) -> None:
-        """Put in the text of a macro of the manuscript's, or note that something unknown may be printed."""
+    def _own(self, name: str, place: int) -> bool:
+        """Put in the text of a macro of the manuscript's, or note that something unknown may be printed; whether the macro
+        makes a heading."""
         macro = self._macros(name)
         if macro is None or macro == _Macro():
             self._print(place, "")
-            return
+            return False
         for env in macro.closes:
             self._environment(False, env, place)
         for word in macro.words:
             self._print(place, word, lent=True)
         for env in macro.opens:
             self._environment(True, env, place)
+        return macro.lists
 
     def _environment(self, begins: bool, name: str, place: int) -> None:
         """Take the \\begin or the \\end of an environment."""
@@ -1008,7 +1073,7 @@ class _Reader:
         """Take the mark of a formula in the text, $, or on display, $$. Two in a row in a text's formula end it and begin
         the next."""
         self._call = None
-        self._joins = False
+        self._part()
         walls = ("}", "e:")
         if mark == "$$" and self._close("$", place, walls) is not None:
             self._open("$", place, math=True)
@@ -1019,7 +1084,7 @@ class _Reader:
         """Take a control symbol."""
         if sign == "/":
             return
-        self._joins = False
+        self._part()
         self._call = _Call(place, "\\") if sign == "\\" else None
         if sign in ("(", "["):
             self._open(")" if sign == "(" else "\\]", place, math=True)
@@ -1037,8 +1102,11 @@ class _Reader:
             silent = call is not None and (call.defines > 0 or call.owed > 0)
             self._open("}", place if call is None else call.place, mute=silent)
             if call is not None:
-                self._joins = self._joins and not call.argued
-                call.owed, call.argued = max(0, call.owed - 1), True
+                if call.argued:
+                    self._part()
+                if call.lists or call.groups == _LISTED.get(call.name):
+                    self._stack[-1].listed = True
+                call.owed, call.argued, call.groups = max(0, call.owed - 1), True, call.groups + 1
             self._stack[-1].call, self._call = call, None
             return
         if mark == "}":
@@ -1052,10 +1120,12 @@ class _Reader:
                 else:
                     call.defines -= 1
             return
-        self._joins = False
+        self._part()
         if mark == "[" and call is not None and self._is_option(call, code, at, below):
             self._open("]", call.place, mute=_is_silent_option(call.name, code, at))
             self._stack[-1].call, self._call = call, None
+            if call.name in _LISTED:
+                self._stack[-1].listed = True
         elif mark == "]" and (option := self._close("]", place, ("}", "e:"))) is not None:
             self._call = option.call
         else:
@@ -1146,8 +1216,8 @@ class _Macros:
         reader = _Reader(self)
         reader.read(re.sub(r"#+\d", " ", body))
         self._depth -= 1
-        words = tuple(text for text in reader.texts if text)
-        known = _Macro(words[:MACRO_WORDS_MAX], tuple(reader.closed), reader.left_open)
+        words = tuple(text for text in reader.printed.texts if text)
+        known = _Macro(words[:MACRO_WORDS_MAX], tuple(reader.closed), reader.left_open, reader.heads)
         self._known[name] = known
         return known
 
@@ -1190,9 +1260,6 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
     for place, code in enumerate(layout.code):
         below = layout.code[place + 1 : place + OPTION_LINES_MAX]
         reader.read(code, blank=layout.blank[place], literal=layout.literal[place], below=below)
-    where: dict[str, list[int]] = {}
-    for atom, text in enumerate(reader.texts):
-        where.setdefault(text, []).append(atom)
     return ReadingOrder(
         tags=tuple(layout.tags),
         lines=tuple(layout.lines),
@@ -1200,7 +1267,9 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         opened=tuple(reader.opened),
         starts=tuple(_starts(layout, reader.opened)),
         prints=tuple(reader.prints),
-        atoms=Atoms(tuple(reader.texts), tuple(reader.places), tuple(reader.lent), where),
+        atoms=reader.printed.atoms(),
+        listed=reader.listed.atoms(),
+        lists=reader.lists,
         _first=layout.first,
         _last=layout.last,
     )

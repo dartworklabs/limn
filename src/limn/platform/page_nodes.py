@@ -48,7 +48,7 @@ class PageRecord:
         return self.nodes[0].tag, self.nodes[0].line
 
 
-How = Literal["written", "called", "between", "page"]
+How = Literal["written", "called", "between", "listed", "page"]
 
 
 class OnPage(Protocol):
@@ -85,10 +85,13 @@ class WordLines:
     """Where a word came from: `at`, the (input, line) pairs it may have come from, in reading order, one when that is
     sure; and how that is known: its text is written there ("written"), the text of a macro that is called there
     ("called"), or it stands between what is ("between"), as a citation's number or a symbol does. One that TeX set as it
-    put the page out, a page number or a head no line holds, is of no line ("page"). `text`: the number of the list of text
-    it is one word of, a paragraph or a line of its own; `seat`: its place in the order the page was put out in."""
+    put the page out, a page number or a head no line holds, is of no line ("page"). A word of a table of contents or
+    another list is of the heading that its entry names ("listed"), and `by` are the lines whose command prints the list.
+    `text`: the number of the list of text it is one word of, a paragraph or a line of its own; `seat`: its place in the
+    order the page was put out in."""
 
     at: tuple[tuple[int, int], ...]
     how: How
     text: int = 0
     seat: tuple[int, float] = (0, 0.0)
+    by: tuple[tuple[int, int], ...] = ()

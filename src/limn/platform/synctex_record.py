@@ -9,7 +9,7 @@ import os
 import re
 import zlib
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.platform.page_nodes import Kind, Node, PageRecord
@@ -41,26 +41,41 @@ _POINTS_PER_SP = 72 / 72.27 / 65536
 PAGE_RECORDS_MAX = 400_000
 
 
-def _page_text(path: Path, page: int) -> tuple[bytes, bytes] | None:
-    """What the SyncTeX file at path holds outside its pages down to page's end, where every input read until then is
-    named, and page's own text; None when the file does not hold the page whole. Raises as whole_lines does."""
-    outside: list[bytes] = []
+@dataclass(slots=True)
+class _Read:
+    """What is taken from a SyncTeX file for one page: its text before the first page, where it says how it measures, the
+    name of every input by its number, those opened after the page too, and the page's own text, None when the file does
+    not hold it whole."""
+
+    head: bytes = b""
+    names: dict[int, str] = field(default_factory=dict)
+    page: bytes | None = None
+
+
+def _read(path: Path, page: int) -> _Read:
+    """What the SyncTeX file at path holds for page. Raises as whole_lines does."""
+    read = _Read()
     held: list[bytes] = []
-    here = 0
+    here: int | None = None  # the page being read, 0 between two, None before the first
     for block in whole_lines(path):
+        read.names.update((int(given[1]), os.fsdecode(given[2])) for given in _INPUT.finditer(block))
         at = 0
-        for edge in _SHEET_EDGE.finditer(block):
+        for edge in _SHEET_EDGE.finditer(block) if read.page is None else ():
+            if here is None:
+                read.head += block[at : edge.start()]
             if edge["open"]:
-                outside.append(block[at : edge.start()])
-                here, at = int(edge["open"]), edge.end() + 1
-                continue
-            if here == page:
-                held.append(block[at : edge.start()])
-                return b"".join(outside), b"".join(held)
-            here, at = 0, edge.end() + 1
-        if here in (0, page):
-            (held if here else outside).append(block[at:])
-    return None
+                here = int(edge["open"])
+            else:
+                if here == page:
+                    read.page, here = b"".join((*held, block[at : edge.start()])), 0
+                    break
+                here = 0
+            at = edge.end() + 1
+        if here is None:
+            read.head += block[at:]
+        elif here == page:
+            held.append(block[at:])
+    return read
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,19 +122,15 @@ def page_record(pdf: Path, page: int) -> PageRecord | None:
     the page is not in it whole or holds more than PAGE_RECORDS_MAX records."""
     synctex = piece_of_page(pdf, page).with_suffix(".synctex.gz")
     try:
-        read = _page_text(synctex, page)
+        read = _read(synctex, page)
     except (OSError, EOFError, ValueError, zlib.error):
         return None
-    if read is None:
+    if read.page is None or read.page.count(b"\n") > PAGE_RECORDS_MAX:
         return None
-    outside, text = read
-    if text.count(b"\n") > PAGE_RECORDS_MAX:
-        return None
-    names = {int(given[1]): os.fsdecode(given[2]) for given in _INPUT.finditer(outside + b"\n" + text)}
-    nodes = tuple(_nodes(text, _measure(outside)))
+    nodes = tuple(_nodes(read.page, _measure(read.head)))
     if not nodes or not nodes[0].is_box:
         return None
     shipped = nodes[0].tag, nodes[0].line
     for node in nodes:
         node.late = (node.tag, node.line) == shipped
-    return PageRecord(nodes, names)
+    return PageRecord(nodes, read.names)

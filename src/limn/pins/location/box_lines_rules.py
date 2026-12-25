@@ -113,7 +113,7 @@ class _Piece:
 
 def box_lines(words: Sequence[PrintedWord], order: ReadingOrder) -> BoxLines:
     """The lines of the words the box holds. words: all of the page's."""
-    held = [word for word in words if word.side == "held"]
+    held = _of_a_list([word for word in words if word.side == "held"])
     told = _one_sentence([word for word in held if word.at], order)
     if not told:
         return OfNoLine() if held and all(word.came is not None and word.number for word in held) else NotTold()
@@ -154,6 +154,20 @@ class _Text:
         """Whether nothing that prints is read between two lines."""
         last, first = self.order.last(self.input, above), self.order.first(self.input, below)
         return last is not None and first is not None and not any(self.order.prints[last + 1 : first])
+
+
+def _of_a_list(held: Sequence[PrintedWord]) -> list[PrintedWord]:
+    """The words, those of a table of contents or another list told for good: by the heading of their entry where the box
+    holds words of that entry alone, else by the lines whose command prints the list, where those are known."""
+    entries = {word.came.text for word in held if word.came is not None and word.came.at}
+    told: list[PrintedWord] = []
+    for word in held:
+        came = word.came
+        if came is not None and came.how == "listed":
+            at = came.at if len(entries) == 1 else came.by or came.at
+            came = replace(came, at=at, how="written" if len(at) == 1 else "between", by=())
+        told.append(replace(word, came=came))
+    return told
 
 
 def _one_sentence(told: Sequence[PrintedWord], order: ReadingOrder) -> list[PrintedWord]:
