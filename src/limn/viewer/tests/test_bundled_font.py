@@ -342,6 +342,7 @@ class BundledFontInBrowser(FontPage):
                     page, requests = self.view(device, lang)
                     word = "본문" if lang == "ko" else "Pins"
                     self.assertEqual(page.evaluate(FONTS_READY, word), {"status": "loaded", "check": True})
+                    asked = list(requests)  # by the page: Chromium's inspector reads the stylesheet itself (CSS.enable)
                     drawn = self.platform_fonts(page)
                     self.assertTrue(drawn)
                     other = {t: f for t, f in drawn.items() if not all(BUNDLED.fullmatch(n) and web for n, web in f)}
@@ -356,7 +357,7 @@ class BundledFontInBrowser(FontPage):
                         self.assertRegex(u.path, r"^/vendor/pretendard/PretendardVariable\.subset\.\d+\.woff2$")
                         self.assertEqual(u.query, version)
                     self.assertLess(len({u.path for u in fonts}), 92)
-                    css = [u for u, kind in requests if kind == "stylesheet"]
+                    css = [u for u, kind in asked if kind == "stylesheet"]
                     self.assertEqual(css, ["http://viewer.test/vendor/pretendard/pretendard.css?%s" % version])
 
     def test_text_keeps_the_fonts_own_advances_at_the_interface_size(self):
