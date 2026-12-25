@@ -481,15 +481,16 @@ def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], 
 def edits_since(
     repo: Repository, base: CommitId, file: FileRel, budget: Budget
 ) -> tuple[tuple[CommitId, CommitId], ...] | LagError:
-    """The commits of HEAD's history after base that changed file, newest first, each with the commit whose file it
-    changed: the one before it that changed file too, or base. Merges are left out, as is a file's life under another
-    name."""
+    """The commits of HEAD's history made on top of base that changed file, newest first, each with the commit whose file
+    it changed: the one before it that changed file too, or base. A commit of a branch that left before base is not one:
+    history does not say which of the two came first. Merges are left out, as is a file's life under another name."""
     if repo.head is None:
         return ()
     asked = [
         "rev-list",
         "--topo-order",
         "--no-merges",
+        "--ancestry-path",
         "--parents",
         "%s..%s" % (base, repo.head),
         "--",

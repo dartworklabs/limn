@@ -396,6 +396,72 @@ class LagOnRealRepositories(unittest.TestCase):
                 after = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
                 self.assertEqual(after, [first])
 
+    def test_a_line_added_and_removed_again_is_measured_from_its_removal(self):
+        """The paragraph lost a line, and later another that both versions had for a while. Between the two it had lost
+        nothing, so the commits before and after its last edit cannot be told apart by halving them."""
+        short_en, short_kr = "The first paragraph follows \\cite{k1}.", "첫 문단은 \\cite{k1} 을 따른다."
+        for k in range(2):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            self.repo.commit()
+        third = "Version 1 of the third, by \\cite{k3}."
+        self.repo.write(translation=en(b1=short_en, b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr + "\n잠시 있던 줄."), en(b1=short_en + "\nA line for a while.", b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr), en(b1=short_en, b3=third))
+        last = self.repo.commit()
+        self.assertEqual(self.repo.rows(), ())
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [last])
+
+    def test_a_removal_on_a_branch_older_than_the_last_edit_moves_no_base_back(self):
+        """A branch shortened the paragraph before the other branch added to it: the later edit stays what the row is
+        measured from after the merge."""
+        middle = "A line between.\nAnother one between.\nA third between."
+        long_en = "The first paragraph follows \\cite{k1}.\n%s\nIts second line says the value 7." % middle
+        self.repo.write(translation=en(b1=long_en))
+        self.repo.commit()
+        self.repo.git("switch", "-qc", "side")
+        self.repo.write(translation=en(b1=long_en.rsplit("\n", 1)[0]))
+        self.repo.commit()
+        self.repo.git("switch", "-q", "main")
+        self.repo.write(translation=en(b1="A new line comes first.\n" + long_en))
+        edited = self.repo.commit()
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다.\n둘째 줄은 값 7 을 말한다."))
+        self.repo.commit()
+        self.repo.seconds += 1
+        self.repo.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [edited])
+
+    def test_a_git_that_fails_once_while_removals_are_looked_for_takes_no_row_off(self):
+        """One diff of the second look fails once and works afterwards: what it would have said is not known, and the
+        paragraph, which only lost a line in the working tree, keeps its row and base."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        edits = []
+        for k in range(4):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            edits.append(self.repo.commit())
+        self.repo.write(
+            translation=en(b1="The first paragraph follows \\cite{k1}.", b3="Version 3 of the third, by \\cite{k3}.")
+        )
+        real = git_queries.committed_since
+        for failing in edits[:-1]:
+            with self.subTest(edits.index(failing)):
+                left = [failing]
+
+                def once(repo, base, files, budget, left=left):
+                    """git, except that it fails for the first diff from one commit."""
+                    if base in left:
+                        left.remove(base)
+                        return "git_failed"
+                    return real(repo, base, files, budget)
+
+                with mock.patch.object(git_queries, "committed_since", once):
+                    rows = self.repo.rows()
+                self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
+
     def test_a_translation_shortened_in_the_working_tree_stays_listed_until_it_is_committed(self):
         """Which came first cannot be told of a removal not committed, so the row stays; the commit takes it off."""
         self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
