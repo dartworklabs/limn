@@ -78,6 +78,18 @@ def test_serve_help_does_not_promise_agents_a_way_in_that_can_be_off():
     assert "--no-agent-loopback" in text
 
 
+def test_an_unknown_command_is_named_and_sent_to_the_overview():
+    """A mistyped command says which word was wrong and where all commands are listed, not a part of the list."""
+    r = limn("sevre", "--manuscript", ".")
+    assert (r.returncode, r.stdout) == (2, "")
+    assert r.stderr == "limn: unknown command: sevre (limn --help lists the commands)\n"
+
+
+def test_the_overview_says_a_build_root_is_for_typst_too():
+    """`<build root>::<main.typ>` is accepted, so the text beside it does not say LaTeX only."""
+    assert "LaTeX only" not in limn("--help").stdout
+
+
 def test_help_shows_serve_and_instance_commands():
     r = limn("help")
     assert r.returncode == 0

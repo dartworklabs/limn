@@ -65,7 +65,7 @@
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
 # no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
-# is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
+# is an extended notation (LaTeX and Typst) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.
 #
@@ -1380,7 +1380,7 @@ main() {
         run) cmd_run "$@" ;;
         -h | --help | help | "") usage ;;
         *)
-            usage >&2
+            printf 'limn: unknown command: %s (limn --help lists the commands)\n' "$c" >&2
             exit 2
             ;;
     esac
