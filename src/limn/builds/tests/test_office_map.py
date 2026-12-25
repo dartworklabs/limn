@@ -17,13 +17,14 @@ import pytest
 from hypothesis import example, given, settings, strategies as st
 
 from limn.builds import typst_parse
-from limn.builds.hwp_layout_parse import map_hwp, page_sections
+from limn.builds.hwp_layout_parse import Letters, map_hwp, page_sections
 from limn.builds.office_parse import (
     MapResult,
     belongs,
     coloured_pieces,
     encode_map,
     key_of,
+    label_in,
     map_word,
 )
 from limn.builds.typst_parse import Mark
@@ -291,6 +292,43 @@ def test_the_boxes_between_two_that_are_known_are_those_the_file_has_there():
     result, texts = mapped([body], page(*[node("TextBox", line(w, 0, y=30.0 * n)) for n, w in enumerate(words)]))
     assert (placed(result), result.missed) == ([(1, 2 + n) for n in range(len(words))], 0)
     assert texts[1:] == words
+
+
+@pytest.mark.parametrize("words", [2000, 7], ids=["words of their own", "words that come again"])
+def test_a_document_with_a_box_for_every_word_is_read_in_a_moment(words):
+    """Comparing each printed box with each of the file took half a minute for ten pages, and the build has an end."""
+    said = ["말%04d" % (n * 7919 % words) for n in range(2000)]
+    body = [Para(("",), tuple(TextBox([word]) for word in said))]
+    paragraphs = read_paragraphs("a.hwp", hwp(body))
+    drawn = page(*[node("TextBox", line(word, 0, y=n * 0.45)) for n, word in enumerate(said)])
+    began = time.process_time()
+    result = map_hwp("a.hwp", paragraphs, [0], [drawn])
+    assert time.process_time() - began < cpu_budget(4)
+    assert [mark.line for mark in result.marks] == [2 + n for n in range(2000)]
+
+
+@settings(max_examples=400)
+@given(
+    texts=st.lists(st.text("ab1①ﬁi.·가 ", max_size=4), max_size=8),
+    printed=st.text("ab1①ﬁi.·가 ", min_size=1, max_size=6),
+)
+@example(texts=["", "a"], printed="1a")
+def test_the_letters_leave_out_no_paragraph_that_holds_a_line(texts, printed):
+    """A line is compared with those alone that Letters gives, so one it leaves out would be a line without a place."""
+    letters = Letters()
+    keys = [key_of(text) for text in texts]
+    for index, key in enumerate(keys):
+        letters.add(index, key)
+    said = key_of(printed)
+    held = {
+        index
+        for index, key in enumerate(keys)
+        for form in zip(said, key, strict=True)
+        for placed in (True, False)
+        if label_in(*form, placed=placed) is not None
+    }
+    given_out = list(letters.holders(said))
+    assert held <= set(given_out) and given_out == sorted(given_out)
 
 
 def test_boxes_that_are_not_printed_as_the_file_has_them_are_not_told_apart():

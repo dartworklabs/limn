@@ -49,13 +49,13 @@ class _Node(NamedTuple):
 @dataclass
 class _Row:
     """Paragraphs by their places, all counted from the same holder: the body, or one text box. nth numbers the text
-    boxes of the document that have text, from 0 in file order, and size is how many characters one has, without
-    spaces."""
+    boxes of the document that have text, from 0 in file order, and is -1 for any other row. size is how many characters
+    a box has, without spaces."""
 
     exact: dict[Place, list[int]] = field(default_factory=dict)
     near: dict[Place, list[int]] = field(default_factory=dict)
     under: dict[Place, list[int]] = field(default_factory=dict)
-    nth: int = 0
+    nth: int = -1
     size: int = 0
 
     def add(self, place: Place, index: int) -> None:
@@ -65,13 +65,55 @@ class _Row:
         self.under.setdefault(_any_paragraph(place), []).append(index)
 
 
+class Letters:
+    """Paragraphs by the letters that stand side by side in them. A document made from a PDF has a text box for every word,
+    so a line is compared only with the paragraphs that have the letters it ends with."""
+
+    def __init__(self) -> None:
+        """Begin without a paragraph."""
+        self._all: list[int] = []
+        self._with: dict[tuple[int, str], list[int]] = {}
+
+    def add(self, index: int, key: Key) -> None:
+        """Add the paragraph with this index, behind those before it in the file."""
+        self._all.append(index)
+        for nth, (letters, _) in enumerate(key):
+            parts = {letters[at : at + 2] for at in range(len(letters) - 1)}.union(letters)
+            if len(letters) < 2:
+                parts.add(" " + letters)
+            for part in parts:
+                self._with.setdefault((nth, part), []).append(index)
+
+    def holders(self, printed: Key) -> Sequence[int]:
+        """The paragraphs in file order that can hold the line, placed or not: all for which label_in finds it, and
+        others. It asks for the two last letters of the line, or for a paragraph of one letter or none behind a
+        label."""
+        found: set[int] = set()
+        for nth, form in enumerate(printed):
+            if not form.letters:
+                return self._all
+            parts = [form.letters[-2:], " " + form.letters[-1]]
+            if not form.solid.isalpha():
+                parts.append(" ")
+            for part in parts:
+                found.update(self._with.get((nth, part), ()))
+        return sorted(found)
+
+
 class Held(NamedTuple):
-    """A text box that holds a printed one: its number among those of the document, the number of the paragraph of each
-    printed line, and whether the lines are as long as all of its text."""
+    """A text box that holds a printed one: its number among those of the document, and the number of the paragraph of
+    each printed line."""
 
     nth: int
     numbers: list[int]
-    whole: bool
+
+
+class Holders(NamedTuple):
+    """The text boxes that print the lines of a printed one and nothing else, by their numbers, and the likeliest of
+    them."""
+
+    whole: Mapping[int, Held]
+    likely: list[Held]
 
 
 class Around(NamedTuple):
@@ -90,8 +132,10 @@ class HwpPlaces:
     paragraphs: Sequence[Paragraph]
     _keys: dict[int, Key] = field(default_factory=dict)
     _all: _Row = field(default_factory=_Row)
-    _boxes: dict[int, list[_Row]] = field(default_factory=dict)
     _rows: list[_Row] = field(default_factory=list)
+    _around: dict[int, list[_Row]] = field(default_factory=dict)  # the text boxes a paragraph stands in
+    _letters: dict[int, Letters] = field(default_factory=dict)  # of the paragraphs in _loose, by section
+    _asked: dict[tuple[int, tuple[tuple[Place, Key], ...]], Holders] = field(default_factory=dict)
     _loose: dict[int, list[int]] = field(default_factory=dict)
     _endnotes: dict[int, list[int]] = field(default_factory=dict)
     _counts: Counter[int] = field(default_factory=Counter)
@@ -114,11 +158,11 @@ class HwpPlaces:
                     row = boxes.setdefault(box, _Row())
                     row.add(Place(0, step.para, place.inside[depth + 1 :]), index)
                     row.size += len("".join(paragraph.text.split()))
-        for box, row in boxes.items():
+                    self._around.setdefault(index, []).append(row)
+        for row in boxes.values():
             if row.size:
                 row.nth = len(self._rows)
                 self._rows.append(row)
-                self._boxes.setdefault(box.section, []).append(row)
 
     @property
     def box_count(self) -> int:
@@ -168,43 +212,61 @@ class HwpPlaces:
         notes = self._endnotes.get(section, ())
         return notes[nth] + 1 if nth < len(notes) and self._fits(notes[nth], printed) else None
 
-    def boxes(self, section: int, lines: Sequence[tuple[Place, Key]]) -> list[Held]:
-        """The text boxes of the section that hold every line of one printed box where the line says it stands, the
-        places of the lines counted from the box."""
+    def _holders(self, section: int, printed: Key) -> Sequence[int]:
+        """The paragraphs in the boxes, notes and captions of the section that can hold the line (see Letters)."""
+        if section not in self._letters:
+            self._letters[section] = letters = Letters()
+            for index in self._loose.get(section, ()):
+                letters.add(index, self._key(index))
+        return self._letters[section].holders(printed)
+
+    def boxes(self, section: int, lines: Sequence[tuple[Place, Key]]) -> Holders:
+        """The text boxes that print the lines of one printed box where each line says it stands, the places counted
+        from the box: those of the section, or of the next one when the section has none that holds them. Of these the
+        likeliest are written as the lines are, and then say no more."""
+        asked = section, tuple(lines)
+        if asked not in self._asked:
+            held = self._boxes(section, lines) or self._boxes(section + 1, lines)
+            size = sum(len(printed.written.solid) for _, printed in lines)
+            # a box is on one page, all of it
+            whole = {box.nth: box for box in held if size >= self._rows[box.nth].size}
+            likely = [box for box in _some(held, lambda box: self._written(box, lines)) if box.nth in whole]
+            likely = _some(likely, lambda box: self._rows[box.nth].size == size)
+            self._asked[asked] = Holders(whole, likely)
+        return self._asked[asked]
+
+    def _boxes(self, section: int, lines: Sequence[tuple[Place, Key]]) -> list[Held]:
+        """The text boxes of the section that hold every one of the lines."""
+        among = min((self._holders(section, printed) for _, printed in lines), key=len)
+        rows = {row.nth: row for index in among for row in self._around.get(index, ()) if row.nth >= 0}
         held: list[Held] = []
-        for row in self._boxes.get(section, ()):
+        for nth in sorted(rows):
             numbers: list[int] = []
             for place, printed in lines:
-                number = self._at(row, place, printed)
+                number = self._at(rows[nth], place, printed)
                 if number is None:
                     break
                 numbers.append(number)
             else:
-                # a box is on one page, all of it
-                size = sum(len(printed.written.solid) for _, printed in lines)
-                held.append(Held(row.nth, numbers, size >= row.size))
+                held.append(Held(nth, numbers))
         return held
 
-    def best(self, held: list[Held], said: Sequence[Key], body: tuple[int, int] | None) -> Held | None:
-        """The one of these boxes that prints the lines and nothing else, None when nothing tells several apart: one
-        that is written as they are comes first, then one that says no more, then one that hangs on a paragraph of the
-        page."""
-        held = [box for box in _some(held, lambda box: self._written(box, said)) if box.whole]
-        if len(held) > 1:
-            size = sum(len(key.written.solid) for key in said)
-            held = _some(held, lambda box: self._rows[box.nth].size == size)
-            held = _some(held, lambda box: _on_page(self.paragraphs[box.numbers[0] - 1].place, body))
-        return held[0] if len(held) == 1 else None
+    def best(self, likely: list[Held], body: tuple[int, int] | None) -> Held | None:
+        """The one of the likeliest boxes, or of those that hang on a paragraph of the page when there are several. None
+        when that does not leave one."""
+        if len(likely) > 1:
+            likely = _some(likely, lambda box: _on_page(self.paragraphs[box.numbers[0] - 1].place, body))
+        return likely[0] if len(likely) == 1 else None
 
-    def _written(self, box: Held, said: Sequence[Key]) -> bool:
+    def _written(self, box: Held, lines: Sequence[tuple[Place, Key]]) -> bool:
         """Whether the box holds the lines as they are written."""
-        forms = zip(box.numbers, said, strict=True)
-        return all(key.written.solid in self._key(number - 1).written.solid for number, key in forms)
+        forms = zip(box.numbers, lines, strict=True)
+        return all(key.written.solid in self._key(number - 1).written.solid for number, (_, key) in forms)
 
     def loose(self, section: int, printed: Key, done: int | None, around: Around) -> int | None:
         """The number of the one paragraph in a box, a note or a caption of the section that holds the text, or of the
         one that reads so when several hold it. done is a paragraph that is printed to its end already."""
-        among = [index for index in self._loose.get(section, ()) if index + 1 != done]
+        among = [index for index in self._holders(section, printed) if index + 1 != done]
         if around.part is not None:
             among = [
                 i for i in among if any(type(step.part) is around.part for step in self.paragraphs[i].place.inside)
@@ -333,7 +395,7 @@ class _Shown(NamedTuple):
 
     page: int
     lines: list[int]
-    held: list[Held]
+    held: Holders
 
 
 def _numbers(places: HwpPlaces, page: _Page, boxed: Mapping[int, int]) -> list[int | None]:
@@ -375,9 +437,8 @@ def _boxed(places: HwpPlaces, pages: Sequence[_Page]) -> dict[int, dict[int, int
                 boxes.setdefault(line.ring, []).append(index)
         for lines in boxes.values():
             said = [(place, page.keys[index]) for index in lines if (place := page.lines[index].place) is not None]
-            held = places.boxes(page.section, said) or places.boxes(page.section + 1, said)
-            shown.append(_Shown(nth, lines, held))
-    found = [places.best(one.held, [pages[one.page].keys[i] for i in one.lines], pages[one.page].body) for one in shown]
+            shown.append(_Shown(nth, lines, places.boxes(page.section, said)))
+    found = [places.best(one.held.likely, pages[one.page].body) for one in shown]
     out: dict[int, dict[int, int]] = {}
     for one, box in zip(shown, _in_order(shown, found, places.box_count), strict=True):
         if box is not None:
@@ -393,10 +454,7 @@ def _in_order(shown: Sequence[_Shown], found: Sequence[Held | None], count: int)
     known = [(-1, -1), *((at, box.nth) for at, box in enumerate(found) if box is not None), (len(shown), count)]
     for (start, first), (end, last) in zip(known, known[1:], strict=False):
         if end - start == last - first:
-            between = [
-                next((box for box in shown[at].held if box.whole and box.nth == first + at - start), None)
-                for at in range(start + 1, end)
-            ]
+            between = [shown[at].held.whole.get(first + at - start) for at in range(start + 1, end)]
             if all(box is not None for box in between):
                 out[start + 1 : end] = between
     return out
