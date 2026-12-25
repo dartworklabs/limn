@@ -433,7 +433,7 @@ class RangeOutsideFile:
 
 @dataclass(frozen=True)
 class SuggestUnsupported:
-    """Only a line pin of a document that takes suggestions (Doc.takes_suggestions: LaTeX, Markdown and text)
+    """Only a line pin of a document that takes suggestions (Doc.takes_suggestions)
     takes a suggested edit: a view-only PDF's or a figure document's pin, and a region pin, do not
     (docs/adr/0020-suggested-edit-pins.md D1, docs/adr/0025-html-document-surface.md D8)."""
 
@@ -565,7 +565,7 @@ EditRefusal: TypeAlias = (
 @dataclass(frozen=True)
 class SuggestFacts:
     """What the shell read for an edit that sets a suggestion: whether the pin's document takes suggested edits
-    (limn.runtime.documents.Doc.takes_suggestions: LaTeX, Markdown and text), and the current lines of the file the pin will
+    (limn.runtime.documents.Doc.takes_suggestions), and the current lines of the file the pin will
     point at after the edit - None when that file is outside the manuscript tree (a region pin's has no file at all)."""
 
     takes_suggestions: bool
