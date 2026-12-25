@@ -357,3 +357,20 @@ def test_the_rest_of_a_line_is_not_read_again_for_each_command_of_it(code: str, 
     begun = time.process_time()
     order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
     assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\m " * 400, "\\newcommand{\\m}{" + "w " * 390 + "}"),
+        ("\\sw{a}{b} x\\footnote{note}\n" * 14_000, "\\newcommand{\\sw}[2]{#2 #1}"),
+        ("\\foo" + "{a}" * 6_000, ""),
+        ("\\foo{" + "a={" * 9_000, ""),
+    ],
+    ids=["a long macro", "a macro that swaps its arguments", "groups behind a command", "keys in keys"],
+)
+def test_a_call_costs_what_it_prints(code: str, preamble: str) -> None:
+    """Neither the text of its definition nor what was printed before is gone through again for each part of it."""
+    begun = time.process_time()
+    printed(code, preamble)
+    assert time.process_time() - begun < SECONDS_MAX

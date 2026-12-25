@@ -204,8 +204,12 @@ class Texts:
         return frozenset(({len(self.texts) - 1} | self.doors.get(len(self.texts), set())) - {-1})
 
     def way_out(self, around: Iterable[int]) -> None:
-        """Let what comes now stand right behind what stood before a group that ends here (way_in, as it was opened)."""
-        self.doors.setdefault(len(self.texts), set()).update(around)
+        """Let what comes now stand right behind what stood before a group that ends here (way_in, as it was opened). Of
+        many such groups in a row the nearest are kept, as many as are looked through (Atoms)."""
+        doors = self.doors.setdefault(len(self.texts), set())
+        doors.update(around)
+        while len(doors) > NEAR_MAX:
+            doors.remove(min(doors))
 
     def pass_over(self) -> None:
         """Let what comes now stand right behind what stood before the last atom, a key, which may print nothing."""
@@ -215,9 +219,10 @@ class Texts:
 
     def cut(self, start: int) -> None:
         """Take the atoms from the number start on away."""
+        for atom in range(start, len(self.texts) + 1):
+            self.pieces.discard(atom)
+            self.doors.pop(atom + 1, None)
         del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:]
-        self.pieces = {atom for atom in self.pieces if atom < start}
-        self.doors = {atom: doors for atom, doors in self.doors.items() if atom <= start}
         self.joins = False
 
     def atoms(self) -> Atoms:
@@ -306,16 +311,18 @@ class Template:
     takes: str = ""
     heads: bool = False
     defaults: Mapping[int, tuple[Part, ...]] = field(default_factory=dict[int, tuple[Part, ...]])
+    _printed: tuple[int, ...] = field(init=False)
+    is_in_turn: bool = field(init=False)  # whether it prints its arguments once each at most, in the order given
+
+    def __post_init__(self) -> None:
+        """Note which arguments it prints: it is asked for each part that a call puts in."""
+        numbers = tuple(number for part in self.parts if (number := _argument_of(part)) is not None)
+        object.__setattr__(self, "is_in_turn", numbers == tuple(sorted(set(numbers))))
+        object.__setattr__(self, "_printed", tuple(sorted(set(numbers))))
 
     def prints(self, number: int) -> bool:
         """Whether the argument of that number is printed."""
-        return number in map(_argument_of, self.parts)
-
-    @property
-    def is_in_turn(self) -> bool:
-        """Whether it prints its arguments once each at most, in the order they are given in."""
-        numbers = [number for part in self.parts if (number := _argument_of(part)) is not None]
-        return numbers == sorted(set(numbers))
+        return number in self._printed
 
 
 class Templates(Protocol):
