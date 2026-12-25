@@ -153,6 +153,8 @@ class PinPlaces:
                 if not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
                     stood = Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
                     return MatchedPin(file.path, file.root, core.synced_at, stood)
+            case PinCore():
+                pass
         return None
 
     def lost_file(self, pin: Pin) -> LostFile | None:
