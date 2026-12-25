@@ -495,8 +495,8 @@ class Typst(Base):
         files = {
             "refs.bib": (
                 '#bibliography("/refs.bib")',
-                "@article{a,\n title={가},\n}\n\n@article{b,\n title={U\n}\n",
-                7,
+                "@article{a,\n title={가},\n}\n\n@article{b\n title={U}\n}\n\n@article{c,\n title={V},\n}\n",
+                6,
             ),
             "d.json": ('#json("/d.json")', '{\n "a": 1,\n "b": oops\n}\n', 3),
             "d.csv": ('#csv("/d.csv")', "a,b\r\n1,2\r\n1,2,3\r\n", 3),

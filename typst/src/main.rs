@@ -99,7 +99,12 @@ impl Project {
     fn line_of(&self, id: FileId, at: usize) -> Option<usize> {
         match self.sources.get(&id) {
             Some(source) => source.lines().byte_to_line(at),
-            None => self.assets.get(&id)?.lines().ok()?.byte_to_line(at),
+            None => {
+                let file = self.assets.get(&id)?;
+                // The CSV reader puts a row's start between the CR and the LF before it.
+                let inside = at > 0 && file.get(at - 1..=at) == Some(b"\r\n");
+                file.lines().ok()?.byte_to_line(at + usize::from(inside))
+            }
         }
     }
 
