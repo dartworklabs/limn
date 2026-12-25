@@ -2,7 +2,8 @@
 and text boxes where they are anchored, then the footnotes and the endnotes.
 
 A page header or footer lies in a part of its own and is not read. Text of a tracked deletion does not count; text of a
-tracked insertion does, and an edit leaves it alone, as it does the result of a field. An equation reads as nothing.
+tracked insertion does, and an edit leaves it alone, as it does the result of a field and the text of a content control
+that is bound to a value elsewhere in the file. An equation reads as nothing.
 """
 
 import posixpath
@@ -155,6 +156,11 @@ class _Part:
             self._skipped += 1
         if self._skipped:
             return
+        if name == "dataBinding" and self._bound:  # of Word's own namespace or of a later one
+            self._bound[-1] = True
+            if self._open and self._open[-1].row is self._rows[-1]:
+                self._open[-1].worked_out = True
+            return
         if not own:
             if self._open and parent in HOLDERS:
                 self._open[-1].atoms.append(Fixed())  # an equation, or a drawing in more than one form
@@ -165,10 +171,6 @@ class _Part:
             self._paragraph(prefix, at)
         elif own == "sdt":
             self._bound.append(self._in_bound())
-        elif own == "dataBinding" and self._bound:
-            self._bound[-1] = True
-            if self._open and self._open[-1].row is self._rows[-1]:
-                self._open[-1].worked_out = True
         elif own in ("tbl", "tr", "tc", "txbxContent", "footnote", "endnote"):
             self._holder(own)
         elif self._open:
@@ -212,7 +214,7 @@ class _Part:
 
     def _in_bound(self) -> bool:
         """Whether what stands here is the text of a content control that is bound to a value kept elsewhere in the
-        file, such as the document's title: LibreOffice prints that value in its place."""
+        file, such as the document's title: Word and LibreOffice print that value in its place."""
         return bool(self._bound) and self._bound[-1]
 
     def _in_link(self) -> bool:
@@ -221,8 +223,8 @@ class _Part:
         return "hyperlink" in inside or "fldSimple" in inside
 
     def _guarded(self) -> bool:
-        """Whether text here belongs to a field or a tracked change."""
-        return self._locked > 0 or self._fields > 0
+        """Whether text here belongs to a field, a tracked change or a bound content control."""
+        return self._locked > 0 or self._fields > 0 or self._in_bound()
 
     def _inside(self, own: str, parent: str, prefix: str, values: Mapping[str, str], at: int) -> None:
         """Note an element inside the innermost paragraph."""

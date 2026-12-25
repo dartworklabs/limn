@@ -796,6 +796,26 @@ def test_the_only_paragraph_of_a_content_control_is_not_deleted():
     changed("a.docx", word_body(form % ("<w:p/>" + one)), DeleteParagraph(2, "글"))
 
 
+@pytest.mark.parametrize("space", ["w", "w15"])
+def test_the_words_of_a_control_bound_to_a_value_elsewhere_are_never_changed(space):
+    """Word and LibreOffice print the value the control is bound to, such as the document's title, so words written in
+    its place would be lost while the command says it changed them. The words around it can be changed."""
+    named = "xmlns:w15='http://schemas.microsoft.com/office/word/2012/wordml'"
+    control = "<w:sdt><w:sdtPr><%s:dataBinding %s w:xpath='/a'/></w:sdtPr><w:sdtContent>%%s</w:sdtContent></w:sdt>" % (
+        space,
+        named,
+    )
+    title = "<w:r><w:t>Title</w:t></w:r>"
+    raw = word_body("<w:p><w:r><w:t>A </w:t></w:r>%s<w:r><w:t> end</w:t></w:r></w:p>" % (control % title))
+    assert isinstance(edited("a.docx", raw, SetWording(1, "A Title end", "A Topic end")), CannotChange)
+    new, _ = changed("a.docx", raw, SetWording(1, "A Title end", "The Title end"))
+    new, _ = changed("a.docx", new, SetWording(1, "The Title end", "The Title end."))
+    assert texts("a.docx", new)[0] == "The Title end."
+    block = word_body(control % ("<w:p>%s</w:p>" % title) + "<w:p/>")
+    for edit in (SetWording(1, "Title", "Topic"), SetWording(1, "Title", "Title 2"), InsertParagraph(1, "More")):
+        assert isinstance(edited("a.docx", block, edit), CannotChange), edit
+
+
 def test_a_new_word_paragraph_does_not_begin_a_page():
     """The heading before it does; its other properties are taken over."""
     raw = word_body('<w:p><w:pPr><w:pageBreakBefore/><w:jc w:val="right"/></w:pPr><w:r><w:t>글</w:t></w:r></w:p>')
