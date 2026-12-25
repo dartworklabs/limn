@@ -21,8 +21,9 @@ status=0 passed=0 failed=0
 for part in $parts; do
     printf '══ %s ══\n' "$part"
     cat "$said/$part"
-    # A part that stopped before its end has no count, and fails the run whatever its status was.
-    count=$(sed -n 's/^  \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$said/$part" | tail -n 1)
+    # A part that stopped before its end has no count, and fails the run whatever its status was. macOS's sed ends at a
+    # byte that is no letter of the locale, and a check's name may hold one.
+    count=$(LC_ALL=C sed -n 's/^  \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$said/$part" | tail -n 1)
     if [[ -n "$count" ]]; then
         passed=$((passed + ${count% *})) failed=$((failed + ${count#* }))
     else
