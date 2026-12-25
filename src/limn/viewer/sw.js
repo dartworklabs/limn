@@ -43,6 +43,10 @@ function docFile(url) {
 function isShell(url) {
   return url.pathname === SHELL;
 }
+// Whether this URL is the viewer's script, of any version.
+function isScript(url) {
+  return url.pathname === '/viewer.js';
+}
 // The key a response is kept under: the page is the shell whatever its query, everything else its full URL.
 function cacheKey(url) {
   return new Request(isShell(url) ? self.location.origin + SHELL : url.href);
@@ -76,12 +80,27 @@ async function keepShell(answer) {
   else await openWith(c, page, script);
   return true;
 }
-// Keep a script (in turn): the page waiting for it, if that is the one, becomes the page.
+// Keep a script (in turn), if a kept page names it: the page waiting for it becomes the page. One that no kept page
+// names is an older tab's, about 2 MB that nothing would open with. One that is here already is left as it is: its
+// address names its content, but the server answers any version's address with the script it has now.
 async function keepScript(script, answer) {
   const c = await caches.open(CACHE);
+  if (await heldAt(c, script)) return;
+  const named = async (path) => {
+    const page = await heldAt(c, path);
+    return page && scriptOf(await page.clone().text()) === script ? page : null;
+  };
+  const next = await named(NEXT_SHELL);
+  if (!next && !(await named(SHELL))) return;
   await c.put(new Request(self.location.origin + script), answer);
-  const next = await heldAt(c, NEXT_SHELL);
-  if (next && scriptOf(await next.clone().text()) === script) await openWith(c, next, script);
+  if (next) await openWith(c, next, script);
+}
+// Whether a tab opens with no network: the page is kept, and the script it names.
+async function opens() {
+  const c = await caches.open(CACHE),
+    page = await heldAt(c, SHELL),
+    script = page && scriptOf(await page.text());
+  return !!script && !!(await heldAt(c, script));
 }
 // This page, whose script is here, is the one that opens (in turn). It waits no longer; another version's page that
 // waits for its own script goes on waiting.
@@ -100,7 +119,7 @@ async function dropOldScripts(c) {
   if (!script || !(await heldAt(c, script))) return;
   for (const request of await c.keys()) {
     const url = new URL(request.url);
-    if (url.pathname === '/viewer.js' && url.pathname + url.search !== script) await c.delete(request);
+    if (isScript(url) && url.pathname + url.search !== script) await c.delete(request);
   }
 }
 // The copy is taken before anything is awaited: the answer goes to the page at the same moment, and a body it has begun
@@ -119,7 +138,7 @@ async function keep(url, response) {
   }
   try {
     if (isShell(url)) return await inTurn(() => keepShell(copy));
-    if (url.pathname === '/viewer.js') {
+    if (isScript(url)) {
       const script = new Response(await copy.blob(), { status: copy.status, headers: copy.headers });
       await inTurn(() => keepScript(url.pathname + url.search, script));
     } else await (await caches.open(CACHE)).put(cacheKey(url), copy);
@@ -243,17 +262,20 @@ self.addEventListener('fetch', (e) => {
     })(),
   );
 });
+// A request of this worker's own for a file of this origin, answered as `cache` says (Request.cache).
+function ask(url, cache) {
+  return fetch(new Request(url.href, { credentials: 'same-origin', mode: 'same-origin', cache }));
+}
 // Keep one file a page has loaded without this worker. It was just downloaded, so it is read from the browser's own HTTP
 // cache and never from the network: a manuscript's PDF fetched twice is megabytes of a phone's data. A file that cache
 // does not hold is left for the next visit, which passes through this worker. Two are asked for all the same, since
-// nothing opens without them: the page (about 15 KB, never in that cache) and its script (about 500 KB packed).
+// nothing opens without them: the page (about 15 KB, never in that cache) and its script (about 500 KB packed), which
+// comes with the page that names it (keepFetched) and not for the tab that loaded one.
 async function adopt(url, page) {
   if (!cacheable(url)) return false;
+  if (isScript(url)) return opens();
   if (!page && (await caches.match(new Request(url.href)))) return true;
-  const from = (cache) => fetch(new Request(url.href, { credentials: 'same-origin', mode: 'same-origin', cache }));
-  let r = null;
-  if (!page) r = await from('only-if-cached').catch(() => null);
-  if ((!r || !r.ok) && (page || url.pathname === '/viewer.js')) r = await from('default');
+  const r = page ? await ask(url, 'default') : await ask(url, 'only-if-cached').catch(() => null);
   return !!r && keepFetched(url, r);
 }
 // Keep an answer to a request of this worker's own, and with the page the script it names if that is not here yet. No
@@ -264,7 +286,11 @@ async function keepFetched(url, response) {
   if (!isShell(url)) return true;
   const next = await heldAt(await caches.open(CACHE), NEXT_SHELL),
     script = next && scriptOf(await next.text());
-  return !script || adopt(new URL(script, self.location.origin), false);
+  if (!script) return true;
+  const address = new URL(script, self.location.origin);
+  let r = await ask(address, 'only-if-cached').catch(() => null);
+  if (!r || !r.ok) r = await ask(address, 'default');
+  return keep(address, r);
 }
 // What the page asks of this worker (offline.js). Each reply goes back on the port the page sent, so a page never
 // waits on a worker that was replaced meanwhile.
@@ -302,6 +328,12 @@ self.addEventListener('message', (e) => {
           }
           const request = new Request(url.href, { credentials: 'same-origin' });
           try {
+            // The script came with the page (keepFetched); a tab open on an older version names a script nothing needs.
+            if (isScript(url)) {
+              if (await opens()) kept++;
+              else failed.push(u);
+              continue;
+            }
             const r = await fetch(request, { cache: 'no-store' });
             if (!r.ok) {
               failed.push(u);

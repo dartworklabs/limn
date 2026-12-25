@@ -201,6 +201,22 @@ class NewVersion(Deploys):
         tab.wait_for("OFF.n===1")
         self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "third")
 
+    def test_an_older_tab_kept_for_offline_use_leaves_one_script(self):
+        """[오프라인으로 받기] pressed in a tab still open on the version before. The browser goes on holding one script,
+        the newest page's, and the tab opens again cut off on that version."""
+        tab = self.open_live()
+        tab.reopen()
+        latest = self.deploy("second")
+        other = self.second_tab(tab)
+        tab.until(lambda: self.scripts(tab) == [latest], what="only the new version's script")
+        other.page.close()
+        self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"), "the tab still runs the first version")
+        tab.keep()
+        self.assertEqual(self.scripts(tab), [latest])
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "second")
+
     def test_a_new_page_whose_script_never_came_does_not_replace_the_kept_one(self):
         """The connection goes after the new version's page came and before its script did. Opened again cut off, the
         tab is the version kept whole before, not a page without its script."""

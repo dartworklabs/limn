@@ -151,9 +151,12 @@ class Browser {
     return script;
   }
 
-  /** What a page asks the worker by message -> its reply. */
+  /** What a page asks the worker by message -> its reply, copied as a port copies it. */
   ask(data) {
-    return new Promise((postMessage) => this.#send('message', { data, ports: [{ postMessage }] }));
+    return new Promise((resolve) => {
+      const port = { postMessage: (reply) => resolve(structuredClone(reply)) };
+      this.#send('message', { data, ports: [port] });
+    });
   }
 
   /** The first visit: the page and its script came without the worker, and are handed to it (offlineAdopt). `loaded`
@@ -246,4 +249,43 @@ test('a first visit asks the server for nothing but the page when its script is 
   await browser.settle();
   assert.equal(browser.named, scriptAt(1));
   assert.deepEqual(browser.asked, ['/']);
+});
+
+test('one script is kept, the page’s own, when tabs of older versions ask to be kept for offline use', async () => {
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const next = sequence(seed),
+      browser = new Browser(schedule(seed));
+    const older = [];
+    for (let round = 0; round < 3; round += 1) {
+      older.push(scriptAt(browser.version));
+      void browser.visit();
+      if (next(2)) browser.deploy();
+      void browser.ask({ type: 'keep', urls: ['/', older[next(older.length)]] });
+      if (next(2)) void browser.visit();
+      await browser.settle();
+      assert.deepEqual(browser.broken, [], `schedule ${seed}`);
+      assert.deepEqual(browser.scripts, [browser.named], `schedule ${seed}`);
+    }
+  }
+});
+
+test('an older tab’s script is not reported as missed, and not downloaded, when the kept page has its own', async () => {
+  const browser = new Browser(schedule(1));
+  const old = scriptAt(browser.version);
+  browser.version += 1;
+  void browser.visit();
+  await browser.settle();
+  browser.asked = [];
+  const reply = browser.ask({ type: 'keep', urls: ['/', old] });
+  await browser.settle();
+  assert.deepEqual(await reply, { kept: 2, failed: [] });
+  assert.deepEqual(browser.asked, ['/']);
+});
+
+test('a script is reported as missed when no page that opens is kept', async () => {
+  const browser = new Browser(schedule(1));
+  browser.down = true;
+  const reply = browser.ask({ type: 'keep', urls: ['/', scriptAt(1)] });
+  await browser.settle();
+  assert.deepEqual((await reply).failed, ['/', scriptAt(1)]);
 });
