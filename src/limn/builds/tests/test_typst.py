@@ -509,6 +509,17 @@ class Typst(Base):
                 self.assertIsInstance(failed, BuildFailed)
                 self.assertRegex(failed.output, r"(?m)^%s:%d: " % (name, line))
 
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_a_warning_names_its_file_and_line_and_is_told_from_the_error(self):
+        """A failed build's report lists the warnings above the errors. The author finds the place of each, and which of
+        them stopped the build."""
+        (self.src / "look.typ").write_text('\n\n#set text(font: "No Such Font")\nWords.\n')
+        self.section.write_text('#include "look.typ"\n#unknown-name\n')
+        failed = self.builds.build_all(self.doc)
+        self.assertIsInstance(failed, BuildFailed)
+        self.assertIn("look.typ:3: warning: unknown font family: no such font\n", failed.output)
+        self.assertIn("section.typ:2: unknown variable: unknown-name", failed.output)
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",
