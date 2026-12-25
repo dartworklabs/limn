@@ -70,7 +70,23 @@ class WorkerCopies(LiveBase):
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
 
 
-class FirstVisit(LiveBase):
+class Deploys(LiveBase):
+    """A new version of Limn comes to the server during a test."""
+
+    def deploy(self, mark):
+        """Serve a viewer whose script differs, under its own key, as an update does -> the script's address."""
+        served = ps.APP.RT.viewer
+        script = served.script + "\nwindow.VERSION_MARK=%s;" % json.dumps(mark)
+        now = "/viewer.js?v=" + script_key(script)
+        self.serve(replace(served, page=served.page.replace(script_address(served.page), now), script=script))
+        return now
+
+    def serve(self, viewer):
+        """The server answers with this viewer from here on."""
+        ps.APP.RT = replace(ps.APP.RT, viewer=viewer)
+
+
+class FirstVisit(Deploys):
     """A tab opened for the first time opens again with no network: nobody has to reload it once first."""
 
     def requests(self):
@@ -107,6 +123,30 @@ class FirstVisit(LiveBase):
         self.assertEqual(tab.build(), built)
         self.assertTrue(tab.stale_said())
 
+    def test_a_tab_first_opened_while_the_server_is_updated_opens_with_no_network(self):
+        """The new version comes after the page was read and before its worker was there to keep it. The page the
+        worker then gets is the new version's, whose script nobody has asked for: the tab still opens again cut off,
+        on that version."""
+        handler = self.httpd.RequestHandlerClass
+        parse = handler.parse_request
+        first, came = script_address(ps.APP.RT.viewer.page), []
+
+        def updated(request):
+            parsed = parse(request)
+            if parsed and request.path == first and not came:
+                came.append(self.deploy("second"))
+            return parsed
+
+        handler.parse_request = updated
+        tab = self.open_live()
+        built = tab.build()
+        tab.until(lambda: {"/", *came} <= set(tab.cache_urls()), what="the new version's page and script put by")
+        tab.until(lambda: any(url.startswith("/pdf") for url in tab.cache_urls()), what="the document put by")
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "second")
+
 
 class FileOpenedByItself(LiveBase):
     """A file of the document opened in a tab of its own is that file, not the viewer."""
@@ -127,20 +167,8 @@ class FileOpenedByItself(LiveBase):
         self.assertEqual(tab.build(), built)
 
 
-class NewVersion(LiveBase):
+class NewVersion(Deploys):
     """A new version of Limn is on the server while a tab is open on the one before."""
-
-    def deploy(self, mark):
-        """Serve a viewer whose script differs, under its own key, as an update does -> the script's address."""
-        served = ps.APP.RT.viewer
-        script = served.script + "\nwindow.VERSION_MARK=%s;" % json.dumps(mark)
-        now = "/viewer.js?v=" + script_key(script)
-        self.serve(replace(served, page=served.page.replace(script_address(served.page), now), script=script))
-        return now
-
-    def serve(self, viewer):
-        """The server answers with this viewer from here on."""
-        ps.APP.RT = replace(ps.APP.RT, viewer=viewer)
 
     def scripts(self, tab):
         """The viewer scripts the browser holds copies of."""
@@ -173,6 +201,22 @@ class NewVersion(LiveBase):
         tab.wait_for("OFF.n===1")
         self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "third")
 
+    def test_an_older_tab_kept_for_offline_use_leaves_one_script(self):
+        """[오프라인으로 받기] pressed in a tab still open on the version before. The browser goes on holding one script,
+        the newest page's, and the tab opens again cut off on that version."""
+        tab = self.open_live()
+        tab.reopen()
+        latest = self.deploy("second")
+        other = self.second_tab(tab)
+        tab.until(lambda: self.scripts(tab) == [latest], what="only the new version's script")
+        other.page.close()
+        self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"), "the tab still runs the first version")
+        tab.keep()
+        self.assertEqual(self.scripts(tab), [latest])
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "second")
+
     def test_a_new_page_whose_script_never_came_does_not_replace_the_kept_one(self):
         """The connection goes after the new version's page came and before its script did. Opened again cut off, the
         tab is the version kept whole before, not a page without its script."""
@@ -189,6 +233,123 @@ class NewVersion(LiveBase):
         tab.reopen()
         self.assertEqual(self.scripts(tab), [first])
         self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"))
+
+
+class Refused(LiveBase):
+    """The server no longer lets this person in (401, 403): the copy of the manuscript goes from the browser, and what
+    the person wrote and has not sent stays. An answer that is no refusal takes nothing."""
+
+    def reads(self, tab):
+        """The document reads the browser holds an answer to."""
+        return [key for key in tab.stored_keys() if key.startswith("/api/")]
+
+    def opened(self):
+        """A tab on the document, all of which is put by for opening again: the page, its files, its reads."""
+        tab = self.open_live()
+        tab.keep()
+        wanted = {"/", "/viewer.js", "/pdf"}
+        self.assertLessEqual(wanted, {url.split("?")[0] for url in tab.cache_urls()})
+        self.assertTrue(self.reads(tab))
+        return tab
+
+    def gone(self, tab):
+        """Whether nothing of the manuscript is left: no copy of a file, no stored read, no record of a kept build."""
+        return not tab.cache_urls() and not self.reads(tab)
+
+    def writes(self, tab):
+        """A pin queued with no network, a reply on its way and a note not saved yet -> what the browser holds of them."""
+        tab.cut_off()
+        tab.pin_offline("a queued pin")
+        tab.page.evaluate("keepReply({id: 1, text: 'a reply on its way', mentions: [], flip: false})")
+        tab.drag((0.2, 0.5, 0.8, 0.56))
+        tab.page.fill(tab.NOTE_FIELD, "a note not saved yet")
+        tab.until(lambda: "a note not saved yet" in str(tab.written_here()["drafts"]), what="the draft kept")
+        written = tab.written_here()
+        self.assertEqual(written["pins"], ["a queued pin"])
+        self.assertEqual(written["replies"], ["a reply on its way"])
+        return written
+
+    def refused_page(self, status):
+        """The page answered with status while the browser holds the whole copy and unsent writing."""
+        from playwright.sync_api import Error  # the module loads without Playwright
+
+        tab = self.opened()
+        written = self.writes(tab)
+        self.answer_with(status)
+        tab.stop_polling()
+        tab.reconnect()
+        answer = tab.page.goto(self.base, wait_until="domcontentloaded")
+        self.assertEqual(answer.status, status)
+        tab.until(lambda: self.gone(tab), what="the copy gone")
+        self.assertEqual(tab.written_here(), written)
+        tab.cut_off()
+        with self.assertRaises(Error):
+            tab.page.goto(self.base, wait_until="domcontentloaded")
+        # Let in again: the page is the viewer, and the pin that waited is still this browser's to send.
+        self.answer_as_before()
+        tab.reconnect()
+        tab.page.route("**/api/pick", lambda route: route.abort())
+        tab.page.goto(self.base, wait_until="domcontentloaded")
+        tab.wait_drawn()
+        tab.wait_for("OFF.n===1")
+        self.assertEqual([record["note"] for record in tab.queue()], ["a queued pin"])
+        self.assertEqual(tab.written_here()["replies"], ["a reply on its way"])
+        self.assertIn("a note not saved yet", str(tab.written_here()["drafts"]))
+
+    def test_the_copy_goes_and_unsent_writing_stays_when_the_page_answers_403(self):
+        """A person taken off the member list."""
+        self.refused_page(403)
+
+    def test_the_copy_goes_and_unsent_writing_stays_when_the_page_answers_401(self):
+        """An identity the server no longer knows."""
+        self.refused_page(401)
+
+    def test_the_copy_goes_when_a_file_it_holds_is_refused(self):
+        """The refusal comes on a page image, the page itself not asked again."""
+        tab = self.opened()
+        tab.stop_polling()
+        image = next(url for url in tab.cache_urls() if url.startswith("/pages/"))
+        self.answer_with(403, below="/pages/")
+        self.assertEqual(
+            tab.page.evaluate("async url => (await fetch(url, {cache: 'no-store'})).status", image),
+            403,
+        )
+        tab.until(lambda: self.gone(tab), what="the copy gone")
+
+    def test_the_copy_goes_when_an_open_tab_s_reads_are_refused_and_comes_back_with_the_person(self):
+        """The tab stays open and only its poll hears the refusal. Let in again, an instance the person chose to keep
+        keeps itself current as before: the document's files come back without a press."""
+        tab = self.opened()
+        build = tab.build()
+        self.answer_with(403, below="/api/")
+        tab.until(lambda: self.gone(tab), timeout=30, what="the copy gone")
+        self.assertIsNone(tab.kept_build(self.doc.key), "no build is recorded as kept")
+        self.answer_as_before()
+        tab.until(lambda: tab.kept_build(self.doc.key) == build, timeout=40, what="the document kept again")
+        self.assertTrue([url for url in tab.cache_urls() if url.startswith("/pdf")])
+
+    def keeps(self, status, body="broken"):
+        """The page answered with status and body, which is no refusal: the copy still opens the document."""
+        tab = self.opened()
+        built, urls, reads = tab.build(), tab.cache_urls(), self.reads(tab)
+        tab.stop_polling()
+        self.answer_with(status, body)
+        self.assertEqual(tab.page.goto(self.base, wait_until="domcontentloaded").status, status)
+        # What the worker does with that answer comes after it: a second one has it done with the first.
+        tab.page.goto(self.base, wait_until="domcontentloaded")
+        self.assertLessEqual(set(urls), set(tab.cache_urls()))
+        self.assertEqual(self.reads(tab), reads)
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+
+    def test_the_copy_stays_when_the_server_is_broken(self):
+        """A 503 says nothing about the person."""
+        self.keeps(503)
+
+    def test_the_copy_stays_when_a_captive_portal_answers_for_the_server(self):
+        """A network's sign-in page comes in the page's place, as a success. It is not the viewer, and is not kept."""
+        self.keeps(200, "<title>Sign in to this network</title>")
 
 
 class CacheThatRefuses(LiveBase):

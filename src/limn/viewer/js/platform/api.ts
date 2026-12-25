@@ -32,7 +32,7 @@ import { bannerNote, lineNote, quietNote, sourceOk } from './notices.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './tables.ts';
 import { focusedElement } from './dom.ts';
 // The copies kept for reading while cut off (offline/flow.ts): a document read's key, whether a stored answer may
-// serve, the stored answer, saying once how old it is, the connection back, keeping an answer. Platform knows no
+// serve, the stored answer, saying once how old it is, the connection back, a refusal, keeping an answer. Platform knows no
 // feature, so this is a seam: js/main.ts registers it once, before boot() runs (no code that runs while the script loads
 // sends a request), and api() calls it at the point, with the arguments and in the order it calls the offline code. A
 // request before the registration throws, naming the seam.
@@ -49,6 +49,8 @@ interface RequestFallback {
   staleSaid(at: number): void;
   /** The connection answered again. */
   back(): void;
+  /** The server refused endpoint to this person (401, 403). */
+  refused(endpoint: ApiEndpoint): void;
   /** Keeps a read's answer for a later visit with no network. */
   stash<Endpoint extends ApiEndpoint>(
     endpoint: Endpoint,
@@ -225,6 +227,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   clearTimeout(timer);
   API_OUT = false;
   const status = response.status;
+  if (status === 401 || status === 403) requestFallback().refused(endpoint);
   if (status >= 400 && !isExpected(status, options.expect || [])) {
     if (!options.silent) apiFailed(options, errText(body) || 'HTTP ' + status, false);
     throw apiError(status, body);

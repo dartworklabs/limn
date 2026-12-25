@@ -130,6 +130,25 @@ FUNCTIONS = (
 )
 
 
+class RefusedPerson(unittest.TestCase):
+    """What a refusal says about the person (offline/flow.ts offlineRefused): only a document read, which is open to
+    everyone the server lets in, says that this person is let in no longer."""
+
+    def test_only_a_refused_document_read_drops_the_kept_copy(self):
+        """The poll's meta and the pin list drop it; a viewer's write and an owner's read, refused for the role, do not."""
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = """const ASKED=[], OFF={kept:null}; async function offlineAsk(message){ASKED.push(message);}
+var OFF_READS=['GET /api/meta','GET /api/pins'];
+(async()=>{const out={}; for (const endpoint of ['GET /api/meta','GET /api/pins','POST /api/pin','GET /api/access']) {
+  ASKED.length=0; await offlineRefused(endpoint); out[endpoint]=ASKED.slice();} console.log(JSON.stringify(out));})();"""
+        got = json.loads(run_node(extract_js_fn("offlineRefused") + "\n" + script))
+        forget = [{"type": "forget"}]
+        self.assertEqual(
+            got, {"GET /api/meta": forget, "GET /api/pins": forget, "POST /api/pin": [], "GET /api/access": []}
+        )
+
+
 class OfflineQueueSend(unittest.TestCase):
     """offlineFlush: every record's own coordinates and build go to pick, its answer to the pin."""
 
