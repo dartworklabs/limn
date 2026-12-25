@@ -87,7 +87,8 @@ class WarmDoc:
 # latexmk stand-in: appends "warm" or "cold" to $LIMN_TEST_CALLS (was main.aux there when it started?), then writes
 # the PDF (the .tex), SyncTeX, log, aux, fdb_latexmk and a recorder file listing the main file and $LIMN_TEST_INPUTS
 # (none when LIMN_TEST_RECORDER=off), and $LIMN_TEST_FDB as its .fdb_latexmk and $LIMN_TEST_BLG as a .blg when set;
-# LIMN_TEST_LATEXMK=nopdf writes nothing and fails.
+# LIMN_TEST_LATEXMK=nopdf writes nothing and fails. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
+# is a link to that one afterwards, and with $LIMN_TEST_LINKED that output is a link into $LIMN_TEST_FOLDER_OF_LINKED.
 FAKE_LATEXMK = """#!/bin/sh
 for a; do main=$a; done
 stem=${main%.tex}
@@ -103,6 +104,8 @@ case "$LIMN_TEST_RECORDER" in
 esac
 if [ -n "$LIMN_TEST_FDB" ]; then printf '%b' "$LIMN_TEST_FDB"; else echo fdb; fi > "$stem.fdb_latexmk"
 [ -n "$LIMN_TEST_BLG" ] && printf '%b' "$LIMN_TEST_BLG" > "$stem.blg"
+if [ -n "$LIMN_TEST_FOLDER" ]; then mv "$PWD" "$PWD.made"; ln -s "$LIMN_TEST_FOLDER" "$PWD"; fi
+if [ -n "$LIMN_TEST_LINKED" ]; then ln -sf "$LIMN_TEST_FOLDER_OF_LINKED/$LIMN_TEST_LINKED" "$LIMN_TEST_LINKED"; fi
 exit 0
 """
 FAKE_PDFTOPPM = """#!/bin/sh
@@ -132,6 +135,8 @@ def stand_ins(case: unittest.TestCase, root: Path) -> Path:
             "LIMN_TEST_INPUTS": "",
             "LIMN_TEST_FDB": "",
             "LIMN_TEST_BLG": "",
+            "LIMN_TEST_FOLDER": "",
+            "LIMN_TEST_LINKED": "",
         },
     )
     env.start()
@@ -674,6 +679,48 @@ class Warm(unittest.TestCase):
         """The page folders of the document, by name."""
         return sorted(p.name for p in self.D.dir.iterdir() if build.valid_build_name(p.name))
 
+    def outside_the_copy(self) -> Path:
+        """A folder of the account beside the state folder that holds files of a build's names, none of them its own."""
+        folder = Path(self.tmp.name).resolve() / "account"
+        folder.mkdir()
+        for name in BYPRODUCTS:
+            (folder / name).write_text("! PRIVATE %s\nl.7 x\n" % name, encoding="utf-8")
+        return folder
+
+    def assert_nothing_taken_from(self, folder: Path, result: object) -> None:
+        """The build failed for want of a PDF, shows no line of folder's files, and left every one of them there."""
+        self.assertIsInstance(result, BuildFailed)
+        self.assertEqual(result.kind, "no_pdf")
+        self.assertNotIn("PRIVATE", repr(result) + json.dumps(build.state_snapshot(self.D)))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
+        self.assertEqual(self.page_dirs(), [])
+
+    def test_a_run_folder_that_became_a_link_gives_no_output_and_loses_no_file(self):
+        """What latexmk left is taken from the build copy alone: a latexmkrc that puts a link to another folder in the
+        place of the one latexmk ran in gets neither that folder's files published nor any of them removed."""
+        folder = self.outside_the_copy()
+        self.assert_nothing_taken_from(folder, self.tracked(LIMN_TEST_FOLDER=str(folder)))
+
+    def test_a_forced_build_after_it_starts_in_the_copy_again(self):
+        """The link such a run left is gone with the next copy, and clearing for a cold start does not reach past it."""
+        folder = self.outside_the_copy()
+        self.tracked(LIMN_TEST_FOLDER=str(folder))
+        self.assertIsInstance(self.tracked(force=True), BuildOk)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
+
+    def test_an_output_that_is_a_link_is_no_output(self):
+        """Neither is a single output that is a link to a file outside the copy."""
+        folder = self.outside_the_copy()
+        linked = {"LIMN_TEST_FOLDER_OF_LINKED": str(folder), "LIMN_TEST_LINKED": "main.pdf"}
+        self.assert_nothing_taken_from(folder, self.tracked(**linked))
+
+    def test_a_build_leaves_no_folder_of_taken_outputs(self):
+        """The outputs taken out of the copy are gone when the build ends, well or not."""
+        for mode in ("ok", "nopdf"):
+            self.tracked(force=True, LIMN_TEST_LATEXMK=mode)
+            left = [p.name for p in self.D.dir.iterdir() if p.is_dir() and not build.valid_build_name(p.name)]
+            self.assertEqual(left, ["build"])
+
     def test_a_second_build_finds_the_first_builds_byproducts(self):
         """latexmk of an edited manuscript starts warm: the first build's aux is still in the copy."""
         self.assertIsInstance(self.tracked(), BuildOk)
@@ -842,7 +889,7 @@ class Warm(unittest.TestCase):
         ilg = self.D.out / "main.ilg"
         with mock.patch.object(build_engine.os, "open", wraps=os.open) as opened:
             self.assertIsInstance(self.run_bounded(), BuildOk)
-        flags = [call.args[1] for call in opened.call_args_list if Path(call.args[0]) == ilg]
+        flags = [call.args[1] for call in opened.call_args_list if Path(call.args[0]).name == ilg.name]
         self.assertTrue(flags, "the build never looked at the .ilg")
         self.assertTrue(all(f & os.O_NOFOLLOW for f in flags), "the .ilg was opened in a way that follows the link")
         self.assertIsNone(build_engine._read_text(ilg))

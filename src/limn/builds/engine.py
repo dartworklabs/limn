@@ -47,7 +47,15 @@ from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, 
 from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex, synctex_pieces
-from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
+from limn.platform.files import (
+    atomic_write,
+    folder_below,
+    in_folder,
+    opened_below,
+    read_below,
+    stat_below,
+    state_in_source,
+)
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import run_logged
@@ -420,6 +428,8 @@ def compile_tex(
         except BaseException:
             clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
             raise
+        finally:
+            shutil.rmtree(D.dir / OUTPUTS_DIR, ignore_errors=True)
         match res:
             case _MadeWay():
                 clear_byproducts(D)
@@ -438,10 +448,60 @@ def compile_tex(
 
 def clear_byproducts(D: BuildDoc) -> None:
     """Remove the main file's LaTeX byproducts and outputs from the folder latexmk runs in (warm.byproduct_names), so
-    the next latexmk starts cold. What cannot be removed is left; the next copy or latexmk run decides then."""
-    for name in warm.byproduct_names(D.main.stem):
-        with contextlib.suppress(OSError):
-            (D.out / name).unlink()
+    the next latexmk starts cold. What cannot be removed is left; the next copy or latexmk run decides then. A link the
+    manuscript's code put in the place of that folder is not followed: what it leads to is not the build's."""
+    with contextlib.suppress(OSError), folder_below(D.build, D.out) as folder:
+        for name in warm.byproduct_names(D.main.stem):
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=folder)
+
+
+OUTPUTS_DIR = ".outputs"  # in the document's state folder, while a build runs: what latexmk left, out of the copy
+
+
+class Outputs(NamedTuple):
+    """What latexmk left of the main file, taken out of the build copy: the folder that holds it under the same names,
+    and the signature each file had in the copy (_signature)."""
+
+    folder: Path
+    signatures: Mapping[str, tuple[int, int, int]]
+
+
+def _take_outputs(D: BuildDoc, names: Iterable[str]) -> Outputs:
+    """Put the plain files among `names` in the folder latexmk ran in into a folder of Limn's own (OUTPUTS_DIR).
+
+    The manuscript's code can write the whole build copy, and in the TeX container nothing else. A link it leaves there
+    - an output, or a folder on the way to them - would make Limn, which runs outside, read what the link leads to. So
+    no link below the copy is followed, and everything after latexmk reads the files taken here. A file is a second name
+    of the one in the copy, or a copy of it where the disk has no hard links. What cannot be taken is left out."""
+    folder = D.dir / OUTPUTS_DIR
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    signatures: dict[str, tuple[int, int, int]] = {}
+    for name in names:
+        taken = folder / name
+        with contextlib.suppress(OSError), opened_below(D.build, D.out / name) as opened:
+            found = os.fstat(opened)
+            if not _linked_as(D, name, taken, found):
+                with os.fdopen(opened, "rb", closefd=False) as original, taken.open("wb") as copy:
+                    shutil.copyfileobj(original, copy, 1 << 20)
+                os.utime(taken, ns=(found.st_atime_ns, found.st_mtime_ns))
+            signatures[name] = (found.st_mtime_ns, found.st_size, found.st_ino)
+    return Outputs(folder, signatures)
+
+
+def _linked_as(D: BuildDoc, name: str, taken: Path, found: os.stat_result) -> bool:
+    """Whether `taken` is now a second name of the output `name` that `found` describes. Of another file that came in
+    its place meanwhile, and where the disk has no hard links, it is not, and nothing is at `taken`."""
+    try:
+        with folder_below(D.build, D.out) as folder:
+            os.link(name, taken, src_dir_fd=folder, follow_symlinks=False)
+        if os.path.samestat(os.lstat(taken), found):
+            return True
+        taken.unlink()
+    except (OSError, NotImplementedError):
+        pass
+    return False
 
 
 def _kept(D: BuildDoc) -> tuple[str, ...]:
@@ -1030,6 +1090,15 @@ def _signature(f: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
+def _signature_below(D: BuildDoc, name: str) -> tuple[int, int, int] | None:
+    """_signature of the file `name` in the folder latexmk runs in, following no link below the build copy."""
+    try:
+        st = stat_below(D.build, D.out / name)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def _compile(
     D: BuildDoc,
     cfg: BuildConfig,
@@ -1118,14 +1187,10 @@ def _compile(
     if not force and keep and warm.goes_cold(stored, cold_now):
         clear_byproducts(D)
 
-    pdf = D.out / (D.main.stem + ".pdf")
-    syn = D.out / (D.main.stem + ".synctex.gz")
-    texlog = D.out / (D.main.stem + ".log")
-    aux = D.out / (D.main.stem + ".aux")
-    fls = D.out / (D.main.stem + ".fls")
+    names = [D.main.stem + suffix for suffix in (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")]
     # What the outputs were before latexmk: the copy can hold the last build's (warm), so "written by this run" is a
     # changed file, not a recent mtime - a build that fails a second after the last one must not pass its PDF off.
-    before = {f: _signature(f) for f in (pdf, syn, texlog, aux, fls)}
+    before = {name: _signature_below(D, name) for name in names}
 
     build.state_update(D, phase="latex")
     # latexmk can skip hashing a source whose size and whole-second mtime match its database. Limn's recorded-input
@@ -1135,7 +1200,7 @@ def _compile(
     # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
     # so a missing SyncTeX also forces rules.
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
-    rerun = ["-g"] if digest_now is None or changed_reads or before[syn] is None else []
+    rerun = ["-g"] if digest_now is None or changed_reads or before[D.main.stem + ".synctex.gz"] is None else []
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
     rc, out, timed_out = run_logged(
@@ -1153,11 +1218,14 @@ def _compile(
     tail = "\n".join(out.splitlines()[-40:])[-4000:]
     if (advice := lacking_advice(out)) is not None:
         tail = "%s\n%s" % (tail, advice)
+    # From here on every output is read where the manuscript's code cannot put a link in its place.
+    outputs = _take_outputs(D, names)
+    pdf, syn, texlog, aux, fls, bbl, *side_logs = (outputs.folder / name for name in names)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
-        now = _signature(f)
-        return now is not None and now != before[f]
+        now = outputs.signatures.get(f.name)
+        return now is not None and now != before[f.name]
 
     try:
         errors = latex_errors(error_lines(texlog) if written(texlog) else out.splitlines())
@@ -1169,12 +1237,19 @@ def _compile(
     # proves nothing: this run must have left the PDF untouched, and latexmk's target must be exactly <main>.pdf
     # (warm.vouched; an $out_dir or -jobname names another).
     settled = warm.vouched(
-        out, D.main.stem, bool(keep), rc, timed_out, before[pdf], _signature(pdf), _is_file_in(D.out)
+        out,
+        D.main.stem,
+        bool(keep),
+        rc,
+        timed_out,
+        before[pdf.name],
+        outputs.signatures.get(pdf.name),
+        _is_file_in(D.out),
     )
 
     def current(f: Path) -> bool:
         """f is a plain file this run wrote, or one that latexmk vouched for (settled)."""
-        return written(f) or (settled and _signature(f) is not None)
+        return written(f) or (settled and f.name in outputs.signatures)
 
     def as_on_screen(f: Path) -> bool:
         """f has the bytes of the file of its name published with the build on screen."""
@@ -1239,12 +1314,11 @@ def _compile(
         made = _build_reads(D, fls_text)
         # The bibliography this build printed, for a drag on an entry (built_source.references_of). Asked of the .fls and not
         # of `written`: a run that prints the last run's .bbl again starts no bibtex.
-        bbl = D.out / (D.main.stem + ".bbl")
-        if warm.fls_lists(fls_text, D.out, bbl.name) and _signature(bbl) is not None:
+        if warm.fls_lists(fls_text, D.out, bbl.name) and bbl.name in outputs.signatures:
             extra.append(bbl)
     # How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
     # warm on .tex edits), and what it read only with its .fls (no skip without one).
-    logs = [_read_text(D.out / (D.main.stem + suffix)) for suffix in (".ilg", ".blg")]
+    logs = [_read_text(log) for log in side_logs]
     styles = _resolve_styles(D, warm.log_styles(*logs), made.inside if made is not None else frozenset())
     recipe = warm.recipe(
         cfg.dpi,
@@ -1435,16 +1509,18 @@ class _PdfSnapshot:
     signature: str
 
 
-def _stage_pdf(source: Path, target: Path) -> _PdfSnapshot:
+def _stage_pdf(source: Path, target: Path, below: Path) -> _PdfSnapshot:
     """Copy one opened PDF into staging and hash exactly those bytes; propagate read, write or metadata errors.
+
+    source is a regular file named below the folder `below`, and no link below that folder is followed (opened_below).
 
     The signature is taken from that open descriptor before copying, so an atomic source replacement cannot
     make the captured PDF inherit the replacement's signature. The staged file keeps the opened source's
     mode and timestamps; later rendering and publication use only this private copy.
     """
     digest = hashlib.sha256()
-    with source.open("rb") as original:
-        captured = os.fstat(original.fileno())
+    with opened_below(below, source) as opened, os.fdopen(opened, "rb", closefd=False) as original:
+        captured = os.fstat(opened)
         with target.open("wb") as staged:
             for chunk in iter(lambda: original.read(1 << 20), b""):
                 staged.write(chunk)
@@ -1464,8 +1540,11 @@ def render_pages(
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
     beside: Callable[[Path], object] | None = None,
+    below: Path | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
+
+    The PDF is a regular file, not a link; with `below`, a folder above it, no folder between the two is one either.
 
     The PDF is copied into the hidden folder before pdfinfo and every page worker open that same copy. Extra
     companions (SyncTeX, .aux, a figure map) and notes (text files by name: recipe.json, the source record
@@ -1490,7 +1569,7 @@ def render_pages(
         build.state_update(D, phase="render", drawn=None)
         staged_pdf = part / D.pdf_name
         try:
-            snapshot = _stage_pdf(pdf, staged_pdf)
+            snapshot = _stage_pdf(pdf, staged_pdf, pdf.parent if below is None else below)
         except OSError as e:
             return PagesNotRendered("pdf_copy", str(e))
         if on_snapshot is not None:
@@ -1582,10 +1661,11 @@ def stat_signature(st: os.stat_result) -> str:
 
 def pdf_signature(D: BuildDoc) -> str | None:
     """stat_signature ("<mtime_ns>:<size>:<inode>") of view-only document D's PDF, or None when it cannot be read
-    (missing). pdf_sig.txt holds it as of the last render, and a value in the older "<mtime_ns>:<size>" format differs
+    (missing). The document is the file registered at startup: a link that came in its place, or in a folder's on the way
+    to it, leads to another file and counts as missing. pdf_sig.txt holds it as of the last render, and a value in the older "<mtime_ns>:<size>" format differs
     from every new one, so the first watch pass after an upgrade renders each view-only PDF once more."""
     try:
-        return stat_signature(D.main.stat())
+        return stat_signature(stat_below(D.registered_manuscript, D.registered_main))
     except OSError:
         return None
 
@@ -1607,7 +1687,15 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
         nonlocal snapshot
         snapshot = _PdfSnapshot(source_parse.bind_registration(build.registration(D), value.src_hash), value.signature)
 
-    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured, remember_geometry=cfg.remember_geometry)
+    newdir = render_pages(
+        D,
+        D.registered_main,
+        [],
+        cfg.dpi,
+        on_snapshot=captured,
+        remember_geometry=cfg.remember_geometry,
+        below=D.registered_manuscript,
+    )
     src_hash = None if snapshot is None else snapshot.src_hash
     if snapshot is not None:
         sig = snapshot.signature

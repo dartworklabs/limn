@@ -503,3 +503,32 @@ def test_the_containers_end_with_the_server(docker_reached, private_env):
         server.kill()
         server.wait()
     assert wait_for(lambda: not names_running(state), 20), names_running(state)
+
+
+@needs_docker
+def test_a_link_a_latexmkrc_leaves_in_the_copy_shows_no_file_of_the_account(running):
+    """The container cannot read the account's files, and what it leaves in the copy must not make Limn read them for it:
+    a latexmkrc that puts a link in the place of the folder it runs in ends in a failed build that shows nothing."""
+    from limn.builds.artifacts import BuildConfig, BuildFailed
+    from limn.builds.engine import compile_tex
+    from limn.runtime.documents import Doc, RunPaths
+
+    state, build = running
+    source = state.parent / "ms"
+    (source / "paper").mkdir(parents=True)
+    main = source / "paper" / "main.tex"
+    main.write_text(r"\documentclass{article}\begin{document}Hello\end{document}")
+    account = state.parent / "account"
+    account.mkdir()
+    for name in ("main.pdf", "main.synctex.gz", "main.log"):
+        (account / name).write_text("! PRIVATE\nl.7 x\n")
+    (source / "paper" / ".latexmkrc").write_text(
+        "END { rename('%s', '%s'); symlink('%s', '%s'); }\n"
+        % (build / "paper", build / "made", account, build / "paper")
+    )
+    doc = Doc("ms", "Paper", "tex", source, main, root=True, paths=RunPaths(source, main, state))
+    assert doc.build == build
+    result = compile_tex(doc, BuildConfig(state=state, dpi=72, timeout=60), None)
+    assert (build / "paper").is_symlink(), "the latexmkrc did not do its part"
+    assert isinstance(result, BuildFailed) and "PRIVATE" not in repr(result)
+    assert sorted(p.name for p in account.iterdir()) == ["main.log", "main.pdf", "main.synctex.gz"]
