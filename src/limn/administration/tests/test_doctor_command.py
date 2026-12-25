@@ -834,6 +834,21 @@ def test_several_documents_are_a_question_and_each_answer_is_a_command(account):
     assert printed == [str(account.paper / name / "paper.tex") for name in ("first", "second")]
 
 
+@pytest.mark.parametrize(
+    ("lock", "documents"),
+    [("~$port.docx", ["port.docx", "report.docx"]), (".~lock.report.docx#", ["report.docx"]), ("~$gone.docx", [])],
+)
+def test_a_lock_file_is_said_to_be_one_and_never_opened(account, lock, documents):
+    """A file manager lists it beside the document under nearly the same name. The document's own command follows."""
+    for name in ("port.docx", "report.docx", lock):
+        (account.paper / name).write_bytes(b"PK")
+    found = account.limn("doctor", str(account.paper / lock))
+    assert (found.returncode, found.stderr) == (1, "")
+    assert "%s is not the document" % lock in found.stdout and "Save it" not in found.stdout
+    printed = [shlex.split(line)[-1] for line in found.stdout.splitlines() if line.strip().startswith("limn doctor ")]
+    assert printed == [str(account.paper / name) for name in documents]
+
+
 def test_wrong_usage_and_an_absent_path_end_with_their_reason(account):
     """2 for wrong usage and 1 for a path that is not there, each on stderr without a traceback."""
     usage = account.limn("doctor", "a", "b")

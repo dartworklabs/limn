@@ -217,6 +217,17 @@ class Typst(Base):
         self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
         self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
 
+    def test_the_file_word_keeps_beside_an_open_one_is_no_change_of_the_manuscript(self):
+        """Opening the text a Typst manuscript reads in Word writes `~$notes.txt` beside it. Nothing was edited."""
+        (self.src / "notes.txt").write_text("n")
+        saved = artifacts.src_mtime(self.doc, ps.APP.C.state, force=True)
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        lock = self.src / "~$notes.txt"
+        lock.write_text("alice")
+        os.utime(lock, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
         out = self.src.parent

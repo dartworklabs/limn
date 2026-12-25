@@ -10,6 +10,7 @@ from typing import Literal, TypeAlias, TypedDict
 
 from limn.administration.main_file_service import main_candidates
 from limn.platform.files import executable_in_tree, read_below, tree_part
+from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
 from limn.platform.paragraphs import read_paragraphs
 from limn.runtime.documents import (
@@ -166,6 +167,14 @@ class DocDotNamed:
 
 
 @dataclass(frozen=True)
+class DocLockFile:
+    """The file is what a word processor keeps beside an open document (limn.platform.lock_files), not a document."""
+
+    key: str
+    path: Path
+
+
+@dataclass(frozen=True)
 class DocNotReadable:
     """The HWP or Word file cannot be served as it is (unreadable_document); why says so for a person."""
 
@@ -214,6 +223,7 @@ DocSpecRefusal: TypeAlias = (
     | DocExtendedWrongKind
     | DocFileMissing
     | DocDotNamed
+    | DocLockFile
     | DocNotReadable
     | DocKindUnknown
 )
@@ -330,6 +340,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         main, root = found, found.parent
     if not main.is_file() and not (key in built and map_awaits_build(main, root)):
         return DocFileMissing(key, main)
+    if is_lock_file(main.name):
+        return DocLockFile(key, main)
     if (dot := dot_part(main, ms)) is not None:
         return DocDotNamed(key, "path", dot, main)
     suf = name_suffix(main.name)
@@ -398,6 +410,8 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 "--doc %s: %s has a dot-named part (%s) - Limn never reads a file under a dot-named part of the manuscript "
                 "(.git, .env, ...), so it cannot serve this document: %s" % (key, what, dot, path)
             )
+        case DocLockFile(key=key, path=path):
+            return "--doc %s: %s" % (key, not_the_document(path))
         case DocNotReadable(key=key, main=main, why=why):
             return "--doc %s: this document cannot be read (%s): %s" % (key, why, main)
         case DocKindUnknown(key=key, main=main) if name_suffix(main.name) == ".doc":

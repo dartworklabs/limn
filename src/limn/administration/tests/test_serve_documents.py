@@ -868,6 +868,15 @@ def test_a_document_that_cannot_be_read_is_refused_at_startup_with_the_reason(
     assert words in refused.message and name in refused.message
 
 
+@pytest.mark.parametrize("name", ["~$port.docx", "~$notes.txt"])
+def test_a_lock_file_is_refused_as_one_at_startup(office: Path, name: str) -> None:
+    """Word writes it beside an open document. Served as text it would show a user's name and never the document."""
+    (office / name).write_bytes(b"alice")
+    refused = serve_documents.pick_documents(office, ["x=문서:" + name], None)
+    assert isinstance(refused, StartupRefused)
+    assert "%s is not the document" % name in refused.message and "damaged" not in refused.message
+
+
 def test_a_paragraph_document_takes_no_build_root_no_pair_and_no_main(office: Path) -> None:
     """`::` and --pair are for LaTeX, and --main names the --doc form instead of building the file as LaTeX."""
     assert isinstance(serve_documents.parse_docs(["a=가:.::a.hwp"], office), serve_documents.DocExtendedWrongKind)

@@ -240,6 +240,17 @@ def test_a_file_that_is_no_readable_document_is_one_line_and_status_one(tmp_path
         assert (status, said) == (1, "") and why.startswith("limn para: ") and why.count("\n") == 1
 
 
+@pytest.mark.parametrize("lock", ["~$서.hwp", "~$port.docx", ".~lock.보고서.hwp#"])
+def test_a_lock_file_is_said_to_be_one(document, para, lock):
+    """It is not a damaged document, nor one of another type: the person took the wrong one of two names."""
+    file = document.with_name(lock)
+    file.write_bytes(b"alice")
+    for words in (("show", file), ("set", file, 1, "--was", "x", "--text", "y")):
+        status, said, why = para(*words)
+        assert (status, said) == (1, "") and "%s is not the document" % file in why and why.count("\n") == 1
+    assert file.read_bytes() == b"alice"
+
+
 def test_setup_passes_on_what_kept_the_image_from_being_made(para, monkeypatch):
     """Without Docker it says so and fails."""
     monkeypatch.setenv("PATH", "")

@@ -20,6 +20,7 @@ from limn.paragraph_edit.edit_values import (
     SetWording,
 )
 from limn.paragraph_edit.wording_parse import NotOneParagraph, wording
+from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import PARAGRAPH_SUFFIXES, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
 
@@ -91,6 +92,8 @@ def cmd_para(argv: Sequence[str], set_up: SetUp) -> int:
     if options.command == "setup":
         why = set_up()
         return 0 if why is None else _say(why)
+    if is_lock_file(options.file.name):
+        return _say(not_the_document(options.file))
     if not holds_paragraphs(options.file):
         return _say("%s is not a document this command reads (%s)" % (options.file, ", ".join(PARAGRAPH_SUFFIXES)))
     try:
