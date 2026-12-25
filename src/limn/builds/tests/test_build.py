@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import tracemalloc
+import unicodedata
 import unittest
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -33,6 +34,7 @@ from limn.builds import (
     artifacts as limn_build,
     assemble_builds,
     engine as build_engine,
+    figure as build_figure,
     figure_map as figmap,
     run as build_run,
 )
@@ -1384,6 +1386,21 @@ class FigureBuildFacts(unittest.TestCase):
         pdir.mkdir(parents=True, exist_ok=True)
         (pdir / build.FIGMAP_NAME).write_bytes(raw)
         return pdir
+
+    def test_a_map_names_its_files_in_either_spelling(self):
+        """A map written on macOS names its PDF and its scripts taken apart where the checkout has them composed (here
+        the other way round): both are the files the folder lists, and the script has the name a pin on it has."""
+        typed, listed = (unicodedata.normalize(form, "그림") for form in ("NFC", "NFD"))
+        (self.figs / "out" / (listed + ".pdf")).write_bytes(b"%PDF-1.4")
+        (self.figs / "src" / (listed + ".py")).write_text("plot()\n", encoding="utf-8")
+        self.assertEqual(
+            build.figure_pdf(self.doc, self.map_naming(typed + ".pdf")), self.figs / "out" / (listed + ".pdf")
+        )
+        src = figmap.SourceRef("src/%s.py" % typed, 1, 1)
+        element = figmap.MapElement("e1", None, (0.0, 0.0, 1.0, 1.0), src, None, None, None)
+        page = figmap.MapPage(1, "f", None, (element,))
+        named = build_figure.map_scripts(self.doc, self.doc.paths.state, figmap.FigureMap("x.pdf", "0" * 64, (page,)))
+        self.assertEqual(named, ["src/%s.py" % listed])
 
     def test_the_pdf_a_map_names_is_resolved_from_the_maps_folder_inside_the_document(self):
         """pdf is relative to the folder holding the map and may step up, but only to a path strictly inside figs/ and

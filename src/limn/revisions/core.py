@@ -26,7 +26,7 @@ from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
 from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
 from limn.platform.line_diff import changed_stretches
 from limn.platform.paragraph_parts import Unreadable
-from limn.platform.text import split_lines, split_lines_with_ends
+from limn.platform.text import same_name, split_lines, split_lines_with_ends
 from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
 from limn.revisions.paragraph_service import ParagraphsAt, Unread, paragraphs_at, unread_json
@@ -771,7 +771,9 @@ def registered_repo(folder: Path) -> Path | None:
     rc, top, _ = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     if rc != 0 or not top.strip():
         return None
-    return Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
+    found = Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
+    # git on macOS spells the path composed; the documents' files are named below the folder as startup resolved it.
+    return next((at for at in (start, *start.parents) if same_name(str(at), str(found))), found)
 
 
 def registered_file(D: RevisionDoc, f: Path) -> Path | None:

@@ -1,6 +1,8 @@
 """Lines, whitespace normalization and bounded text, independent of any capability."""
 
 import re
+import unicodedata
+from collections.abc import Iterable
 from typing import NewType, TypeAlias
 
 SourceLine = NewType("SourceLine", int)
@@ -35,6 +37,21 @@ def split_lines(text: str) -> list[str]:
 def split_lines_with_ends(text: str) -> list[str]:
     """split_lines with each line's end kept on it, so that the pieces joined are the text. Pure."""
     return _LINE.findall(text)
+
+
+def same_name(one: str, other: str) -> bool:
+    """Whether two file names or paths are one but for how Unicode spells them: an accented letter or a Hangul syllable
+    composed (NFC, as git and Linux programs write it) or taken apart (NFD, as macOS hands it out). Letter case and
+    look-alike characters count. Pure."""
+    return one == other or unicodedata.normalize("NFC", one) == unicodedata.normalize("NFC", other)
+
+
+def name_among(name: str, names: Iterable[str]) -> str | None:
+    """The one of names that name means: name itself when it is there, else the only one that differs from it in
+    spelling alone (same_name). None when there is none or more than one - two files, of which neither is chosen.
+    Pure."""
+    alike = [other for other in names if same_name(name, other)]
+    return name if name in alike else alike[0] if len(alike) == 1 else None
 
 
 def truncate_quote(s: object, n: int = 60) -> str:

@@ -54,7 +54,15 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, in_state_folder, read_below, state_in_source
+from limn.platform.files import (
+    PATH_MAX_CHARS,
+    atomic_write,
+    dot_named,
+    in_state_folder,
+    read_below,
+    resolve_below,
+    state_in_source,
+)
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
 
@@ -400,11 +408,11 @@ def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
     inside base (already resolved) and no part below base is dot-named, the manuscript tree's rule for dot names
     (limn.platform.files.dot_named). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
     the folder base itself, or a path that cannot be resolved. Symlinks are resolved, so a link that leads out of base
-    is outside. The file need not exist; only metadata is read."""
+    is outside, and the path is spelled as base's folders list it (limn.platform.files.resolve_below). The file need not exist; only metadata is read."""
     if not rel or len(rel) > PATH_MAX_CHARS or rel.startswith("/") or "\\" in rel or "\x00" in rel:
         return None
     try:
-        real = (start / rel).resolve()
+        real = resolve_below(start / rel, base)
         below = real.relative_to(base)
     except (ValueError, OSError, RuntimeError):
         return None

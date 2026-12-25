@@ -28,7 +28,9 @@ from limn.platform.files import (
     TreeBounds,
     file_within,
     in_state_folder,
+    listed_path,
     part_within,
+    resolve_below,
     tree_bounds,
 )
 from limn.runtime.documents import Doc
@@ -217,19 +219,25 @@ class Locations:
             return None
         root = bounds.root
         try:
-            under: str | None = Path(file).resolve().relative_to(bounds.base).as_posix()
+            under: str | None = resolve_below(Path(file), bounds.base).relative_to(bounds.base).as_posix()
         except (ValueError, OSError, RuntimeError):
             under = None
         scope = self._scope(doc, bounds) if under is None else ""  # only a moved record needs its document folder
+
+        def listed(rel: str) -> Path:
+            """rel under the names the tree's folders list, so that every pin of a file names it alike."""
+            return listed_path(bounds.base, Path(rel))
+
         rel = pin_rel_path(
             file,
             file_rel,
             under,
-            lambda t: (root / t).is_file() and part_within(root / t, bounds) is not None,
+            lambda t: (root / listed(t)).is_file() and part_within(root / t, bounds) is not None,
             scope,
         )
         if rel is None:
             return None
+        rel = listed(rel).as_posix()
         match file_within(str(root / rel), bounds):
             case ManuscriptFile() as source:
                 return PinLocation(rel, source)

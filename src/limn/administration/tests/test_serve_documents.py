@@ -12,6 +12,7 @@ Run: uv run pytest -q src/limn/administration/tests/test_serve_documents.py
 import shlex
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -387,6 +388,32 @@ class FigureRegistration(unittest.TestCase):
         """ROOT::REL/x.limnmap.json keeps the map as main and makes ROOT the document's folder."""
         d = serve_documents.parse_doc_arg("fig=그림:figs::out/figures.limnmap.json", self.ms)
         self.assertEqual((d["kind"], d["src"], d["main"]), ("figure", self.ms / "figs", self.map))
+
+    def test_a_document_opens_by_either_spelling_of_its_name(self):
+        """--doc typed composed finds the file and folder the disk holds taken apart, in every form of the option, and
+        the document has the disk's names; --main does as well."""
+        typed, listed = (unicodedata.normalize(form, "그림") for form in ("NFC", "NFD"))
+        folder = self.ms / listed
+        folder.mkdir()
+        for name in (listed + ".pdf", listed + ".tex", listed + ".limnmap.json"):
+            (folder / name).write_text("\\documentclass{article}", encoding="utf-8")
+        for path, file, root in (
+            ("%s/%s.pdf" % (typed, typed), listed + ".pdf", folder),
+            ("%s::%s.tex" % (typed, typed), listed + ".tex", folder),
+            (".::%s/%s.limnmap.json" % (typed, typed), listed + ".limnmap.json", self.ms),
+        ):
+            d = serve_documents.parse_doc_arg("k=그림:" + path, self.ms)
+            self.assertEqual((d["main"], d["src"]), (folder / file, root))
+        picked = serve_documents.pick_documents(folder, [], typed + ".tex")
+        self.assertEqual(picked.main, folder / (listed + ".tex"))
+
+    def test_the_document_of_two_spellings_is_the_one_that_was_typed(self):
+        """With a file of each spelling in the folder each --doc has its own."""
+        for form in ("NFC", "NFD"):
+            (self.ms / (unicodedata.normalize(form, "그림") + ".pdf")).write_bytes(b"%PDF-1.4\n")
+        for form in ("NFC", "NFD"):
+            name = unicodedata.normalize(form, "그림") + ".pdf"
+            self.assertEqual(serve_documents.parse_doc_arg("k=그림:" + name, self.ms)["main"], self.ms / name)
 
     def test_a_missing_map_refuses_startup_like_a_missing_file(self):
         """A map that does not exist is DocFileMissing, and the server refuses to start with the same words a missing

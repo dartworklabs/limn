@@ -10,8 +10,12 @@ cmd_run() {
     [[ -f "$SERVER" ]] || die "limn server not found: $SERVER — reinstall limn"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     [[ -z "$C_DOCS" || -z "$C_MAIN" ]] || die "config error: MAIN and DOCS cannot be used together: $C_FILE"
-    [[ -z "$C_MAIN" || -f "$C_MANUSCRIPT/$C_MAIN" ]] || die "MAIN file does not exist: $C_MANUSCRIPT/$C_MAIN"
-    [[ -z "$C_MAIN" ]] || main_check_dot "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_MANUSCRIPT/$C_MAIN"
+    if [[ -n "$C_MAIN" ]]; then
+        local main_file
+        main_file=$(listed_file "$C_MANUSCRIPT/$C_MAIN")
+        [[ -f "$main_file" ]] || die "MAIN file does not exist: $C_MANUSCRIPT/$C_MAIN"
+        main_check_dot "$(cd "$C_MANUSCRIPT" && pwd -P)" "$main_file"
+    fi
     valid_port "${C_PORT:-x}" || die "PORT is missing or invalid: '$C_PORT' (never left to auto-pick — the advertised address would break)"
     [[ -z "$C_ACCENT" || "$C_ACCENT" =~ ^#[0-9a-fA-F]{6}$ ]] || die "ACCENT must be in #rrggbb format: '$C_ACCENT'"
     valid_ui_lang "$C_UI_LANG" || die "UI_LANG must be ko or en (or left out — the browser's language decides): '$C_UI_LANG'"
@@ -216,6 +220,7 @@ cmd_add() {
         ! main_is_figure_map "$main" || die "--main takes the LaTeX main (.tex) — a figure document is added with --doc <key>=<name>:$main"
         [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the LaTeX main (.tex) — a HWP or Word document is added with --doc <key>=<name>:$main"
         ! main_is_text_doc "$main" || die "--main takes the LaTeX main (.tex) — a text document is added with --doc <key>=<name>:$main"
+        [[ "$main" == */* ]] || main=$(basename "$(listed_file "$manuscript/$main")")
         [[ "$main" != */* && -f "$manuscript/$main" ]] || die "main .tex is not at the top of the manuscript dir: $manuscript/$main"
         main_check_dot "$manuscript" "$manuscript/$main"
     elif detect_docs_layout "$manuscript" "$stage"; then

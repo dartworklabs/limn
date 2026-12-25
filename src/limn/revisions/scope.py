@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
-from limn.platform.text import split_lines, split_lines_with_ends
+from limn.platform.text import name_among, split_lines, split_lines_with_ends
 from limn.revisions.needs import LocatedPin
 
 SCOPE_CONTEXT = 3  # context lines around a scoped hunk, git's default
@@ -272,20 +272,24 @@ def attribute_blocks(
 
     changes are the pin's recorded new-side ranges that count on this commit (core.matching_pin_changes). If none of
     them hits a block (a wrong path, lines the commit did not touch) the pin's own range decides (pin_range_candidates;
-    pin.relative_path is its repo-relative file), and if that hits nothing either the answer is ("none", set()) and
-    the caller shows the whole commit as before."""
+    pin.relative_path is its repo-relative file; git may spell a name composed that the disk has taken apart, and a name
+    means the commit's file limn.platform.text.name_among gives), and if that hits nothing either the answer is
+    ("none", set()) and the caller shows the whole commit as before."""
     chosen = set()
+    named = {path for f in files for path in (f.old_path, f.new_path) if path is not None}
+    ranges = [(name_among(rel, named), lo, hi) for rel, lo, hi in changes if rel is not None]
     for fi, f in enumerate(files):
         if f.new_path is None:
             continue
-        for rel, lo, hi in changes:
+        for rel, lo, hi in ranges:
             if rel == f.new_path:
                 chosen |= {(fi, bi) for bi, b in enumerate(f.blocks) if _hits(touch_range(b.new_lo, b.new_n), lo, hi)}
     if chosen:
         return "changes", chosen
-    if pin.relative_path and pin.lo is not None and pin.hi is not None:
+    own = name_among(pin.relative_path, named) if pin.relative_path else None
+    if own is not None and pin.lo is not None and pin.hi is not None:
         for fi, f in enumerate(files):
-            if pin.relative_path not in (f.old_path, f.new_path):
+            if own not in (f.old_path, f.new_path):
                 continue
             for side, lo, hi in pin_range_candidates(f, pin):  # the first placement that meets a change wins
                 hit = {
