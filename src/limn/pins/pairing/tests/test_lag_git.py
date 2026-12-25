@@ -343,6 +343,59 @@ class LagOnRealRepositories(unittest.TestCase):
         rows = [row for row in self.repo.rows() if row.why == "changed"]
         self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
 
+    def test_a_block_stays_listed_when_the_one_that_touched_it_is_removed(self):
+        """No blank line stands between the listed block and the one removed from the translation. The listed block's own
+        text is as it was, so its row stays, with its own base - whatever the removed block was, on either side."""
+        equation = "\\begin{equation}\nx = 1\n\\end{equation}"
+        ko, edited, own = (
+            "첫 문단은 \\cite{k1} 을 따른다.",
+            "첫 문단은 \\cite{k1} 을 새로 따른다.",
+            "First follows \\cite{k1}.",
+        )
+        item_ko, item_en = "\\begin{itemize}\n%s\n\\end{itemize}", "\\begin{itemize}\n%s\n\\end{itemize}"
+        other_ko, other_en = "여기서 \\cite{k9} 를 쓴다.", "Here \\cite{k9} is used."
+        cases = {
+            "an equation below": (f"{ko}\n{equation}", f"{edited}\n{equation}", f"{own}\n{equation}", own),
+            "an equation above": (f"{equation}\n{ko}", f"{equation}\n{edited}", f"{equation}\n{own}", own),
+            "an equation inside": (
+                f"{ko}\n{equation}\n뒤가 이어진다.",
+                f"{edited}\n{equation}\n뒤가 이어진다.",
+                f"{own}\n{equation}\nMore follows.",
+                f"{own}\nMore follows.",
+            ),
+            "a heading above": (
+                f"\\subsection{{하나}}\n{ko}",
+                f"\\subsection{{하나}}\n{edited}",
+                f"\\subsection{{One}}\n{own}",
+                own,
+            ),
+            "the item after": (
+                item_ko % f"\\item {ko}\n이어진다.\n\\item {other_ko}",
+                item_ko % f"\\item {edited}\n이어진다.\n\\item {other_ko}",
+                item_en % f"\\item {own}\nIt goes on.\n\\item {other_en}",
+                item_en % f"\\item {own}\nIt goes on.",
+            ),
+            "the text below an equation": (
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 2\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_en}",
+                "\\begin{equation}\\label{e}\nx = 1\n\\end{equation}",
+            ),
+        }
+        for name, (source, source_edited, translation, shortened) in cases.items():
+            with self.subTest(name):
+                repo = Repo(Path(self.tmp.name) / name.replace(" ", "-"))
+                repo.write(kr(b1=source), en(b1=translation))
+                first = repo.commit()
+                repo.write(kr(b1=source_edited))
+                repo.commit()
+                before = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(before, [first])
+                repo.write(translation=en(b1=shortened))
+                repo.commit()
+                after = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(after, [first])
+
     def test_a_translation_shortened_in_the_working_tree_stays_listed_until_it_is_committed(self):
         """Which came first cannot be told of a removal not committed, so the row stays; the commit takes it off."""
         self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
