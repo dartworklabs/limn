@@ -93,14 +93,19 @@ def _alone(folder: Path) -> Generator[None]:
 
 
 def _keep(folder: Path, name: str, raw: bytes) -> Path:
-    """Keep raw as the newest copy and drop the oldest ones."""
+    """Keep raw as the newest copy and drop the oldest ones. A copy that cannot be written whole does not stay."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = os.path.splitext(name)
     short = os.fsencode(stem)[:NAME_BYTES].decode("utf-8", "ignore")
     copy = folder / ("%s-%s%s" % (stamp, short, suffix))
     with copy.open("xb") as out:
-        os.fchmod(out.fileno(), 0o600)
-        out.write(raw)
+        try:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(raw)
+            out.flush()
+        except BaseException:
+            copy.unlink(missing_ok=True)
+            raise
     copies = sorted(kept for kept in folder.iterdir() if kept.name != "lock")
     for old in copies[:-KEPT]:
         old.unlink(missing_ok=True)
@@ -109,14 +114,14 @@ def _keep(folder: Path, name: str, raw: bytes) -> Path:
 
 @contextlib.contextmanager
 def _beside(document: Path, data: bytes) -> Generator[Path]:
-    """A file with data next to the document and with its permissions, gone afterwards unless it was moved."""
+    """A file with data next to the document, with its permissions, gone afterwards unless it was moved."""
     handle, name = tempfile.mkstemp(dir=document.parent, prefix=".limn-", suffix=document.suffix)
     fresh = Path(name)
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)
-            os.fchmod(out.fileno(), document.stat().st_mode & 0o7777)
             out.flush()
+            os.fchmod(out.fileno(), document.stat().st_mode & 0o7777)
             os.fsync(out.fileno())
         yield fresh
     finally:

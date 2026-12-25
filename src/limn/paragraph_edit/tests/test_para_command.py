@@ -176,6 +176,25 @@ def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     assert texts(document)[1] == "둘" and copies(tmp_path) == []
 
 
+def test_a_copy_the_disk_has_no_room_for_does_not_stay(document, para, tmp_path):
+    """Half a document under the name of a copy would be taken for the file as it was."""
+    script = (
+        "import resource, signal, sys\n"
+        "from limn import cli\n"
+        "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+        "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    before = document.read_bytes()
+    words = ["para", "set", str(document), "2", "--was", "둘", "--text", "x"]
+    ended = subprocess.run(
+        [sys.executable, "-c", script, *words], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert ended.returncode == 1 and ended.stderr.startswith("limn para: "), ended.stderr
+    assert document.read_bytes() == before and copies(tmp_path) == []
+    assert [file.name for file in document.parent.iterdir()] == [document.name]
+
+
 def test_a_document_with_the_longest_name_is_kept_too(document, para, tmp_path):
     """The copy's name has a time in front, and a file name holds 255 bytes."""
     long = document.with_name("a" + "가" * 83 + ".hwp")
