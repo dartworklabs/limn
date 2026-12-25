@@ -393,7 +393,7 @@ class PinListVerdicts(unittest.TestCase):
                         "function showsResult(){return true;} function pinPlace(){return {page:1};} function isMarkdownPin(){return false;}",
                         "function isQuestion(){return false;} function suggestBadge(){return null;} function fmtText(t){return t;}",
                         "function verdictOf(){return null;} function changedLinesText(){return '';} function messageBody(){return '';}",
-                        "function locText(){return '';} function docChip(){return '';} function pdoc(){return 'd';}",
+                        "function locText(){return '';} function placeWords(){return '';} function docChip(){return '';} function pdoc(){return 'd';}",
                         "resultRow({id:4,note:'n'}); console.log(JSON.stringify(LOG));",
                     ]
                 )

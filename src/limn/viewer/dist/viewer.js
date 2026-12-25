@@ -8997,6 +8997,18 @@ function verdictOf(pin) {
 function markMovable(pin) {
   return !!pin && !verdictOf(pin) && pinState(pin) === PIN_STATE.OPEN;
 }
+// What a reader calls the environments a range can be: the key translate() gives in the screen's language.
+const ENV_WORDS = [
+  [/^(?:(?:wrap|sub|side(?:ways)?)?figure|tikzpicture)$/, '그림'],
+  [/^(?:(?:wrap|sub|side(?:ways)?|long)?table|tabular[xy]?)$/, '표'],
+  [/^(?:(?:display)?math|(?:sub)?equations?|eqnarray|align(?:at)?|flalign|gather|multline)$/, '식'],
+];
+// A figure, a table or an equation by a reader's word, from a pin's or a selection's kind ('env:figure*'); '' for any
+// other kind. Pure.
+function objectWord(kind) {
+  const env = /^env:([A-Za-z]+)\*?$/.exec(kind || '')?.[1] ?? '';
+  return ENV_WORDS.find(([names]) => names.test(env))?.[1] ?? '';
+}
 // Line-range notation: 'L159' for a single line, 'L155-L173' for multiple (the copy/pins.md format 'L159-L159' is left
 // as-is).
 function lineRange(first, last) {
@@ -34665,6 +34677,24 @@ function isSelectionPopoverOpen() {
 function isDrawnOver(selection) {
   return !!SELECTION_POPOVER_SPOT && !!selection && isMarkdownDoc() && selection.doc === DOC;
 }
+// The chosen place in a reader's words, then the source lines the agent opens: '2쪽 · 그림' and 'method.tex L9-L20'. An
+// area says whether it holds any text, which is all the agent gets of it besides the box; a figure document's name and
+// lines are its element's.
+function selectedPlace(selection) {
+  const page =
+      selection.page && !isMarkdownDoc() ? translateTemplate('{page}쪽', { page: selection.page }) + ' · ' : '',
+    source = html`<span class="sp-src" translate="no">${selection.name + ' ' + lineRange(selection.lo, selection.hi)}</span>`;
+  if (isRegion(selection))
+    return html`${page}${translate('영역')} · ${translate(selection.quote || selection.n_chars ? '글자 포함' : '글자 없음')}`;
+  if (isFigureKind(META ? META.kind : undefined)) return source;
+  const object = objectWord(kindFor(selection.scope, selection.env)),
+    what = object
+      ? translate(object)
+      : selection.scope === 'raw'
+        ? translate(paragraphWords('줄'))
+        : scopeLabel(selection);
+  return html`${page}${what || translate(paragraphWords('줄'))} ${source}`;
+}
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
 // place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed;
 // a box that a redraw of the same Markdown document took off the page leaves it open where it stood
@@ -34683,11 +34713,10 @@ function drawSelectionPopover() {
     return;
   }
   const loc = findElement(SELECTION_POPOVER, '.sp-loc', HTMLElement);
-  loc.textContent = !selection
-    ? translate('찾는 중')
-    : isRegion(selection)
-      ? translateTemplate('쪽 {page} 영역', { page: selection.page })
-      : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  if (selection) setHtml(loc, selectedPlace(selection));
+  else loc.textContent = translate('찾는 중');
+  // a narrow head cuts the lines off: they are whole in its description
+  loc.dataset.tip = selection && !isRegion(selection) ? loc.textContent : '';
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
   findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
     'aria-pressed',
@@ -35769,6 +35798,17 @@ function claimTag(pin) {
 function locText(pin) {
   return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
 }
+// A folded card's place, for telling one card of a list from another: the figure, table or equation it is on and the
+// first words chosen in the PDF, which a reader knows the place by. Two pins in two files are both 'L2-L4', so the lines
+// alone say it only for a pin with neither (and for a figure document's, whose lines are its element's code).
+const PLACE_WORDS_MAX = 40;
+function placeWords(pin) {
+  const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
+    word = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
+  if (!words) return html`${word ? translate(word) : locText(pin)}`;
+  return html`${word ? translate(word) + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
+}
 function locCopy(pin) {
   const name =
     pin.name ||
@@ -36688,17 +36728,14 @@ function card(pin) {
       inReview ? '검토 대기' : lost ? '위치 잃음' : claimed ? '처리 중' : reopened ? '다시 열림' : '열림',
       pressable,
     );
-  // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
+  // compact's head link (CSS shows it in place of the number, the place and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
   // Only the explicit change action leaves the manuscript.
   const at = past ? reading?.[0].page : pin.el && isElementLost(pin) ? currentFigurePage(pin) : pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
     viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
-  // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
-  // count and chevron share one centre in any font.
   const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -36714,6 +36751,11 @@ function card(pin) {
             : CARD_DOT.OPEN,
     ),
     unfold = open || (!inReview && editing);
+  // The head link's words and the reply count are in .lbl: compact trims them to their cap height, so the head row's
+  // dot, words, count and chevron share one centre in any font. Folded, the link names the place by the words chosen there; the open card shows them whole under the link, which then
+  // says the lines.
+  const place = [page, unfold ? locText(pin) : placeWords(pin)].filter(Boolean);
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber}${place.map((part) => html` · ${part}`)}</span></span>`;
   // Who wrote the note is said by the comment's head (noteHead). A folded compact card draws no such head, so its own
   // head keeps the avatar.
   const folded = LAYOUT !== LAYOUT_MODE.WIDE && !unfold;

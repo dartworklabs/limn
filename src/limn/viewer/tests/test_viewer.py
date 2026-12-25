@@ -93,6 +93,9 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
             extract_js_fn("locText"),
+            # a folded card's place: these pins are LaTeX lines with no quote, so it is their lines
+            "const PLACE_WORDS_MAX=40; function objectWord(){return '';} function markHiddenHtml(t){return t;}",
+            extract_js_fn("placeWords"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
             extract_js_fn("arcTime"),

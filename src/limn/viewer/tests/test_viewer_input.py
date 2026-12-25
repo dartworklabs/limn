@@ -2628,7 +2628,7 @@ class PhoneTouchSizes(ViewerBase):
 
     def test_the_card_row_is_three_icons_and_two_names_and_the_head_is_one_link(self):
         """An open card's six equal buttons were 40px wide in a tablet panel (diagnosis P4): [보기] is now the head's
-        'No. N · L… · N쪽' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
+        'No. N · N쪽 · L…' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
         [답글][완료] keep their names; every one still answers a 44px box and keeps its data-act."""
         page = self.view(PHONE)
         card = self.open_card(page)
@@ -2659,7 +2659,7 @@ class PhoneTouchSizes(ViewerBase):
             card,
         )
         self.assertEqual(len(head), 1)
-        self.assertRegex(head[0], r"^No\. \d+ · L30-L31 · 1쪽$")
+        self.assertRegex(head[0], r"^No\. \d+ · 1쪽 · L30-L31$")
         self.assertEqual(page.evaluate(MISSES_44, card + " .acts button," + card + " .head [data-act=view]"), [])
 
     def test_the_mouse_actions_share_one_compact_gap(self):
