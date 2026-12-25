@@ -69,12 +69,12 @@ import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 // The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
 // same request, and the message of the note still in the composer must not end with one of theirs.
 const SAVE_SOURCE = 'composer-save';
-/** Whether `pin` has the append of `text` that was written on `note` at revision `rev`: a later revision whose note goes
+/** Whether `pin` has the append of `text` that was written on `note` at `revision`: a later revision whose note goes
  * on from that one with the server's stamp and those words (api.md §메모 덧붙이기). Others may have added more since. */
-function hasAppend(pin: Pin | null | undefined, note: string, rev: number, text: string) {
+function hasAppend(pin: Pin | null | undefined, note: string, revision: number, text: string) {
   const head = note ? note + '\n' : '',
     now = pin?.note || '';
-  if (!pin || (pin.rev || 0) <= rev || !now.startsWith(head)) return false;
+  if (!pin || (pin.rev || 0) <= revision || !now.startsWith(head)) return false;
   const added = /^\(추가 \d{2}:\d{2}\) ([^]*)$/.exec(now.slice(head.length))?.[1];
   return added === text || !!added?.startsWith(text + '\n');
 }
@@ -107,8 +107,8 @@ async function appendToPin(id: number, text: string) {
     sentAt = sentKey(),
     request = JSON.stringify([META?.me?.login, 'append', id, text]),
     earlier = sentDraft(request);
-  /** The append is in the pin, written on `written` at revision `rev`: close what sent it and offer its undo. */
-  const appended = async (written: string, rev: number) => {
+  /** The append is in the pin, `revision` of it, written on the note `written`: close what sent it and offer its undo. */
+  const appended = async (written: string, revision: number) => {
     removeDraft(sentAt);
     const closed = composeOwns(selection, box, visit, fields) || restoredDraftOwns(draft);
     if (composeOwns(selection, box, visit, fields)) {
@@ -124,7 +124,7 @@ async function appendToPin(id: number, text: string) {
     const chip = undoNote(
       NOTICE_PLACE.CHIP,
       translateTemplate('#{id} 에 덧붙였습니다', { id }),
-      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, rev) },
+      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, revision) },
       { pin: id, pending: true, label: translate('덧붙임') },
     );
     await composerPins().load();
@@ -137,8 +137,8 @@ async function appendToPin(id: number, text: string) {
       await appended(earlier.note, earlier.rev + 1);
       return;
     }
-    const rev = prior.rev || 0;
-    keepSentDraft(sentAt, { request, note: priorNote, rev });
+    const revision = prior.rev || 0;
+    keepSentDraft(sentAt, { request, note: priorNote, rev: revision });
     const { status, data } = await api('POST /api/pins/{id}/edit', {
       id,
       body,
@@ -149,7 +149,7 @@ async function appendToPin(id: number, text: string) {
     });
     // A browser sends a request again by itself when a kept connection ends unanswered: the second copy is refused by
     // the revision the first one made.
-    if (status === 409 && !hasAppend(data.pin, priorNote, rev, text)) {
+    if (status === 409 && !hasAppend(data.pin, priorNote, revision, text)) {
       bannerNote(
         NOTICE_HOST.COMPOSER,
         '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
@@ -160,16 +160,16 @@ async function appendToPin(id: number, text: string) {
       await composerPins().load();
       return;
     }
-    await appended(priorNote, status === 409 ? rev + 1 : (data.pin.rev ?? rev + 1));
+    await appended(priorNote, status === 409 ? revision + 1 : (data.pin.rev ?? revision + 1));
   } catch (error) {
     if (isApiError(error) && error.status && error.status < 500) return;
     // No answer is no refusal, nor is an error of a server or of a proxy before it: the list says whether the words are
     // there.
     if (!(await composerPins().load())) return;
-    const rev = prior.rev || 0;
-    if (!hasAppend(findAnyPin(id), priorNote, rev, text)) return;
+    const revision = prior.rev || 0;
+    if (!hasAppend(findAnyPin(id), priorNote, revision, text)) return;
     sourceOk(source);
-    await appended(priorNote, rev + 1);
+    await appended(priorNote, revision + 1);
   } finally {
     setComposeSaving(false);
     syncComposeSaveButtons();

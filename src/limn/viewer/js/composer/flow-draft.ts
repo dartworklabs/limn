@@ -90,13 +90,13 @@ function sentDraft(request: string): SentDraft | null {
     stored = JSON.parse(readDraft(sentKey()) || 'null');
   } catch (error) {}
   if (!isRecord(stored) || stored.request !== request) return null;
-  const { idem, top, note, rev } = stored;
+  const { idem, top, note, rev: revision } = stored;
   return {
     request,
     idem: typeof idem === 'string' ? idem : undefined,
     top: typeof top === 'number' ? top : undefined,
     note: typeof note === 'string' ? note : undefined,
-    rev: typeof rev === 'number' ? rev : undefined,
+    rev: typeof revision === 'number' ? revision : undefined,
   };
 }
 /** Whether the composer holds the selection a stored draft brought back, and no other. */

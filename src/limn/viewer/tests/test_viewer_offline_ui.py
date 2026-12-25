@@ -621,7 +621,9 @@ class QueuedPinsScreen(BrowserBase):
         n = page.evaluate(SEED, [{"note": "theirs", "by": "carol@example.com"}, {"note": "from an older Limn"}])
         self.assertEqual(n, 1)
         self.assertEqual([row["note"] for row in page.evaluate(ROWS)], ["from an older Limn"])
-        self.assertEqual(page.evaluate("async()=>(await offRecords()).map(r=>r.note)"), ["theirs", "from an older Limn"])
+        self.assertEqual(
+            page.evaluate("async()=>(await offRecords()).map(r=>r.note)"), ["theirs", "from an older Limn"]
+        )
 
     def test_a_kept_pin_notes_who_wrote_it(self):
         """A pin kept while cut off carries the login of the person on the screen."""
