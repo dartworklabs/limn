@@ -40726,6 +40726,22 @@ async function offlineAskDown() {
   });
   if (isRecord(answer) && answer.down === true) setApiOut(true);
 }
+async function offlineAdopt() {
+  if (!(await offlineWorker()) || !('PerformanceObserver' in window)) return;
+  const worker = (await navigator.serviceWorker.ready).active;
+  const [visit] = performance.getEntriesByType('navigation');
+  if (!worker || !(visit instanceof PerformanceNavigationTiming) || visit.workerStart) return;
+  worker.postMessage({ type: 'adopt', page: window.location.pathname + window.location.search, urls: [] });
+  new PerformanceObserver((list) => {
+    const urls = list
+      .getEntries()
+      .filter((entry) => entry instanceof PerformanceResourceTiming && !entry.workerStart)
+      .map((entry) => new URL(entry.name, window.location.href))
+      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith('/api/'))
+      .map((address) => address.href);
+    if (urls.length) worker.postMessage({ type: 'adopt', urls });
+  }).observe({ type: 'resource', buffered: true });
+}
 function offlineUrls() {
   const out = new Set([window.location.pathname + window.location.search]);
   try {
@@ -41862,7 +41878,7 @@ async function offlineFlush() {
 
 function offlineBoot() {
   OFF.boot = false;
-  void offlineWorker();
+  void offlineAdopt().catch(() => {});
   void offlineSync().then(() => {
     if (OFF.n && !offlineNow()) void offlineFlush();
   });

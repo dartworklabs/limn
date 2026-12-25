@@ -59,6 +59,44 @@ class WorkerCopies(LiveBase):
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
 
 
+class FirstVisit(LiveBase):
+    """A tab opened for the first time opens again with no network: nobody has to reload it once first."""
+
+    def requests(self):
+        """The paths the server is asked for from here on, one entry a request, API calls left out."""
+        asked = []
+        handler = self.httpd.RequestHandlerClass
+        parse = handler.parse_request
+
+        def noted(request):
+            parsed = parse(request)
+            if parsed and not request.path.startswith("/api/"):
+                asked.append(request.path)
+            return parsed
+
+        handler.parse_request = noted
+        return asked
+
+    def test_a_tab_never_reloaded_opens_with_no_network(self):
+        """The page loads before its worker exists, so the worker saw none of it. What the page loaded is put by all
+        the same, and the tab opens again cut off: its page, its script, its PDF. The document is downloaded once, and
+        so is every other file but the small page itself."""
+        asked = self.requests()
+        tab = self.open_live()
+        built = tab.build()
+        wanted = {"/", "/viewer.js", "/pdf"}
+        tab.until(
+            lambda: wanted <= {url.split("?")[0] for url in tab.cache_urls()},
+            what="the first visit's page, script and PDF put by",
+        )
+        twice = sorted({path for path in asked if asked.count(path) > 1} - {"/", "/sw.js"})
+        self.assertEqual(twice, [])
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+        self.assertTrue(tab.stale_said())
+
+
 class CacheThatRefuses(LiveBase):
     """A copy the cache would not take is not a copy."""
 

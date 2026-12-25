@@ -184,9 +184,24 @@ self.addEventListener('fetch', (e) => {
     })(),
   );
 });
+// Keep one file a page has loaded without this worker. It was just downloaded, so it is read from the browser's own HTTP
+// cache and never from the network: a manuscript's PDF fetched twice is megabytes of a phone's data. A file that cache
+// does not hold is left for the next visit, which passes through this worker. Two are asked for all the same, since
+// nothing opens without them: the page (about 15 KB, never in that cache) and its script (about 500 KB packed).
+async function adopt(url, page) {
+  if (!cacheable(url)) return false;
+  if (!page && (await caches.match(new Request(url.href)))) return true;
+  const from = (cache) => fetch(new Request(url.href, { credentials: 'same-origin', mode: 'same-origin', cache }));
+  let r = null;
+  if (!page) r = await from('only-if-cached').catch(() => null);
+  if ((!r || !r.ok) && (page || url.pathname === '/viewer.js')) r = await from('default');
+  return !!r && keep(new Request(url.href), url, r);
+}
 // What the page asks of this worker (offline.js). Each reply goes back on the port the page sent, so a page never
 // waits on a worker that was replaced meanwhile.
 //   {type:'keep', urls}   fetch each URL and keep it; replies {kept, failed:[url...]}
+//   {type:'adopt', page, urls}  keep what a page loaded without this worker, its first visit: the files from the
+//                         browser's own HTTP cache; replies {kept, failed:[url...]}
 //   {type:'held', urls}   how many of these are already kept; replies {held}
 //   {type:'drop', urls}   drop the copies kept under exactly these addresses - a document's PDF and page images only,
 //                         never the page or a static file; replies {dropped}
@@ -224,6 +239,23 @@ self.addEventListener('message', (e) => {
               continue;
             }
             if (await keep(request, url, r)) kept++;
+            else failed.push(u);
+          } catch (_) {
+            failed.push(u);
+          }
+        }
+        say({ kept, failed });
+      })(),
+    );
+  else if (d.type === 'adopt')
+    e.waitUntil(
+      (async () => {
+        const urls = Array.isArray(d.urls) ? d.urls : [],
+          failed = [];
+        let kept = 0;
+        for (const u of typeof d.page === 'string' ? [d.page, ...urls] : urls) {
+          try {
+            if (await adopt(new URL(u, self.location.origin), u === d.page)) kept++;
             else failed.push(u);
           } catch (_) {
             failed.push(u);
