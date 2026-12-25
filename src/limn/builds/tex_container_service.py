@@ -20,6 +20,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -49,6 +50,9 @@ ASK_S = 15.0  # seconds a question to the Docker daemon may take
 ACCESS_PAGE = "https://docs.docker.com/engine/install/linux-postinstall/"
 START_S = 60.0  # seconds a container may take to run its first command
 STOP_S = 5.0  # seconds a container gets to end by itself once its pipe closed
+AGAIN_S = 1.0  # seconds before a container that ended is started again; doubled each time that does not last
+AGAIN_MAX_S = 30.0  # what those pauses stop at
+LASTING_S = 60.0  # seconds a container runs before its end counts as the first one again
 
 
 @dataclass(frozen=True)
@@ -143,29 +147,41 @@ class Docker:
 
 @dataclass
 class TexContainers:
-    """The containers of one run and the PATH entry that leads to them; close() ends both."""
+    """The containers of one run and the PATH entry that leads to them; close() ends both. A container that ends before
+    that, as all do when Docker restarts, is started again (_keep)."""
 
     docker: Docker
     commands: Path
     running: dict[str, subprocess.Popen[bytes]] = field(default_factory=dict)
     sessions: Sessions | None = None
+    _runs: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the docker command of each container
+    _closing: threading.Event = field(default_factory=threading.Event)
+    _turn: threading.Lock = field(default_factory=threading.Lock)  # held to start a container again, and to end them
 
     def start(self, name: str, image: str, user: str, mounts: Sequence[Mount]) -> str | None:
         """Start container `name` and wait until it runs commands; None, or why it does not. A container of that name
         is one an earlier run of this state folder left behind (the caller holds the folder), so it is removed."""
-        self.docker.ask("rm", "--force", name)
         command = [self.docker.path, "run", "--rm", "--interactive", "--init", "--name", name]
         command += ["--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
         command += ["--pids-limit", "512", "--user", user, "--env", "HOME=/tmp", "--env", "TZ=%s" % time_zone()]
         for mount in mounts:
             command += ["--mount", mount.argument()]
-        command += ["--entrypoint", "cat", image]
+        self._runs[name] = (*command, "--entrypoint", "cat", image)
+        return self._launch(name)
+
+    def _launch(self, name: str) -> str | None:
+        """Run the docker command of container `name` in the place of a container of that name; as start()."""
+        self.docker.ask("rm", "--force", name)
         process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
+            self._runs[name],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
         )
         self.running[name] = process
         deadline = time.monotonic() + START_S
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._closing.is_set():
             if process.poll() is not None:
                 raw: bytes = process.stderr.read() if process.stderr else b""
                 said = raw.decode("utf-8", "replace").strip()
@@ -175,8 +191,39 @@ class TexContainers:
             time.sleep(0.1)
         return "the container did not start within %d seconds" % START_S
 
+    def _keep(self, name: str) -> None:
+        """Start container `name` again each time it ends, as soon as Docker answers, until close(). Its name, folders and
+        limits stay, so the commands and the sessions find the new one."""
+        pause = AGAIN_S
+        while True:
+            began = time.monotonic()
+            self.running[name].wait()
+            if self._closing.is_set():
+                return
+            print("warning     a container of Limn's tools ended; is Docker running? Limn starts it again", flush=True)
+            if time.monotonic() - began > LASTING_S:
+                pause = AGAIN_S
+            started = False
+            while not started:
+                if self._closing.wait(pause):
+                    return
+                pause = min(2 * pause, AGAIN_MAX_S)
+                started = self.docker.answers() and self._again(name)
+            print("tex         the tools' container runs again", flush=True)
+
+    def _again(self, name: str) -> bool:
+        """Put a new container in the place of the ended one called `name`: whether it runs commands now."""
+        with self._turn:
+            if self._closing.is_set():
+                return False
+            _let_go(self.running[name])
+            return self._launch(name) is None
+
     def lead(self, tools: Sequence[str], container: str) -> None:
-        """Put the commands first on this process's PATH, and route the short tools to sessions in container."""
+        """Put the commands first on this process's PATH, route the short tools to sessions in container, and keep the
+        containers started so far running."""
+        for name in self.running:
+            threading.Thread(target=self._keep, args=(name,), name="limn-keep-%s" % name, daemon=True).start()
         self.sessions = Sessions([self.docker.path, "exec", "-i", "-w", "/tmp", container, "perl", SERVER])
         set_route(tools, self.sessions.run)
         os.environ["PATH"] = os.pathsep.join(filter(None, (str(self.commands), os.environ.get("PATH", ""))))
@@ -190,19 +237,25 @@ class TexContainers:
         if str(self.commands) in entries:
             entries.remove(str(self.commands))
             os.environ["PATH"] = os.pathsep.join(entries)
-        while self.running:
-            name, process = self.running.popitem()
-            with contextlib.suppress(OSError):
-                if process.stdin:
-                    process.stdin.close()
-            try:
-                process.wait(STOP_S)
-            except subprocess.TimeoutExpired:
-                self.docker.ask("rm", "--force", name)
-                process.kill()
-                process.wait()
-            if process.stderr:
-                process.stderr.close()
+        self._closing.set()
+        with self._turn:
+            for name, process in self.running.items():
+                _let_go(process)
+                try:
+                    process.wait(STOP_S)
+                except subprocess.TimeoutExpired:
+                    self.docker.ask("rm", "--force", name)
+                    process.kill()
+                    process.wait()
+                if process.stderr:
+                    process.stderr.close()
+
+
+def _let_go(container: subprocess.Popen[bytes]) -> None:
+    """Close the pipe that keeps a container running. Closing it again does nothing."""
+    with contextlib.suppress(OSError):
+        if container.stdin:
+            container.stdin.close()
 
 
 def write_command(folder: Path, tool: str, docker: str, container: str, image_id: str, in_folder: bool) -> None:

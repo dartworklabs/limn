@@ -209,6 +209,53 @@ def test_a_server_of_another_test_reaches_no_docker(private_env):
     assert "no Docker answers" in refused.message
 
 
+# ---------------------------------------------------------------- a container that ends while the server runs
+
+
+def keeping_docker(folder: Path) -> Path:
+    """A program in docker's place that holds each container open until its input ends or a file `stop` appears, which
+    it takes away. `runs` gets a line for every container, and `exec` works once there is one. `down` makes it answer
+    nothing."""
+    program = folder / "docker"
+    program.write_text(
+        "#!%s\nimport os, select, sys, time\nfrom pathlib import Path\n"
+        "here, args = Path(%r), sys.argv[1:]\n"
+        "if (here / 'down').exists(): sys.exit(1)\n"
+        "if args[0] == 'exec' and not (here / 'runs').exists(): sys.exit(1)\n"
+        "if args[0] == 'run':\n"
+        "    with open(here / 'runs', 'a') as runs: runs.write(args[args.index('--name') + 1] + '\\n')\n"
+        "    while not (select.select([0], [], [], 0.02)[0] and not os.read(0, 1)):\n"
+        "        if (here / 'stop').exists():\n"
+        "            (here / 'stop').unlink()\n"
+        "            break\n" % (sys.executable, str(folder))
+    )
+    program.chmod(0o755)
+    return program
+
+
+def test_a_container_that_ends_is_started_again_once_docker_answers(private_env, monkeypatch, capsys):
+    """A Docker that restarts takes the containers away. The server goes on, so its tools have to come back by themselves:
+    nobody reads "no such container" as "stop Limn and start it again"."""
+    monkeypatch.setattr(tex, "AGAIN_S", 0.05)
+    containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+    runs = private_env / "runs"
+    try:
+        assert containers.start("one", "image", "1:1", []) is None
+        containers.lead(["synctex"], "one")
+        (private_env / "down").touch()
+        (private_env / "stop").touch()
+        assert wait_for(lambda: "Docker" in capsys.readouterr().out)
+        time.sleep(0.3)
+        assert runs.read_text() == "one\n"
+        (private_env / "down").unlink()
+        assert wait_for(lambda: runs.read_text() == "one\none\n")
+        assert wait_for(lambda: "again" in capsys.readouterr().out)
+    finally:
+        containers.close()
+    time.sleep(0.3)
+    assert runs.read_text() == "one\none\n", "a server that ended starts no container"
+
+
 # ---------------------------------------------------------------- real containers
 
 
@@ -293,6 +340,26 @@ def test_a_build_that_runs_out_of_time_stops_in_the_container(running):
     before = (build / "tick").stat().st_mtime_ns
     time.sleep(2.5)
     assert (build / "tick").stat().st_mtime_ns == before
+
+
+@needs_docker
+def test_a_container_that_was_removed_comes_back(running):
+    """What a restart of Docker does to a running server, and the same tools work afterwards."""
+    state, build = running
+    (build / "main.tex").write_text(r"\documentclass{article}\begin{document}Hello\end{document}")
+    subprocess.run(["docker", "kill", *names_running(state).split()], capture_output=True, check=True)
+
+    def built() -> bool:
+        """Whether latexmk runs, and SyncTeX answers about what it made."""
+        make = ["latexmk", "-pdf", "-synctex=1", "main.tex"]
+        done = subprocess.run(make, cwd=build, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        ask = ["synctex", "view", "-i", "1:0:%s" % (build / "main.tex"), "-o", str(build / "main.pdf")]
+        try:
+            return done.returncode == 0 and b"Page:1" in tool_route.run_tool(ask, 20).stdout
+        except FileNotFoundError:
+            return False
+
+    assert wait_for(built, 60)
 
 
 @needs_docker
