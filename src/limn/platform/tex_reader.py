@@ -263,6 +263,24 @@ class Ends:
 Part = Lent | Given | Begins | Ends
 
 
+def _argument_of(part: Part) -> int | None:
+    """The number of the argument that part stands for, None for any other part."""
+    match part:
+        case Given(number):
+            return number
+        case Lent() | Begins() | Ends():
+            return None
+
+
+def text_of(part: Part) -> str | None:
+    """The word of the definition's own that part is, None for any other part."""
+    match part:
+        case Lent(text):
+            return text
+        case Given() | Begins() | Ends():
+            return None
+
+
 @dataclass(frozen=True, slots=True)
 class Template:
     """What a call of a manuscript's own command or environment puts in, in order; what the \\end of the environment does;
@@ -273,16 +291,16 @@ class Template:
     ends: tuple[Part, ...] = ()
     takes: str = ""
     heads: bool = False
-    defaults: Mapping[int, tuple[Part, ...]] = field(default_factory=dict)
+    defaults: Mapping[int, tuple[Part, ...]] = field(default_factory=dict[int, tuple[Part, ...]])
 
     def prints(self, number: int) -> bool:
         """Whether the argument of that number is printed."""
-        return any(isinstance(part, Given) and part.number == number for part in self.parts)
+        return number in map(_argument_of, self.parts)
 
     @property
     def is_in_turn(self) -> bool:
         """Whether it prints its arguments once each at most, in the order they are given in."""
-        numbers = [part.number for part in self.parts if isinstance(part, Given)]
+        numbers = [number for part in self.parts if (number := _argument_of(part)) is not None]
         return numbers == sorted(set(numbers))
 
 
@@ -592,7 +610,8 @@ class Reader:
             self._print(place, folded(LETTERS.get(name, name)))
             return end
         if name in VERBATIM and (written := _VERB.match(code, end)) is not None:
-            for word in _WORD_OR_GIVEN.findall(written[2]):
+            for found in _WORD_OR_GIVEN.finditer(written[2]):
+                word = found[0]
                 if GIVEN < ord(word[0]) <= GIVEN + 9:
                     self._mark(word, code, end, place, ())
                 else:
@@ -609,8 +628,8 @@ class Reader:
             self.lists.setdefault(PRINTS_LIST[name], []).append(place)
         if name in KNOWN and own is not None:
             for part in own.parts:  # a command of LaTeX's that the manuscript made anew
-                if isinstance(part, Lent) and part.text:
-                    self._print(place, part.text, lent=True)
+                if text := text_of(part):
+                    self._print(place, text, lent=True)
         if name == "loop":
             self._loops.append((place, len(self.printed.texts)))
         elif name == "repeat" and self._loops:
@@ -665,7 +684,7 @@ class Reader:
         parts = own.template.parts
         while own.template.is_in_turn and own.done < len(parts):
             part = parts[own.done]
-            if isinstance(part, Given) and part.number > own.taken:
+            if (_argument_of(part) or 0) > own.taken:
                 return
             own.done += 1
             self._put_in(own, part, place)
@@ -688,7 +707,7 @@ class Reader:
         }
         texts.cut(own.start)
         for part in parts:
-            for text, written, lent in held.get(part.number, ()) if isinstance(part, Given) else ():
+            for text, written, lent in held.get(_argument_of(part) or 0, ()):
                 self._print(place, text, written=written, lent=lent)
             self._put_in(own, part, place)
         own.done = len(parts)
@@ -792,7 +811,7 @@ class Reader:
             return
         self._part()
         if mark == "[" and call is not None and self._is_option(call, code, at, below):
-            self._begin_option(call, _is_silent_option(call.name, code, at), place)
+            self._begin_option(call, _is_silent_option(call.name, code, at))
         elif mark == "]" and (option := self._close("]", place, ("}", "e:"))) is not None:
             if option.call is not None:
                 self._end_group(option, option.call, place)
@@ -829,7 +848,7 @@ class Reader:
         call.owed, call.argued, call.groups = max(0, call.owed - 1), True, call.groups + 1
         self._call = None
 
-    def _begin_option(self, call: _Call, silent: bool, place: int) -> None:
+    def _begin_option(self, call: _Call, silent: bool) -> None:
         """Open the option in brackets of call."""
         own, argument = call.own, 0
         if own is not None:

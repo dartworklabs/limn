@@ -73,9 +73,13 @@ def _by_words(words: Iterable[ReadWord], source: SourceLines) -> dict[Line, int]
 
 def _begins(word: ReadWord, runs: Sequence[str], source: SourceLines) -> set[Line]:
     """The places the file may be copied from by word, all of whose runs stand on the line it was read at."""
+    return {(tag, line - read) for tag, line in _holding_all(runs, source) for read in word.lines}
+
+
+def _holding_all(runs: Sequence[str], source: SourceLines) -> set[Line]:
+    """The lines of the manuscript that hold all of runs, none for no run."""
     holding = [set(source.holding(run)) for run in runs]
-    lines: set[Line] = set[Line]().union(*holding[:1]).intersection(*holding[1:])
-    return {(tag, line - read) for tag, line in lines for read in word.lines}
+    return set[Line]().union(*holding[:1]).intersection(*holding[1:])
 
 
 def _by_lines(words: Iterable[ReadWord], source: SourceLines) -> dict[Line, int]:
@@ -144,5 +148,4 @@ def _ends(row: Sequence[ReadWord]) -> tuple[int, int]:
 
 def _held(word: ReadWord, tag: int, begin: int, source: SourceLines) -> set[int]:
     """The lines of the file read back which hold word, where it is a copy of what stands behind the line begin."""
-    lines = [set(source.holding(run)) for run in words_in(word.text)]
-    return {line - begin for number, line in set.intersection(*lines) if number == tag} if lines else set()
+    return {line - begin for number, line in _holding_all(words_in(word.text), source) if number == tag}

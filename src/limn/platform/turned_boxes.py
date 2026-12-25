@@ -114,7 +114,7 @@ def _rotated(box: Node, held: Node) -> Turned | None:
     size = width * width - up * down
     if width <= SIZE_MIN or up + down <= SIZE_MIN or size <= 0:
         return None
-    best: tuple[float, Turned] | None = None
+    found: list[tuple[float, Turned]] = []
     # By quarter: the side the text runs to and the one it rises to, the two others, and what of its height is on each.
     for along, rise, back, sink, one, other, cos_sign, sin_sign in (
         (right, above, left, below, down, up, 1, 1),
@@ -126,12 +126,10 @@ def _rotated(box: Node, held: Node) -> Turned | None:
         off = max(abs(back - other * sine), abs(sink - one * cosine))
         if off > EXACT or min(sine, cosine) < -SQUARE or abs(sine * sine + cosine * cosine - 1) > SQUARE:
             continue
-        if best is None or off < best[0]:
-            cosine, sine = cos_sign * cosine, sin_sign * sine
-            best = off, Turned(box, held, cosine, sine, -sine, cosine)
-    if best is None or (best[1].xx > 0 and abs(best[1].xy) < SINE_MIN):
-        return None  # as it stands
-    return best[1]
+        cosine, sine = cos_sign * cosine, sin_sign * sine
+        found.append((off, Turned(box, held, cosine, sine, -sine, cosine)))
+    best = min(found, key=lambda each: each[0])[1] if found else None
+    return None if best is None or (best.xx > 0 and abs(best.xy) < SINE_MIN) else best  # or it is as it stands
 
 
 def _turned(box: Node) -> Turned | None:

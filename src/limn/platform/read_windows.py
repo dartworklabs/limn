@@ -98,11 +98,11 @@ class Bounds:
         of the line it was reading, or where that is another file's, a bibliography's, one that is not before the page
         before this one and what stands on this one, and not after the page after it. None when none of these tells."""
         order, record = self.order, self.record
-        if (place := order.last(*record.shipped)) is not None:
-            return Window(place, place)
+        if (here := order.last(*record.shipped)) is not None:
+            return Window(here, here)
         read = [place[1] for node in record.nodes if (place := self._place(node)) is not None]
-        read += [place for page in record.before if (place := order.last(*page)) is not None][:1]
-        later = next((place for page in record.after if (place := order.last(*page)) is not None), None)
+        read += [last for page in record.before if (last := order.last(*page)) is not None][:1]
+        later = next((last for page in record.after if (last := order.last(*page)) is not None), None)
         if not read:
             return None if later is None else Window(0, later)
         first = max(read)

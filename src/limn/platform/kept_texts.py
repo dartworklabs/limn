@@ -79,8 +79,8 @@ def beside_slide(order: ReadingOrder, blocks: Sequence[Sequence[PlacedWord]], sl
             same = frozenset(atom for match in framed for path in match.places for atom in path)
             both.setdefault(same, []).append((block, found))
     for alike in both.values():
-        for block, found in alike if len(alike) > 1 else ():
-            out.update(_told(order, block, found))
+        for block, places in alike if len(alike) > 1 else ():
+            out.update(_told(order, block, places))
     return out
 
 

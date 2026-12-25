@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 
 from limn.platform.copied_files import SourceLines
 from limn.platform.tex_code import Code, code_of, quoting
-from limn.platform.tex_macros import Definition, definitions
-from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template
+from limn.platform.tex_macros import Definition, Definitions, definitions
+from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template, text_of
 
 MACRO_DEPTH = 4  # how deep a macro's text may call other macros and still be put in
 MACRO_PARTS_MAX = 400  # the words of one macro's text that are put in at a call
@@ -177,7 +177,7 @@ class _Own:
 
     def __init__(self, codes: Sequence[Code]) -> None:
         """codes: the files that may define them, in the order TeX opened them."""
-        self._defined = definitions(
+        self._defined: Definitions = definitions(
             "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
             for code in codes
         )
@@ -221,7 +221,7 @@ class _Own:
         reader.read(code)
         parts = reader.template()
         if len(parts) > MACRO_PARTS_MAX:
-            parts = Lent(""), *(part for part in parts if not isinstance(part, Lent))
+            parts = Lent(""), *(part for part in parts if text_of(part) is None)
         return parts, reader.heads
 
 
