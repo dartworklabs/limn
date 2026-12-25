@@ -10,8 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
-from limn.paragraph_edit.hangul_looks_parse import NO_LOOKS, Looks
+from limn.paragraph_edit.edit_values import NO_LOOKS, CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.paragraph_parts import Box
 from limn.platform.xml_paragraphs import Fixed, Run, Written, XmlParagraph
 
@@ -69,7 +68,7 @@ class HwpxForm:
         plain = next((run for run in own if run and _shape(part, run) not in self.looks.raised), None)
         start = b'<%srun charPrIDRef="0">' % name.encode()
         style = _STYLE.search(part, like.start, like.inner)
-        shape = self.looks.of_style.get(int(style[1])) if style else None
+        shape = self.looks.of_style.get(StyleNumber(int(style[1]))) if style else None
         if plain or like.runs and (shape is None or not like.text):
             run = plain or like.runs[-1]
             tag = part[run.start : run.inner]

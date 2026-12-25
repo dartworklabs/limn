@@ -22,7 +22,7 @@ from limn.paragraph_edit.edit_values import (
     SetWording,
     Wording,
 )
-from limn.paragraph_edit.hangul_looks_parse import hwp_looks, hwpx_looks
+from limn.paragraph_edit.hangul_looks_service import hwp_looks, hwpx_looks
 from limn.paragraph_edit.hwp_edit_parse import HwpBody
 from limn.paragraph_edit.wording_rules import differing_middle
 from limn.paragraph_edit.xml_edit_parse import (

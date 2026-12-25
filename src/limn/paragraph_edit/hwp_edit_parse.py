@@ -9,8 +9,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
-from limn.paragraph_edit.hangul_looks_parse import Looks
+from limn.paragraph_edit.edit_values import CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.hwp_text import (
     CONTROL,
     INLINE,
@@ -130,7 +129,7 @@ class HwpBody:
             at += width(units[at])
         if chosen is not None:
             return chosen
-        style = self._records[found.first].data[STYLE_AT]
+        style = StyleNumber(self._records[found.first].data[STYLE_AT])
         last = shapes[-1][1] if shapes else 0
         return looks.of_style.get(style, last) if letters else last
 
