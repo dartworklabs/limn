@@ -234,16 +234,23 @@ def test_a_new_tex_image_names_the_older_ones(private_env, monkeypatch, capsys):
 
 def keeping_docker(folder: Path) -> Path:
     """A program in docker's place that holds each container open until its input ends or a file `stop` appears, which
-    it takes away. `runs` gets a line for every container, and `exec` works once there is one. `down` makes it answer
-    nothing."""
+    it takes away. `runs` gets a line for every container and `pids` its process, and `exec` works once there is one.
+    `down` makes it answer nothing, `hang` makes containers that run no command and end by a kill alone. While `slow`
+    is there, `rm` makes `removing` and does not end."""
     program = folder / "docker"
     program.write_text(
         "#!%s\nimport os, select, sys, time\nfrom pathlib import Path\n"
         "here, args = Path(%r), sys.argv[1:]\n"
         "if (here / 'down').exists(): sys.exit(1)\n"
         "if args[0] == 'exec' and not (here / 'runs').exists(): sys.exit(1)\n"
+        "if args[0] == 'exec' and (here / 'hang').exists(): sys.exit(1)\n"
+        "if args[0] == 'rm' and (here / 'slow').exists():\n"
+        "    (here / 'removing').touch()\n"
+        "    while (here / 'slow').exists(): time.sleep(0.01)\n"
         "if args[0] == 'run':\n"
+        "    with open(here / 'pids', 'a') as pids: pids.write('%%d\\n' %% os.getpid())\n"
         "    with open(here / 'runs', 'a') as runs: runs.write(args[args.index('--name') + 1] + '\\n')\n"
+        "    if (here / 'hang').exists(): time.sleep(60)\n"
         "    while not (select.select([0], [], [], 0.02)[0] and not os.read(0, 1)):\n"
         "        if (here / 'stop').exists():\n"
         "            (here / 'stop').unlink()\n"
@@ -274,6 +281,38 @@ def test_a_container_that_ends_is_started_again_once_docker_answers(private_env,
         containers.close()
     time.sleep(0.3)
     assert runs.read_text() == "one\none\n", "a server that ended starts no container"
+
+
+def test_a_container_that_does_not_come_up_leaves_no_process_and_no_pipe(private_env, monkeypatch, capsys):
+    """Docker may take the order and hang, again and again while the server runs for weeks: each attempt given up is
+    ended before the next one, and what is replaced closes its pipes."""
+    for name, seconds in (("AGAIN_S", 0.05), ("START_S", 0.3), ("STOP_S", 0.1)):
+        monkeypatch.setattr(tex, name, seconds)
+    containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+
+    def pids() -> list[int]:
+        """The processes of the containers started so far."""
+        return [int(pid) for pid in (private_env / "pids").read_text().split()]
+
+    try:
+        monkeypatch.setattr(tex, "START_S", 20)
+        assert containers.start("one", "image", "1:1", []) is None
+        monkeypatch.setattr(tex, "START_S", 0.3)
+        replaced = [containers.running["one"]]
+        containers.lead(["synctex"], "one")
+        (private_env / "hang").touch()
+        (private_env / "stop").touch()
+        assert wait_for(lambda: len(pids()) > 1)
+        replaced.append(containers.running["one"])
+        assert wait_for(lambda: len(pids()) > 2)
+        assert process_gone(pids()[1]), "the attempt before goes before the next is made"
+        monkeypatch.setattr(tex, "START_S", 20)
+        (private_env / "hang").unlink()
+        assert wait_for(lambda: "runs again" in capsys.readouterr().out)
+        assert all(pipe is None or pipe.closed for old in replaced for pipe in (old.stdin, old.stderr))
+    finally:
+        containers.close()
+    assert all(process_gone(pid) for pid in pids())
 
 
 # ---------------------------------------------------------------- real containers

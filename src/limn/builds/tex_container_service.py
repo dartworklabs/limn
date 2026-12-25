@@ -182,7 +182,8 @@ class TexContainers:
         return self._launch(name)
 
     def _launch(self, name: str) -> str | None:
-        """Run the docker command of container `name` in the place of a container of that name; as start()."""
+        """Run the docker command of container `name` in the place of a container of that name; as start(). A container
+        that runs no command by then is ended with its process."""
         self.docker.ask("rm", "--force", name)
         process = subprocess.Popen(
             self._runs[name],
@@ -196,11 +197,13 @@ class TexContainers:
         while time.monotonic() < deadline and not self._closing.is_set():
             if process.poll() is not None:
                 raw: bytes = process.stderr.read() if process.stderr else b""
+                self._end(name, process)
                 said = raw.decode("utf-8", "replace").strip()
                 return said[-500:] or "docker run ended with status %s" % process.returncode
             if self.docker.ask("exec", name, "true") is not None:
                 return None
             time.sleep(0.1)
+        self._end(name, process)
         return "the container did not start within %d seconds" % START_S
 
     def _keep(self, name: str) -> None:
@@ -228,8 +231,24 @@ class TexContainers:
         with self._turn:
             if self._closing.is_set():
                 return False
-            _let_go(self.running[name])
+            self._end(name, self.running[name])
             return self._launch(name) is None
+
+    def _end(self, name: str, process: subprocess.Popen[bytes]) -> None:
+        """End container `name` by its process: close the pipe that keeps it running, wait for the process and close its
+        other pipe. One that goes on for STOP_S is killed, and Docker removes what it had made by then. Doing it again
+        does nothing."""
+        with contextlib.suppress(OSError):
+            if process.stdin:
+                process.stdin.close()
+        try:
+            process.wait(STOP_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            self.docker.ask("rm", "--force", name)
+        if process.stderr:
+            process.stderr.close()
 
     def lead(self, tools: Sequence[str], container: str) -> None:
         """Put the commands first on this process's PATH, route the short tools to sessions in container, and keep the
@@ -252,22 +271,7 @@ class TexContainers:
         self._closing.set()
         with self._turn:
             for name, process in self.running.items():
-                _let_go(process)
-                try:
-                    process.wait(STOP_S)
-                except subprocess.TimeoutExpired:
-                    self.docker.ask("rm", "--force", name)
-                    process.kill()
-                    process.wait()
-                if process.stderr:
-                    process.stderr.close()
-
-
-def _let_go(container: subprocess.Popen[bytes]) -> None:
-    """Close the pipe that keeps a container running. Closing it again does nothing."""
-    with contextlib.suppress(OSError):
-        if container.stdin:
-            container.stdin.close()
+                self._end(name, process)
 
 
 def write_command(folder: Path, tool: str, docker: str, container: str, image_id: str, in_folder: bool) -> None:
