@@ -1,6 +1,6 @@
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
-import { PASSAGE_LIMIT, SEARCH_BREAK, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
+import { PASSAGE_LIMIT, SEARCH_BREAK, searchGutter, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
 
 type Passage = { quote: string; pieces: number[][] };
 interface PassageLine {
@@ -170,6 +170,30 @@ function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
     (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
       Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
   );
+}
+
+// The left and right edge, in page fractions, of the column of text that holds a point on a page set in two columns
+// (searchGutter); null on any other page, and at a line that runs across both, whose reader wants all of it.
+function columnAt(page: SearchPage, x: number, y: number): [number, number] | null {
+  const gutter = searchGutter(page.lines),
+    [scale, skew, , , offset] = page.vt;
+  if (!gutter || skew) return null;
+  const rounding = 0.5 / page.w,
+    [from, to] = gutter.map((edge) => (scale * edge + offset) / page.w),
+    onLeft = x < (from + to) / 2;
+  let left = Infinity,
+    right = -Infinity;
+  for (const line of passageLines(page)) {
+    if (!line) continue;
+    const [start, , width] = line.bounds,
+      before = start + width <= to + rounding,
+      after = start >= from - rounding;
+    if (!before && !after && Math.abs(y - line.centre) <= line.fontSize) return null;
+    if (!(onLeft ? before : after)) continue;
+    left = Math.min(left, start);
+    right = Math.max(right, start + width);
+  }
+  return left < right ? [left, right] : null;
 }
 
 // The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
@@ -366,5 +390,5 @@ function passageInside(page: SearchPage, [left, top, width, height]: number[]): 
 function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
   return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
 }
-export { passageChoices, passageInside, passageSeed, passageText, passageTextAt };
+export { columnAt, passageChoices, passageInside, passageSeed, passageText, passageTextAt };
 export type { Passage };

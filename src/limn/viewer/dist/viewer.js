@@ -15419,6 +15419,30 @@ function sameMargin(page, one, other) {
   );
 }
 
+// The left and right edge, in page fractions, of the column of text that holds a point on a page set in two columns
+// (searchGutter); null on any other page, and at a line that runs across both, whose reader wants all of it.
+function columnAt(page, x, y) {
+  const gutter = searchGutter(page.lines),
+    [scale, skew, , , offset] = page.vt;
+  if (!gutter || skew) return null;
+  const rounding = 0.5 / page.w,
+    [from, to] = gutter.map((edge) => (scale * edge + offset) / page.w),
+    onLeft = x < (from + to) / 2;
+  let left = Infinity,
+    right = -Infinity;
+  for (const line of passageLines(page)) {
+    if (!line) continue;
+    const [start, , width] = line.bounds,
+      before = start + width <= to + rounding,
+      after = start >= from - rounding;
+    if (!before && !after && Math.abs(y - line.centre) <= line.fontSize) return null;
+    if (!(onLeft ? before : after)) continue;
+    left = Math.min(left, start);
+    right = Math.max(right, start + width);
+  }
+  return left < right ? [left, right] : null;
+}
+
 // The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
 function textSize(page, { index }) {
   const letters = new Map();
@@ -15665,6 +15689,11 @@ function quoteDrag(selection, boxes, build) {
 const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap();
 
+// A page's text, or null when it does not come within 300ms: a hand is waiting, and the text layer is optional.
+function inTime(ready) {
+  return Promise.race([ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]);
+}
+
 function dragPage(number) {
   const doc = VECTOR_PDF.doc,
     library = VECTOR_PDF.lib;
@@ -15784,10 +15813,7 @@ async function prepareDrag(selection, downhill, restore = false, pending) {
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page = restore
-    ? await read.settled
-    : read.page ||
-      (await Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]));
+  const page = restore ? await read.settled : read.page || (await inTime(read.ready));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
   let choice;
   if (restore) {
@@ -22070,7 +22096,8 @@ $('#doc').addEventListener('pointerdown', (event) => {
     return;
   }
   cancelLongPress();
-  TAP = { id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now() };
+  dragPage(Number(pageElement.dataset.page)); // a double tap asks it for the column under the finger
+  TAP = { id: event.pointerId, pg: pageElement, x: event.clientX, y: event.clientY, t: performance.now() };
   LONG_PRESS = {
     id: event.pointerId,
     pg: pageElement,
@@ -22205,7 +22232,7 @@ window.addEventListener('pointerup', (event) => {
         LAST_TAP = null;
         doubled = true;
         clickOffStop();
-        doubleTapZoom(tapNow.x, tapNow.y);
+        void doubleTapZoom(tap.pg, tapNow.x, tapNow.y);
       } else LAST_TAP = tapNow;
     }
   }
@@ -22345,8 +22372,8 @@ function clickOffSoon(box) {
   }, CLICKOFF_WAIT_MS);
 }
 // Double-tap on the PDF (touch, outside [선택] mode - the browser's own double-tap zoom is off there): a second tap
-// within 300ms and 24px of the first. At fit width it zooms to 2x, from any other width back to fit width - both around
-// the tapped point.
+// within 300ms and 24px of the first. At fit width it zooms to the tapped column of a page set in two, or to 2x, from
+// any other width back to fit width - all around the tapped point.
 function isDoubleTap(
   previous,
   latest,
@@ -22358,14 +22385,38 @@ function isDoubleTap(
     Math.hypot(latest.x - previous.x, latest.y - previous.y) <= 24
   );
 }
-// The scale (or width) a double tap goes to: 2x from fit width (within 5%), fit width from any other. Pure.
-function doubleTapWidth(width, fit) {
-  return Math.abs(width - fit) <= fit * 0.05 ? fit * 2 : fit;
+// Whether a scale (or width) is the fit width, within 5%. Pure.
+function atFitWidth(width, fit) {
+  return Math.abs(width - fit) <= fit * 0.05;
 }
-// Zooms around (x, y) to doubleTapWidth() of the scale; landing on the screen's own scale, compact stops counting as
-// zoomed and re-fits again (markZoomed, in zoomTo).
-function doubleTapZoom(x, y) {
-  zoomTo(doubleTapWidth(PAGE_SCALE, fitScale()), x, y);
+// The scale (or width) a double tap goes to: 2x from fit width, fit width from any other. Pure.
+function doubleTapWidth(width, fit) {
+  return atFitWidth(width, fit) ? fit * 2 : fit;
+}
+// The white space left on each side of a column that fills the PDF area, and the most a column is enlarged by: one of a
+// few short entries would fill the screen with a word.
+const COLUMN_EDGE_PX = 12;
+const COLUMN_GAIN_MAX = 3;
+// Zooms around (x, y): from fit width to the column of text under it, whole between the PDF area's edges - at 2x the
+// lines of a two-column page are cut at both - and otherwise to doubleTapWidth() of the scale. The first tap has begun
+// reading the page; one that is not read in time has no known column. Landing on the screen's own scale, compact stops
+// counting as zoomed and re-fits again (markZoomed, in zoomTo).
+async function doubleTapZoom(host, x, y) {
+  const scale = PAGE_SCALE,
+    fit = fitScale(),
+    [across, down] = fracAt(host, x, y),
+    read = atFitWidth(scale, fit) ? dragPage(Number(host.dataset.page)) : null,
+    text = read && (read.page ?? (await inTime(read.ready)));
+  if (PAGE_SCALE !== scale || !host.isConnected) return; // another zoom or a new build came first
+  const column = text && columnAt(text, across, down);
+  if (!column) return zoomTo(doubleTapWidth(scale, fit), x, y);
+  const pdfArea = $('#left'),
+    width = (column[1] - column[0]) * host.getBoundingClientRect().width,
+    gain = Math.min(COLUMN_GAIN_MAX, (pdfArea.clientWidth - 2 * COLUMN_EDGE_PX) / width);
+  zoomTo(PAGE_SCALE * gain, x, y);
+  const pageRect = host.getBoundingClientRect(),
+    middle = pageRect.left + ((column[0] + column[1]) / 2) * pageRect.width;
+  pdfArea.scrollLeft += middle - (pdfArea.getBoundingClientRect().left + pdfArea.clientWidth / 2);
 }
 // Quick selection: calls the existing /api/pick with a small box around the pressed point (quickBox). The server's
 // default level is used as-is - 'paragraph' in body text, 'environment' inside a figure/table, the element under the

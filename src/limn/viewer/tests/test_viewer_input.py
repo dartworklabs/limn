@@ -269,7 +269,7 @@ class GestureLogic(unittest.TestCase):
     def test_double_tap_is_two_taps_within_300ms_and_24px_and_toggles_fit_and_2x(self):
         """A second tap near the first zooms: fit width -> 2x, any other width -> fit width."""
         got = self.run_js(
-            ["isDoubleTap", "doubleTapWidth"],
+            ["isDoubleTap", "atFitWidth", "doubleTapWidth"],
             "[isDoubleTap({t:0,x:10,y:10},{t:250,x:20,y:25}),isDoubleTap({t:0,x:10,y:10},{t:350,x:10,y:10}),"
             "isDoubleTap({t:0,x:10,y:10},{t:100,x:40,y:10}),isDoubleTap(null,{t:0,x:0,y:0}),"
             "doubleTapWidth(800,800),doubleTapWidth(830,800),doubleTapWidth(1600,800),doubleTapWidth(500,800)]",

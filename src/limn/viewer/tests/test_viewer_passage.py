@@ -304,6 +304,23 @@ def test_paragraphs_of_a_numbered_manuscript_join_without_their_numbers(passage)
     assert result == ["ABCDEFGHIJ kl MNOPQRST", "kl MNOPQRST", None]
 
 
+def test_the_column_under_a_point_is_as_wide_as_its_widest_line(passage):
+    """On a page set in two columns a point names its column's edges, wherever down the page it is and however short the
+    line under it; a title across both names none, nor does a page set in one column."""
+    result = passage("""(() => {
+      const rows = [70, 60, 50, 40, 30];
+      const title = run('A TITLE ACROSS BOTH', 5, 90);
+      const two = page(title, ...rows.map(y => run(y === 50 ? 'AB' : 'ABCDEFGH', 5, y)),
+                       ...rows.map(y => run(y === 40 ? 'uvwxyzab' : 'uvw', 55, y)));
+      const one = page(title, ...rows.map(y => run('ABCDEFGHIJKLMNOP', 5, y)));
+      return [[.1, .5], [.3, .98], [.9, .5], [.1, .1]].map(([x, y]) => columnAt(two, x, y))
+        .concat([columnAt(one, .1, .5)]);
+    })()""")
+    assert result[0] == result[1] == pytest.approx([0.05, 0.45])
+    assert result[2] == pytest.approx([0.55, 0.95])
+    assert result[3:] == [None, None]
+
+
 def test_two_columns_of_indented_paragraphs_never_mix(passage):
     """Each column's paragraphs join without a word of the other, whichever column the PDF wrote first, and a drag from
     one column down into the other joins nothing."""
