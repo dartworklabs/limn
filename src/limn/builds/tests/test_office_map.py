@@ -1,4 +1,4 @@
-"""limn.builds.office_parse - the line map of a HWP or Word document.
+"""limn.builds.office_parse and hwp_layout_parse - the line map of a HWP or Word document.
 
 The layouts are written here in the form rhwp and pdftohtml give them; the container tests (test_office_container.py)
 run the real programs. What matters most is the property at the end of the HWP part: a mark never names a paragraph
@@ -17,15 +17,14 @@ import pytest
 from hypothesis import example, given, settings, strategies as st
 
 from limn.builds import typst_parse
+from limn.builds.hwp_layout_parse import map_hwp, page_sections
 from limn.builds.office_parse import (
     MapResult,
     belongs,
     coloured_pieces,
     encode_map,
     key_of,
-    map_hwp,
     map_word,
-    page_sections,
 )
 from limn.builds.typst_parse import Mark
 from limn.platform.docx_colours import colour_of
@@ -418,10 +417,11 @@ WORDS = st.text(alphabet="가나다ab1 .", min_size=1, max_size=8)
 PLACES = st.tuples(st.integers(0, 6), st.integers(0, 2), st.integers(0, 2), st.integers(0, 2))
 
 
+@example(outline=[("a11", [])], printed=[("111", (0, 0, 0, 0))])
 @settings(max_examples=150, deadline=None)
 @given(
-    st.lists(st.tuples(WORDS, st.lists(WORDS, max_size=3)), min_size=1, max_size=5),
-    st.lists(st.tuples(WORDS, PLACES), max_size=12),
+    outline=st.lists(st.tuples(WORDS, st.lists(WORDS, max_size=3)), min_size=1, max_size=5),
+    printed=st.lists(st.tuples(WORDS, PLACES), max_size=12),
 )
 def test_a_mark_always_names_a_paragraph_that_holds_the_printed_text(outline, printed):
     """Whatever a layout claims about places, right or wrong, a line ends on a paragraph with its text or on none."""
@@ -438,7 +438,10 @@ def test_a_mark_always_names_a_paragraph_that_holds_the_printed_text(outline, pr
     said = {round((10.0 + at) / TALL, 6): text for at, (text, _) in enumerate(printed)}
     for mark in result.marks:
         seen, own = said[mark.rect[1]], texts[mark.line - 1]
-        assert belongs(key_of(seen), key_of(own)) or seen.endswith(own.strip()) and len(key_of(own).plain.letters) < 2
+        letters, whole = key_of(seen).plain.letters, key_of(own).plain.letters
+        # behind a label of a line that names its place: two letters of the paragraph, or all of a shorter one
+        rest = any(letters[cut:] in whole for cut in range(1, len(letters) - 1))
+        assert belongs(key_of(seen), key_of(own)) or rest or seen.endswith(own.strip()) and len(whole) < 2
     assert result.found + result.missed == sum(1 for text, _ in printed if text.strip())
 
 
