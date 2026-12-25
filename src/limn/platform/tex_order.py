@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from limn.platform.copied_files import SourceLines
 from limn.platform.tex_code import Code, code_of, quoting
 from limn.platform.tex_macros import Definition, definitions
 from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template
@@ -75,7 +76,7 @@ class ReadingOrder:
     `prints[p]` tells whether p's code may print anything, a sign or a mark too. `listed` are the words of its headings
     and captions, which a table of contents or a list of figures prints again, `moved` those and what else TeX keeps and
     prints elsewhere, in a title or in the heads of the pages, and `lists` the places of the commands that print a list, by the ending of the file TeX reads it
-    from. `begins`: where the text begins, None when no \\begin{document} was read."""
+    from. `begins`: where the text begins, None when no \\begin{document} was read. `source`: the files as they are written."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
@@ -88,6 +89,7 @@ class ReadingOrder:
     moved: Atoms
     begins: int | None
     lists: Mapping[str, Sequence[int]]
+    source: SourceLines
     _first: Mapping[tuple[int, int], int]
     _last: Mapping[tuple[int, int], int]
 
@@ -260,6 +262,9 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         moved=reader.moved.atoms(),
         begins=next((place for place, code in enumerate(layout.code) if "\\begin{document}" in code), None),
         lists=reader.lists,
+        source=SourceLines(
+            {tag: texts[tag] for tag in sorted({names[tag]: tag for tag in sorted(texts, reverse=True)}.values())}
+        ),
         _first=layout.first,
         _last=layout.last,
     )

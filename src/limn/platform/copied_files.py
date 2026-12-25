@@ -1,0 +1,148 @@
+"""Where the words of a file came from that TeX wrote while it read the manuscript and then read back: the code of an
+example that is printed beside its result, an exercise printed again at the end, a file the manuscript holds whole
+(docs/adr/0107-lines-by-reading-order.md).
+
+Such a file holds lines of the manuscript as they are, one after the other, so that its line n is the manuscript's line
+m + n with one number m for all of them. The words read from it that stand on the line which an m says tell that m."""
+
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+
+from limn.platform.tex_reader import folded, words_in
+
+COPIED_SHARE = 0.8  # of the letters of a file that TeX read back, how many must stand where the manuscript has them
+LETTERS_MIN = 6  # letters that must stand so at least
+UNPRINTED_MAX = 2.5  # the lines a file is copied from hold at most as many times the letters that are printed of it
+COPIES_MAX = 4  # the places a file may have been copied from that are all told
+
+Line = tuple[int, int]  # an input's number and a line of it
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWord:
+    """A word that was read from a file: its number on the page, its text, folded, the row it is printed in, and the lines of
+    that file it may be on by the nodes beside it, the likeliest first."""
+
+    index: int
+    text: str
+    row: int
+    lines: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLines:
+    """The lines of the manuscript's files as they are written, by the number of the input, each file once."""
+
+    files: Mapping[int, Sequence[str]]
+    _holds: dict[str, list[Line]] = field(default_factory=dict)
+    _letters: dict[Line, str] = field(default_factory=dict)
+
+    def holding(self, run: str) -> Sequence[Line]:
+        """The lines that hold run, a run of letters or digits, folded."""
+        self._read()
+        return self._holds.get(run, ())
+
+    def letters(self) -> Mapping[Line, str]:
+        """The letters and digits of each line that has any, folded and in one."""
+        self._read()
+        return self._letters
+
+    def _read(self) -> None:
+        """Look the files through, once."""
+        if self._letters:
+            return
+        for tag, lines in self.files.items():
+            for number, line in enumerate(lines, 1):
+                runs = words_in(folded(line))
+                if runs:
+                    self._letters[tag, number] = "".join(runs)
+                for run in dict.fromkeys(runs):
+                    self._holds.setdefault(run, []).append((tag, number))
+
+
+def _by_words(words: Iterable[ReadWord], source: SourceLines) -> dict[Line, int]:
+    """For every place the file may be copied from - the input and the line before its first - how many letters of words
+    stand there on the line they were read at."""
+    found: dict[Line, int] = {}
+    for word in words:
+        runs = words_in(word.text)
+        for begin in _begins(word, runs, source):
+            found[begin] = found.get(begin, 0) + sum(map(len, runs))
+    return found
+
+
+def _begins(word: ReadWord, runs: Sequence[str], source: SourceLines) -> set[Line]:
+    """The places the file may be copied from by word, all of whose runs stand on the line it was read at."""
+    holding = [set(source.holding(run)) for run in runs]
+    lines: set[Line] = set[Line]().union(*holding[:1]).intersection(*holding[1:])
+    return {(tag, line - read) for tag, line in lines for read in word.lines}
+
+
+def _by_lines(words: Iterable[ReadWord], source: SourceLines) -> dict[Line, int]:
+    """The same, of the letters of each line in one: code may be printed letter by letter."""
+    lines: dict[int, str] = {}
+    for word in words:
+        lines[word.lines[0]] = lines.get(word.lines[0], "") + "".join(words_in(word.text))
+    found: dict[Line, int] = {}
+    for read, letters in lines.items():
+        for (tag, line), written in source.letters().items() if letters else ():
+            if letters in written:
+                found[tag, line - read] = found.get((tag, line - read), 0) + len(letters)
+    return found
+
+
+def copied(words: Sequence[ReadWord], source: SourceLines) -> Iterator[tuple[int, tuple[Line, ...], bool]]:
+    """For each of the words read from one file, when that is a copy: its number, the lines it is written on, and whether
+    that is sure. Nothing for a file that is none, or that may be a copy of many places."""
+    telling = [word for word in words if any(not run.isdigit() for run in words_in(word.text))]  # no item's number
+    for count, among in ((_by_words, telling), (_by_lines, words)):
+        letters = sum(len(run) for word in among for run in words_in(word.text))
+        found = count(among, source) if letters >= LETTERS_MIN else {}
+        most = max(found.values(), default=0)
+        if not found or most < COPIED_SHARE * letters:
+            continue
+        begins = sorted(begin for begin, held in found.items() if held == most)
+        read = {word.lines[0] for word in telling}
+        written = max(sum(len(source.letters().get((tag, begin + line), "")) for line in read) for tag, begin in begins)
+        if len(begins) <= COPIES_MAX and written <= UNPRINTED_MAX * letters:
+            yield from _lines_of(words, begins, source)
+            return
+
+
+def _lines_of(
+    words: Sequence[ReadWord], begins: Sequence[Line], source: SourceLines
+) -> Iterator[tuple[int, tuple[Line, ...], bool]]:
+    """The lines of words by the places the file they were read from is copied from (copied). A row all of whose words one
+    line holds is that line printed as it is; one of no letters, such as a bracket, is on the line of the word beside it
+    when it may be."""
+    tag, begin = begins[0]
+    rows: dict[int, list[ReadWord]] = {}
+    for word in words:
+        rows.setdefault(word.row, []).append(word)
+    offsets: dict[int, int] = {}
+    for row in rows.values():
+        known = {word.index: _held(word, tag, begin, source) for word in row if words_in(word.text)}
+        shared = [read for read in range(*_ends(row)) if known and all(read in held for held in known.values())]
+        whole = max(shared, key=lambda read: sum(read == word.lines[0] for word in row), default=None)
+        for word in row:
+            likely = next((read for read in word.lines if read in known.get(word.index, ())), None)
+            if (read := likely if whole is None else whole) is not None:
+                offsets[word.index] = read
+    for number, word in enumerate(words):
+        near = [word, *words[number + 1 : number + 2], *words[max(0, number - 1) : number]]
+        read = next((at for each in near if (at := offsets.get(each.index)) in word.lines or each is word and at), None)
+        reads = sorted(word.lines) if read is None else (read,)
+        at = tuple((tag, begin + each) for tag, begin in begins for each in reads)
+        yield word.index, at, len(at) == 1
+
+
+def _ends(row: Sequence[ReadWord]) -> tuple[int, int]:
+    """The first line the words of row may be on, and one past the last."""
+    lines = [read for word in row for read in word.lines]
+    return min(lines), max(lines) + 1
+
+
+def _held(word: ReadWord, tag: int, begin: int, source: SourceLines) -> set[int]:
+    """The lines of the file read back which hold word, where it is a copy of what stands behind the line begin."""
+    lines = [set(source.holding(run)) for run in words_in(word.text)]
+    return {line - begin for number, line in set.intersection(*lines) if number == tag} if lines else set()

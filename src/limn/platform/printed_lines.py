@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from itertools import accumulate, chain, groupby, islice
 from pathlib import PurePath
 
+from limn.platform.copied_files import ReadWord, copied
 from limn.platform.kept_texts import beside_slide, lines_of_head
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
 from limn.platform.read_windows import TELLING, Bounds, Window
@@ -42,12 +43,15 @@ def _nearest(kids: Sequence[Node], before: int, after: int) -> Iterator[Node]:
 class _OfAnother:
     """Words of one paragraph (their numbers) that a file which is not the manuscript's prints, that file's number among
     the inputs, and the line of it. since: the first line of that file that a node of the paragraph names; for one whose
-    nodes name none but the line that ended it, the line before that."""
+    nodes name none but the line that ended it, the line before that. read: for each word the lines of that file it may
+    be on, the likeliest first. rows: the row each word is printed in."""
 
     input: int
     line: int
     words: tuple[int, ...]
     since: int
+    read: tuple[tuple[int, ...], ...]
+    rows: tuple[int, ...]
 
 
 def _opens(row: Node) -> int:
@@ -91,22 +95,42 @@ def _placed(
     return placed
 
 
+def _read_at(spot: Spot, bounds: Bounds) -> tuple[tuple[int, int], tuple[int, ...]] | None:
+    """The input that is not the manuscript's from which TeX read the word at spot, with the line the first node beside it
+    names, and the lines the word may be on, the likeliest first; None when no node tells of such an input. What ends a
+    row is made as the next line is read, or as the paragraph ends."""
+    kids = spot.row.kids
+    before = next(filter(None, map(bounds.foreign, _nearest(kids, spot.before, len(kids)))), None)
+    after = next(filter(None, map(bounds.foreign, _nearest(kids, -1, spot.after))), None)
+    if before is None and after is None:
+        ended = bounds.foreign(spot.row)
+        return None if ended is None else (ended, (ended[1] - 1, ended[1]))
+    if all(kid.kind in ("k", "g", "r") for kid in kids[spot.after :]):
+        if before is not None:
+            return before, (before[1], before[1] + 1)
+        return (after, (after[1] - 1, after[1])) if after is not None else None
+    if before is None or after is None or before[0] != after[0] or not before[1] <= after[1]:
+        known = before or after
+        return None if known is None else (known, (known[1],))
+    return before, tuple(range(after[1], before[1] - 1, -1))
+
+
 def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAnother]:
     """The words that a file which is not the manuscript's prints, paragraph by paragraph: those made as TeX read one, and
     all of a paragraph half of whose words were."""
     paragraphs: dict[int, list[int]] = {}
     rows: dict[int, list[Node]] = {}
     read: dict[int, tuple[int, int]] = {}
+    lines: dict[int, tuple[int, ...]] = {}
+    printed: dict[int, int] = {}
     for index, spot in enumerate(spots):
         if spot is not None:
             row = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
             whole = bounds.paragraph(row)  # with the boxes in it, such as an entry's number
-            rows[whole[0].at] = whole
+            rows[whole[0].at], printed[index] = whole, row.at
             paragraphs.setdefault(whole[0].at, []).append(index)
-            beside = _nearest(spot.row.kids, spot.before, spot.after)
-            named = [line for node in (*beside, spot.row) if (line := bounds.foreign(node)) is not None]
-            if named:
-                read[index] = named[0]
+            if (found := _read_at(spot, bounds)) is not None:
+                read[index], lines[index] = found
     out: list[_OfAnother] = []
     for at, words in paragraphs.items():
         made = [index for index in words if index in read]
@@ -115,7 +139,17 @@ def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAno
             told = [found for row in rows[at] for kid in row.kids if (found := bounds.foreign(kid)) is not None]
             ended = rows[at][0].line
             since = min((here for tag, here in told if tag == number and here != ended), default=ended - 1)
-            out.append(_OfAnother(number, line, tuple(words if 2 * len(made) >= len(words) else made), since))
+            told_of = tuple(words if 2 * len(made) >= len(words) else made)
+            out.append(
+                _OfAnother(
+                    number,
+                    line,
+                    told_of,
+                    since,
+                    tuple(lines.get(each, (line,)) for each in told_of),
+                    tuple(printed[each] for each in told_of),
+                )
+            )
     return out
 
 
@@ -126,9 +160,29 @@ def _read_back(
     number. One that the manuscript holds word for word in one place, or nearly so, was written to that file from there:
     a note that is printed among the references or at the end. Any other is that file's."""
     order = bounds.order
+    files: dict[int, list[_OfAnother]] = {}
     for other in others:
-        if PurePath(bounds.record.names.get(other.input, "")).suffix in LISTS:
-            continue
+        if PurePath(bounds.record.names.get(other.input, "")).suffix not in LISTS:
+            files.setdefault(other.input, []).append(other)
+    for paragraphs in files.values():
+        texts = {index: -1 - other.words[0] for other in paragraphs for index in other.words}
+        read = [
+            ReadWord(index, folded(words[index].text), row, lines)
+            for other in paragraphs
+            for index, row, lines in zip(other.words, other.rows, other.read, strict=True)
+        ]
+        found = list(copied(read, order.source))
+        for index, at, is_sure in found:
+            yield index, WordLines(at, "written" if is_sure else "between", texts[index], (0, float(index)))
+        if not found:
+            yield from _read_paragraphs(words, order, paragraphs)
+
+
+def _read_paragraphs(
+    words: Sequence[OnPage], order: ReadingOrder, paragraphs: Iterable[_OfAnother]
+) -> Iterator[tuple[int, WordLines]]:
+    """The words of paragraphs that a file prints which holds no lines of the manuscript as they are (_read_back)."""
+    for other in paragraphs:
         runs = [(index, run) for index in other.words for run in runs_in(folded(words[index].text))]
         pairs = [[(atom, weight_of(run)) for atom in order.atoms.where.get(run, ())] for _, run in runs]
         laid: dict[int, set[int]] = {}
