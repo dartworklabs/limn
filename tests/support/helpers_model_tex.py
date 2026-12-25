@@ -10,6 +10,7 @@ against it without running TeX.
 import gzip
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import count
 
 LETTER = 5.0  # points a letter is wide
 SPACE = 3.0
@@ -157,7 +158,7 @@ class Writer:
         self.floats: list[Paragraph] = []
         self.text: list[Paragraph] = []
         self.notes: list[Paragraph] = []
-        self._numbers: Iterator[int] = iter(range(counts_from, 1000))
+        self._numbers: Iterator[int] = count(counts_from)
 
     @property
     def line(self) -> int:
@@ -187,13 +188,21 @@ class Writer:
         line = self.line
         if name == "ref":
             self.write("\\ref{a}")
-            return [Item("w", line, str(next(self._numbers)), frozenset({line}), 2 * LETTER)]
+            number = str(next(self._numbers))
+            return [Item("w", line, number, frozenset({line}), LETTER * len(number))]
         if name == "kept":
             self.write("\\kept{}")
             words = [Item("w", line, text, frozenset({line, 2}), LETTER * len(text)) for text in ("macro", "text")]
             return [words[0], Item("g", line, width=SPACE), words[1]]
         self.write("$x$")
         return [Item("$", line), Item("w", line, "x", frozenset({line}), LETTER), Item("$", line)]
+
+    def name(self, texts: Sequence[str]) -> list[Item]:
+        """Write \\nameref, which prints these words, a title's: words that other lines may write too."""
+        self.write("\\nameref{a}")
+        words = [Item("w", self.line, text, frozenset({self.line}), LETTER * len(text)) for text in texts]
+        spaces = [Item("g", self.line, width=SPACE) for _ in texts]
+        return [item for pair in zip(words, spaces, strict=True) for item in pair][:-1]
 
     def _argument(self, texts: Sequence[tuple[str, bool]], *, whole: bool) -> list[Item]:
         """Write the words of a command's argument, each followed by a space or, where its flag says so, by the end of the
@@ -229,15 +238,19 @@ class Writer:
         self.source.append("")
         return paragraph
 
-    def figure(self, texts: Sequence[tuple[str, bool]]) -> None:
-        """Write a float with a caption, which TeX reads whole; it is put at the top of the page."""
+    def figure(self, texts: Sequence[tuple[str, bool]], *, numbered: bool = True) -> None:
+        """Write a float with a caption, which TeX reads whole; it is put at the top of the page. numbered: whether a class
+        prints its number after the name, as LaTeX's own do."""
         self.write("\\begin{figure}")
         self.source.append("\\caption{")
         begun = self.line
         items = self._argument(texts, whole=True)
         closed = self.line
         self.source += ["\\end{figure}", ""]
-        label = [Item("w", closed, "Figure", frozenset({begun}), LETTER * 6), Item("g", closed, width=SPACE)]
+        words = ("Figure", str(next(self._numbers))) if numbered else ("Figure",)
+        label: list[Item] = []
+        for word in words:
+            label += [Item("w", closed, word, frozenset({begun}), LETTER * len(word)), Item("g", closed, width=SPACE)]
         self.floats.append(Paragraph([*label, *items], closed, self.line - 1))
 
     def page(self, strays: Sequence[int], *, begins: bool = False) -> Sheet:

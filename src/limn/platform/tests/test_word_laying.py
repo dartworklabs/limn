@@ -6,7 +6,7 @@ The search counts the best ways with a table; here every way is tried, so the tw
 Run: uv run pytest -q src/limn/platform/tests/test_word_laying.py
 """
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
 import pytest
@@ -15,7 +15,7 @@ from hypothesis import given, settings, strategies as st
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import reading_order
 from limn.platform.tex_reader import folded
-from limn.platform.word_laying import AGAIN_COST, JUMP_COST, Laying, PlacedWord, choices
+from limn.platform.word_laying import CHANGE_COST, JUMP_COST, Bounds, Laying, PlacedWord, Text, choices, claimed
 from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Pair
 
 SIZE = 6  # the words of the source
@@ -24,12 +24,11 @@ SIZE = 6  # the words of the source
 @dataclass(frozen=True)
 class Page:
     """Printed runs, each with the atoms it may be, and what stands beside what: `doors` are the atoms that a run on an
-    atom may go right on besides the one before it. `jumps` and `twins`: as word_laying.choices takes them."""
+    atom may go right on besides the one before it. `bounds`: as word_laying.choices takes them."""
 
     pairs: list[list[Pair]]
     doors: dict[int, list[int]]
-    jumps: set[int]
-    twins: set[int]
+    bounds: Bounds
 
     def beside(self, number: int, atom: int) -> list[int]:
         """The atoms a run on atom goes right on."""
@@ -45,13 +44,39 @@ def pages(draw: st.DrawFn) -> Page:
     atoms = st.integers(0, SIZE - 1)
     doors = draw(st.dictionaries(atoms, st.lists(atoms, max_size=1), max_size=2))
     doors = {atom: [door for door in found if door < atom - 1] for atom, found in doors.items()}
-    seconds = st.sets(st.integers(1, 5))
-    return Page(pairs, doors, *({at for at in draw(seconds) if at < len(pairs)} for _ in ("jumps", "twins")))
+    seconds = st.integers(1, 5)
+    bounds = Bounds(
+        jumps={at for at in draw(st.sets(seconds)) if at < len(pairs)},
+        rows=draw(st.dictionaries(seconds.filter(lambda at: at < len(pairs)), st.sampled_from([0.0, CHANGE_COST])))
+        if len(pairs) > 1
+        else {},
+        full=draw(st.sets(st.tuples(seconds, atoms), max_size=8)),
+        homes=draw(st.dictionaries(atoms, st.integers(1, 2), max_size=4)),
+        labels=draw(st.dictionaries(atoms, st.integers(1, 2), max_size=2)),
+        counted=draw(st.sets(st.integers(0, 4), max_size=2)),
+    )
+    return Page(pairs, doors, bounds)
 
 
 def ways(page: Page) -> Iterator[tuple[float, dict[int, int]]]:
     """Every way to lay runs of the page on atoms: what it weighs, and the atom of each run it lays."""
     told = [number for number, run in enumerate(page.pairs) if run]
+    bounds = page.bounds
+
+    def gains(last: int, above: int, number: int, atom: int) -> Iterator[float]:
+        """What it weighs that a run is laid on atom after the run `last` on above, for each reason that it may be."""
+        next_to = told.index(number) == told.index(last) + 1  # no run that may stand somewhere is between them
+        if bounds.home(last, above) == bounds.home(number, atom):  # one text goes on
+            if above < atom:
+                yield 0.0
+            if next_to and above in page.beside(number, atom):
+                yield NEXT_BONUS
+            if above == atom and next_to and (number, atom) not in bounds.full:
+                yield 0.0
+        if above < atom:  # another begins
+            yield from (-cost for row, cost in bounds.rows.items() if last < row <= number)
+        if any(last < jump <= number for jump in bounds.jumps):
+            yield -JUMP_COST
 
     def after(way: dict[int, int], weight: float) -> Iterator[tuple[float, dict[int, int]]]:
         """way, and every way that goes on from it."""
@@ -59,33 +84,21 @@ def ways(page: Page) -> Iterator[tuple[float, dict[int, int]]]:
         last = max(way, default=-1)
         for number in range(last + 1, len(page.pairs)):
             for atom, more in page.pairs[number]:
-                if last < 0:
-                    yield from after({number: atom}, more)
-                    continue
-                above = way[last]
-                next_to = told.index(number) == told.index(last) + 1  # no run that may stand somewhere is between them
-                gains: list[float] = []
-                if above < atom:
-                    gains.append(NEXT_BONUS if next_to and above in page.beside(number, atom) else 0.0)
-                if above == atom and next_to:
-                    less = min(more, dict(page.pairs[last])[atom])
-                    gains.append(-less if number in page.twins else -AGAIN_COST if less >= RUN_WEIGHT_MAX else 0.0)
-                if any(last < jump <= number for jump in page.jumps):
-                    gains.append(-JUMP_COST)
-                if gains:
-                    yield from after({**way, number: atom}, weight + more + max(gains))
+                found = [0.0] if last < 0 else [*gains(last, way[last], number, atom)]
+                if found:
+                    yield from after({**way, number: atom}, weight + more + max(found))
 
     yield from after({}, 0.0)
 
 
-@settings(deadline=None, max_examples=400)
+@settings(deadline=None, max_examples=600)
 @given(pages())
 def test_every_atom_of_every_best_way_is_answered_and_no_other(page: Page):
     """Theorem 2: a run is told each atom that some best way lays it on."""
     every = list(ways(page))
     most = max(weight for weight, _ in every)
     best = [way for weight, way in every if weight > most - 1e-6]
-    chosen, weight = choices(page.pairs, SIZE, page.beside, page.jumps, page.twins)
+    chosen, weight = choices(page.pairs, SIZE, page.beside, page.bounds)
     assert weight == pytest.approx(most)
     assert [set(run) for run in chosen] == [
         {way[number] for way in best if number in way} for number in range(len(page.pairs))
@@ -93,21 +106,38 @@ def test_every_atom_of_every_best_way_is_answered_and_no_other(page: Page):
 
 
 def told(
-    rows: list[str], *lines: str, window: tuple[int, int] | None = None, **of_first: int | bool
+    rows: list[str],
+    *lines: str,
+    window: tuple[int, int] | None = None,
+    opens: Collection[int] = (),
+    **of_first: int | bool,
 ) -> list[tuple[str, str]]:
     """Each word of a text printed in these rows with how it is known and the lines of the manuscript it is told. window:
-    the first and the last line that the text was read at, None for all of them; of_first: what else holds for the first
-    row's first word."""
+    the first and the last line that the text was read at, None for all of them; opens: the rows, from 1, that begin with
+    a box, whose first word, when it is a number, counts a note; of_first: what else holds for the first row's first
+    word."""
     names = {1: "/copy/main.tex"}
     order = reading_order(names, {"/copy/main.tex": lines}.get)
     first, last = window or (1, len(lines))
     words = [
-        PlacedWord(0, folded(text), 1, row, 12.0 * row, (row, float(at)), Window(first - 1, last - 1))
+        PlacedWord(
+            0,
+            folded(text),
+            unit=1,
+            row=row,
+            baseline=12.0 * row,
+            order=(row, float(at)),
+            window=Window(first - 1, last - 1),
+            line=row,
+            opens=row in opens,
+            counts=row in opens and not at and text.isdigit(),
+        )
         for row, texts in enumerate(rows, 1)
         for at, text in enumerate(texts.split())
     ]
     words[0] = replace(words[0], **of_first)
-    came = Laying(order, words).lines()
+    laying = Laying(order, words)
+    came = laying.lines(claimed(laying.texts))
     return [
         (word.text, f"{at.how} {' '.join(str(line) for _, line in at.at)}")
         for word, at in zip(words, came, strict=True)
@@ -193,6 +223,52 @@ def test_one_word_of_the_source_does_not_explain_a_number_printed_twice():
     assert [how for _, how in told(["12 12 walls"], "\\ref{a}", "12 walls")] == ["between 1", "written 2", "written 2"]
 
 
+def test_one_word_of_the_source_does_not_explain_two_printed_ones():
+    """Of "section section", one that a title writes and one that \\autoref prints: neither is a part of the other."""
+    lines = ["\\paragraph{About this section}", "\\autoref{a} explains the model"]
+    came = told(["About this section section 1 explains the model"], *lines)
+    assert came[2:5] == [("section", "written 1"), ("section", "between 2"), ("1", "between 2")]
+
+
+KEPT = "Smith and Jones studied the thermal balance of walls on January 5, 2031"
+
+
+@pytest.mark.parametrize("lines", [(KEPT, "", "@"), ("@", "", KEPT)], ids=["before", "after"])
+@pytest.mark.parametrize(
+    ("command", "printed"),
+    [("\\citet{a}", "Smith and Jones"), ("\\nameref{a}", "the thermal balance"), ("\\today", "January 5, 2031")],
+)
+def test_what_a_reference_prints_is_not_told_the_line_of_the_same_words_elsewhere(lines, command, printed):
+    """A name, a title or a date that the text writes too, on another page, before the reference or after it."""
+    line = 1 + lines.index("@")
+    came = told(
+        [f"we see {printed} here"],
+        *(text.replace("@", f"we see {command} here") for text in lines),
+        window=(line, line),
+    )
+    assert came == [
+        (folded(word), f"{'written' if word in ('we', 'see', 'here') else 'between'} {line}")
+        for word in f"we see {printed} here".split()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("caption", "command", "printed"),
+    [
+        ("Model 2026", "\\ref{a}", "2026"),
+        ("Model of this section", "\\autoref{a}", "section 1"),
+        ("In 2026", "\\footnote{b}", "2026"),
+        ("2026", "\\foo", "2026"),
+    ],
+)
+def test_a_number_or_a_name_that_a_caption_holds_too_may_be_of_the_reference_beside_its_neighbour(
+    caption, command, printed
+):
+    """The caption is printed elsewhere, so it tells no more of the word than the command where the word stands."""
+    came = told([f"{printed} is the year"], f"\\caption{{{caption}}}", f"{command} is the year")
+    assert came[0][1] == "between 1 2" and came[-3:] == [(word, "written 2") for word in ("is", "the", "year")]
+
+
 @pytest.mark.parametrize("text", ["7 lone word somewhere", "of nothing printed"])
 def test_a_word_that_says_nothing_on_its_own_is_not_sure_where_nothing_beside_it_is(text):
     """A digit or a short word is somewhere in every text."""
@@ -260,3 +336,36 @@ def test_a_sign_is_told_no_line_of_a_listing_that_does_not_hold_it():
     lines = ["\\begin{verbatim}", "heat - loss", "of walls", "= 4 + 5", "\\end{verbatim}"]
     signs = {word: how for word, how in told(["heat", "+", "="], *lines, window=(2, 4))}
     assert (signs["+"], signs["="]) == ("between 4", "between 4")
+
+
+def test_two_notes_of_one_text_are_each_on_the_line_of_its_own():
+    """The notes at the foot of a page are one stretch of text there; each begins with its number in a box."""
+    came = told(
+        ["1 the heat of", "2 the heat of"], "a\\footnote{the heat of}", "b\\footnote{the heat of}", opens={1, 2}
+    )
+    assert came == [
+        ("1", "between 1"),
+        *((word, "written 1") for word in ("the", "heat", "of")),
+        ("2", "between 2"),
+        *((word, "written 2") for word in ("the", "heat", "of")),
+    ]
+
+
+def test_a_text_that_stands_in_a_note_and_in_the_paragraph_is_told_both_where_nothing_tells_them_apart():
+    """The words of a paragraph's last row may be another text's; what is above them stays where it is."""
+    came = told(["we say", "the heat"], "we say\\footnote{the heat}", "the heat")
+    assert came[:2] == [("we", "written 1"), ("say", "written 1")]
+    assert [set(how.split()[1:]) >= {"2"} for _, how in came[2:]] == [True, True]
+
+
+def _numbered(*homes: int) -> Text:
+    """A text of one word that is printed with a number, which may be that of each of these lists of the page."""
+    return Text({home: [[home]] for home in homes}, set(homes), others=set(), laid=[[*homes]], rest=[[]])
+
+
+def test_a_note_whose_number_only_one_text_may_hold_is_taken_from_the_others():
+    """Of three texts, one that can be the first note only, one that may be that or the second, one that may be the second or
+    the third: each is one of its own."""
+    texts = [_numbered(1), _numbered(1, 2), _numbered(2, 3)]
+    assert claimed(texts) == {1: 1, 2: 1, 3: 1}
+    assert [text.told({1: 1, 2: 1, 3: 1}) for text in texts] == [[[1]], [[2]], [[3]]]

@@ -22,7 +22,7 @@ from limn.platform.read_windows import TELLING, Bounds, Window, in_order
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices
+from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, claimed
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -55,10 +55,9 @@ class _OfAnother:
     rows: tuple[int, ...]
 
 
-def _opens(row: Node) -> int:
-    """The row of a paragraph that row is, or that holds it, when that begins with a box, else 0 (PlacedWord)."""
-    line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
-    return line.at if line.kids and line.kids[0].is_box else 0
+def _line(row: Node) -> Node:
+    """The row of a paragraph that row is, or that holds it."""
+    return next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
 
 
 def _labels(box: Node) -> bool:
@@ -67,7 +66,7 @@ def _labels(box: Node) -> bool:
     for one, outer in pairwise(boxes_around(box)):
         if outer.kind != "(":
             break
-        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in ("k", "g"))), None)
+        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in "kg$")), None)
         if first is not one:
             return False
         inner = True
@@ -98,8 +97,9 @@ def _placed(
         at = (row.at, float(index)) if loose else (spot.at, spot.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
-            opens, counts = _opens(row), text.isdigit() and _labels(row)
-            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=opens, counts=counts))
+            line = _line(row)
+            opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
+            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], False, line.at, opens, counts))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
@@ -140,7 +140,7 @@ def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAno
     printed: dict[int, int] = {}
     for index, spot in enumerate(spots):
         if spot is not None:
-            row = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+            row = _line(spot.row)
             whole = bounds.paragraph(row)  # with the boxes in it, such as an entry's number
             rows[whole[0].at], printed[index] = whole, row.at
             paragraphs.setdefault(whole[0].at, []).append(index)
@@ -286,7 +286,7 @@ def _blocks(
     if len(rows) == len(placed):
         blocks: dict[int, list[PlacedWord]] = {}
         for word, row in zip(placed, rows, strict=True):
-            line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
+            line = _line(row)
             blocks.setdefault(bounds.paragraph(line)[0].at, []).append(word)
         for block in blocks.values():
             yield sorted(block, key=lambda word: word.order)
@@ -350,7 +350,7 @@ def _between_rows(
         spot = spots[word.index]
         if word.furniture or spot is None:
             continue
-        line = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+        line = _line(spot.row)
         if line.parent is not None and line.parent.kind == "[" and line.kind == "(":
             columns.setdefault(line.parent.at, {}).setdefault(line.at, []).append(word)
     loose = {word.unit for word in placed if (at := out[word.index]) is not None and len(at.at) > 1}
@@ -432,7 +432,10 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
         units.setdefault(word.unit, []).append(word)
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
-        told = lines_of_head(order, unit) if unit[0].furniture else Laying(order, unit).lines()
+    laid = {number: Laying(order, unit) for number, unit in units.items() if not unit[0].furniture}
+    claims = claimed([text for laying in laid.values() for text in laying.texts])
+    for number, unit in units.items():
+        told = laid[number].lines(claims) if number in laid else lines_of_head(order, unit)
         for word, lines in zip(unit, told, strict=True):
             out[word.index] = replace(lines, text=word.unit, seat=word.order)
 

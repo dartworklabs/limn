@@ -76,7 +76,7 @@ PRINTS_ELSE = _names(
     citeyearpar citenum parencite textcite footcite autocite supercite fullcite Cite Citet Citep Textcite
     includegraphics includepdf includesvg bibliography printbibliography gls Gls glspl Glspl acrshort acrlong
     acrfull ac Ac acp acs acl acf bibitem footnotemark cites parencites textcites subref onlinecite citetext
-    crefrange labelcref lstinputlisting inputminted verbatiminput VerbatimInput includestandalone
+    crefrange labelcref today lstinputlisting inputminted verbatiminput VerbatimInput includestandalone
     """
 )
 # Commands that print their arguments, or nothing.
@@ -101,7 +101,7 @@ SILENT = _names(
 # Commands whose argument is printed after a number, a mark or a word that TeX puts there.
 NUMBERED = _names(
     """
-    caption part chapter section subsection subsubsection paragraph subparagraph footnote footnotetext thanks
+    caption captionof subcaption part chapter section subsection subsubsection paragraph subparagraph footnote footnotetext thanks
     item author affiliation address email date abstract keywords institute subtitle subject curraddr urladdr
     publishers
     """
@@ -167,6 +167,8 @@ FLOATS = _names(
     algorithm listing floatingfigure floatingtable
     """
 )
+# Commands whose argument is a text of its own on the page, away from the words around the call, beside FLOATS.
+LISTS_APART = _names("caption captionof subcaption footnote footnotetext")
 # The arguments of an environment that are no text, by how many.
 ENVIRONMENT_KEYS = _by_name(
     {

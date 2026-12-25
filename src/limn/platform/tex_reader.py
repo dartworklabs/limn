@@ -23,6 +23,7 @@ from limn.platform.tex_words import (
     KEYS,
     LETTERS,
     LISTED,
+    LISTS_APART,
     NUMBERED,
     OPERATORS,
     PRINTS_ELSE,
@@ -106,7 +107,11 @@ class Atoms:
     line holds or what is not known; `places`, the place at which TeX sets each, ascending; `written`, the place that
     writes it; `lent`, whether it is a macro's text, put in at the macro's call; `pieces`, those that begin a text of its
     own, such as one of several authors; `aside`, those of a group whose text may be printed elsewhere, such as a caption;
-    `where`, the atoms of each text. Which may be printed right beside which other: before, after."""
+    `refers`, those of a command that prints what it refers to and no text TeX kept, such as a citation; `counts`, those of
+    one that prints a number of its own, such as a footnote; `homes`, the number of the float, the caption or the note
+    each stands in, 0 for none: its text is a list of its own on the page, which no word around it is printed in; `labels`,
+    by that number, the command that prints the caption's or the note's number in both; `where`, the atoms of each text.
+    Which may be printed right beside which other: before, after."""
 
     texts: tuple[str, ...]
     places: tuple[int, ...]
@@ -114,6 +119,10 @@ class Atoms:
     lent: tuple[bool, ...]
     pieces: frozenset[int]
     aside: frozenset[int]
+    refers: frozenset[int]
+    counts: frozenset[int]
+    homes: tuple[int, ...]
+    labels: Mapping[int, int]
     where: Mapping[str, Sequence[int]]
     _doors: Mapping[int, Sequence[int]]
     _exits: Mapping[int, Sequence[int]]
@@ -169,14 +178,26 @@ class Texts:
     written: list[int] = field(default_factory=list)
     lent: list[bool] = field(default_factory=list)
     pieces: set[int] = field(default_factory=set)
+    refers: set[int] = field(default_factory=set)
+    counts: set[int] = field(default_factory=set)
+    homes: list[int] = field(default_factory=list)
+    labels: dict[int, int] = field(default_factory=dict)
     doors: dict[int, set[int]] = field(default_factory=dict)
     joins: bool = False  # whether a letter right here goes on the word before it
 
     def put(
-        self, place: int, text: str, *, written: int | None = None, lent: bool = False, joined: bool = False
+        self,
+        place: int,
+        text: str,
+        *,
+        written: int | None = None,
+        lent: bool = False,
+        joined: bool = False,
+        home: int = 0,
     ) -> None:
-        """Add what is printed at place. written: the place that writes it, when that is another. joined: letters, which go
-        on the word right before them and may be gone on. A word that a comment cuts at the end of its line is on both."""
+        """Add what is printed at place. written: the place that writes it, when that is another. home: as Atoms has it.
+        joined: letters, which go on the word right before them and may be gone on. A word that a comment cuts at the end of
+        its line is on both."""
         if joined and self.joins and self.places:
             self.texts[-1] += text
             if self.places[-1] == place:
@@ -190,6 +211,7 @@ class Texts:
         self.places.append(place)
         self.written.append(place if written is None else written)
         self.lent.append(lent)
+        self.homes.append(home)
         self.joins = joined
 
     def way_in(self) -> frozenset[int]:
@@ -208,8 +230,10 @@ class Texts:
 
     def cut(self, start: int) -> None:
         """Take the atoms from the number start on away."""
-        del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:]
+        del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:], self.homes[start:]
         self.pieces = {atom for atom in self.pieces if atom < start}
+        self.refers = {atom for atom in self.refers if atom < start}
+        self.counts = {atom for atom in self.counts if atom < start}
         self.doors = {atom: doors for atom, doors in self.doors.items() if atom <= start}
         self.joins = False
 
@@ -233,6 +257,10 @@ class Texts:
             tuple(self.lent),
             frozenset(self.pieces),
             frozenset(atom for atom, depth in enumerate(depths) if depth > 0),
+            frozenset(self.refers),
+            frozenset(self.counts),
+            tuple(self.homes),
+            {home: atom for home, atom in self.labels.items() if atom < len(self.texts)},
             where,
             {atom: sorted(doors, reverse=True) for atom, doors in self.doors.items()},
             exits,
@@ -346,7 +374,8 @@ class _Call:
     """A command whose arguments may still follow: its place and name, how many of its next arguments are no text, whether
     it had one, and, for a command that defines another, how many groups are still to come with the last its text
     (`defines`, 0 for any other command) and whether its name is still to come. A definition prints nothing. `groups`: how
-    many arguments in braces it had; `own`: the manuscript's own text it puts in."""
+    many arguments in braces it had; `number`: the atom of the number it prints; `own`: the manuscript's own text it puts
+    in."""
 
     place: int
     name: str
@@ -355,6 +384,7 @@ class _Call:
     defines: int = 0
     names: bool = False
     groups: int = 0
+    number: int | None = None
     own: _Expansion | None = None
 
     @property
@@ -381,7 +411,8 @@ class _Open:
     """Something the code opened and has not closed: what closes it ("}", "]", "$", "$$", ")", "\\]", or an environment's
     name after "e:"), the place where it, or the call it is an argument of, began, whether it holds no text, whether it
     is set as mathematics, that call, where its text goes besides the page, for one whose text may be printed elsewhere
-    what stood before it, for the argument of an own command its number and the number of its first atom."""
+    what stood before it, for the argument of an own command its number and the number of its first atom, and the home of
+    what it holds (Atoms)."""
 
     closes: str
     place: int
@@ -392,6 +423,7 @@ class _Open:
     around: frozenset[int] | None = None
     argument: int = 0
     first: int = 0
+    home: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,6 +456,7 @@ class Reader:
         self._call: _Call | None = None
         self._stored: _Stored | None = None
         self._loops: list[tuple[int, int]] = []
+        self._homes: int = 0  # how many lists of their own were opened (Atoms.homes)
         self._cut: bool = False  # whether the line before ends within a word
         self._begun: bool = False  # whether the text has begun: a second \\begin{document} is a quoted one
 
@@ -533,16 +566,34 @@ class Reader:
             self._stored = None
 
     def _print(
-        self, place: int, text: str, *, written: int | None = None, lent: bool = False, joined: bool = False
+        self,
+        place: int,
+        text: str,
+        *,
+        written: int | None = None,
+        lent: bool = False,
+        joined: bool = False,
+        home: int | None = None,
     ) -> None:
-        """Note what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
+        """Note what is printed at place (Texts.put). home: that of what is open when None."""
         if self._is_defining():
             return
         for also in self._stack[-1].also if text and self._stack else ():
             also.put(place, text, lent=lent, joined=joined)
         if not (self._stack and self._stack[-1].mute):
             self._mark_printed(place)
-            self.printed.put(place, text, written=written, lent=lent, joined=joined)
+            home = (self._stack[-1].home if self._stack else 0) if home is None else home
+            self.printed.put(place, text, written=written, lent=lent, joined=joined, home=home)
+
+    def _print_number(self, place: int, among: set[int]) -> int | None:
+        """Note that a command prints at place a number, or a text, that no line holds; its atom, None when it prints
+        nothing there. among: those it is one of, Texts.refers or Texts.counts."""
+        atom = len(self.printed.texts)
+        self._print(place, "")
+        if len(self.printed.texts) == atom:
+            return None
+        among.add(atom)
+        return atom
 
     def _open(
         self,
@@ -565,9 +616,20 @@ class Reader:
             () if above is None else above.also,
             self.printed.way_in() if elsewhere else None,
             first=len(self.printed.texts),
+            home=0 if above is None else above.home,
         )
         self._stack.append(entry)
         return entry
+
+    def _set_apart(self, entry: _Open, number: int | None = None, *, is_note: bool = False) -> None:
+        """Let what entry holds be a list of its own on the page. number: the atom of the number it is printed with, that of
+        a note in the text around it too."""
+        self._homes += 1
+        entry.home = self._homes
+        if number is not None:
+            self.printed.labels[self._homes] = number
+            if not is_note:
+                self.printed.homes[number] = self._homes
 
     def _close(self, closes: str, place: int, walls: tuple[str, ...] = ()) -> _Open | None:
         """Close the innermost thing that `closes` closes, and all it holds; None when there is none this side of walls."""
@@ -644,14 +706,16 @@ class Reader:
         elif name in _DEFINING:
             call.defines, call.names = _DEFINING[name], True
         elif name in PRINTS_ELSE:
-            self._print(place, "")
+            self._print_number(place, self.printed.refers)
             call.owed = 99
         elif name in PRINTS_KEPT:
             self._print_kept(place)
         elif name in KNOWN:
             self.heads = self.heads or name in LISTED
-            if name in NUMBERED or name in KEEPS:
+            if name in KEEPS:
                 self._print(place, "")
+            elif name in NUMBERED:
+                call.number = self._print_number(place, self.printed.counts)
         elif own is None or not (own.parts or own.takes):
             self._print(place, "")
         else:
@@ -679,11 +743,22 @@ class Reader:
         """Read the text of a \\loop, which began at the place begun and whose first atom has the number start, once more
         for each round that may follow."""
         self.opened[place] = min(self.opened[place], begun)
-        end = len(self.printed.texts)
+        texts, end = self.printed, len(self.printed.texts)
+        around = self._stack[-1].home if self._stack else 0
         for _ in range(min(ROUNDS_MAX, ROUND_ATOMS_MAX // max(1, end - start))):
+            homes = {around: around}  # by its number in the first round, that of each float and note in this one
+            shift = len(texts.texts) - start
             for atom in range(start, end):
-                texts = self.printed
-                self._print(place, texts.texts[atom], written=texts.written[atom], lent=texts.lent[atom])
+                if (home := texts.homes[atom]) not in homes:
+                    self._homes += 1
+                    homes[home] = self._homes
+                    if (number := texts.labels.get(home)) is not None:
+                        texts.labels[self._homes] = number + shift
+                self._print(
+                    place, texts.texts[atom], written=texts.written[atom], lent=texts.lent[atom], home=homes[home]
+                )
+            for among in (texts.refers, texts.counts):
+                among.update([atom + shift for atom in among if start <= atom < end])
 
     def _go_on(self, own: _Expansion, place: int) -> None:
         """Put in the parts of own's text that come before the next argument which is still to be read. A text that prints
@@ -709,13 +784,13 @@ class Reader:
         if own.done or any(at >= own.start for at, _ in self.parts):  # a definition's text, whose arguments are to come
             return
         held = {
-            number: [(texts.texts[atom], texts.written[atom], texts.lent[atom]) for atom in atoms]
+            number: [(texts.texts[atom], texts.written[atom], texts.lent[atom], texts.homes[atom]) for atom in atoms]
             for number, atoms in own.given.items()
         }
         texts.cut(own.start)
         for part in parts:
-            for text, written, lent in held.get(_argument_of(part) or 0, ()):
-                self._print(place, text, written=written, lent=lent)
+            for text, written, lent, home in held.get(_argument_of(part) or 0, ()):
+                self._print(place, text, written=written, lent=lent, home=home)
             self._put_in(own, part, place)
         own.done = len(parts)
 
@@ -746,9 +821,11 @@ class Reader:
             silent = bare in SILENT_ENVIRONMENTS or bare in UNPRINTED
             if not (math or silent or own):
                 self._print(place, "")  # a theorem's name and number
-            self._open(
+            entry = self._open(
                 f"e:{name}", place, mute=bare in UNPRINTED, math=True if math else None, elsewhere=bare in FLOATS
             )
+            if bare in FLOATS:
+                self._set_apart(entry)
             call = _Call(place, "begin", ENVIRONMENT_KEYS.get(name, 0))
             if own is not None:
                 call.own = _Expansion(own, place, len(self.printed.texts))
@@ -762,7 +839,7 @@ class Reader:
             for part in own.ends:
                 self._put_in(ended, part, place)
         if math and bare not in SILENT_ENVIRONMENTS:
-            self._print(place, "")  # an equation's number
+            self._print_number(place, self.printed.counts)  # an equation's
         if self._close(f"e:{name}", place) is None:
             self.parts.append((len(self.printed.texts), Ends(name)))
 
@@ -792,7 +869,7 @@ class Reader:
         elif sign in (")", "]"):
             self._close(")" if sign == ")" else "\\]", place)
         elif sign == "\\" and self._stack and self._stack[-1].math:
-            self._print(place, "")  # the number of the row it ends
+            self._print_number(place, self.printed.counts)  # that of the row it ends
         elif sign not in "\\ ,;:!-":
             self._mark_printed(place)
 
@@ -851,6 +928,8 @@ class Reader:
         silent = call.defines > 0 or call.owed > 0 or (own is not None and not own.template.prints(argument))
         entry = self._open("}", call.place, mute=silent, call=call, elsewhere=call.goes_elsewhere)
         entry.argument = argument
+        if call.name in LISTS_APART and call.groups == LISTED.get(call.name, 0):
+            self._set_apart(entry, call.number, is_note=call.name.startswith("footnote"))
         self._send(entry, call, listed=call.groups == LISTED.get(call.name))
         call.owed, call.argued, call.groups = max(0, call.owed - 1), True, call.groups + 1
         self._call = None
