@@ -2,7 +2,7 @@
 // What the list keeps of its scroll across a redraw (the row at its top, the section it is in), and the cards far from
 // its view, which the browser skips until they come near.
 import { $, $$, findAll, findMaybe } from '../platform/dom.ts';
-import { type Html, setHtml } from '../platform/markup.ts';
+import { type Html, html, setHtml } from '../platform/markup.ts';
 // Cards far from the list's view are left for the browser to skip (.lazy: content-visibility:auto, list.css): it does
 // not lay them out or paint them until they come near the view. Their markup stays whole and current all the while - a
 // card coming back is drawn from what it holds then - and a focus, a find or a selection reaching into one draws it at
@@ -23,6 +23,9 @@ import { type Html, setHtml } from '../platform/markup.ts';
 // browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new elements, which
 // that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its cards may stand
 // at other heights than the ones they replace.
+// A done row counts as a card in all of this, an archive row and a result row (결과로 읽기) alike: the done section lists
+// every pin that was ever closed, so in a long-lived project it is the longest of the three.
+const LIST_CARDS = '.pin.card,#done-list>[data-id]';
 let LAZY_IO: IntersectionObserver | null = null,
   LAZY_ROOT: HTMLElement | null = null,
   LAZY_WIDTH = 0,
@@ -36,15 +39,21 @@ const CARD_MARKUP = new WeakMap<HTMLElement, string>();
 function drawCards(box: HTMLElement, rows: Html, cards: ReadonlyMap<number, string>) {
   const heights = new Map<string, string>();
   if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
-    for (const card of findAll(box, '.pin.card.lazy', HTMLElement))
+    for (const card of findAll(box, '.lazy', HTMLElement))
       heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
   setHtml(box, rows);
-  for (const card of findAll(box, '.pin.card', HTMLElement)) {
+  for (const card of findAll(box, LIST_CARDS, HTMLElement)) {
     const markup = cards.get(Number(card.dataset.id)) || '',
       height = markup && heights.get(markup);
     CARD_MARKUP.set(card, markup);
     if (height) skipCard(card, height);
   }
+}
+/** Draw the done section's rows as drawCards draws a section's cards.
+ * @param row the markup of a pin's row: an archive row, or a result row while the section is read */
+function drawDoneRows(pins: readonly Pin[], row: (pin: Pin) => Html) {
+  const rows = pins.map(row);
+  drawCards($('#done-list'), html`${rows}`, new Map(pins.map((pin, i) => [pin.id, rows[i].text])));
 }
 // After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
 // a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
@@ -77,7 +86,7 @@ function lazyWatch() {
     LAZY_HEIGHT = height;
     LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
   }
-  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
+  for (const card of findAll($('#list'), LIST_CARDS, HTMLElement)) LAZY_IO.observe(card);
 }
 // The observer's reports: a card that came within a view's height of the list's view is drawn as it is; one that went
 // further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
@@ -121,7 +130,7 @@ function skipCard(card: HTMLElement, height: string) {
 // fallback face. The fonts PDF.js adds are not the list's.
 function lazyAgain() {
   const keep = listKeep();
-  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
+  $$('#list .lazy').forEach((card) => card.classList.remove('lazy'));
   lazyCards(keep);
 }
 // The box the list scrolls in: the list itself, or in compact the panel (#right), which holds the tool bar above it.
@@ -163,4 +172,15 @@ function listSection(row: Element) {
   const section = row.closest('#pins,#review-pins,#done-list');
   return section ? section.id : '';
 }
-export { LAZY_IO, LAZY_WIDTH, LAZY_HEIGHT, drawCards, lazyCards, lazyWatch, lazyAgain, listScroller, listKeep };
+export {
+  LAZY_IO,
+  LAZY_WIDTH,
+  LAZY_HEIGHT,
+  drawCards,
+  drawDoneRows,
+  lazyCards,
+  lazyWatch,
+  lazyAgain,
+  listScroller,
+  listKeep,
+};
