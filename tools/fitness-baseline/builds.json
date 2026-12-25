@@ -73,6 +73,6 @@
   },
   "builds/warm.py": {
     "role-unknown": 1,
-    "isinstance": 9
+    "isinstance": 7
   }
 }

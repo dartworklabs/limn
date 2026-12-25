@@ -89,9 +89,10 @@ class BuildOkWithErrors:
 class BuildUnchanged:
     """A LaTeX rebuild whose manuscript copy has the fingerprint and recipe of the build on screen, after an ok build:
     it ran neither latexmk nor a render, made no page directory and is not counted (no new seq). Its state is "ok".
+    A rebuild whose latexmk found nothing to do for this document, though a file beside it changed, ends the same way.
     A figure document's build command that left the map and PDF of the build on screen ends the same way (no render).
-    pull and src_mtime as in BuildOk (src_mtime becomes the kept build's baseline); src_hash the fingerprint the copy
-    and the kept build share; head the commit now checked out; build the page directory kept on screen; pages its
+    pull and src_mtime as in BuildOk (src_mtime becomes the kept build's baseline); src_hash the copy's
+    fingerprint, which the kept build shares unless only files it does not read changed; head the commit now checked out; build the page directory kept on screen; pages its
     page images."""
 
     elapsed_s: float

@@ -22,7 +22,7 @@ from unittest import mock
 
 from limn.builds import artifacts as build, engine as build_engine, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildUnchanged
+from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
@@ -1029,6 +1029,34 @@ class WarmWithLatexmk(unittest.TestCase):
         fls = self.D.dir / res.build / "main.fls"
         self.assertEqual(fls.read_bytes(), (self.D.out / "main.fls").read_bytes())
         self.assertGreaterEqual(fls.stat().st_mtime, started - 1)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_an_edit_of_a_file_only_another_document_reads_leaves_the_build_on_screen(self):
+        """Two manuscripts share a folder. A commit that edits a section of the other one, or adds a file to it, makes
+        latexmk find this one up to date: its pages stay the build on screen and nobody is told it changed. An edit of a
+        section it does read, and a build after one with LaTeX errors, make new pages."""
+        other, own = self.main.parent / "sec_en.tex", self.main.parent / "sec_ko.tex"
+        other.write_text("English.\n", encoding="utf-8")
+        own.write_text("Hangul.\n", encoding="utf-8")
+        self.edit("WORD.", "\\input{sec_ko}")
+        first = self.tracked()
+        self.assertIsInstance(first, BuildOk)
+        for path in (other, self.main.parent / "sec_en_new.tex"):
+            path.write_text("Another sentence.\n", encoding="utf-8")
+            with mock.patch.object(build_engine, "_published_head", return_value="abc1234"):
+                again = self.tracked()
+            self.assertIsInstance(again, BuildUnchanged)
+            self.assertEqual((again.build, again.pages, again.head), (first.build, first.pages, "abc1234"))
+            self.assertEqual(build.load_builds(self.D)["seq"], 1)
+            self.D.mcache[2] = 0.0  # past the 2-second src_mtime memo
+            self.assertEqual(build.source_newer(self.D, self.state), 0.0)
+        own.write_text("Hangul \\undefinedword.\n", encoding="utf-8")
+        broken = self.tracked()
+        self.assertIsInstance(broken, BuildOkWithErrors)
+        other.write_text("English again.\n", encoding="utf-8")
+        self.assertNotIsInstance(self.tracked(), BuildUnchanged)
+        own.write_text("Hangul, edited.\n", encoding="utf-8")
+        self.assertIsInstance(self.tracked(), BuildOk)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex", "lualatex")
     def test_the_engine_a_latexmkrc_chooses_makes_the_pdf(self):
