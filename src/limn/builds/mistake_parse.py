@@ -152,9 +152,7 @@ def mistakes(errors: Sequence[LoggedError], manuscript: Manuscript) -> list[Late
 def _found(error: LoggedError, manuscript: Manuscript) -> tuple[str | None, int | None]:
     """The file and the line to name for an error."""
     file = manuscript.named(error.file)
-    # A tool may say line 0, and the file may have become shorter since the tool read it: neither is a line to look at.
-    inside = file is not None and error.line is not None and 0 < error.line <= len(manuscript.files[file])
-    at = Place(file, error.line) if file is not None and error.line is not None and inside else None
+    at = _line_of(file, error.line, manuscript) if file is not None and error.line is not None else None
     if at is not None:
         at = _read_before(error, at, manuscript) or at
     for rule in _RULES:
@@ -166,6 +164,13 @@ def _found(error: LoggedError, manuscript: Manuscript) -> tuple[str | None, int 
     if at is not None or error.file is None:
         return at if at is not None else (None, error.line)
     return file or basename(error.file), None  # a line of a file that is not the manuscript's helps nobody
+
+
+def _line_of(file: str, line: int, manuscript: Manuscript) -> Place | None:
+    """The line a tool names of a file, the last one for a tool that had read the whole file and names the line after it.
+    None for line 0, and for a line further down of a file that became shorter since the tool read it."""
+    last = len(manuscript.files[file])
+    return Place(file, min(line, last)) if last and 0 < line <= last + 1 else None
 
 
 def _spot(shown: str, ahead: str, lines: Sequence[str], first: int, last: int) -> int | None:

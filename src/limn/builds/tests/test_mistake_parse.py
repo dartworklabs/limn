@@ -199,6 +199,17 @@ class Bibliography(unittest.TestCase):
         [error] = tex_log_parse.bibliography_errors(biber)
         self.assertEqual((error.message, error.file, error.line), ('syntax error: found "year"', "bib/refs.bib", 7))
 
+    def test_a_brace_that_hides_the_rest_of_a_bib_is_found_from_its_end(self):
+        """biber reads to the end of the file for the brace, and names the line after the last."""
+        report = (
+            "[1] Biber.pm:1> INFO - Found BibTeX data source 'refs.bib'\n"
+            "[2] Utils.pm:1> ERROR - BibTeX subsystem: /tmp/x.utf8, line 4, syntax error: at end of input, expected end\n"
+        )
+        bib = ["@book{a,", "  title = {Heat,", "}"]
+        manuscript = mistake_parse.Manuscript({"main.tex": [], "refs.bib": bib}, main="main.tex")
+        errors = tex_log_parse.bibliography_errors(report)
+        self.assertEqual(mistake_parse.mistakes(errors, manuscript)[0]["line"], 2)
+
     def test_a_missing_bib_is_an_error_when_a_citation_lacks_it(self):
         """latexmk runs no BibTeX when a .bib is missing. A manuscript that cites nothing loses nothing by it."""
         vetoed = (
@@ -295,12 +306,15 @@ class NamedPlaces(unittest.TestCase):
         self.assertEqual(errors, [{"line": None, "msg": "odd.sty: Undefined control sequence. \\nosuch"}])
 
     def test_a_line_that_the_file_has_not_is_not_named(self):
-        """Line 0, and a line past the end of a file that became shorter while it was built, are no place to look at."""
+        """Line 0, and a line past the end of a file that became shorter while it was built, are no place to look at. The
+        line after the last is what a tool says that has read all of a file, and is the last."""
         manuscript = mistake_parse.Manuscript({"main.tex": ["Words."], "none.tex": []}, main="main.tex")
-        for file, line in (("main.tex", 0), ("main.tex", 2), ("none.tex", 1)):
+        for file, line in (("main.tex", 0), ("main.tex", 3), ("none.tex", 1)):
             error = tex_log_parse.LoggedError("Missing $ inserted.", file, line, shown="words \\par")
             with self.subTest(file=file, line=line):
                 self.assertIsNone(mistake_parse.mistakes([error], manuscript)[0]["line"])
+        after = tex_log_parse.LoggedError("Missing $ inserted.", "main.tex", 2)
+        self.assertEqual(mistake_parse.mistakes([after], manuscript)[0]["line"], 1)
 
     @settings(max_examples=300, deadline=None)
     @given(MANUSCRIPTS, st.lists(ERRORS, max_size=5))
