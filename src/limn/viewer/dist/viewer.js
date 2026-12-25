@@ -50405,10 +50405,17 @@ function offlineKey() {
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
 }
+/** What the server said when it refused a request of the send (a 4xx), or null for a request it did not answer and for
+ * an error of its own (5xx): those say nothing about the record, which waits. */
+function refusedWhy(error) {
+  if (!isApiError(error) || error.status < 400 || error.status >= 500) return null;
+  return errText(error.data) || 'HTTP ' + error.status;
+}
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 // The place a record is written at: its lines found again (LinePlace), or pick's answer for its drag (POST /api/pick).
 // The place a kept Markdown or text record is written at: its lines as the source reads now (linesWhere), in the shape
-// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone.
+// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone, and
+// what the server said ({why}) when it does not give that source: the document is gone, or too large to be drawn.
 async function offlinePlaceLines(rec) {
   const kept = rec.lines;
   if (!kept) return null;
@@ -50421,13 +50428,11 @@ async function offlinePlaceLines(rec) {
       expect: [413],
     });
   } catch (error) {
-    const status = isApiError(error) ? error.status : 0;
-    return status >= 400 && status < 500 ? null : 'net';
+    const why = refusedWhy(error);
+    return why === null ? 'net' : { why };
   }
-  const source =
-    answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data
-      : null;
+  if (answer.data && isRefusal(answer.data)) return { why: errText(answer.data) || 'HTTP ' + answer.status };
+  const source = answer.status === 200 && answer.data && Array.isArray(answer.data.lines) ? answer.data : null;
   const at = source ? linesWhere(source.lines.map(String), kept) : null,
     src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
@@ -50629,13 +50634,13 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        place = placed;
-        if (!place) {
+        if (!placed || 'why' in placed) {
           rec.held = true;
-          rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
+          rec.why = placed ? placed.why : translate('그사이 그 줄들의 글이 바뀌었습니다');
           if (await offMark(rec)) held++;
           continue;
         }
+        place = placed;
       } else {
         const box = offlineBox(rec);
         if (!box) {
@@ -50661,8 +50666,15 @@ async function offlineFlush() {
             await api('POST /api/pick', { body: pickRequest, what: '위치 찾기', silent: true, wait: API_WAIT.SEND })
           ).data;
         } catch (error) {
-          // No answer or a refusal: the record stays for the next send.
-          failed++;
+          // No answer: the record stays for the next send. A refusal is one: the document is gone, or this person may
+          // only look. The record is held with what the server said, and the next send asks again.
+          const why = refusedWhy(error);
+          if (why === null) failed++;
+          else {
+            rec.held = true;
+            rec.why = why;
+            if (await offMark(rec)) held++;
+          }
           continue;
         }
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
@@ -50888,7 +50900,13 @@ async function offUiRedo(rec, button) {
     return;
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
-    if (!docInfo(docName)) return;
+    if (!docInfo(docName)) {
+      lineNote(translateTemplate('{doc} (설정에 없는 문서)', { doc: docName }), NOTICE_KIND.WARN, null, {
+        life: NOTICE_LIFE.CLICK,
+        literal: true,
+      });
+      return;
+    }
     await switchDoc(docName, {
       retry: () => {
         const still = offUiRec(rec.id); // it may have been sent since
