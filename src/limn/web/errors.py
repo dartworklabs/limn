@@ -38,7 +38,7 @@ class HTTPError(Exception):
         """Keep the status, the reason, the JSON body (error, reason, then extra in order) and the optional page reference."""
         super().__init__(msg)
         self.code = code
-        self.reason = reason
+        self.reason: str = reason
         self.body: dict[str, object] = dict({"error": msg, "reason": reason}, **extra)
         self.page = page
 

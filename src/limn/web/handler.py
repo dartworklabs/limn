@@ -311,10 +311,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj: object, code: int = 200) -> None:
         """Send obj as a UTF-8 JSON response (non-ASCII kept as is), an error's reason in X-Limn-Reason too."""
-        reason = None
         match obj:
             case {"reason": str(told)} if code >= 400:
                 reason = told
+            case object():
+                reason = None
         self._send(*_json_reply(obj, code), reason=reason)
 
     def _read_raw(self) -> bytes:

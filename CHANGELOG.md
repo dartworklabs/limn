@@ -13,10 +13,11 @@ New:
   captions, footnotes, table cells, listings, slides, the table of contents,
   tables scaled with `\resizebox` and turned text get their lines, where a drag
   was refused or answered with a paragraph beside it. On 4,500 drags over papers
-  in 15 journal classes, 188 used to be refused and 110 were wrong; now none that
-  has an answer is refused, and 7 are wrong. When the same words stand in several
-  places and the page does not say which one was printed, the pin names all of
-  those lines instead of guessing, or warns that it leaves one out.
+  in 15 journal classes, 188 used to be refused and about 110 were wrong; now none
+  that has an answer is refused, and three are wrong: the date or the number at the
+  foot of a slide is answered with the lines of the slide. When the same words
+  stand in several places and the page does not say which one was printed, the pin
+  names all of those lines instead of guessing, or warns that it leaves one out.
 - A manuscript in an encoding older than UTF-8 (Latin-1, CP949 and others) can be
   pinned like any other.
 - A PDF without its source, a Typst document or a drawing needs no Poppler on
@@ -49,7 +50,8 @@ Fixed:
   no longer takes the place of the viewer that is kept.
 - When the server turns you away because you were taken off its member list, the
   copy of the paper that your browser kept for opening without a network is
-  dropped. What you wrote and have not sent stays.
+  dropped. What you wrote and have not sent stays, and so does the copy when the
+  server only cannot read its member list.
 - A LaTeX build no longer fails where an earlier run used LaTeX in Docker and this
   one takes only Poppler from there.
 - A build that stopped because the disk was full is tried again by itself, also
@@ -58,9 +60,10 @@ Fixed:
   get access, instead of asking you to start Docker. When an image cannot be made,
   the message points to Docker's own reason.
 
-For agents, the HTTP API and `pins.md` are as they were. A pick can answer where
-it was refused before, and with fewer lines. The skill now says how to see that a
-rebuilt PDF holds your commit, and how to tell which cell or word a pin means.
+For agents, `pins.md` is as it was, and the HTTP API gains one header: an error
+carries its `reason` in `X-Limn-Reason` too. A pick can answer where it was refused
+before, and with fewer lines. The skill now says how to see that a rebuilt PDF
+holds your commit, and how to tell which cell or word a pin means.
 
 ## 0.7.0 — 2026-12-25
 
