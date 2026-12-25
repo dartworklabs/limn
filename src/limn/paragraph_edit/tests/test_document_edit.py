@@ -7,6 +7,7 @@ and LibreOffice in test_edited_documents.py.
 Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 """
 
+import re
 import struct
 import time
 import zipfile
@@ -640,6 +641,80 @@ def test_the_words_of_a_link_or_a_form_field_can_be_changed(name, raw):
     """The author wrote them. Whole official documents are typed into one form field."""
     new, _ = changed(name, raw, SetWording(1, "앞안뒤", "앞밖뒤"))
     assert texts(name, new) == ["앞밖뒤"]
+
+
+LINKED = '<w:r><w:rPr><w:rStyle w:val="Link"/></w:rPr><w:t>%s</w:t></w:r>'
+LINKS = {
+    "a.hwp": (
+        lambda text, before, after: hwp_with(
+            [(0, 1), (len(before), 2), (len(before + hwp_field("%hlk") + text), 1)],
+            before + hwp_field("%hlk") + text + hwp_end("%hlk") + after,
+        )
+    ),
+    "a.hwpx": (
+        lambda text, before, after: in_hwpx(
+            (before + hwpx_field("HYPERLINK") + text + HWPX_END + after).replace("<hp:t></hp:t>", "")
+        )
+    ),
+    "a.docx": (
+        lambda text, before, after: in_word(
+            "%s<w:hyperlink w:anchor='a'>%s</w:hyperlink>%s"
+            % ("{%s}" % before if before else "", "".join(LINKED % c for c in text), "{%s}" % after if after else "")
+        )
+    ),
+}
+
+
+def link_of(name, raw):
+    """What the only link of the document reads."""
+    if name.endswith(".hwp"):
+        text = section(raw)[1][2].decode("utf-16-le")
+        return text[text.index(hwp_field("%hlk")) + 8 : text.index(hwp_end("%hlk"))]
+    entry = "word/document.xml" if name.endswith(".docx") else "Contents/section0.xml"
+    inside = re.search("<w:hyperlink.*</w:hyperlink>|<hp:fieldBegin.*<hp:fieldEnd", parts(raw)[entry][2].decode())
+    return re.sub("<[^>]*>?", "", inside[0])
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize(("before", "after"), [("", ""), ("앞", ""), ("", "뒤"), ("앞", "뒤")])
+def test_words_put_beside_a_link_do_not_become_part_of_it(name, before, after):
+    """As when a person types there: a sentence that goes on behind an address is not blue and does not open it. Words
+    put between the characters of a link belong to it."""
+    raw = LINKS[name]("주소", before, after)
+    was = before + "주소" + after
+    assert texts(name, raw) == [was] and link_of(name, raw) == "주소"
+    for text, link in (("X주소", "주소"), ("주소X", "주소"), ("주X소", "주X소"), ("주소들", "주소")):
+        new, _ = changed(name, raw, SetWording(1, was, before + text + after))
+        assert (texts(name, new), link_of(name, new)) == ([before + text + after], link)
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize(
+    ("link", "text", "want"),
+    [
+        ("https://a.b", "https://a.b/c", "https://a.b/c"),
+        ("https://a.b", "https://a.b.kr", "https://a.b.kr"),
+        ("a.b", "https://a.b", "https://a.b"),
+        ("Table 1", "Table 12", "Table 12"),
+        ("https://a.b", "https://a.b.", "https://a.b"),
+        ("https://a.b", "https://a.b는", "https://a.b"),
+        ("https://a.b", "https://a.b and c", "https://a.b"),
+        ("https://a.b", "(https://a.b", "https://a.b"),
+        ("https://a.b", "see https://a.b", "https://a.b"),
+    ],
+)
+def test_the_rest_of_an_address_or_a_word_stays_in_its_link(name, link, text, want):
+    """Half an address outside of the link would look broken."""
+    new, _ = changed(name, LINKS[name](link, "", ""), SetWording(1, link, text))
+    assert (texts(name, new), link_of(name, new)) == ([text], want)
+
+
+def test_words_behind_a_link_have_the_look_of_the_paragraph():
+    """Not the blue of the link, in a paragraph that begins or ends with one."""
+    new, _ = changed("a.hwp", LINKS["a.hwp"]("주소", "앞", ""), SetWording(1, "앞주소", "앞주소 끝"))
+    assert shapes_of(new)[-1][1] == 1
+    new, _ = changed("a.docx", LINKS["a.docx"]("주소", "", ""), SetWording(1, "주소", "주소 끝"))
+    assert '<w:r><w:t xml:space="preserve"> 끝</w:t></w:r></w:p>' in parts(new)["word/document.xml"][2].decode()
 
 
 def test_a_hwp_field_at_the_beginning_stays_behind_new_words():

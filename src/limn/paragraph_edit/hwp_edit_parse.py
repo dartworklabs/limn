@@ -9,7 +9,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice
+from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
 from limn.platform.hwp_text import (
     CONTROL,
     INLINE,
@@ -32,7 +32,8 @@ HIGHLIGHT = 2  # the kind of a marked range that only colours the text; a tracke
 FIELD_BEGINS, FIELD_ENDS = 3, 4
 ANCHORS = (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23)  # the characters that have a control record each
 # Form fields, links, bookmarks and memos: their text is the author's own
-AUTHORS_FIELDS = (b"%clk", b"%hlk", b"%bmk", b"%%me")
+LINK = b"%hlk"
+AUTHORS_FIELDS = (b"%clk", LINK, b"%bmk", b"%%me")
 INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 CONTROL_BETWEEN = "a table, a picture, a note or a field lies within the changed words"
 
@@ -293,11 +294,15 @@ def _starts(units: Sequence[int]) -> list[int]:
     return out
 
 
+def _name(units: Sequence[int], at: int) -> bytes:
+    """The four letters of the field that begins or ends at `at`; the end repeats only the last three."""
+    return struct.pack("<%dH" % len(units[at + 1 : at + 3]), *units[at + 1 : at + 3])[::-1]
+
+
 def _pass(units: Sequence[int], at: int, fields: OpenFields[bytes]) -> None:
     """Take the character or control at `at` into account for the fields open behind it."""
     if units[at] in (FIELD_BEGINS, FIELD_ENDS):
-        name = struct.pack("<%dH" % len(units[at + 1 : at + 3]), *units[at + 1 : at + 3])[::-1]
-        # the end repeats the last three letters of the name
+        name = _name(units, at)
         if units[at] == FIELD_BEGINS:
             fields.begin(name[1:], name not in AUTHORS_FIELDS)
         else:
@@ -332,12 +337,18 @@ def _cut(units: Sequence[int], splice: Splice, fields: OpenFields[bytes]) -> tup
     if chosen:
         return chosen[0][0], chosen[-1][1]
     if splice.start:
-        place = places[splice.start - 1][1]
-        while guarded.get(place) and units[place] == FIELD_ENDS:  # new words behind a field stay out of it
+        last, place, _ = places[splice.start - 1]
+        joins = splice.goes_on(Wording(chr(units[last])))
+        while place in guarded and units[place] == FIELD_ENDS:  # new words behind a field or a link stay out of it
+            if not guarded[place] and (joins or _name(units, place)[1:] != LINK[1:]):
+                break
             place += width(FIELD_ENDS)
     elif places:
         place = places[0][0]
-        while guarded.get(place) and place >= 8 and units[place - 8] == FIELD_BEGINS and place - 8 in guarded:
+        joins = splice.goes_on(Wording(chr(units[place])))
+        while place - 8 in guarded and units[place - 8] == FIELD_BEGINS:
+            if not guarded[place] and (joins or _name(units, place - 8) != LINK):
+                break
             place -= width(FIELD_BEGINS)
     else:
         place = max(0, len(units) - 1)  # behind the controls, before the mark that ends the paragraph

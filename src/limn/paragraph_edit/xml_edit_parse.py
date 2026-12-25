@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice
+from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
 from limn.platform.paragraph_parts import Box
 from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
 
@@ -61,6 +61,10 @@ class HwpxForm:
             start = (tag[:-2] + b">" if tag.endswith(b"/>") else tag).decode()
         return start.encode() + self.text(name, text) + ("</%srun>" % name).encode()
 
+    def beside_link(self, _part: bytes, paragraph: XmlParagraph, text: str) -> bytes:
+        """What reads text next to a link of the paragraph: the marks that begin and end one stand inside a run."""
+        return self.text(_prefix(paragraph.prefix), text)
+
     def paragraph(self, part: bytes, like: XmlParagraph, text: str) -> bytes | CannotChange:
         """A paragraph that reads text and looks as `like`, without its page break and its number."""
         tag = part[like.start : like.inner]
@@ -93,6 +97,10 @@ class WordForm:
             style = _MARK_CHANGES.sub(b"", mark[0]) if mark else b""
         return ("<%sr>" % name).encode() + style + self.text(name, text) + ("</%sr>" % name).encode()
 
+    def beside_link(self, part: bytes, paragraph: XmlParagraph, text: str) -> bytes:
+        """What reads text next to a link of the paragraph: a link stands between runs."""
+        return self.run(part, paragraph, text)
+
     def paragraph(self, part: bytes, like: XmlParagraph, text: str) -> bytes | CannotChange:
         """A paragraph that reads text and looks as `like`, without its page break."""
         properties = part[slice(*like.properties)] if like.properties else b""
@@ -122,7 +130,10 @@ def set_wording(
     if isinstance(chosen, CannotChange):
         return chosen
     changes: list[Change] = []
-    if not chosen:
+    if isinstance(chosen, int):
+        changes.append((chosen, chosen, form.beside_link(part, paragraph, splice.text)))
+        chosen = []
+    elif not chosen:
         if splice.start < len(paragraph.text):
             return CannotChange(Reason(BETWEEN))
         if paragraph.open_end:
@@ -191,25 +202,46 @@ def _in_box(paragraph: XmlParagraph) -> bool:
     return any(isinstance(step.part, Box) for step in paragraph.place.inside)
 
 
-def _touched(paragraph: XmlParagraph, splice: Splice) -> list[tuple[Written, int]] | CannotChange:
+def _touched(paragraph: XmlParagraph, splice: Splice) -> list[tuple[Written, int]] | int | CannotChange:
     """The pieces of text to change, each with the offset of its first character; none when no piece is there to take
-    new characters."""
+    new characters. A number is the byte of the part where new characters go that would else go into a link."""
     pieces: list[tuple[Written, int]] = []
     fixed: list[tuple[int, int]] = []
+    offsets: list[int] = []  # the characters before each atom, and before the end
     at = 0
     for atom in paragraph.atoms:
+        offsets.append(at)
         if isinstance(atom, Fixed):
             fixed.append((at, at + len(atom.text)))
         else:
             pieces.append((atom, at))
         at += len(atom.text)
+    offsets.append(at)
     if splice.start == splice.end:
         ending = [piece for piece in pieces if piece[1] < splice.start <= piece[1] + len(piece[0].text)]
         beginning = [piece for piece in pieces if piece[1] == splice.start]
-        return (ending or beginning)[:1]
+        near = [(piece, _link_edge(piece[0], offsets, splice.start)) for piece in [*ending, *beginning]]
+        for piece, edge in near:
+            if edge is not None and splice.goes_on(edge[1]):
+                return [piece]
+        for piece, edge in near:
+            if edge is None:
+                return [piece]
+        return near[0][1][0] if near and near[0][1] else []
     if any(low < splice.end and high > splice.start for low, high in fixed):
         return CannotChange(Reason(BETWEEN))
     return [piece for piece in pieces if piece[1] < splice.end and piece[1] + len(piece[0].text) > splice.start]
+
+
+def _link_edge(piece: Written, offsets: Sequence[int], place: int) -> tuple[int, Wording] | None:
+    """When the character offset `place` is the beginning or the end of the link the piece stands in: the byte next to
+    the link there, and the link's character at that end."""
+    link = piece.link
+    if link is None or not link.end:
+        return None
+    if place == offsets[link.last]:
+        return link.end, Wording(piece.text[-1:])
+    return (link.start, Wording(piece.text[:1])) if place == offsets[link.first] else None
 
 
 def _behind_all(form: HwpxForm | WordForm, part: bytes, paragraph: XmlParagraph, text: str) -> Change:

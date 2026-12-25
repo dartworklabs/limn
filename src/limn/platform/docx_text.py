@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from string import hexdigits
 
 from limn.platform.paragraph_parts import Box, Cell, HasPasswordOrIsOld, Meter, Note, Paragraph, Unreadable
-from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
+from limn.platform.xml_paragraphs import Fixed, Link, Row, Run, Written, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
 
 WORD = (
@@ -232,6 +232,8 @@ class _Part:
         held.worked_out |= own in ("fldChar", "fldSimple")
         if own == "r":
             held.runs.append(Run(at, past(self._part, at), prefix, marks=self._fields > 0 or self._in_link()))
+        elif own == "hyperlink":
+            held.link = Link(at, len(held.atoms))
         elif own == "sectPr" and parent == "pPr":
             held.breaks_section = True
         elif own == "color" and parent == "rPr" and self._path[-3:-2] == ["r"]:
@@ -283,9 +285,12 @@ class _Part:
         if own == "t" and self._words is not None:
             fixed, words = self._guarded(), "".join(self._words)
             start = past(self._part, self._text_tag)
-            written = Written(words, start, max(start, at), self._text_tag, self._spaced)
+            written = Written(words, start, max(start, at), self._text_tag, self._spaced, held.link)
             held.atoms.append(Fixed(words) if fixed or at < start else written)
             self._words = None
+        elif own == "hyperlink" and held.link is not None:
+            held.link.end, held.link.last = past(self._part, at), len(held.atoms)
+            held.link = None
         elif own == "color" and parent == "rPr" and self._path[-2:-1] == ["r"]:
             held.runs[-1].colour = (held.runs[-1].colour or (at, at))[0], past(self._part, at)
         elif own == "rPr" and parent == "r":

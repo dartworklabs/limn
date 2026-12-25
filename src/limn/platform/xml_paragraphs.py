@@ -8,16 +8,30 @@ from typing import TypeAlias
 from limn.platform.paragraph_parts import Elsewhere, Inside, Paragraph, Part, Place, flat
 
 
+@dataclass
+class Link:
+    """A link inside one paragraph: the bytes it takes, and which of the paragraph's atoms stand in it. end is 0 while
+    the link is open, and stays so when it runs into the next paragraph."""
+
+    start: int
+    first: int
+    name: str | None = None  # by which the mark that ends it names it, in .hwpx
+    end: int = 0
+    last: int = 0
+
+
 @dataclass(frozen=True)
 class Written:
     """Characters written plainly at bytes start to end of the part, which other characters may take the place of.
-    tag is the offset of the element that holds them; spaced says that the element keeps spaces at its ends."""
+    tag is the offset of the element that holds them; spaced says that the element keeps spaces at its ends; link is
+    the link of the same paragraph that they stand in."""
 
     text: str
     start: int
     end: int
     tag: int
     spaced: bool = True
+    link: Link | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +91,7 @@ class XmlParagraph:
     properties: tuple[int, int] | None = None  # the bytes of Word's paragraph properties element
     breaks_section: bool = False  # Word keeps a section's page settings in its last paragraph
     open_end: bool = False  # a field, a tracked change or a bound content control goes on behind it
+    link: Link | None = None  # the one the walk is in
     worked_out: bool = False  # a field or a bound content control of a Word document writes some of its text
 
     @property
