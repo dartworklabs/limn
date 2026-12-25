@@ -97,6 +97,7 @@
 | [ADR-0093](0093-page-ends-from-the-synctex-file.md) | 각 쪽이 나간 줄은 `.synctex.gz`에서 읽고, 상자의 좌표는 읽지 않는다 | 쪽이 나갈 때 TeX이 읽던 줄을 `.synctex.gz`에서 읽어, 그때 아직 읽지 않은 줄의 답에서 그 쪽의 상자를 뺀다. 그리는 상자는 모두 `synctex view`의 답이다 | 승인됨 (2026-12-25) | 부분 대체: [ADR-0049](0049-pin-marks-follow-the-range.md) D3 가운데 줄 번호와 상자의 겹침 | — |
 | [ADR-0094](0094-a-failing-input-is-built-once.md) | 빌드에 실패한 입력은 한 번만 빌드하고, 기계 탓인 실패만 간격을 늘려 가며 다시 한다 | 커밋·파일·도구가 그대로면 시키지 않은 빌드는 실패를 되풀이하지 않는다. 시간 초과·메모리·디스크·컨테이너 엔진 탓인 실패는 1분에서 1시간까지 간격을 늘려 다시 한다 | 제안 | 부분 대체: [ADR-0059](0059-figure-document-builds.md) §대안의 "LaTeX 규칙"(뒤처진 문서를 라운드마다 다시 빌드) | — |
 | [ADR-0095](0095-lines-end-at-lf.md) | 원고의 줄은 LF, CRLF, 홀로 쓴 CR에서만 끝난다 | 폼 피드·U+2028·U+0085는 줄 안의 글이다. 줄을 세는 곳이 모두 한 함수를 쓰고, 옛 번호로 저장된 핀은 anchor로 가려 같은 글의 지금 번호로 바꾼다. Typst의 줄은 받을 때 옮긴다 | 제안 | 부분 대체: [ADR-0029](0029-text-documents.md) D8의 줄 끝 목록, [ADR-0031](0031-markdown-rendered-compare.md)의 `git_line_starts` 가 붙는 조건 | — |
+| [ADR-0096](0096-a-pin-whose-file-is-gone.md) | 파일이 사라진 핀은 확실한 새 파일로만 따라간다 | git이 말하는 이름이나 글이 같은 하나뿐인 파일로 옮기고, 확실하지 않으면 기존 `stale` 로 자리를 잃었다고 말한다. 찾는 일은 핀 잠금 밖의 유지 실행이 한다 | 제안 | [ADR-0064](0064-resync-follows-edits-by-line-diff.md)의 줄 맞춤을 사라진 파일까지 넓힌다. 저장 형식과 필드는 그대로다 | — |
 
 ## 읽는 법
 

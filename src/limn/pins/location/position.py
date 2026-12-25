@@ -38,7 +38,7 @@ from limn.pins.location.mapping import (
     score_range,
     strip_comment,
 )
-from limn.pins.model import LineSpan, OpenPin, Pin
+from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
 from limn.platform.values import is_finite_num
@@ -1272,6 +1272,8 @@ def resync(
     prev: Previous | None = None,
     weigh: Callable[[str], TokenWeights] = no_weights,
     earlier: EarlierCount | None = None,
+    *,
+    renamed: bool = False,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -1295,24 +1297,29 @@ def resync(
       of lo/hi drops via and keeps a quote of the old place. An anchor not found is looked up once more by the count of
       an earlier release (earlier), whose lines may be pieces of today's. The anchor is taken again there only on an
       exact match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
-      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here."""
+      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here.
+
+    renamed says that path is the file the pin's file became (sync_all): prev is then the text the old file had, it is
+    followed although the paths differ, and the new file name alone bumps rev. A pin that lost its file (lose_file) and has
+    it again is matched like one that was never lost: its lines were right in the text the file had."""
     moved = path != span.file  # measured on another file than the stored one (ADR-0006)
     anchor = pin.core.anchor
+    back = bool(pin.core.stale) and pin.core.synced_at is None  # marked by lose_file, and the file is there again
     if anchor is None:  # backfill a legacy pin saved without an anchor, once
         if moved:
             return None  # never from a file the record does not name (it may be a guess)
-        out = dict(pin.record)
+        out = dict(_found_again(pin) if back else pin.record)
         out["anchor"] = anchor_of(lines, span.lo, span.hi, comment_marker(span.file))
         out["synced_at"] = mtime
         return OpenPin.from_record(out)
     if not anchor:  # a pin that selected only blank lines has no anchor to follow
-        return None
+        return OpenPin.from_record({**_found_again(pin), "synced_at": mtime}) if back and not moved else None
     synced_at = pin.core.synced_at if pin.core.synced_at is not None else 0
-    if synced_at >= mtime and (not moved or anchor_holds(anchor, span.lo, nlines)):
+    if synced_at >= mtime and not renamed and (not moved or anchor_holds(anchor, span.lo, nlines)):
         return None if earlier is None else _recounted(pin, span, anchor, lines, nlines, path, earlier)
     out = dict(pin.record)
-    stale = bool(pin.core.stale)
-    copy = prev if not moved and not stale and prev is not None else None
+    stale = bool(pin.core.stale) and not back
+    copy = prev if (renamed or not moved) and not stale and prev is not None else None
     if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
         copy = None
     suggested = suggestion_of(pin.record.get("suggest"))
@@ -1339,9 +1346,32 @@ def resync(
         if found.exact:
             out["anchor"] = anchor_of(lines, found.lo, found.hi, comment_marker(path)) or anchor
         after = (found.lo, found.hi, False)
-    if after != (span.lo, span.hi, stale):
+    if renamed or after != (span.lo, span.hi, bool(pin.core.stale)):
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
+
+
+def lose_file(pin: OpenPin) -> OpenPin | None:
+    """pin, whose file is gone and was not found anywhere else, marked as lost where it was: stale and sync "lost", like a
+    pin whose text is gone from its file, with rev bumped. synced_at goes, since the pin is matched on no file: that is
+    how resync knows the pin when the file is back, and why it then takes the lines at their word. None for a pin that is
+    lost already. Pure."""
+    if pin.core.stale:
+        return None
+    out = dict(pin.record)
+    out.pop("synced_at", None)
+    out["stale"], out["sync"] = True, "lost"
+    out["rev"] = rev_after(pin.core.rev)
+    return OpenPin.from_record(out)
+
+
+def _found_again(pin: OpenPin) -> Record:
+    """The record of a pin lose_file marked, without the mark and with rev bumped: its file is back."""
+    out = dict(pin.record)
+    out.pop("stale", None)
+    out.pop("sync", None)
+    out["rev"] = rev_after(pin.core.rev)
+    return out
