@@ -41,6 +41,12 @@ class TracedWord:
         return tuple((InputNumber(tag), SourceLine(line)) for tag, line in self.came.at)
 
     @property
+    def is_sure(self) -> bool:
+        """Whether the box is on the word's line for this word alone. A number or a sign that no line writes is not: a
+        note's mark is printed beside the note, and may be of the command that printed all notes."""
+        return len(self.at) == 1 and (self.is_read or not self.number)
+
+    @property
     def is_read(self) -> bool:
         """Whether the word's own text tells its place, or that of a macro it is the text of."""
         return self.came is not None and self.came.how in ("written", "called") and len(self.came.at) == 1
@@ -146,7 +152,7 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
         return (CalledOn if called else AmongLines)(here, min(every), max(every), shares)
     text = _Text(here, order)
     beyond = [word for word in words if word.side == "beyond" and word.is_read and word.at[0][0] == here]
-    pieces = _pieces([word for word, _ in mine if len(word.at) == 1], beyond)
+    pieces = _pieces([word for word, _ in mine if word.is_sure], beyond)
     for _, lines in mine:
         piece, line = min(((piece, line) for piece in pieces for line in lines), key=lambda pair: pair[0].off(pair[1]))
         if text.adjoins(line, piece.lo) or text.adjoins(piece.hi, line):

@@ -35,9 +35,8 @@ def run_tool(command: Sequence[str], timeout: float) -> subprocess.CompletedProc
 
 
 def run_text_tool(command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
-    """run_tool with both outputs as text. What comes through a route is read as UTF-8, a wrong byte replaced."""
-    if (route := _routes.get(command[0])) is None:
-        return subprocess.run(list(command), capture_output=True, text=True, timeout=timeout, check=False)
-    done = route(command, timeout)
+    """run_tool with both outputs as text: UTF-8 whatever the machine's own encoding is, a wrong byte replaced. Poppler
+    writes an emoji of a PDF's title as two surrogates, which no UTF-8 allows."""
+    done = run_tool(command, timeout)
     out, err = (raw.decode("utf-8", "replace") for raw in (done.stdout, done.stderr))
     return subprocess.CompletedProcess(list(command), done.returncode, out, err)

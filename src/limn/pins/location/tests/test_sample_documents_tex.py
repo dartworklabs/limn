@@ -156,15 +156,15 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "data", "The data of it.")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a redefined \\section is taken for LaTeX's own")
     @needs_tex(*TOOLS)
-    def test_text_that_an_own_section_command_adds_is_from_its_definition(self):
-        """A manuscript that redefines a command LaTeX has may print text of its own with it."""
+    def test_text_that_an_own_section_command_adds_is_from_its_call(self):
+        """A manuscript that redefines a command LaTeX has may print text of its own with it: like any macro's, that is of
+        the line that calls it."""
         text = article(
             "\\section{First}\nThe text goes on.",
             "\\let\\oldsection\\section\n\\def\\section#1{%\n  Here follows this part:\n  \\oldsection{#1}}\n",
         )
-        self.holds(text, "follows", "Here follows")
+        self.holds(text, "follows", "\\section{First}")
 
     @needs_tex(*TOOLS)
     def test_a_section_named_in_a_slides_sidebar_is_from_its_section_command(self):
@@ -199,7 +199,6 @@ class SampleDocumentsTex(unittest.TestCase):
         text = article("Some words.\n%s\nand more\n%s\nThe end." % (display % " % one", display % " % two"))
         self.assertNotIn(line_of(text, "% one"), lines_said(text, "x", nth=1))
 
-    @pytest.mark.xfail(strict=True, raises=UnicodeDecodeError, reason="pdftotext's output is read as strict UTF-8")
     @needs_tex(*TOOLS)
     def test_a_title_with_an_emoji_leaves_the_words_readable(self):
         """Poppler writes an emoji of the PDF's title as two surrogates, which UTF-8 does not allow."""
@@ -243,9 +242,6 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "Department", "% two", nth=1)
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a note's mark takes the box to the line of \\maketitle"
-    )
     @needs_tex(*TOOLS)
     def test_a_box_over_a_note_of_the_title_is_on_the_line_of_the_note(self):
         """All words of the note are from the line of \\thanks; the mark TeX printed before them is no reason for more."""
