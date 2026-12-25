@@ -12,7 +12,7 @@ head or foot, which TeX sets while it reads something else, with none.
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import accumulate, chain, groupby, islice, pairwise
+from itertools import chain, islice, pairwise
 from pathlib import PurePath
 
 from limn.platform.copied_files import ReadWord, copied
@@ -432,10 +432,9 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
         units.setdefault(word.unit, []).append(word)
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
-        for group in _groups(unit):
-            told = lines_of_head(order, group) if group[0].furniture else Laying(order, group).lines()
-            for word, lines in zip(group, told, strict=True):
-                out[word.index] = replace(lines, text=word.unit, seat=word.order)
+        told = lines_of_head(order, unit) if unit[0].furniture else Laying(order, unit).lines()
+        for word, lines in zip(unit, told, strict=True):
+            out[word.index] = replace(lines, text=word.unit, seat=word.order)
 
 
 def _frame(words: Sequence[PlacedWord], out: Sequence[WordLines | None], shipped: int) -> Iterator[PlacedWord]:
@@ -464,30 +463,3 @@ def _levels(words: Iterable[PlacedWord]) -> list[list[PlacedWord]]:
 def _written(words: Iterable[PlacedWord], out: Sequence[WordLines | None]) -> int:
     """How many letters those of words have that the source holds."""
     return sum(len(word.text) for word in words if (at := out[word.index]) is not None and at.how != "between")
-
-
-def _groups(words: Sequence[PlacedWord]) -> Iterator[list[PlacedWord]]:
-    """The words of a unit, in the order they are printed in, cut where one was read before the words it follows, whatever
-    their lines: it was moved to where it stands."""
-    group: list[PlacedWord] = []
-    first = 0
-    for word in words:
-        if group and word.window.last < first:
-            yield _narrowed(group)
-            group, first = [], 0
-        group.append(word)
-        first = max(first, word.window.first)
-    if group:
-        yield _narrowed(group)
-
-
-def _narrowed(words: list[PlacedWord]) -> list[PlacedWord]:
-    """words with the window of each begun no earlier than those before it in its row and ended no later than those after
-    it there: what is printed later in a row was read no earlier."""
-    for _, same in groupby(words, key=lambda word: word.row):
-        row = list(same)
-        firsts = list(accumulate((word.window.first for word in row), max))
-        lasts = list(accumulate((word.window.last for word in reversed(row)), min))[::-1]
-        for word, first, last in zip(row, firsts, lasts, strict=True):
-            word.window = Window(first, last)
-    return words

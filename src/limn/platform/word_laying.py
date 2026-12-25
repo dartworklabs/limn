@@ -5,7 +5,6 @@ best ways to lay them on it in that order tell their atoms, and a word that two 
 docs/adr/0107-lines-by-reading-order.md.
 """
 
-import re
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,11 +28,10 @@ from limn.platform.word_matches import (
 
 PART_WEIGHT = 0.6  # what a part of a word weighs beside the whole: one hyphenated over two rows, a joined macro
 JUMP_COST = 8.0  # what a way weighs less for each row at which it goes on with a text read before the one above
-AGAIN_COST = 0.5  # what a second long word on one word of the source weighs less
+AGAIN_COST = 0.5  # what two long words on one word of the source weigh less
 # What a word weighs, whatever its length, that a command prints whose text no line holds, and one the source holds too: it
 # is never laid there at the cost of a word that stands where it may have been read.
 UNWRITTEN_WEIGHT, UNWRITTEN_WEIGHT_OF_HELD = 1.0, 0.5
-UNWRITTEN_MAX = 200  # the commands that are looked through for one that prints a text of which the source holds no word
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
 SOLID_WEIGHT_MIN = 18.0  # what words laid right beside each other weigh at least that no text elsewhere is looked for
@@ -42,7 +40,6 @@ APART_GAIN_MIN = 2.0
 PLACES_MAX = 300  # the places of a word that are all looked at for such a text
 WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tell nothing (Bounds.of_page)
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
-_PIECE = re.compile(r"[^\W\d_]+|\d+")
 _HYPHENS = ("-", "\u00ad", "\u2010")
 _Scored = tuple[int, float, float]  # an atom, the best that ends (or begins) there, and its own weight
 
@@ -80,10 +77,12 @@ def _best(
     in one order, this run on that atom. A run may be laid on the atom of the one before it: the parts of a word. near: for
     each run, by atom, the atoms of the run laid before it that this one goes right on. jumps: the numbers of the runs that
     may begin a text read before or after the one above, for JUMP_COST. twins: those that are not one word with the run
-    before them, so that one atom does not explain both."""
+    before them, so that one atom does not explain both. What two runs lose on one atom is the same whichever of them is
+    laid first: the best ways from the top and from the end are added up (choices)."""
     tree = [0.0] * (size + 1)  # a prefix maximum by atom
     out: list[list[_Scored]] = []
     row: dict[int, float] = {}
+    own: dict[int, float] = {}  # what the run before weighs by itself on each of its atoms
     most = above = 0.0  # the best way down to the run before, and to the one before the last that may begin a text
     for number, (run, beside) in enumerate(zip(pairs, near, strict=True)):
         scored: list[_Scored] = []
@@ -97,12 +96,10 @@ def _best(
             for other in beside.get(atom, ()):
                 best = max(best, row[other] + NEXT_BONUS)
             if atom in row:
-                best = max(
-                    best,
-                    row[atom] - weight
-                    if number in twins
-                    else row[atom] - (AGAIN_COST if weight >= RUN_WEIGHT_MAX else 0.0),
-                )
+                less = min(weight, own[atom])
+                if number not in twins:
+                    less = AGAIN_COST if less >= RUN_WEIGHT_MAX else 0.0
+                best = max(best, row[atom] - less)
             scored.append((atom, best + weight, weight))
         for atom, best, _ in scored:
             at = atom + 1
@@ -111,6 +108,7 @@ def _best(
                 at += at & -at
         if scored:
             row = {atom: best for atom, best, _ in scored}
+            own = {atom: weight for atom, _, weight in scored}
             most = max(most, *row.values())
         out.append(scored)
     return out
@@ -128,9 +126,11 @@ def choices(
 ) -> tuple[list[list[int]], float]:
     """For each run, the atoms it is laid on in the best ways to lay all of them, none for one the best ways pass over; and
     what the best ways weigh. beside: which atoms, of any, the run of that number goes right on when it is laid on that
-    atom; jumps: the runs that may begin a text of their own; twins: the numbers that are printed twice in a row (_best)."""
+    atom; jumps: the runs that may begin a text of their own; twins: those that are printed like the last one before them
+    that may be anywhere, though they are no parts of one word (_best)."""
     near: list[dict[int, list[int]]] = []
     back: list[dict[int, list[int]]] = [{} for _ in pairs]
+    turned_twins: set[int] = set()
     last, row = -1, set[int]()
     for number, run in enumerate(pairs):
         here = {atom: [other for other in beside(number, atom) if other in row] for atom, _ in run} if row else {}
@@ -139,12 +139,12 @@ def choices(
             for other in others:
                 back[last].setdefault(size - 1 - other, []).append(size - 1 - atom)
         if run:
+            if row and number in twins:
+                turned_twins.add(len(pairs) - 1 - last)
             last, row = number, {atom for atom, _ in run}
     forward = _best(pairs, size, near, jumps, twins)
     turned = [[(size - 1 - atom, weight) for atom, weight in run] for run in reversed(pairs)]
-    backward = _best(
-        turned, size, back[::-1], {len(pairs) - number for number in jumps}, {len(pairs) - number for number in twins}
-    )
+    backward = _best(turned, size, back[::-1], {len(pairs) - number for number in jumps}, turned_twins)
     most = max((best for run in forward for _, best, _ in run), default=0.0)
     out: list[list[int]] = []
     for run, mirrored in zip(forward, reversed(backward), strict=True):
@@ -157,7 +157,7 @@ class Laying:
     """Lays the words of one unit on the atoms of the source between their windows."""
 
     def __init__(self, order: ReadingOrder, words: Sequence[PlacedWord]) -> None:
-        """words: those of one unit and one group, at least one, in the order they are printed in."""
+        """words: those of one unit, at least one, in the order they are printed in."""
         self._order: ReadingOrder = order
         self._words: Sequence[PlacedWord] = words
         first, last = min(word.window.first for word in words), max(word.window.last for word in words)
@@ -198,39 +198,34 @@ class Laying:
                 out.append((atom, PART_WEIGHT * min(len(shorter), RUN_WEIGHT_MAX)))
         return out
 
-    def _runs(self, word: PlacedWord, *, edge: bool) -> Iterator[tuple[str, list[Pair]]]:
-        """The runs of letters or digits of a word, and what each may be; one the source writes in pieces (x_i, 3kg) gives
-        each. edge: the word begins or ends its row, so that it may be a part even where the source holds it whole."""
+    def _runs(self, word: PlacedWord) -> Iterator[tuple[str, list[Pair]]]:
+        """The runs of letters or digits of a word, and what each may be: itself, letter by letter where the source writes it
+        so (x_i), or a part of a word or a word of which one is a part (3kg)."""
         atoms = self._order.atoms.between(word.window.first, word.window.last)
         for text in runs_in(word.text):
             found = self._whole(text, atoms)
-            for cut in ([piece[0] for piece in _PIECE.finditer(text)], list(text)):
-                if not found and len(cut) > 1:
-                    pieces = [self._whole(piece, atoms) for piece in cut]
-                    if all(pieces):
-                        yield from zip(cut[:-1], pieces[:-1], strict=True)
-                        text, found = cut[-1], pieces[-1]
-            yield text, sorted({*found, *self._parts(text, atoms)}) if edge or not found else found
-
-    def _at_edges(self) -> Iterator[bool]:
-        """For each word, whether it is the first or the last of its row."""
-        rows = [None, *(word.row for word in self._words), None]
-        yield from (not before == row == after for before, row, after in zip(rows, rows[1:], rows[2:], strict=False))
+            if not found and len(text) > 1:
+                letters = [self._whole(letter, atoms) for letter in text]
+                if all(letters):
+                    yield from zip(text[:-1], letters[:-1], strict=True)
+                    text, found = text[-1], letters[-1]
+            yield text, found or self._parts(text, atoms)
 
     def _in_order(self) -> list[list[list[int]]]:
         """The atoms that each run of each word is laid on in the best ways to lay all words in their order."""
         texts: list[str] = []
         pairs: list[list[Pair]] = []
         owner: list[int] = []  # the word of each run
-        for number, (word, edge) in enumerate(zip(self._words, self._at_edges(), strict=True)):
-            for text, found in self._runs(word, edge=edge):
+        counted = {word.text for word in self._words if word.counts}
+        for number, word in enumerate(self._words):
+            for text, found in self._runs(word):
                 texts.append(text)
                 pairs.append(found)
                 owner.append(number)
-                if word.counts:
+                if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
         broken = self._broken(texts, pairs, owner)
-        self._let_commands_print(texts, pairs, owner)
+        self._let_commands_print(texts, pairs, owner, counted)
         base = self._atoms.start
         atoms = self._order.atoms
 
@@ -246,7 +241,10 @@ class Laying:
         shifted = [[(atom - base, weight) for atom, weight in run] for run in pairs]
         rows = [self._words[number].row for number in owner]
         jumps = {number for number in range(1, len(rows)) if rows[number] != rows[number - 1]}
-        twins = {at for at in range(1, len(texts)) if texts[at].isdigit() and texts[at] == texts[at - 1]}
+        told = [number for number, run in enumerate(pairs) if run]
+        twins = {
+            number for above, number in pairwise(told) if texts[number].isdigit() and texts[number] == texts[above]
+        }
         chosen, self.weight = choices(shifted, len(self._atoms), beside, jumps, twins)
         out: list[list[list[int]]] = [[] for _ in self._words]
         for number, run in zip(owner, self._sure(shifted, chosen), strict=True):
@@ -270,9 +268,12 @@ class Laying:
                 out.add((number, atom))
         return out
 
-    def _let_commands_print(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> None:
+    def _let_commands_print(
+        self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int], counted: Collection[str]
+    ) -> None:
         """Let each run be printed by a command whose text no line holds, too, where one stands beside what the runs before
-        and after it may be: a number, a name, a word of another program's."""
+        and after it may be: a number, a name, a word of another program's. counted: the numbers of items and notes, which
+        weigh no more than that even where a line holds them."""
         atoms = self._order.atoms
         written = atoms.texts
         found: list[set[int]] = [set() for _ in pairs]
@@ -286,14 +287,11 @@ class Laying:
                         found[number].add(atom)
                     found[number].update(at for at in near(atom) if not written[at] and at in held)
                 ends = {atom for atom, _ in pairs[number]} | found[number] or ends
-        if not any(found):
-            every = [atom for atom in atoms.where.get("", ()) if atom in self._atoms]
-            found = [{*every} if len(every) <= UNWRITTEN_MAX and not run else set() for run in pairs]
         # The text of a group that may be printed elsewhere tells no more of such a number than a command that may print it.
         aside = {text for text, run in zip(texts, pairs, strict=True) if any(atom in atoms.aside for atom, _ in run)}
         for number, (text, more) in enumerate(zip(texts, found, strict=True)):
             most = UNWRITTEN_WEIGHT if not pairs[number] or text.isdigit() else UNWRITTEN_WEIGHT_OF_HELD
-            if text.isdigit() and text in aside and not self._words[owner[number]].counts:
+            if text.isdigit() and text in aside and text not in counted:
                 most = LONE_WEIGHT_MAX
             window = self._words[owner[number]].window
             held = atoms.between(window.first, window.last)
@@ -305,10 +303,7 @@ class Laying:
         laid = self._laid
         apart = [0] * len(self._words)  # the number of the text a word is of that was laid on its own, 0 for none
         loose = list(self._loose(laid))
-        texts = [
-            [found for _, found in self._runs(word, edge=edge)]
-            for word, edge in zip(self._words, self._at_edges(), strict=True)
-        ]
+        texts = [[found for _, found in self._runs(word)] for word in self._words]
         for first, last in loose:
             self._lay_apart(first, texts[first:last], laid, apart, once=False)
         # What TeX kept is found in what it had read by then; the entry of a list, in what the build before this one read,
@@ -528,33 +523,11 @@ class Laying:
     def _open(self, number: int, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> list[int]:
         """The places that the word of that number, which its text does not place, may have come from. Between the words
         around it that the source holds in its order: those that print something and, for a number or a name no line
-        holds, those of the commands that print one. Beside a text laid on its own: the commands beside that text."""
+        holds, those of the commands that print one."""
         spans = [None if apart[at] else self._span(runs) for at, runs in enumerate(laid)]
         before = max((span[1] for span in spans[:number] if span is not None), default=None)
         after = min((span[0] for span in spans[number + 1 :] if span is not None), default=None)
-        left = next((at for at in range(number - 1, -1, -1) if any(laid[at])), None)
-        right = next((at for at in range(number + 1, len(laid)) if any(laid[at])), None)
-        moved = [at for at in (left, right) if at is not None and apart[at]]
-        beside: set[int] = set()
-        for at in moved:
-            beside |= self._beside(laid[at], 1 if at == left else -1)
-            beside.update(atom for run in laid[at] for atom in run)  # what keeps a text may print a mark beside it
-        places = self._order.atoms.places
-        near = {places[atom] for atom in beside}
-        if len(moved) == 2 and near:
-            return sorted(near)
-        return sorted(near.union(self._inside(self._words[number], before, after)))
-
-    def _beside(self, runs: Sequence[Sequence[int]], step: int) -> set[int]:
-        """The commands that print what no line holds right after (step 1) or before (-1) where a word is laid."""
-        texts, held = self._order.atoms.texts, [run for run in runs if run]
-        out: set[int] = set()
-        for atom in held[-1] if step > 0 else held[0]:
-            beside = atom + step
-            while beside in self._read and not texts[beside]:
-                out.add(beside)
-                beside += step
-        return out
+        return self._inside(self._words[number], before, after)
 
     def _inside(self, word: PlacedWord, before: int | None, after: int | None) -> list[int]:
         """The places of word's window that it may have come from, after the atom `before` and before `after`."""

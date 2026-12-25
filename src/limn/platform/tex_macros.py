@@ -26,6 +26,7 @@ _OTHER = re.compile(r"\s*=?\s*\\([A-Za-z@]+)")
 _SPACE = re.compile(r"(?:\s|%)*")
 _PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
+_IN_TURN = tuple(range(1, 10))  # each parameter is the argument of its number
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +132,7 @@ def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...], list[
     return out, tuple(defaults), numbers
 
 
-def _code(body: str | None, numbers: Sequence[int] = range(1, 10)) -> str | None:
+def _code(body: str | None, numbers: Sequence[int] = _IN_TURN) -> str | None:
     """A definition's text with its parameters as the letters that stand for the arguments, on one line. numbers: which
     argument each parameter is, 0 for one that is no text."""
     if body is None:
@@ -149,7 +150,7 @@ def _command(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None
     """The command that a \\newcommand, a \\def or their like defines, by name."""
     name = text.name(_NAME_IN_BRACES if found["named"] else _NAME)
     defaults: tuple[tuple[int, str], ...] = ()
-    numbers: Sequence[int] = range(1, 10)
+    numbers: Sequence[int] = _IN_TURN
     if found["latex"]:
         count, default = text.option(), text.option()
         takes, defaults = _taken(count, default), _first(default)
@@ -165,7 +166,7 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
     """The environment that a \\newenvironment, a \\newtheorem or their like defines, by name. A theorem prints its title and
     a number."""
     name = text.name(_NAME_IN_BRACES)
-    numbers: Sequence[int] = range(1, 10)
+    numbers: Sequence[int] = _IN_TURN
     if found["theorem"]:
         text.option()
         title = _code(text.group())

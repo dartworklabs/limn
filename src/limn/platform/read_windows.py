@@ -86,7 +86,6 @@ class Bounds:
     shipped: Window | None = field(init=False)
     whole: bool = field(init=False)
     _lists: dict[int, _Told] = field(default_factory=dict)
-    _columns: dict[int, _Told] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Work out what holds for the page."""
@@ -176,14 +175,6 @@ class Bounds:
             self._lists[rows[0].at] = told
         return told
 
-    def _column(self, box: Node) -> _Told:
-        """What the boxes of a column tell of those below them."""
-        told = self._columns.get(box.at)
-        if told is None:
-            told = self._told((kid for kid in box.kids if kid.is_box), frozenset(((box.tag, box.line),)))
-            self._columns[box.at] = told
-        return told
-
     def window(self, row: Node, before: int, after: int) -> tuple[Window, int] | None:
         """The window of a word of row that stands between the row's kids `before` and `after` (their numbers; -1 and the
         number of kids for its ends), and the unit it is a word of; None when nothing in the row or around it tells: the
@@ -195,16 +186,14 @@ class Bounds:
         since = row.kids[before].at if before >= 0 else row.at
         until = row.kids[after].at if after < len(row.kids) else row.at + size_of(row)
         while True:
-            own = None if box.late else self._place(box)
-            since_box = box.at - 1
+            own = self._place(box)
             if box.kind == "(":
                 rows = self.paragraph(box)
                 told = self._list(rows)
                 lasts += within(told.after(until))
                 firsts += within(told.before(since))
                 text = text or any(self._place(kid) for each in rows for kid in each.kids if not kid.is_box)
-                unit, since_box = rows[0], rows[0].at - 1
-            since = since_box
+                unit = rows[0]
             if own is not None:
                 lasts.append(own[1])
                 if box.kind == "[" and self.order.opened[own[1]] < own[0]:
@@ -214,9 +203,7 @@ class Bounds:
             above = box.parent
             if above is None or (above.late and not self._is_last_row(above)):
                 break
-            if above.kind == "[":
-                firsts += within(self._column(above).before(since))
-            until = box.at + size_of(box)
+            since, until = box.at - 1, box.at + size_of(box)
             box = above
         return self._window(row, box, lasts, firsts, unit.at) if lasts or text or self._beside(box) else None
 

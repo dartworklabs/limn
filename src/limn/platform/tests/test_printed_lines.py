@@ -43,7 +43,7 @@ def answered(folder, writer: Writer, sheet: Sheet) -> list[tuple[Word, WordLines
 def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
     """A manuscript of paragraphs, footnotes, floats, macros and formulas, and the page TeX puts out of it. unique: each
     word of the text is written once."""
-    writer = Writer()
+    writer = Writer(counts_from=draw(st.integers(1, 12)))  # so that TeX soon counts the 12 that the text writes too
     count = iter(range(10_000))
 
     def spelled(text: str) -> str:
@@ -151,4 +151,29 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     items = [writer.word("the"), writer.note([("the", False)], whole=whole), writer.space(breaks=True)]
     items += [writer.word("12"), writer.note([("the", True), ("12", False)], whole=whole)]
     writer.close(items)
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_a_number_that_the_row_begins_with_in_a_box_may_be_the_one_the_source_writes(folder):
+    """Of "12 12", one written in the box that the row begins with and \\ref's on the next line: that a box there holds the
+    number of an item as a rule is no reason to tell the second the line of the first, and the first the caption above."""
+    writer = Writer(counts_from=12)
+    writer.figure([("the", False)])
+    writer.write("\\mbox{")
+    held = [writer.word("12")]
+    writer.write("}")
+    writer.close([writer.boxed(held), writer.space(breaks=True), *writer.command("ref")])
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_the_last_number_of_a_note_that_equals_the_notes_own_is_told_its_line(folder):
+    """Of the note "12 the 12", the second written: it weighs no less than the marks of the notes before it, which stand
+    beside the same word."""
+    writer = Writer(counts_from=10)
+    items = []
+    for text in ("the", "the", "a"):
+        items.append(writer.word(text))
+        items.append(writer.note([("the", False), ("12", False)] if text == "a" else [("of", False)], whole=True))
+        items.append(writer.space(breaks=True))
+    writer.close(items[:-1])
     assert all(truth & told for _, truth, told in _told(folder, writer))
