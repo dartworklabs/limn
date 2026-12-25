@@ -280,7 +280,7 @@ def pins_payload(
     placers: dict[str, PairPlacer | None] = {}
     out = []
     for pin in pins:
-        if not (allp or isinstance(pin, OpenPin)):
+        if not (allp or state_of(pin.record) is OpenPin):
             continue
         r = pin.record
         k = doc_of(r)

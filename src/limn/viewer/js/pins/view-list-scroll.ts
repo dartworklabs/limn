@@ -53,7 +53,7 @@ function drawCards(box: HTMLElement, rows: Html, cards: ReadonlyMap<number, stri
  * @param row the markup of a pin's row: an archive row, or a result row while the section is read */
 function drawDoneRows(pins: readonly Pin[], row: (pin: Pin) => Html) {
   const rows = pins.map(row);
-  drawCards($('#done-list'), html`${rows}`, new Map(pins.map((pin, i) => [pin.id, rows[i].text])));
+  drawCards($('#done-list'), html`${rows}`, new Map(pins.map((pin, index) => [pin.id, rows[index].text])));
 }
 // After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
 // a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
