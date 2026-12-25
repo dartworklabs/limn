@@ -73,7 +73,7 @@
 | 키 | 뜻 |
 | --- | --- |
 | `MANUSCRIPT` | 원고 폴더(LaTeX 소스 루트, 절대경로) |
-| `MAIN` | 최상위 `.tex` 파일 이름(원고 폴더 맨 위) |
+| `MAIN` | 최상위 `.tex` 또는 `.typ` 파일 이름(원고 폴더 맨 위) |
 | `PORT` / `TS_PORT` | 로컬 포트(`BIND`가 없으면 `127.0.0.1`)와 테일넷 `https` 포트. **실행 때 자동으로 고르지 않는다.** 알린 주소가 바뀌면 안 되기 때문이다. 앞에 0이 붙은 값(`02000`)은 십진수로 읽는다 |
 | `STATE_DIR` | 상태 폴더. 다른 인스턴스와 겹치면 `limn add`가 거부한다. 비어 있으면 `<데이터 루트>/<이름>`을 쓴다 |
 | `GIT_PULL` | `1`이면 재빌드마다 원고 체크아웃을 `--ff-only`로 당긴다 |
@@ -145,7 +145,7 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 # 2. 출력된 조각을 그 논문 저장소의 AGENTS.md 에 붙인다(다시 보기: limn snippet paper2)
 ```
 
-`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 `limn serve`와 같은 탐지로 원고 폴더 맨 위에서 주석 밖에 `\documentclass`가 있는 `.tex` 하나를 찾는다. 후보가 하나일 때만 등록한다([operations.md](operations.md) §실행 인자). 탐지 프로그램이 실패하면 설정 파일을 쓰기 전에 멈춘다. `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
+`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 `limn serve`와 같은 탐지로 원고 폴더 맨 위에서 주석 밖에 `\documentclass`가 있는 `.tex` 하나를, 없으면 `.typ` 하나를 찾는다. 후보가 하나일 때만 등록한다([operations.md](operations.md) §실행 인자). 탐지 프로그램이 실패하면 설정 파일을 쓰기 전에 멈춘다. `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
 
 `limn add`가 받는 옵션은 다음과 같다.
 

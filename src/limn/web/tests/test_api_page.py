@@ -89,3 +89,34 @@ class TheApiPage(AccessBase):
                 self.assertEqual(len(lines), 1)
                 for path in ("/api/pick", "/api/revision-build", "/api/update/check"):
                     self.assertIn("`%s`" % path, lines[0])
+
+
+class OtherPages(AccessBase):
+    """Sentences of the Handbook that a new document kind left behind."""
+
+    def test_the_line_sync_rule_names_every_kind_whose_pins_have_lines(self):
+        """A pin of any Doc.takes_line_pins document follows its text, so the rule may not name some of them only."""
+        words = {
+            "tex": "LaTeX",
+            "typst": "Typst",
+            "hwp": "HWP",
+            "word": "Word",
+            "markdown": "Markdown",
+            "text": "텍스트",
+            "figure": "그림",
+        }
+        taken = {k for k in typing.get_args(DocKind) if Doc.takes_line_pins.fget(mock.Mock(kind=k))}
+        self.assertEqual(taken, set(words))
+        lines = (HANDBOOK / "domain.md").read_text(encoding="utf-8").splitlines()
+        rule = next(line for line in lines if "줄 핀에 같은 규칙을 쓴다" in line)
+        for word in words.values():
+            with self.subTest(word=word):
+                self.assertIn(word, rule)
+        scope = next(line for line in lines if line.startswith("줄 맞춤은 열린 줄 핀"))
+        self.assertNotIn("(LaTeX 핀과 그림 핀)", scope)
+
+    def test_the_main_key_and_detection_of_an_instance_name_typst(self):
+        """MAIN takes a .typ file, and limn add without --main finds one, as limn serve does."""
+        lines = (HANDBOOK / "instances.md").read_text(encoding="utf-8").splitlines()
+        self.assertIn(".typ", next(line for line in lines if line.startswith("| `MAIN` |")))
+        self.assertIn(".typ", next(line for line in lines if line.startswith("`--main`과 `--doc`을 생략하면 문서를")))
