@@ -58,6 +58,11 @@ button.badge-review{font-weight:600}
 .pin .go-all{display:none}
 .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:none}
 body.compact .pin .go-all{display:inline-flex;align-items:center;white-space:nowrap;color:var(--primary);font-weight:600;cursor:pointer;border-radius:var(--radius)}
+/* A folded card's link holds the words chosen in the PDF: they give way to the count, the avatar and the chevron. The cut is sideways only (clip, not
+   hidden), so the letters' feet under the trimmed line stay whole. */
+body.compact .pin .go-all{min-width:0}
+body.compact .pin .go-all .lbl{min-width:0;overflow-x:clip;text-overflow:ellipsis}
+body.compact .pin .go-all .go-q{font-weight:400}
 body.compact .pin .head>:is(.n.go,.loc,.pg-link){display:none}
 body.compact .pin .acts{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1)}
 body.compact .pin .acts .b-view{display:none}

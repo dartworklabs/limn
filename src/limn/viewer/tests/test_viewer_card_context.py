@@ -654,6 +654,27 @@ class FoldedCardFacts(FoldedCardBase):
         line = self.card(page, colleague).locator(".card-meta").bounding_box()
         self.assertEqual(round(line["y"] - (note["y"] + note["height"]), 1), 4)
 
+    def test_a_folded_card_names_its_place_by_the_words_chosen_there(self):
+        """Two pins on the same lines of two files read apart in the list: each folded card gives its page and the first
+        words chosen, a figure's after the word for it. A pin with neither gives its lines, and the open card gives the
+        lines to every pin. Long words are cut inside the head, and leave the row one row."""
+        long = "The measured rooms were chosen from three schools with rather different heating"
+        pins = {}
+        for quote, kind in ((long, "paragraph"), ("Opening time", "env:figure*"), ("", "env:align"), ("", "paragraph")):
+            body = {"file": str(self.main), "lo": 4, "hi": 6, "page": 1, "note": "줄여 주세요", "kind": kind}
+            pins[add_pin({**body, "quote": quote}, actor(ALICE)).record["id"]] = (quote, kind)
+        page = self.show(4, VIEWPORTS["phone 320x720"])
+        titles = {pid: self.card(page, pid).locator(".go-all .lbl").text_content() for pid in pins}
+        wanted = ["1쪽 · “" + long[:40].rstrip() + "…”", "1쪽 · 그림 · “Opening time”", "1쪽 · 식", "1쪽 · L4-L6"]
+        self.assertEqual(titles, {pid: "No. %d · %s" % (pid, words) for pid, words in zip(pins, wanted, strict=True)})
+        first = next(iter(pins))
+        got = page.evaluate(CARD_ROWS, first)
+        self.assertEqual((got["headWraps"], got["overflow"]), (1, {"card": 0, "panel": 0, "page": 0}))
+        self.assertTrue(self.card(page, first).locator(".go-all .lbl").evaluate("e => e.scrollWidth > e.clientWidth"))
+        self.card(page, first).locator(".b-fold").tap()
+        settle(page)
+        self.assertEqual(self.card(page, first).locator(".go-all .lbl").text_content(), "No. %d · 1쪽 · L4-L6" % first)
+
     def test_a_long_name_ends_in_an_ellipsis_and_is_still_read_whole(self):
         """A 60-character colleague name on 320 and 390px phones and a tablet panel: the facts line stays one line with
         the kind and the status whole, the name ends in an ellipsis inside the card and its ink - the descenders of

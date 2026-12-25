@@ -1,6 +1,17 @@
-import { DOC, DROPPED, META, PEOPLE, PINS, REPLY, SHOW_ALL, THREAD_OPEN, findAnyPin } from '../app/state.ts';
+import {
+  DOC,
+  DROPPED,
+  META,
+  PEOPLE,
+  PINS,
+  REPLY,
+  SHOW_ALL,
+  THREAD_OPEN,
+  findAnyPin,
+  isFigureKind,
+} from '../app/state.ts';
 import { html, lucideIcon } from '../platform/markup.ts';
-import { markHiddenPlain } from '../platform/hidden-chars.ts';
+import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate, josa } from '../platform/i18n.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
@@ -19,7 +30,7 @@ import {
   STAMP_FORM,
   THREAD_EVENT,
 } from '../app/rules-tables.ts';
-import { pinState, lineRange } from '../app/rules-pins.ts';
+import { pinState, lineRange, objectWord } from '../app/rules-pins.ts';
 import { who, peopleName, meLogin, isMe } from '../app/state-people.ts';
 import { FAILED_AVATARS, avatar } from '../app/view-people.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
@@ -177,6 +188,17 @@ function claimTag(pin: Pin) {
 // (pinPlace), which a figure pin's element can move.
 function locText(pin: Pin) {
   return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
+}
+// A folded card's place, for telling one card of a list from another: the figure, table or equation it is on and the
+// first words chosen in the PDF, which a reader knows the place by. Two pins in two files are both 'L2-L4', so the lines
+// alone say it only for a pin with neither (and for a figure document's, whose lines are its element's code).
+const PLACE_WORDS_MAX = 40;
+function placeWords(pin: Pin) {
+  const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
+    word = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
+  if (!words) return html`${word ? translate(word) : locText(pin)}`;
+  return html`${word ? translate(word) + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
 }
 function locCopy(pin: Pin) {
   const name =
@@ -574,6 +596,7 @@ export {
   josaToward,
   locCopy,
   locText,
+  placeWords,
   mentionsMe,
   messageBody,
   messageHtml,

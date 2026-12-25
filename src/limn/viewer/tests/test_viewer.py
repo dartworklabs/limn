@@ -93,6 +93,9 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
             extract_js_fn("locText"),
+            # a folded card's place: these pins are LaTeX lines with no quote, so it is their lines
+            "const PLACE_WORDS_MAX=40; function objectWord(){return '';} function markHiddenHtml(t){return t;}",
+            extract_js_fn("placeWords"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
             extract_js_fn("arcTime"),
@@ -1392,8 +1395,9 @@ class FrontendMobileLogic(unittest.TestCase):
             [
                 consts,
                 r"""
-            const out=[]; let META=null;
-            const pg={getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
+            const out=[], REPICK=null; let META=null;
+            function dragPage(){return null;}   // the page's text cannot be read, so no paragraph is looked for
+            const pg={isConnected:true,dataset:{page:'1'},getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
             function newBox(){return {};} function finishRect(pg,box,x0,y0,x1,y1){out.push([x0,y0,x1,y1].map(v=>+v.toFixed(4)));}
             """,
                 extract_js_fn("fracAt"),
@@ -4438,7 +4442,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
-                JS_API_WAIT + extract_js_fn("pick"),
+                "function releasedDrag(){return undefined;}",  # these drags read no text of their page (pdf/input-selection.ts)
+                JS_API_WAIT + extract_js_fn("keptRegion") + extract_js_fn("pick"),
                 extra_body,
             ]
         )

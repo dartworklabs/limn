@@ -250,6 +250,46 @@ class SelectionPopover(PopoverDrag, BrowserBase):
 
     WHO = ALICE
 
+    def test_the_location_says_what_was_picked_in_a_readers_words(self):
+        """A figure, a table and an equation by those words, dragged lines as lines, and an area by whether it holds any
+        text; the lines the agent opens follow, and a region has none."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        said = """(change) => {Object.assign(COMPOSE.current, {levels: []}, change); drawSelectionPopover();
+          return document.querySelector('#sel-pop .sp-loc').textContent.replace(/ main\\.tex L[\\d-L]+$/, ' +lines');}"""
+        for change, words in (
+            ({"scope": "env", "env": "figure*"}, "1쪽 · 그림 +lines"),
+            ({"scope": "env2", "env": "tabular"}, "1쪽 · 표 +lines"),
+            ({"scope": "env", "env": "align"}, "1쪽 · 식 +lines"),
+            ({"scope": "raw", "env": None}, "1쪽 · 줄 +lines"),
+            ({"kind": "region", "quote": "some words"}, "1쪽 · 영역 · 글자 포함"),
+            ({"kind": "region", "quote": "", "n_chars": 0}, "1쪽 · 영역 · 글자 없음"),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(page.evaluate(said, change), words)
+
+    def test_only_the_file_and_lines_give_way_where_the_location_has_little_room(self):
+        """Beside the three mode buttons on a phone the location's words just fit. They stay whole there; the file and its
+        lines are cut, and leave altogether where only a piece of a letter would show."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        measure = """(room) => {
+          const loc = document.querySelector('#sel-pop .sp-loc'), src = loc.querySelector('.sp-src');
+          const words = document.createRange();
+          words.setStart(loc, 0);
+          words.setEndBefore(src);
+          loc.style.flex = 'none';
+          loc.style.width = Math.ceil(words.getBoundingClientRect().width) + room + 'px';
+          const line = loc.getBoundingClientRect(), file = src.getBoundingClientRect();
+          return {
+            words: words.getBoundingClientRect().right <= line.right && loc.scrollWidth <= loc.clientWidth,
+            cut: src.scrollWidth > src.clientWidth,
+            shown: file.top < line.bottom - 4,
+          };
+        }"""
+        self.assertEqual(page.evaluate(measure, 60), {"words": True, "cut": True, "shown": True})
+        self.assertEqual({**page.evaluate(measure, 8), "cut": None}, {"words": True, "cut": None, "shown": False})
+
     def test_a_mouse_drag_opens_the_popover_under_the_box_with_the_location_and_the_focus(self):
         """Desktop: the popover sits 8px under the box with its left edge, reads the location, and takes the focus."""
         page = self.open(0, **DESK)
@@ -258,7 +298,9 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual(g["side"], "below")
         self.assertAlmostEqual(g["pop"]["top"], g["box"]["bottom"] + 8, delta=1)
         self.assertAlmostEqual(g["pop"]["left"], g["box"]["left"], delta=1)
-        self.assertEqual(g["loc"], "main.tex " + page.evaluate("lineRange(COMPOSE.current.lo,COMPOSE.current.hi)"))
+        lines = "main.tex " + page.evaluate("lineRange(COMPOSE.current.lo,COMPOSE.current.hi)")
+        self.assertEqual(g["loc"], "1쪽 · 문단 " + lines)
+        self.assertEqual(page.locator("#sel-pop .sp-src").inner_text(), lines)
         self.assertEqual(page.evaluate("document.activeElement.closest('#sel-pop')!==null"), True)
 
     def test_the_floating_note_stands_off_the_page_without_a_frame(self):

@@ -843,6 +843,9 @@ class Picking(MarkdownBase):
         )
         self.assertEqual(page.evaluate("document.querySelectorAll('#md .md-pin').length"), 3)
         head = page.evaluate("document.querySelector('.pin .go-all .lbl').textContent")
+        self.assertEqual(head, "No. %d · “%s…”" % (rec["id"], rec["quote"][:40].rstrip()))
+        page.locator(".pin .b-fold").evaluate("e => e.click()")
+        head = page.evaluate("document.querySelector('.pin .go-all .lbl').textContent")
         self.assertEqual(head, "No. %d · L3-L5" % rec["id"])
 
     def test_quoted_passage_survives_save_reload_and_context_switch(self):

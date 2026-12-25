@@ -51,6 +51,18 @@ function verdictOf(pin: Pin | null | undefined): string | null {
 function markMovable(pin: Pin | null | undefined) {
   return !!pin && !verdictOf(pin) && pinState(pin) === PIN_STATE.OPEN;
 }
+// What a reader calls the environments a range can be: the key translate() gives in the screen's language.
+const ENV_WORDS: readonly (readonly [RegExp, string])[] = [
+  [/^(?:(?:wrap|sub|side(?:ways)?)?figure|tikzpicture)$/, '그림'],
+  [/^(?:(?:wrap|sub|side(?:ways)?|long)?table|tabular[xy]?)$/, '표'],
+  [/^(?:(?:display)?math|(?:sub)?equations?|eqnarray|align(?:at)?|flalign|gather|multline)$/, '식'],
+];
+// A figure, a table or an equation by a reader's word, from a pin's or a selection's kind ('env:figure*'); '' for any
+// other kind. Pure.
+function objectWord(kind: string | null | undefined) {
+  const env = /^env:([A-Za-z]+)\*?$/.exec(kind || '')?.[1] ?? '';
+  return ENV_WORDS.find(([names]) => names.test(env))?.[1] ?? '';
+}
 // Line-range notation: 'L159' for a single line, 'L155-L173' for multiple (the copy/pins.md format 'L159-L159' is left
 // as-is).
 function lineRange(first: number | undefined, last: number | undefined) {
@@ -88,5 +100,15 @@ function overlapsFor(selection: ComposerSelection, pins: Pin[] | null | undefine
   return out;
 }
 
-export { pinState, reviewClose, sameReviewClose, confirmFields, verdictOf, markMovable, lineRange, overlapsFor };
+export {
+  pinState,
+  reviewClose,
+  sameReviewClose,
+  confirmFields,
+  verdictOf,
+  markMovable,
+  lineRange,
+  objectWord,
+  overlapsFor,
+};
 export type { ReviewClose };
