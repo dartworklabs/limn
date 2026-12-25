@@ -87,7 +87,6 @@ class SampleDocumentsTex(unittest.TestCase):
         text = article("The first text\ngoes on here.\n\nAnother one follows.")
         self.assertEqual((line_of(text, "goes on"),), lines_said(text, "goes"))
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a run-in heading is looked for in the text after it")
     @needs_tex(*TOOLS)
     def test_a_run_in_heading_is_from_the_line_of_its_command(self):
         """TeX sets a \\paragraph heading as the text after it starts, so all its nodes name the text's line; the heading
@@ -95,7 +94,6 @@ class SampleDocumentsTex(unittest.TestCase):
         text = article("\\paragraph{The model}\\label{p}\n% note\nThe model goes on,\nand on in the text.")
         self.holds(text, "model", "\\paragraph{The model}")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a redefined \\url quotes from the brace behind it")
     @needs_tex(*TOOLS)
     def test_a_pasted_bibliography_that_provides_url_is_read(self):
         """IEEEtran's .bbl starts so, and papers that must be one file hold it pasted in."""
@@ -106,16 +104,12 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "system.", "A system")
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a quoted \\end{document} ends the reading of the file"
-    )
     @needs_tex(*TOOLS)
     def test_text_after_a_quoted_end_of_the_document_is_found(self):
         """\\verb|\\end{document}| prints the command and does not end the manuscript."""
         text = article("Close it with \\verb|\\end{document}| always.\n\nThe data there.\n\nThe last one.")
         self.holds(text, "there.", "The data there.")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a quoted % cuts its line")
     @needs_tex(*TOOLS)
     def test_text_after_a_quoted_percent_sign_is_found(self):
         """\\verb|%| prints the sign, and the line goes on behind it."""
@@ -124,9 +118,6 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "starts", "|%| starts")
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a word after a label's box is placed before the label"
-    )
     @needs_tex(*TOOLS)
     def test_the_first_word_of_a_bibliography_entry_is_from_the_line_under_bibitem(self):
         """Most .tex bibliographies write \\bibitem{key} on a line of its own and the entry below it."""
@@ -135,16 +126,12 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "Leslie", "Leslie Lamport")
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a word after a label's box is placed before the label"
-    )
     @needs_tex(*TOOLS)
     def test_a_first_word_that_the_label_also_has_is_from_its_own_line(self):
         """The same with a label that holds the word: the label's line is then said without a doubt."""
         text = article("\\begin{description}\n\\item[The data]\nThe words\nof the data.\n\\end{description}")
         self.holds(text, "The", "The words", nth=1)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="an own verbatim environment is read as code")
     @needs_tex(*TOOLS)
     def test_lines_of_an_own_verbatim_environment_are_found(self):
         """An environment made with fancyvrb's \\DefineVerbatimEnvironment prints its lines as they stand."""
@@ -154,16 +141,12 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "second", "% second")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a file that is not UTF-8 has no lines")
     @needs_tex(*TOOLS)
     def test_words_of_a_latin_1_manuscript_are_found(self):
         """LaTeX reads such a file with inputenc, and most papers from before 2018 are written so."""
         text = article("The first text.\n\nThe caf\u00e9 is open.", "\\usepackage[latin1]{inputenc}\n")
         self.assertIn(line_of(text, "is open"), lines_said(text.encode("latin-1"), "open."))
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="text written to a file and read back is not followed"
-    )
     @needs_tex(*TOOLS)
     def test_text_written_out_and_read_back_is_from_where_it_was_written(self):
         """Packages that show an example beside its code write it to a file of their own choice and \\input that."""
@@ -183,9 +166,6 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "follows", "Here follows")
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a section named beside a slide is looked for on the slide"
-    )
     @needs_tex(*TOOLS)
     def test_a_section_named_in_a_slides_sidebar_is_from_its_section_command(self):
         """beamer lists the sections beside every slide, those still to come among them."""
@@ -197,14 +177,12 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "Results", "\\section{Results}")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="words that stand twice on one line are left out")
     @needs_tex(*TOOLS)
     def test_a_running_head_given_twice_is_from_its_markboth(self):
         """\\markboth{X}{X} gives left and right pages one head; that both stand on one line leaves the line known."""
         text = article("\\markboth{Running title}{Running title}\nThe text goes on.", "\\pagestyle{myheadings}\n")
         self.holds(text, "Running", "\\markboth")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a verbatim line of signs only is passed over")
     @needs_tex(*TOOLS)
     def test_a_verbatim_line_of_signs_is_among_the_lines_said(self):
         """A lone brace has nothing to look for, but the lines around it leave one place: its own."""
@@ -228,7 +206,6 @@ class SampleDocumentsTex(unittest.TestCase):
         title = "\\pdfinfo{/Title <FEFF0041D83DDE04>}\n"
         self.holds(article("The first words.", title), "words.", "The first words.")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a name of few letters is too light to be looked for")
     @needs_tex(*TOOLS)
     def test_a_short_second_author_of_a_slide_is_found(self):
         """The one line that says "Bob More" wrote it, however short the name is."""
@@ -236,9 +213,6 @@ class SampleDocumentsTex(unittest.TestCase):
         text = article("\\begin{frame}\n\\titlepage\n\\end{frame}", preamble, "beamer")
         self.holds(text, "Bob", "Bob More")
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="a page with more head than text is taken for a slide"
-    )
     @needs_tex(*TOOLS)
     def test_the_text_of_a_nearly_empty_last_page_is_found(self):
         """A last page may hold one word under its running head, and the paragraph's own nodes tell its line."""
@@ -248,7 +222,6 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "More.", "More.")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a command quoted between bars is read as given")
     @needs_tex(*TOOLS)
     def test_text_after_a_command_quoted_between_bars_is_found(self):
         """Manuals quote with shortvrb's |...|, where \\label{ prints and takes nothing that follows."""
@@ -258,7 +231,6 @@ class SampleDocumentsTex(unittest.TestCase):
         )
         self.holds(text, "authors", "authors of it")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a kept text that stands on two lines is given up")
     @needs_tex(*TOOLS)
     def test_an_address_that_two_authors_share_is_from_their_lines(self):
         """amsart prints the addresses when the paper ends; the same one twice came from the two lines that write it, and

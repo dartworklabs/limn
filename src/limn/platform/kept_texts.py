@@ -41,7 +41,7 @@ def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[
     for written in found:
         at = order.named(sorted(written))
         lent = all(written.values())
-        yield WordLines(at, "page" if not at else "between" if len(at) > 1 else "called" if lent else "written")
+        yield WordLines(at, "page" if not at else "called" if lent else "between" if len(at) > 1 else "written")
 
 
 def _matches(runs: Sequence[tuple[int, str]], atoms: Atoms, among: range) -> list[Match]:

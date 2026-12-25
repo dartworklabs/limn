@@ -142,7 +142,8 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     shares = tuple(Share(tuple(lines), word.letters / whole) for word, lines in mine)
     if not any(word.is_read for word, _ in mine):
         every = [line for _, lines in mine for line in lines]
-        return AmongLines(here, min(every), max(every), shares)
+        called = all(word.came is not None and word.came.how == "called" for word, _ in mine)
+        return (CalledOn if called else AmongLines)(here, min(every), max(every), shares)
     text = _Text(here, order)
     beyond = [word for word in words if word.side == "beyond" and word.is_read and word.at[0][0] == here]
     pieces = _pieces([word for word, _ in mine if len(word.at) == 1], beyond)

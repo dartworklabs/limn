@@ -83,9 +83,6 @@ and the air is warm.
         self.assert_from(page, "The wall is cold", {3})
         self.assert_from(page, "and the air is warm.", {4})
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="words of a moved box are laid in the page's order, column by column"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_cell_of_a_resized_table_is_of_its_own_row(self) -> None:
         """A number of the first row is not answered, as sure, with the last row that holds the same number."""
@@ -102,11 +99,6 @@ Heat tank & 39
 """)
         self.assert_from(page, "39", {6})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="a run-in heading is looked for only from the line its text begins at",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_run_in_heading_is_not_the_text_that_repeats_it(self) -> None:
         """The words of a \\paragraph heading are of its line, not of the sentence after it that begins with them."""
@@ -118,9 +110,6 @@ Heat flow is the energy that crosses a wall.
 """)
         self.assert_from(page, "Heat flow", {3})
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="the first word after a label is seated before the label in its row"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_the_first_word_after_an_item_label_is_not_the_label(self) -> None:
         """An item whose text begins on the line under its label, with the label's word."""
@@ -134,9 +123,6 @@ Heat is energy.
 """)
         self.assert_from(page, "Heat", {5}, nth=2)
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="the first word after a label is seated before the label in its row"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_the_first_word_of_an_amsart_abstract_is_of_its_line(self) -> None:
         """The class prints "Abstract." in the row of the first word, which is not of the line of \\begin{abstract}."""
@@ -170,9 +156,6 @@ is small.} The heat flow of the outer wall is small here.
         self.assert_from(page, "The heat flow of the outer wall", {5}, nth=1)
         self.assert_from(page, "The heat flow of the outer wall", {4}, nth=2)
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="the text of \\newenvironment is not read, and is found elsewhere"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_what_an_environment_begins_with_is_not_the_same_words_elsewhere(self) -> None:
         """A title that \\newenvironment prints is of its definition or its \\begin, not of a sentence far above."""
@@ -188,9 +171,6 @@ Heat flows.
 """)
         self.assert_from(page, "Main result of this paper.", {2, 6})
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="the text of \\newenvironment is not read, and its \\end prints none"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_what_an_environment_ends_with_is_not_its_last_line(self) -> None:
         """Words that the end of an environment prints are of its definition or its \\end, not of the line before."""
@@ -204,9 +184,6 @@ The wall is warm.
 """)
         self.assert_from(page, "End of remark.", {2, 6})
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="an argument list with braces in it hides a \\NewDocumentCommand"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_the_text_of_a_command_with_a_default_is_not_the_same_words_elsewhere(self) -> None:
         """A command whose arguments are {O{} m} is read like one whose arguments are {o m}."""
@@ -220,7 +197,6 @@ Here \flow{now} is it.
 """)
         self.assert_from(page, "heat flow of the wall", {2, 6}, nth=2)
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="a macro that \\csname names is not read")
     @needs_tex("pdflatex", "pdftotext")
     def test_the_text_of_a_csname_macro_is_not_the_same_words_elsewhere(self) -> None:
         """A macro defined through \\csname is of its definition or its call."""
@@ -234,11 +210,6 @@ Here \flow{} is it.
 """)
         self.assert_from(page, "heat flow of the wall", {2, 6}, nth=2)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="words that TeX reads again are laid after those it read the first time",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_the_rounds_of_a_loop_are_of_its_body(self) -> None:
         """What a \\loop prints is of the line in it that holds the words, not of the line of \\repeat."""
@@ -257,11 +228,6 @@ of the wall.
 """)
         self.assert_from(page, "heat flow heat flow heat flow", {7})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="words are laid in the source's order, and swapped arguments are not in it",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_an_argument_printed_after_a_later_one_is_of_its_line(self) -> None:
         """The first argument of a macro that prints its second one first, over two lines."""
@@ -274,11 +240,6 @@ the pump} is small.
 """)
         self.assert_from(page, "of heat", {4})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="a word cut in the source is asked for only when no whole one is near",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_word_cut_by_a_comment_sign_is_not_the_same_word_before_it(self) -> None:
         """A word that a % at the end of a line joins, after the same word whole."""
@@ -291,9 +252,6 @@ ld result of the wall.
 """)
         self.assert_from(page, "field", {4, 5}, nth=3)
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="the .ent file of the notes is not one read right back"
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_the_text_of_an_endnote_has_an_answer(self) -> None:
         """The endnotes package prints the notes from a file it wrote: they are of the line of \\endnote."""
@@ -308,11 +266,6 @@ The wall is cold.\endnote{A model of energy in winter.} It loses heat.
 """)
         self.assert_from(page, "model of energy in winter.", {4})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="a text laid on its own has to weigh more than a short name or a date",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_short_author_and_a_date_on_a_title_page_have_an_answer(self) -> None:
         """A report prints its title on a page of its own, where each part of it is looked for alone."""
@@ -328,11 +281,6 @@ The wall is cold.\endnote{A model of energy in winter.} It loses heat.
         self.assert_from(page, "Ann Lee", {3})
         self.assert_from(page, "May 2026", {4})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="a head is answered only when its words stand in one place of the text",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_running_head_has_an_answer_when_the_text_repeats_the_heading(self) -> None:
         """A running head is of its heading, also where a sentence says the same words."""
@@ -348,11 +296,6 @@ The heat balance of a wall is simple.
         )
         self.assert_from(page, "HEAT BALANCE", {4})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="text that ends where its page does is taken for a head, and found twice",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_page_that_ends_on_its_only_line_has_an_answer_when_it_repeats_itself(self) -> None:
         """A paragraph of three rows on one source line that ends with \\clearpage: every row is of that line."""
@@ -364,11 +307,6 @@ The heat balance of a wall is simple.
 """)
         self.assert_from(page, sentence, {3})
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="nothing bounds what a float may print from above, so all before it may",
-    )
     @needs_tex("pdflatex", "pdftotext")
     def test_a_caption_is_not_also_the_heading_that_says_the_same(self) -> None:
         """The words after "Figure 1:" are of the \\caption alone."""
