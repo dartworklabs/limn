@@ -1111,6 +1111,67 @@ class ManuscriptRevisions(Base):
                     self.assertIn(word, text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_manuscripts_own_error_does_not_cost_its_comparison(self):
+        """A manuscript with a TeX error has a PDF on the screen, as TeX goes on behind the error; its comparison stopped at
+        it, so no commit had a picture until the error was gone. The picture comes and its warnings name the error."""
+        for name, broken, error in (
+            ("unknown command", "\\gone{} ", "Undefined control sequence \\gone"),
+            ("missing picture", "\\includegraphics{gone} ", "LaTeX Error: File `gone' not found."),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n%sThe %s.\n\\end{document}\n"
+                )
+                self.commit_main(doc % (broken, "oldword"), "first")
+                built, job = self.build_comparison(self.commit_main(doc % (broken, "newword"), "a word"))
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                self.assertIn(revision_execution.OWN_ERRORS_NOTE % error, built.warnings)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_an_error_the_marks_bring_still_ends_the_comparison(self):
+        """Marks where TeX takes none are an error the manuscript does not have. Whether or not it has another one of its
+        own, such a picture is not shown."""
+        for own in ("", "\\gone{} "):
+            with self.subTest(own=own):
+                doc = "\\documentclass{article}\n\\begin{document}\n%s\\rule{%s}{1cm} The %s.\n\\end{document}\n"
+                self.commit_main(doc % (own, "1cm", "oldword"), "first")
+                head = self.commit_main(doc % (own, "2cm", "newword"), "a word")
+                work = Path(tempfile.mkdtemp(prefix="work-", dir=self.repo))
+                spec = revision_spec(head)
+                for side, commit in (("old", spec.base), ("new", spec.head)):
+                    self.assertIsNone(revision_execution.revision_snapshot(spec, commit, work / side))
+                (work / "names.txt").write_text("rule\n")
+                force = ["--append-textcmd=/work/names.txt", "--append-context2cmd=rule"]
+                built = revision_execution._diff_and_build(spec, work, work, 60, force, "")
+                self.assertEqual(built, revisions.StepFailed("compile_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_whose_numbers_never_settle_is_compared(self):
+        """latexmk gives up on a document that writes other references on every pass, though each pass makes a PDF."""
+        flip = "\\makeatletter\\@ifundefined{flip}{\\immediate\\write\\@auxout{\\gdef\\string\\flip{}}}{}\\makeatother "
+        doc = "\\documentclass{article}\n\\begin{document}\n" + flip + "The %s.\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, _ = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNSETTLED_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_included_chapter_the_commit_lacks_is_named(self):
+        """TeX only warns of an \\include it has no file for, so such a manuscript has a PDF without the chapter; it had no
+        comparison. The comparison comes, and its warnings name the chapter that is not in it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\include{parts/gone}\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.MISSING_FILES_NOTE % "parts/gone.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
         \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its
@@ -1129,12 +1190,11 @@ class ManuscriptRevisions(Base):
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_a_comparison_never_builds_without_a_file_the_document_reads(self):
         """A file the document reads and its commit does not hold ends in diff_failed, whose text names a missing file,
-        and never in a PDF that is silently short of it: an \\input, an \\include (a warning to TeX, no error), and an
-        \\input only the old side lacks, whose text would all look new."""
+        and never in a PDF that is silently short of it: an \\input, and an \\input only the old side lacks, whose text
+        would all look new. (An \\include is a warning to TeX: test_an_included_chapter_the_commit_lacks_is_named.)"""
         doc = "\\documentclass{article}\n\\begin{document}\n%s\n%s sentence.\n\\end{document}\n"
         for name, read, files in (
             ("input", "\\input{gone}", {}),
-            ("include", "\\include{gone}", {}),
             ("input the old side lacks", "\\input{late}", {"late.tex": b"Written later.\n"}),
         ):
             with self.subTest(name=name):
@@ -1371,11 +1431,11 @@ class ManuscriptRevisions(Base):
 
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_a_comparison_that_does_not_build_is_retried_only_after_a_text_command_run(self):
-        """A new side that does not compile fails either way. Without text commands the one run is already plain
+        """A new side that TeX makes no PDF of (it asks the terminal, an error it cannot pass) fails either way. Without text commands the one run is already plain
         latexdiff's, so it is not repeated (no fallback line in the log); with a list the plain run follows, and its
         failure, compile_failed, is the answer."""
         self.commit_main(SEE_ALSO, "cross-reference")
-        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\undefinedcommand newopening"), "break the build")
+        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\read -1 to \\x newopening"), "break the build")
         for forced, retried in (((), False), (("see",), True)):
             with self.subTest(forced=forced):
                 built, dest = self.build_comparison(head, forced=forced)
