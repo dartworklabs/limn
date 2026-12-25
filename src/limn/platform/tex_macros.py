@@ -32,11 +32,13 @@ _SPECIFIER = re.compile(r"[a-zA-Z]")
 class Definition:
     """A command or an environment that the manuscript defines: the code its call runs, that its \\end runs, and the
     arguments it takes in order, "m" for one in braces and "o" for one in brackets. In the code the letter chr(GIVEN + n)
-    stands for the nth argument."""
+    stands for the nth argument. defaults: the code that stands for an argument in brackets that a call does not give, by
+    its number, the first 1."""
 
     code: str
     ends: str = ""
     takes: str = ""
+    defaults: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,16 +113,20 @@ def _taken(count: str | None, default: str | None) -> str:
     return "o" * (default is not None and number > 0) + "m" * (number - (default is not None and number > 0))
 
 
-def _specified(specifiers: str) -> str:
-    """The arguments a \\NewDocumentCommand takes by its list of them, such as "s O{} m"."""
-    out: list[str] = []
+def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """The arguments a \\NewDocumentCommand takes by its list of them, such as "s O{} m", and what stands for each that has a
+    default (Definition)."""
+    out = ""
+    defaults: list[tuple[int, str]] = []
     depth = 0
     for at, letter in enumerate(specifiers):
         depth += (letter == "{") - (letter == "}")
         if depth or _SPECIFIER.fullmatch(letter) is None or specifiers[at - 1 : at] == "\\":
             continue
-        out.append("m" if letter in "mrRvb" else "" if letter in "st" else "o")
-    return "".join(out)
+        out += "m" if letter in "mrRvb" else "" if letter in "st" else "o"
+        if letter == "O" and (default := _code(_Text(specifiers, at + 1).group())):
+            defaults.append((len(out), default))
+    return out, tuple(defaults)
 
 
 def _code(body: str | None) -> str | None:
@@ -128,17 +134,24 @@ def _code(body: str | None) -> str | None:
     return None if body is None else _PARAMETER.sub(lambda found: chr(GIVEN + int(found[1])), body).replace("\n", " ")
 
 
+def _first(default: str | None) -> tuple[tuple[int, str], ...]:
+    """What stands for the first argument when it is not given (Definition)."""
+    return ((1, code),) if (code := _code(default)) else ()
+
+
 def _command(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None:
     """The command that a \\newcommand, a \\def or their like defines, by name."""
     name = text.name(_NAME_IN_BRACES if found["named"] else _NAME)
+    defaults: tuple[tuple[int, str], ...] = ()
     if found["latex"]:
-        takes = _taken(text.option(), text.option())
+        count, default = text.option(), text.option()
+        takes, defaults = _taken(count, default), _first(default)
     elif found["xparse"]:
-        takes = _specified(text.group() or "")
+        takes, defaults = _specified(text.group() or "")
     else:
         takes = "m" * text.before_group().count("#")
     code = _code(text.group())
-    return None if not name or code is None else (name, Definition(code, takes=takes))
+    return None if not name or code is None else (name, Definition(code, takes=takes, defaults=defaults))
 
 
 def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None:
@@ -151,9 +164,13 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
         return (
             None if not name or title is None else (name, Definition(f"{title} \\ref{{}} {chr(GIVEN + 1)}", takes="o"))
         )
-    takes = _taken(text.option(), text.option()) if found["environment"] else _specified(text.group() or "")
+    if found["environment"]:
+        count, default = text.option(), text.option()
+        takes, defaults = _taken(count, default), _first(default)
+    else:
+        takes, defaults = _specified(text.group() or "")
     begins, ends = _code(text.group()), _code(text.group())
-    return None if not name or begins is None else (name, Definition(begins, ends or "", takes))
+    return None if not name or begins is None else (name, Definition(begins, ends or "", takes, defaults))
 
 
 def definitions(files: Iterable[str]) -> Definitions:

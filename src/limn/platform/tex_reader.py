@@ -266,12 +266,14 @@ Part = Lent | Given | Begins | Ends
 @dataclass(frozen=True, slots=True)
 class Template:
     """What a call of a manuscript's own command or environment puts in, in order; what the \\end of the environment does;
-    the arguments it takes (Definition); and whether a heading or a caption is made of them."""
+    the arguments it takes (Definition); whether a heading or a caption is made of them; and what stands for an argument
+    in brackets that a call does not give, by its number."""
 
     parts: tuple[Part, ...]
     ends: tuple[Part, ...] = ()
     takes: str = ""
     heads: bool = False
+    defaults: Mapping[int, tuple[Part, ...]] = field(default_factory=dict)
 
     def prints(self, number: int) -> bool:
         """Whether the argument of that number is printed."""
@@ -302,11 +304,12 @@ class Templates(Protocol):
 
 @dataclass(slots=True)
 class _Expansion:
-    """A call of one of the manuscript's own while its arguments are read: how many parts of its template were put in, how
-    many of its arguments were read, the number of the first atom printed since the call, and of each argument that was
-    given the atoms it printed."""
+    """A call of one of the manuscript's own while its arguments are read: its place, the number of the first atom printed
+    since the call, how many parts of its template were put in, how many of its arguments were read, and of each argument
+    that was given the atoms it printed."""
 
     template: Template
+    place: int
     start: int
     done: int = 0
     taken: int = 0
@@ -627,7 +630,7 @@ class Reader:
             self._print(place, "")
         else:
             self.heads = self.heads or own.heads
-            call.own = _Expansion(own, len(self.printed.texts))
+            call.own = _Expansion(own, place, len(self.printed.texts))
             self._go_on(call.own, place)
         if name in SETS_APART:
             for texts in (self.listed, self.kept, self.moved):
@@ -665,7 +668,7 @@ class Reader:
             if isinstance(part, Given) and part.number > own.taken:
                 return
             own.done += 1
-            self._put_in(part, place)
+            self._put_in(own, part, place)
 
     def _finish(self, own: _Expansion) -> None:
         """Put in what is left of own's text: no more arguments come."""
@@ -673,7 +676,7 @@ class Reader:
         parts = own.template.parts
         if own.template.is_in_turn:
             for part in parts[own.done :]:
-                self._put_in(part, place)
+                self._put_in(own, part, place)
             own.done = len(parts)
             return
         texts = self.printed
@@ -687,20 +690,22 @@ class Reader:
         for part in parts:
             for text, written, lent in held.get(part.number, ()) if isinstance(part, Given) else ():
                 self._print(place, text, written=written, lent=lent)
-            self._put_in(part, place)
+            self._put_in(own, part, place)
         own.done = len(parts)
 
-    def _put_in(self, part: Part, place: int) -> None:
-        """Put in a part of a definition's text that is no argument."""
+    def _put_in(self, own: _Expansion, part: Part, place: int) -> None:
+        """Put in at place a part of the text of own that its arguments do not hold: what the definition prints itself, by
+        the call, on whose first line it is asked for, or what stands for an argument that was not given."""
         match part:
             case Lent(text):
-                self._print(place, text, lent=True)
+                self._print(place, text, written=own.place, lent=True)
             case Begins(name):
                 self._environment(True, name, place)
             case Ends(name):
                 self._environment(False, name, place)
-            case Given():
-                pass
+            case Given(number):
+                for default in () if number in own.given else own.template.defaults.get(number, ()):
+                    self._put_in(own, default, place)
         self._part()
 
     def _environment(self, begins: bool, name: str, place: int) -> None:
@@ -720,14 +725,16 @@ class Reader:
             )
             call = _Call(place, "begin", ENVIRONMENT_KEYS.get(name, 0))
             if own is not None:
-                call.own = _Expansion(own, len(self.printed.texts))
+                call.own = _Expansion(own, place, len(self.printed.texts))
                 self._go_on(call.own, place)
             if not silent and not math:
                 self._stored = _Stored(place if self._stored is None else min(place, self._stored.place), lasts=True)
             self._call = call
             return
-        for part in () if own is None else own.ends:
-            self._put_in(part, place)
+        if own is not None:
+            ended = _Expansion(own, place, len(self.printed.texts))
+            for part in own.ends:
+                self._put_in(ended, part, place)
         if math and bare not in SILENT_ENVIRONMENTS:
             self._print(place, "")  # an equation's number
         if self._close(f"e:{name}", place) is None:
@@ -808,6 +815,7 @@ class Reader:
             takes = own.template.takes
             while own.taken < len(takes) and takes[own.taken] == "o":
                 own.taken += 1  # an argument in brackets that was not given
+                self._go_on(own, place)
             if own.taken >= len(takes):  # all were given: a group of the text's own
                 self._over()
                 self._open("}", place)

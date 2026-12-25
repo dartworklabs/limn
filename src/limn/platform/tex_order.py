@@ -206,8 +206,9 @@ class _Own:
         self._depth += 1
         begins, heads = self._parts(definition.code)
         ends, _ = self._parts(definition.ends)
+        defaults = {number: self._parts(code)[0] for number, code in definition.defaults}
         self._depth -= 1
-        known = self._known[key] = Template(begins, ends, definition.takes, heads)
+        known = self._known[key] = Template(begins, ends, definition.takes, heads, defaults)
         return known
 
     def _parts(self, code: str) -> tuple[tuple[Part, ...], bool]:

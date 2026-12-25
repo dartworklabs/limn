@@ -353,7 +353,8 @@ class Laying:
 
     def _is_in_place(self, atom: int) -> bool:
         """Whether TeX sets atom where it read it, no text that it kept."""
-        return self._order.atoms.places[atom] == self._order.atoms.written[atom]
+        atoms = self._order.atoms
+        return atoms.lent[atom] or atoms.places[atom] == atoms.written[atom]
 
     def _value(self, laid: Iterable[Sequence[Sequence[int]]]) -> float:
         """What words weigh as they are laid, and those that stand one right after another."""
