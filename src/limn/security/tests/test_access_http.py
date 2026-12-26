@@ -276,7 +276,7 @@ class AccessHttp(AccessBase):
         """Changing a role and removing a member take effect on the next request; an absent member answers ok false."""
         self.manage()
         code, d = self.call("POST", "/api/members/role", {"login": "bob@example.com", "role": "viewer"}, ALICE)
-        self.assertEqual((code, d["member"]["role"]), (200, "viewer"))
+        self.assertEqual((code, d["ok"], d["member"]["role"]), (200, True, "viewer"))
         self.assertEqual(self.call("POST", "/api/pin", {"file": str(self.main), "lo": 4, "hi": 5}, BOB)[0], 403)
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
         self.assertEqual((code, d["ok"], d["member"]["login"]), (200, True, "bob@example.com"))

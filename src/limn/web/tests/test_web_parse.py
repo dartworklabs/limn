@@ -293,6 +293,15 @@ class Fields(unittest.TestCase):
         reply, ref = lifecycle_input.parse_close_body({"reply": " ", "ref": "PR #1"})
         self.assertEqual((reply, ref), (None, "PR #1"))
 
+    def test_the_texts_of_a_close_are_taken_up_to_their_limits(self):
+        """A reply of 500 characters and a ref of 80 (docs/handbook/api.md), a done_at of 64; one more is refused."""
+        full = lifecycle_input.parse_close_body({"reply": "r" * 500, "ref": "f" * 80})
+        self.assertEqual(full, lifecycle_input.CloseBody("r" * 500, "f" * 80))
+        for body, reason in (({"reply": "r" * 501}, "reply_too_long"), ({"ref": "f" * 81}, "ref_too_long")):
+            self.assertEqual(lifecycle_input.parse_close_body(body).reason, reason)
+        self.assertEqual(lifecycle_input.parse_confirm({"done_at": "d" * 64}), "d" * 64)
+        self.assertEqual(lifecycle_input.parse_confirm({"done_at": "d" * 65}).reason, "bad_done_at")
+
     def test_close_changes_resolve_inside_the_root(self):
         """Paths are resolved against the root and must stay in it; the first bad item is named."""
         with tempfile.TemporaryDirectory() as tmp:
