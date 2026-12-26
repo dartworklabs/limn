@@ -613,6 +613,14 @@ def test_a_text_that_was_moved_as_one_is_told_by_its_order():
     assert [how for _, how in came] == ["written 1", "written 1", "written 2", "written 3", "written 3"]
 
 
+def test_a_word_printed_out_of_its_turn_does_not_make_a_picture_of_the_text_in_a_box():
+    """A box may print a word at its head that the source holds at its end. The numbers in the paragraph below are still
+    told by the words beside them."""
+    lines = ("walls hold 6 long rows", "made with plain brick beside", "paper and 6 wide doors answer")
+    came = told(["answer", *lines[:2], "paper and 6 wide doors"], *lines, unit=-1)
+    assert [how for word, how in came if word == "6"] == ["written 1", "written 3"]
+
+
 def test_labels_that_say_nothing_on_their_own_may_be_of_every_line_of_the_picture():
     """Nothing tells whether the letters of a circuit stand in the order of the source."""
     circuit = ("\\draw (0,0) to[l=$V_0$] (0,3)", "to[l=$R_1$] (3,3)", "to[l=$C_2$] (3,0)", "-- (0,0);")

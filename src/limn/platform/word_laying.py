@@ -39,6 +39,7 @@ JUMP_COST = 8.0  # what a way weighs less for each row at which it goes on with 
 # is never laid there at the cost of a word that stands where it may have been read.
 UNWRITTEN_WEIGHT, UNWRITTEN_WEIGHT_OF_HELD = 1.0, 0.5
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
+TEXT_ORDER_MIN = 0.9  # the share of the words in a box that are laid in their order at least where it holds a text
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
 SOLID_WEIGHT_MIN = 18.0  # what words laid right beside each other weigh at least that no text elsewhere is looked for
 # What a text elsewhere weighs more at least than its words where they are laid on others that TeX kept: two pairs in a row.
@@ -1065,9 +1066,9 @@ class Laying:
     def _is_drawn(self, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
         """Whether the unit is of the labels of a picture, of which no word says what stands before or behind another: words
         of which only the box around them is known (their unit is below 0), and nothing says that the source holds them in
-        the order of the page. That is said by those that say something on their own, where each that the source holds is
-        laid in that order: a coloured box that was moved the same way holds a text. Where there are none of these, it is
-        said by half of the rest."""
+        the order of the page. That is said by those that say something on their own, where nearly all that the source holds
+        (TEXT_ORDER_MIN) are laid in that order: a coloured box that was moved the same way holds a text, and may print a
+        word of it out of its turn. Where there are none of these, it is said by half of the rest."""
         if self._words[0].unit >= WHOLE_PAGE or self._words[0].furniture:
             return False
         held = [
@@ -1077,7 +1078,11 @@ class Laying:
             if atoms or self._whole(run, self._atoms)
         ]
         telling = [in_order for is_telling, in_order in held if is_telling]
-        return not all(telling) if telling else 2 * sum(in_order for _, in_order in held) < len(held)
+        return (
+            sum(telling) < TEXT_ORDER_MIN * len(telling)
+            if telling
+            else 2 * sum(in_order for _, in_order in held) < len(held)
+        )
 
     def _drawn_at(self, word: PlacedWord, held: Iterable[int]) -> tuple[set[int], bool]:
         """The places a label of a picture may have come from, and whether that is one for sure: those where the source
