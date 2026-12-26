@@ -69,8 +69,8 @@ def shown_source_newer(D: BuildDoc, pages: Path, mtime: float) -> float:
 
 
 Judge: TypeAlias = Callable[[BuildDoc, Path], bool | None]
-"""Does the manuscript differ from what the build of a page folder read (limn.builds.engine.outdated)? None when that
-build does not say what it read; times decide then."""
+"""Does the manuscript differ from what the build of a page folder read (limn.builds.page_validity.outdated)? None when
+that build does not say what it read; times decide then."""
 
 
 def by_times_alone(_doc: BuildDoc, _pages: Path) -> bool | None:

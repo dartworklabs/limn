@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from limn.builds import document_store, run
 from limn.builds.answer import build_failure_log
+from limn.builds.cold_recipe import asked_engine
 from limn.builds.contracts import (
     DocumentBuildQueries,
     EntryMarkComputation,
@@ -20,11 +21,12 @@ from limn.builds.contracts import (
     RevisionBuildQueries,
 )
 from limn.builds.document_store import BuildStateHolder
-from limn.builds.engine import Checkout, asked_engine, outdated
 from limn.builds.engine_ask_parse import EngineName
 from limn.builds.figure import LocalPublication
 from limn.builds.mark_store import RangeBoxCache
 from limn.builds.page_folder_store import PageFolderCache
+from limn.builds.page_publication_service import Checkout
+from limn.builds.page_validity import outdated
 from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
@@ -95,8 +97,8 @@ class BuildCommands:
         """Restore and, when needed, build one document during startup. A failed build refuses the start only when
         the document has no pages to show; beside its last pages the failure is a build state (GET /api/build), and its
         log goes to standard error for whoever started the server in a terminal. Pages in the unversioned folder of the
-        oldest layout name no manuscript (engine.check_startup_publication), so they are no reason to start. Only a
-        waited-for build fails here."""
+        oldest layout name no manuscript (page_validity.check_startup_publication), so they are no reason to start. Only
+        a waited-for build fails here."""
         result = self._requests.init_doc(doc, no_build, wait)
         refusal = None
         if isinstance(result, FailedBuild):
@@ -146,8 +148,9 @@ class BuildSubsystem:
     # root (BuildQueries.source_reads). The composition root hands it to the document selector, which tells LaTeX
     # documents on one folder apart by it (limn.runtime.documents.BuildReads).
     source_reads: Callable[[Doc], frozenset[str]] = lambda doc: frozenset()
-    # Which TeX engine a manuscript asks for by the text of its main file and of its latexmkrc (engine.asked_engine).
-    # The composition root hands it to the comparison of two commits, which declares its shape as AskedEngine.
+    # Which TeX engine a manuscript asks for by the text of its main file and of its latexmkrc
+    # (cold_recipe.asked_engine). The composition root hands it to the comparison of two commits, which declares its
+    # shape as AskedEngine.
     asked_engine: Callable[[str, str], EngineName | None] = asked_engine
 
 

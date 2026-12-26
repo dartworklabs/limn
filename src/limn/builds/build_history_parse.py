@@ -30,7 +30,7 @@ def previous_build(names: Iterable[str], current: str) -> str | None:
 
     commit_pages keeps current and the one it replaced, so this is that replaced build. A directory newer than current
     - an import that has published its folder and not yet moved pages.cur - is never the previous build. Names are
-    ordered by _build_order, the order _new_build_name gives them."""
+    ordered by _build_order, the order page_publication_service.new_build_name gives them."""
     if not valid_build_name(current):
         return None
     now = _build_order(current)

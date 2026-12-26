@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn import server as composition
-from limn.builds import engine
+from limn.builds import latex_build
 from limn.revisions.jobs import RunningComparison
 from limn.runtime.activity import RequestActivity, StatusReporter
 from limn.runtime.startup import StartupRefused, app_version
@@ -74,7 +74,7 @@ def test_builds_without_a_live_http_request_report_busy(server_args, tmp_path, r
     if not comparison:
         (tmp_path / "paper" / "main.tex").write_text(TEX, encoding="utf-8")
         server_args.extend(["--doc", "paper=Article:main.tex"])
-        monkeypatch.setattr(engine, "run_logged", hold_compiler)
+        monkeypatch.setattr(latex_build, "run_logged", hold_compiler)
     started = composition.start(composition.build_arg_parser().parse_args(server_args))
     assert not isinstance(started, StartupRefused)
     try:

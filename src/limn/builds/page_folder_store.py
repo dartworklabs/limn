@@ -19,10 +19,11 @@ from limn.builds.values import INCH_M, Json
 from limn.platform.files import atomic_write
 from limn.platform.values import is_int
 
-# A held page directory that is neither current nor previous is slimmed instead of deleted (engine.commit_pages,
-# limn.builds.holds): its page images go, its PDF, SyncTeX, recorder files, source record (limn.builds.built_source)
-# and figure map stay, so POST /api/pick and POST /api/pin still resolve against it. SLIM_NAME records the pixel size of every page image it had, written
-# before the images are removed; its presence marks the directory as slimmed.
+# A held page directory that is neither current nor previous is slimmed instead of deleted
+# (page_publication_service.commit_pages, limn.builds.hold_store): its page images go, its PDF, SyncTeX, recorder files,
+# source record (limn.builds.built_source) and figure map stay, so POST /api/pick and POST /api/pin still resolve
+# against it. SLIM_NAME records the pixel size of every page image it had, written before the images are removed; its
+# presence marks the directory as slimmed.
 SLIM_NAME = "slim.json"
 
 
@@ -76,8 +77,8 @@ CONTENTS_NAME = "contents.txt"
 
 def _png_head(path: Path) -> tuple[int, int, int | None]:
     """(width, height) in pixels from a PNG's IHDR chunk (bytes 16-24) and the dpi it was drawn at, from the pHYs chunk
-    right behind it (limn.builds.png.png_from_ppm truncates it to pixels per metre), None without one there. Raises
-    OSError when the file cannot be read and struct.error when it is shorter than a PNG header."""
+    right behind it (limn.builds.png_parse.png_from_ppm truncates it to pixels per metre), None without one there.
+    Raises OSError when the file cannot be read and struct.error when it is shorter than a PNG header."""
     with path.open("rb") as fh:
         head = fh.read(50)
     w, h = struct.unpack(">II", head[16:24])
@@ -163,11 +164,12 @@ class PageFolderCache:
 
     An entry is keyed by the document's state folder (Doc.dir, docs/<key>/) and the build's name, and holds that
     folder's FolderPages. No stat and no clock is part of the key, because nothing is checked: a stamped page folder
-    (pages-<14 digits>[-<n>]) is written whole under a hidden name and renamed into place (engine.render_pages), its
-    name is never given to another build (engine._new_build_name), and while it is on screen nothing writes to it.
-    The same rule lets a browser keep /pages/<build>/<page> for a year (docs/handbook/api.md). So an entry is what a
-    fresh read of the folder would give and a warm cache answers what a cold one does. Sizes are kept in pixels and
-    turned into points at the dpi of the images or the one asked for, so the dpi is not part of the key either.
+    (pages-<14 digits>[-<n>]) is written whole under a hidden name and renamed into place
+    (page_publication_service.render_pages), its name is never given to another build
+    (page_publication_service.new_build_name), and while it is on screen nothing writes to it. The same rule lets a
+    browser keep /pages/<build>/<page> for a year (docs/handbook/api.md). So an entry is what a fresh read of the folder
+    would give and a warm cache answers what a cold one does. Sizes are kept in pixels and turned into points at the dpi
+    of the images or the one asked for, so the dpi is not part of the key either.
 
     A read is kept only when all three hold, and is answered either way:
 
@@ -175,7 +177,7 @@ class PageFolderCache:
     - the read was whole: at least one page name, and every image sized. An image that could not be read may be one
       failed read, which the next request should not inherit.
     - pages.cur still names that build after the read. A page swap during the read may be deleting the folder being
-      read (engine.commit_pages), and half a listing must not be kept as the folder's.
+      read (page_publication_service.commit_pages), and half a listing must not be kept as the folder's.
 
     It is asked about the build on screen only: by the build queries' summaries, and by whatever resolves a request
     against that build's page sizes (sizes: a pick, a pin's page check, the marks of a range, a pair place). Another

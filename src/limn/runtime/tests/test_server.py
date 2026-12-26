@@ -33,7 +33,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import build_history_store, document_store, engine as build_engine, page_folder_store, published_maps
+from limn.builds import build_history_store, document_store, page_folder_store, pdf_document_service, published_maps
 from limn.builds.answer import diet_log
 from limn.builds.figure_map import FigureMap, MapRejected, parse_map
 from limn.builds.service import BuildRequests
@@ -1902,18 +1902,18 @@ class MultiDoc(Base):
     @needs_tex("pdftoppm")
     def test_view_only_pdf_renders_and_rerenders_on_change(self):
         rv = self.rv
-        self.assertTrue(build_engine.pdf_changed(rv))  # not rendered yet
+        self.assertTrue(pdf_document_service.pdf_changed(rv))  # not rendered yet
         res = ps.APP.build_requests.tracked(rv)
         self.assertIsInstance(res, BuildOk, res)
         first = document_store.cur_pages(rv).name
         self.assertTrue((document_store.cur_pages(rv) / "review.pdf").is_file())
-        self.assertFalse(build_engine.pdf_changed(rv))
+        self.assertFalse(pdf_document_service.pdf_changed(rv))
         self.assertFalse(
-            build_engine.refresh_pdf_doc(rv, ps.APP.build_requests.build_async)
+            pdf_document_service.refresh_pdf_doc(rv, ps.APP.build_requests.build_async)
         )  # unchanged, so it doesn't redraw
         self.pdf.write_bytes(MINI_PDF.replace(b"Reviewer one", b"Reviewer two"))
         os.utime(self.pdf, (time.time() + 3, time.time() + 3))
-        self.assertTrue(build_engine.pdf_changed(rv))
+        self.assertTrue(pdf_document_service.pdf_changed(rv))
         # a render within the same second still gets a page directory of its own (test_build.Outcomes)
         res = ps.APP.build_requests.tracked(rv)
         self.assertIsInstance(res, BuildOk)

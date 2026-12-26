@@ -16,7 +16,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from unittest import mock
 
-from limn.builds import built_source, document_store, holds, page_folder_store
+from limn.builds import built_source, document_store, hold_store, page_folder_store
 from limn.builds.values import BuildOk
 from limn.pins.location import (
     http as location_http,
@@ -451,7 +451,7 @@ class RealBuild(Base):
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         first = document_store.cur_pages(self.D).name
         self.assertTrue((self.D.dir / first / built_source.SOURCE_NAME).is_file())
-        holds.set_hold(self.D, first, 1.0, "agent")  # keeps the first build's folder through the two rebuilds
+        hold_store.set_hold(self.D, first, 1.0, "agent")  # keeps the first build's folder through the two rebuilds
         before = pick(self.drag(first))
         dragged = self.raw_lines(before)
         # the drag is over the first paragraph's printed line

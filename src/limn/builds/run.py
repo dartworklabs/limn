@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from limn.builds import build_history_store, document_store, engine, page_folder_store, source_mtime_store
+from limn.builds import build_history_store, document_store, page_folder_store, pdf_document_service, source_mtime_store
 from limn.builds.completion import compiled_mtime, kept_publication, project_completion
 from limn.builds.document_store import BuildDoc
 from limn.builds.values import (
@@ -70,7 +70,7 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     if D.renders_in_browser:
         return False
     if D.watches_files:
-        if engine.pdf_changed(D):
+        if pdf_document_service.pdf_changed(D):
             return True
         if D.withheld_pages is not None and document_store.last_build_failed(D):
             return False

@@ -4,6 +4,7 @@ The rules are tested as values. The rounds run the real watch, the real pull of 
 compile step; only the compiler process is a stand-in, which counts how often it is started.
 """
 
+import shutil
 import threading
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from limn.builds import document_store, engine as build_engine, office_container_service as office
+from limn.builds import document_store, latex_build, mapped_build, office_container_service as office
 from limn.builds.retry_rules import FIRST_PAUSE_S, LONGEST_PAUSE_S, MACHINE_FAILED, Passing, Settled, judge, pause_over
 from limn.builds.values import BuildAborted, BuildFailed, CopyFailed
 from limn.platform import git as gitrun
@@ -128,7 +129,7 @@ class RoundsAfterAFailure(Base):
         self.output, self.late, self.runs = "! Undefined control sequence.", False, 0
         self.clock = Clock()
         ps.APP.build_requests.failures.clock = self.clock
-        patch = mock.patch.object(build_engine, "run_logged", side_effect=self.compile)
+        patch = mock.patch.object(latex_build, "run_logged", side_effect=self.compile)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -217,7 +218,7 @@ class RoundsAfterAFailure(Base):
             (Path(cwd) / "main.fls").write_text("PWD %s\nINPUT %s\n" % (cwd, style), encoding="utf-8")
             return write(cmd, cwd, timeout, env)
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=reading):
+        with mock.patch.object(latex_build, "run_logged", side_effect=reading):
             self.round()
             self.round()
             self.assertEqual(self.runs, 1)
@@ -261,8 +262,8 @@ class WatchedInput(Base):
             return None, "", True
 
         with (
-            mock.patch.object(build_engine, "run_logged", side_effect=late),
-            mock.patch.object(build_engine.shutil, "which", side_effect=lambda name: "/tools/" + name),
+            mock.patch.object(mapped_build, "run_logged", side_effect=late),
+            mock.patch.object(shutil, "which", side_effect=lambda name: "/tools/" + name),
             mock.patch.object(requests, "build_async", side_effect=requests.build_all),
         ):
             requests.build_all(doc)

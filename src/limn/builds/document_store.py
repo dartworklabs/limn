@@ -134,7 +134,7 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def holds_lock(self) -> threading.Lock:
         """Guards the read-modify-write of holds.json and the page-directory retention decided under it
-        (limn.builds.holds)."""
+        (limn.builds.hold_store)."""
         ...
 
     @property

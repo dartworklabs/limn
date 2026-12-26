@@ -197,8 +197,9 @@ def confirm_build(D: BuildDoc, name: str, src_mtime: float) -> None:
 
 
 def restate_fingerprint(D: BuildDoc, name: str, fingerprint: str) -> None:
-    """Build `name` was proved to be made from this fingerprint (engine.RegisteredPages.restated): record it there and
-    in its equals (source_parse.restated_builds). A history that cannot be read or written is left as it is."""
+    """Build `name` was proved to be made from this fingerprint (page_validity.RegisteredPages.restated): record it
+    there and in its equals (source_parse.restated_builds). A history that cannot be read or written is left as it
+    is."""
     with D.builds_lock:
         h = _history_for_write(D)
         if h is None:

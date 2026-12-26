@@ -23,10 +23,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import build_history_store, document_store, engine as build_engine, source_mtime_store
+from limn.builds import build_history_store, document_store, latex_build, manuscript_copy_service, source_mtime_store
 from limn.builds.values import BuildOk
 from limn.platform import git as gitrun
-from limn.platform.process import end_group
+from limn.platform.process import end_group, run_logged
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
@@ -1414,7 +1414,7 @@ class GitPullBuildIntegration(Base):
         # source after copy (while latex is compiling) means that edit wasn't part of this build, so the
         # "manuscript modified" badge must still show.
         set_config(git_pull=True)
-        original_run_logged = build_engine.run_logged
+        original_run_logged = run_logged
 
         def bump_then_run(cmd, cwd, timeout, **how):
             """Edit the source at the compile boundary, then run the real command."""
@@ -1430,7 +1430,7 @@ class GitPullBuildIntegration(Base):
 
         with (
             mock.patch.object(ps.APP.sync_service, "checkout", side_effect=fake_pull),
-            mock.patch.object(build_engine, "run_logged", side_effect=bump_then_run),
+            mock.patch.object(latex_build, "run_logged", side_effect=bump_then_run),
         ):
             res = ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertIsInstance(res, BuildOk)
@@ -1486,7 +1486,7 @@ class UpstreamCheckout(Base):
                 raise TimeoutError("test did not release compiler")
             return 1, "controlled compiler failure", False
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=compile_failure):
+        with mock.patch.object(latex_build, "run_logged", side_effect=compile_failure):
             try:
                 yield
             finally:
@@ -1680,7 +1680,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         with ps.APP.sync_service.checkout() as record:
             self.assertEqual(record["state"], "up_to_date")
         head = self._advance_upstream()
-        with mock.patch.object(build_engine, "run_logged", return_value=(1, "controlled failure", False)):
+        with mock.patch.object(latex_build, "run_logged", return_value=(1, "controlled failure", False)):
             result = requests.rebuild(docs[0], post_authority(requests, dict(LOCAL_ACTOR), "rebuild", docs[0]))
         self.assertEqual((result.pull["state"], result.pull["head_after"]), ("ok", head))
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
@@ -1705,7 +1705,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         so the next watch round still finds A behind Y and rebuilds it."""
         built, _ = self._two_documents()
         before = self._git(self.src, "rev-parse", "--short", "HEAD")
-        original = build_engine.run_logged
+        original = run_logged
         pulled = []
 
         def pull_then_compile(cmd, cwd, timeout, **how):
@@ -1714,7 +1714,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
                 pulled.append(self._other_rebuild_pulls())
             return original(cmd, cwd, timeout, **how)
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=pull_then_compile):
+        with mock.patch.object(latex_build, "run_logged", side_effect=pull_then_compile):
             res = ps.APP.build_requests.build_all(built)
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(pulled[0]["state"], "ok")
@@ -1728,7 +1728,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         A's copy is made, so A compiles and names one commit."""
         built, _ = self._two_documents()
         before = self._git(self.src, "rev-parse", "--short", "HEAD")
-        original = build_engine.copy_manuscript
+        original = manuscript_copy_service.copy_manuscript
         pulls: list = []
         racer: list[threading.Thread] = []
 
@@ -1750,7 +1750,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
 
         lock = ps.APP.RT.pull_share.lock
         try:
-            with mock.patch.object(build_engine, "copy_manuscript", side_effect=copy_while_another_pulls):
+            with mock.patch.object(latex_build, "copy_manuscript", side_effect=copy_while_another_pulls):
                 res = ps.APP.build_requests.build_all(built)
             racer[0].join(10)
         finally:

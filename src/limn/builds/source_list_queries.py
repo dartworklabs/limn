@@ -5,7 +5,7 @@ One source list (iter_sources) feeds the manuscript's mtime (limn.builds.source_
 build root (D.apart) - the figure-set files of a figure document's folder, a view-only PDF, and the main file of another
 LaTeX document: that document's re-render or edit is not an edit of this manuscript. Such a file the build on screen
 actually read stays in: latexmk's recorder file (<main>.fls) lists what pdflatex opened, and each build keeps its own next
-to its pages (limn.builds.engine.compile_tex), so the answer needs no field of builds.json
+to its pages (limn.builds.latex_build.compile_tex), so the answer needs no field of builds.json
 (limn.builds.build_inputs_queries)."""
 
 import contextlib

@@ -25,8 +25,10 @@ from unittest import mock
 from limn.builds import (
     build_inputs_queries,
     document_store,
-    engine as build_engine,
     freshness_queries,
+    latex_build,
+    manuscript_copy_service,
+    page_publication_service,
     run as build_run,
     source_list_queries,
     source_mtime_store,
@@ -436,7 +438,7 @@ class SourceList(Tree):
     def test_the_build_copy_lists_the_same_files_as_the_manuscript(self):
         """The rule is in paths relative to the build root, so the copy the build fingerprints and the tree src_mtime scans agree."""
         self.D.build.mkdir(parents=True)
-        build_engine.copy_manuscript(self.src, self.D.build, self.state)
+        manuscript_copy_service.copy_manuscript(self.src, self.D.build, self.state)
         self.assertEqual(self.listed(self.D.build), self.listed())
         self.assertEqual(
             self.listed(self.D.build, reads=frozenset({"figs/a.pdf"})), self.listed(reads=frozenset({"figs/a.pdf"}))
@@ -695,8 +697,8 @@ class Fingerprint(Tree):
                 ("hook", (self.D.dir / "pages.cur").read_text(encoding="utf-8"), (self.D.dir / BUILD0).exists())
             )
 
-        with mock.patch.object(build_engine, "run_git", run_git):
-            head = build_engine.commit_pages(self.D, self.D.dir / BUILD2, on_swap=hook)
+        with mock.patch.object(page_publication_service, "run_git", run_git):
+            head = page_publication_service.commit_pages(self.D, self.D.dir / BUILD2, on_swap=hook)
         self.assertEqual(head, "abc1234")
         self.assertEqual(seen, [("hook", BUILD2, True), ("git",)])
         self.assertFalse((self.D.dir / BUILD0).exists())
@@ -735,7 +737,7 @@ class Fingerprint(Tree):
     def copy_in_whole_seconds(self) -> None:
         """Copy the manuscript into D.build and truncate every file of the copy to a whole second."""
         self.D.build.mkdir(parents=True)
-        build_engine.copy_manuscript(self.src, self.D.build, self.state)
+        manuscript_copy_service.copy_manuscript(self.src, self.D.build, self.state)
         for p in self.D.build.rglob("*"):
             if p.is_file():
                 os.utime(p, (int(p.stat().st_mtime), int(p.stat().st_mtime)))
@@ -848,7 +850,7 @@ class Compiling(Tree):
             return build_run.run_tracked(
                 self.D,
                 self.state,
-                lambda: build_engine.compile_tex(self.D, self.cfg, None, force=force),
+                lambda: latex_build.compile_tex(self.D, self.cfg, None, force=force),
                 "t0",
                 build_failure_log,
             )
@@ -1052,7 +1054,7 @@ class Compile(Compiling):
     def exact_copy(self, after_copy=lambda: None, before_copy=lambda: None):
         """Patch the build's copy step to run before_copy right before the real copy and after_copy right after it. The
         copy keeps every mtime whole, also where the machine's rsync cuts them to seconds (macOS). A context manager."""
-        real = build_engine.copy_manuscript
+        real = manuscript_copy_service.copy_manuscript
 
         def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
             """The real copy between the two calls."""
@@ -1066,12 +1068,12 @@ class Compile(Compiling):
                     os.utime(copied, ns=(exact, exact))
             after_copy()
 
-        return mock.patch.object(build_engine, "copy_manuscript", copy)
+        return mock.patch.object(latex_build, "copy_manuscript", copy)
 
     def whole_second_copy(self, after_copy=None):
         """Patch the build's copy step so the copy keeps mtimes to whole seconds only, as the rsync of macOS does, and run
         `after_copy` (when given) once the copy is made. A context manager."""
-        real = build_engine.copy_manuscript
+        real = manuscript_copy_service.copy_manuscript
 
         def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
             """The real copy (keeping the warm byproducts it is told to), then every file of the copy truncated to a whole
@@ -1084,7 +1086,7 @@ class Compile(Compiling):
             if after_copy is not None:
                 after_copy()
 
-        return mock.patch.object(build_engine, "copy_manuscript", copy)
+        return mock.patch.object(latex_build, "copy_manuscript", copy)
 
     def test_a_copy_that_keeps_whole_seconds_does_not_cost_the_baseline_its_fraction(self):
         """On macOS the copy's mtimes lose their fraction. The baseline of a build that read figs/a.pdf is that file's mtime

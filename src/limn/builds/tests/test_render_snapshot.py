@@ -13,7 +13,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from limn.builds import build_history_store, document_store, engine, published_maps
+from limn.builds import (
+    build_history_store,
+    document_store,
+    page_drawing_service,
+    page_publication_service,
+    pdf_document_service,
+    published_maps,
+)
 from limn.builds.queries import BuildQueries
 from limn.builds.values import BuildFailed, BuildOk, BuildSkipped, PagesNotRendered
 from limn.runtime.documents import Doc, RunPaths
@@ -133,7 +140,7 @@ class RenderSnapshot(Base):
         path.write_bytes(raw)
         folder = self.root / ("reference-%d" % len(list(self.root.glob("reference-*"))))
         folder.mkdir()
-        self.assertIsNone(engine.draw_pages(path, folder, 72, 1))
+        self.assertIsNone(page_drawing_service.draw_pages(path, folder, 72, 1))
         return {page.name: page.read_bytes() for page in folder.glob("page-*.png")}
 
     def raced(self, mode, raw_b):
@@ -206,7 +213,7 @@ class RenderSnapshot(Base):
         self.assertEqual(result["result"]["src_hash"], captured_hash)
         self.assertEqual(build_history_store.load_builds(self.doc)["by"][name]["src_hash"], captured_hash)
         self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), captured_signature)
-        self.assertTrue(engine.pdf_changed(self.doc))
+        self.assertTrue(pdf_document_service.pdf_changed(self.doc))
         self.assert_named_pair(name, raw_a, expected_a)
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.doc, 15))
         current = document_store.cur_pages(self.doc)
@@ -216,8 +223,8 @@ class RenderSnapshot(Base):
         self.assertEqual(
             build_history_store.load_builds(self.doc)["by"][current.name]["src_hash"], self.fingerprint(raw_b)
         )
-        self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), engine.pdf_signature(self.doc))
-        self.assertFalse(engine.pdf_changed(self.doc))
+        self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), pdf_document_service.pdf_signature(self.doc))
+        self.assertFalse(pdf_document_service.pdf_changed(self.doc))
         self.assert_named_pair(name, raw_a, expected_a)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))
 
@@ -248,10 +255,10 @@ class RenderSnapshot(Base):
         self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))
-        self.assertFalse(engine.pdf_changed(self.doc))
+        self.assertFalse(pdf_document_service.pdf_changed(self.doc))
         replace_pdf(self.source, coloured_pdf(1, b"0 0 1"))
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.doc, 15))
-        self.assertFalse(engine.pdf_changed(self.doc))
+        self.assertFalse(pdf_document_service.pdf_changed(self.doc))
 
     @needs_tex("pdfinfo", "pdftoppm")
     def test_failed_pdf_remap_stays_empty_across_restart_until_the_watched_file_recovers(self):
@@ -382,7 +389,7 @@ class RenderSnapshot(Base):
     def test_companion_copy_failure_retains_previous_publication_and_cleans_staging(self):
         """An unreadable companion cannot publish a new named folder or replace the existing pointer."""
         name, raw, images = self.published(self.finish(self.child()))
-        result = engine.render_pages(self.doc, self.source, [self.root / "missing.aux"], 72)
+        result = page_publication_service.render_pages(self.doc, self.source, [self.root / "missing.aux"], 72)
         self.assertIsInstance(result, PagesNotRendered)
         self.assertEqual(result.kind, "pdf_copy")
         self.assertEqual(document_store.cur_pages(self.doc).name, name)
@@ -394,7 +401,7 @@ class RenderSnapshot(Base):
         """A source that disappears before capture fails as a copy error without exposing a partial build."""
         name, raw, images = self.published(self.finish(self.child()))
         self.source.unlink()
-        result = engine.render_pages(self.doc, self.source, [], 72)
+        result = page_publication_service.render_pages(self.doc, self.source, [], 72)
         self.assertIsInstance(result, PagesNotRendered)
         self.assertEqual(result.kind, "pdf_copy")
         self.assertEqual(document_store.cur_pages(self.doc).name, name)
@@ -406,7 +413,9 @@ class RenderSnapshot(Base):
         """Even an unexpected supplier exception removes the partial folder and leaves old URLs intact."""
         name, raw, images = self.published(self.finish(self.child()))
         with self.assertRaisesRegex(RuntimeError, "note supplier failed"):
-            engine.render_pages(self.doc, self.source, [], 72, notes=BrokenNotes({"recipe.json": "unused"}))
+            page_publication_service.render_pages(
+                self.doc, self.source, [], 72, notes=BrokenNotes({"recipe.json": "unused"})
+            )
         self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))

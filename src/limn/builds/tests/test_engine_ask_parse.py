@@ -1,11 +1,12 @@
-"""limn.builds.engine.asked_engine: which TeX engine a manuscript asks for, by the text of its main file and latexmkrc.
+"""limn.builds.cold_recipe.asked_engine: which TeX engine a manuscript asks for, by the text of its main file and
+latexmkrc.
 
 The engine line's own spellings are test_warm.py's EngineLine. Run: uv run pytest src/limn/builds/tests/test_engine_ask_parse.py
 """
 
 import unittest
 
-from limn.builds.engine import asked_engine
+from limn.builds.cold_recipe import asked_engine
 from limn.builds.engine_ask_parse import rc_pdf_mode
 
 

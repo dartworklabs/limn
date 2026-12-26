@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from limn import server as composition
-from limn.builds import engine, warm
+from limn.builds import cold_recipe, latexmk_service, warm
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
 from limn.runtime.documents import Doc, RunPaths
@@ -109,9 +109,15 @@ def published_manuscript(tmp_path):
     (pages / "page-1.png").write_bytes(blank_png(1250, 1600))
     doc.build.mkdir()
     (doc.build / doc.main_rel).write_text(TEX, encoding="utf-8")
-    magic = engine.magic_mode(doc)
+    magic = latexmk_service.magic_mode(doc)
     recipe = warm.recipe(
-        150, doc.main_rel, engine.latexmk_args(doc, magic), None, None, [], engine._cold_digest(doc, [], magic)
+        150,
+        doc.main_rel,
+        latexmk_service.latexmk_args(doc, magic),
+        None,
+        None,
+        [],
+        cold_recipe.cold_digest(doc, [], magic),
     )
     (pages / warm.RECIPE_NAME).write_text(json.dumps(recipe), encoding="utf-8")
     (state / "pages.cur").write_text(pages.name, encoding="utf-8")

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 
-from limn.builds import document_store, engine, source_parse
+from limn.builds import cold_recipe, document_store, source_parse
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
@@ -142,7 +142,7 @@ class StartupPublication(Base):
         doc = ps.APP.docs[0]
         path = doc.dir / name / "recipe.json"
         recipe = json.loads(path.read_text())
-        recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
+        recipe["cold"] = getattr(cold_recipe.cold_digests(doc, recipe["styles"], None), form)
         path.write_text(json.dumps(recipe))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")

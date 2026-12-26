@@ -25,7 +25,7 @@ from limn.builds.page_folder_store import (
     page_list,
     read_folder_pages,
 )
-from limn.builds.png import Ppm, png_from_ppm
+from limn.builds.png_parse import Ppm, png_from_ppm
 from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries
 from limn.runtime.documents import Doc, RunPaths

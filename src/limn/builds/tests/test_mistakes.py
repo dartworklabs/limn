@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from limn.builds import engine
+from limn.builds import latex_build
 from limn.builds.completion import build_errors, finished_state
 from limn.builds.document_store import BuildConfig
 from limn.runtime.documents import Doc, RunPaths
@@ -150,7 +150,7 @@ def build(root: Path, files: dict[str, str]):
         (src / rel).write_text(text, encoding="utf-8")
     state = root / "state"
     doc = Doc("m", "m", "tex", src, src / "main.tex", paths=RunPaths(src, src / "main.tex", state))
-    return engine.compile_tex(doc, BuildConfig(state=state, dpi=30, timeout=60), None)
+    return latex_build.compile_tex(doc, BuildConfig(state=state, dpi=30, timeout=60), None)
 
 
 class RealMistakes(unittest.TestCase):

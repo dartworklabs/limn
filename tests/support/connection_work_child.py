@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from limn import server as composition
-from limn.builds import document_store, engine
+from limn.builds import document_store, latex_build, page_drawing_service, page_publication_service
 from limn.pins import store
+from limn.platform.process import run_logged
 from limn.runtime.resources import RuntimeResources
 from limn.web.connections import BoundedServer, FatalConnectionStart
 
@@ -48,8 +49,8 @@ def serve_interrupted_work(directory, scenario, gate_address):
     observed = {}
     listeners = []
     real_atomic_write = store.atomic_write
-    real_runner = engine.run_logged
-    real_render = engine.draw_pages
+    real_runner = run_logged
+    real_render = page_drawing_service.draw_pages
     real_stop = RuntimeResources.stop
 
     def pin_write(path, text, **how):
@@ -134,8 +135,8 @@ def serve_interrupted_work(directory, scenario, gate_address):
         if scenario.startswith("pin-"):
             seams.enter_context(mock.patch.object(store, "atomic_write", pin_write))
         else:
-            seams.enter_context(mock.patch.object(engine, "run_logged", build_runner))
-            seams.enter_context(mock.patch.object(engine, "draw_pages", observe_render))
+            seams.enter_context(mock.patch.object(latex_build, "run_logged", build_runner))
+            seams.enter_context(mock.patch.object(page_publication_service, "draw_pages", observe_render))
         sys.argv = [
             "limn",
             "--manuscript",

@@ -28,7 +28,7 @@ from limn.administration.serve_documents import (
     RunDocuments,
 )
 from limn.builds.document_store import BuildConfig
-from limn.builds.engine import compile_tex
+from limn.builds.latex_build import compile_tex
 from limn.builds.values import BuildOk
 from limn.runtime.args import pair_values, serve_parser
 from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, PairDecl, RunPaths, pair_of

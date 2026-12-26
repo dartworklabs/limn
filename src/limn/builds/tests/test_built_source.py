@@ -16,7 +16,7 @@ from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
-from limn.builds import built_source, document_store, engine
+from limn.builds import built_source, document_store, run_reads
 from limn.builds.values import BuildOk
 from limn.platform import synctex
 from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
@@ -245,7 +245,7 @@ class SynctexInputs(Folder):
 
 
 class NamedByTheBuild(Folder):
-    """Which of the names in a build's SyncTeX file the engine hands to the record (engine._synctex_named): files of
+    """Which of the names in a build's SyncTeX file the engine hands to the record (run_reads.synctex_named): files of
     the manuscript inside the build copy, by where they lie there."""
 
     def setUp(self):
@@ -259,11 +259,11 @@ class NamedByTheBuild(Folder):
         self.doc = SimpleNamespace(src=self.ms, build=self.root, out=self.root / "paper")
 
     def named(self, *names):
-        """engine._synctex_named for a SyncTeX file listing names as its inputs."""
+        """run_reads.synctex_named for a SyncTeX file listing names as its inputs."""
         body = b"SyncTeX Version:1\n" + b"".join(b"Input:%d:%s\n" % (n, os.fsencode(x)) for n, x in enumerate(names, 1))
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(gzip.compress(body))
-        return list(engine._synctex_named(self.doc, syn))
+        return list(run_reads.synctex_named(self.doc, syn))
 
     def test_a_name_inside_the_copy_is_named_by_its_path_there(self):
         """An absolute name with TeX's /./, a name relative to the folder latexmk ran in and one that climbs out of
@@ -292,7 +292,7 @@ class NamedByTheBuild(Folder):
         """A file that is not gzip: no names, so the record keeps the scan's files alone."""
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(b"Input:1:main.tex\n")
-        self.assertEqual(engine._synctex_named(self.doc, syn), {})
+        self.assertEqual(run_reads.synctex_named(self.doc, syn), {})
 
 
 class Lines(Folder):

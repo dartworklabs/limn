@@ -32,9 +32,9 @@ from limn.builds import (
     build_history_store,
     built_source,
     document_store,
-    engine,
     figure,
     figure_map as figmap,
+    pdf_document_service,
     published_maps,
 )
 from limn.builds.answer import build_failure_log
@@ -954,7 +954,7 @@ class FigureShownHook(FigureTree):
         pdf = Doc("rv", "리뷰", "pdf", self.ms, self.ms / "review.pdf", paths=self.doc.paths)
         with (
             mock.patch.object(self.requests, "compile", return_value=ok),
-            mock.patch.object(engine, "render_pdf_doc", return_value=ok),
+            mock.patch.object(pdf_document_service, "render_pdf_doc", return_value=ok),
         ):
             for doc in (tex, pdf):
                 with self.subTest(kind=doc.kind):

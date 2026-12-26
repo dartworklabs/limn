@@ -22,7 +22,7 @@ from limn.builds import (
     build_history_store,
     build_inputs_queries,
     document_store,
-    engine,
+    mapped_build,
     source_mtime_store,
     source_parse,
     source_scan_queries,
@@ -110,7 +110,7 @@ class Typst(Base):
 
     def test_missing_tool_preserves_source_and_requires_no_download(self):
         """Failure is actionable and the original manuscript has no build output."""
-        with patch("limn.builds.engine.shutil.which", return_value=None):
+        with patch("limn.builds.mapped_build.shutil.which", return_value=None):
             result = self.builds.build_all(self.doc)
         self.assertIsInstance(result, BuildFailed)
         self.assertIn("cargo install", result.detail)
@@ -121,12 +121,12 @@ class Typst(Base):
         """The copy may be hundreds of MB, and a server that was killed cannot remove it itself."""
         paths = ps.APP.C.paths
         code = (
-            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import document_store, engine\n"
+            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import document_store, mapped_build\n"
             "from limn.runtime.documents import Doc, RunPaths\nsrc, main, state = map(Path, sys.argv[1:])\n"
             "doc = Doc('paper', 'Typst', 'typst', src, src / 'paper.typ', paths=RunPaths(src, main, state))\n"
-            "engine.shutil.which = lambda name: '/bin/limn-typst'\n"
-            "engine.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
-            "engine.compile_typst(doc, document_store.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
+            "mapped_build.shutil.which = lambda name: '/bin/limn-typst'\n"
+            "mapped_build.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "mapped_build.compile_typst(doc, document_store.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
         )
         killed = subprocess.run(
             [sys.executable, "-c", code, str(paths.src), str(paths.main), str(paths.state)],
@@ -137,7 +137,7 @@ class Typst(Base):
         )
         self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
         self.assertEqual(len([p for p in self.doc.dir.iterdir() if p.is_dir()]), 1)
-        with patch("limn.builds.engine.shutil.which", return_value=None):
+        with patch("limn.builds.mapped_build.shutil.which", return_value=None):
             self.assertIsInstance(self.builds.build_all(self.doc), BuildFailed)
         self.assertEqual([p for p in self.doc.dir.iterdir() if p.is_dir()], [])
 
@@ -155,9 +155,9 @@ class Typst(Base):
 
     def test_timeout_and_protocol_mismatch_keep_the_screen(self):
         """A timed-out helper and a mismatched installation fail without publishing any pages."""
-        with patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"):
+        with patch("limn.builds.mapped_build.shutil.which", return_value="/bin/limn-typst"):
             for response, kind in [((None, "too slow", True), "timeout"), ((1, "usage: limn-typst", False), "typst")]:
-                with patch("limn.builds.engine.run_logged", return_value=response):
+                with patch("limn.builds.mapped_build.run_logged", return_value=response):
                     result = self.builds.build_all(self.doc)
                 self.assertIsInstance(result, BuildFailed)
                 self.assertEqual(result.kind, kind)
@@ -177,8 +177,8 @@ class Typst(Base):
             'Error: "Typst compilation failed"\n'
         )
         with (
-            patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"),
-            patch("limn.builds.engine.run_logged", return_value=(1, printed, False)),
+            patch("limn.builds.mapped_build.shutil.which", return_value="/bin/limn-typst"),
+            patch("limn.builds.mapped_build.run_logged", return_value=(1, printed, False)),
         ):
             result = self.builds.build_all(self.doc)
         self.assertIsInstance(result, BuildFailed)
@@ -201,7 +201,10 @@ class Typst(Base):
             self.section.write_text("Pulled a different revision.")
             yield {}
 
-        with patch.object(self.builds, "pull", checkout), patch("limn.builds.engine.shutil.which", return_value=None):
+        with (
+            patch.object(self.builds, "pull", checkout),
+            patch("limn.builds.mapped_build.shutil.which", return_value=None),
+        ):
             self.assertIsInstance(self.builds.compile(self.doc), BuildFailed)
         with patch.object(self.builds, "build_async") as start:
             self.builds.watch_sources_round(threading.Event())
@@ -231,7 +234,7 @@ class Typst(Base):
         (self.src / "other").mkdir()
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
-        scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
+        scan = mapped_build._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -241,7 +244,7 @@ class Typst(Base):
         kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
         for name in kinds:
             (self.src / name).write_text("x")
-        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        scan = mapped_build._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
         self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
 
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
@@ -250,7 +253,7 @@ class Typst(Base):
         if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
             self.skipTest("this file system refuses a name that is not UTF-8")
         dest = self.src.parent / "copy"
-        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, dest)
+        scan = mapped_build._mapped_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -258,7 +261,7 @@ class Typst(Base):
         """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
         manuscript, which no rebuild could clear, nor has the watch build again."""
         saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
-        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        watched = mapped_build.mapped_signature(self.doc, ps.APP.C.state)
         folder = os.fsencode(self.src)
         os.mkdir(folder + b"/a\\b")
         made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
@@ -266,18 +269,18 @@ class Typst(Base):
         for name in made:
             os.utime(folder + name, (saved + 3600, saved + 3600))
         self.assertEqual(source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(mapped_build.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_the_file_word_keeps_beside_an_open_one_is_no_change_of_the_manuscript(self):
         """Opening the text a Typst manuscript reads in Word writes `~$notes.txt` beside it. Nothing was edited."""
         (self.src / "notes.txt").write_text("n")
         saved = source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True)
-        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        watched = mapped_build.mapped_signature(self.doc, ps.APP.C.state)
         lock = self.src / "~$notes.txt"
         lock.write_text("alice")
         os.utime(lock, (saved + 3600, saved + 3600))
         self.assertEqual(source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(mapped_build.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
@@ -285,7 +288,7 @@ class Typst(Base):
         (out / "document.pdf").write_bytes(b"%PDF-1.4")
         (out / "typst.json").write_text('{"pdf_sha256":"different"}')
         with self.assertRaisesRegex(ValueError, "do not match"):
-            engine._typst_companions(out, self.src, {}, "paper.typ")
+            mapped_build._typst_companions(out, self.src, {}, "paper.typ")
 
     def test_a_published_map_is_in_the_files_own_lines(self):
         """A build of a source with a form feed publishes the map, the record and the page count of one numbering: the
@@ -303,7 +306,7 @@ class Typst(Base):
         }
         (out / "typst.json").write_text(json.dumps(made))
         scan = {name: source_scan_queries.ScannedSource(b"", 0.0) for name in made["inputs"]}
-        got = engine._typst_companions(out, self.src, scan, "paper.typ")
+        got = mapped_build._typst_companions(out, self.src, scan, "paper.typ")
         self.assertEqual(json.loads(got.lines)["marks"], [["section.typ", 2, 1, 0.1, 0.1, 0.2, 0.1]])
         self.assertEqual(got.sources["section.typ"], ["First.", "Second\x0cstill second."])
 

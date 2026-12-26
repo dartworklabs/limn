@@ -108,8 +108,8 @@ class BuildUnchanged:
 
 @dataclass(frozen=True)
 class CopyFailed:
-    """The manuscript copy could not be trusted (limn.builds.engine.ManuscriptCopyError, its text in error), so nothing was
-    compiled. pull and src_mtime as in BuildOk; no fingerprint was taken."""
+    """The manuscript copy could not be trusted (limn.builds.manuscript_copy_service.ManuscriptCopyError, its text in
+    error), so nothing was compiled. pull and src_mtime as in BuildOk; no fingerprint was taken."""
 
     error: str
     elapsed_s: float

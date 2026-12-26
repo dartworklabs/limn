@@ -28,7 +28,7 @@ from typing import Any, TypeAlias
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import engine
+from limn.builds import page_publication_service
 from limn.builds.published_maps import FIGMAP_NAME
 from limn.builds.values import BuildBusy, FinishedBuild, PagesNotRendered
 from limn.pins.location import source as pick_source
@@ -149,8 +149,8 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
     with the SHA-256 of D's PDF, so the pair agrees - is written as the map beside the PDF, and
     app.build_requests.build_all(D) reads and checks the pair, renders it and moves pages.cur to the new page directory.
     Only pdftoppm is stood in for: a render (renders True) makes directory `name` with one PAGE_PT page image, the PDF
-    copy and the map copy, as engine.render_pages leaves it; with renders False it fails (PagesNotRendered) and nothing
-    is committed. Returns the tracked build's outcome."""
+    copy and the map copy, as page_publication_service.render_pages leaves it; with renders False it fails
+    (PagesNotRendered) and nothing is committed. Returns the tracked build's outcome."""
     pdf = D.main.parent / fmap["pdf"]
     stamped = {**fmap, "pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest()}
     D.main.write_text(json.dumps(stamped, ensure_ascii=False), encoding="utf-8")
@@ -163,8 +163,8 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
         *,
         remember_geometry: Callable[[Path, bytes], None] | None = None,
     ) -> Path | PagesNotRendered:
-        """engine.render_pages without pdftoppm: the page directory `name`, or why there is none. It asks no tool about
-        the pages either, so it has no geometry to hand to remember_geometry."""
+        """page_publication_service.render_pages without pdftoppm: the page directory `name`, or why there is none. It
+        asks no tool about the pages either, so it has no geometry to hand to remember_geometry."""
         if not renders:
             return PagesNotRendered("render", "")
         newdir = doc.dir / name
@@ -175,7 +175,7 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
             shutil.copy2(f, newdir / f.name)
         return newdir
 
-    with mock.patch.object(engine, "render_pages", render_pages):
+    with mock.patch.object(page_publication_service, "render_pages", render_pages):
         return app.build_requests.build_all(D)
 
 

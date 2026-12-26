@@ -32,8 +32,9 @@ from limn.builds import (
     build_history_store,
     built_source,
     document_store,
-    engine,
+    file_identity_queries,
     page_folder_store,
+    page_publication_service,
     published_maps,
     source_mtime_store,
     source_parse,
@@ -46,7 +47,7 @@ from limn.platform.files import atomic_write, executable_in_tree, read_below, tr
 from limn.platform.git import git_env
 from limn.platform.process import run_logged
 
-SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (engine.render_pdf_doc)
+SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (pdf_document_service.render_pdf_doc)
 # The second line of a figure document's SIG_FILE when the settled signature is a rejection (reject_pair_on_disk): the
 # files a failed, cut-short or superseded build command left. Any later settle replaces the file and drops it.
 REJECTED_MARK = "rejected"
@@ -61,7 +62,7 @@ PDF_MAX_BYTES = 64 * 1024 * 1024
 # The build state's phase while a figure document's build command runs (GET /api/build `phase`); the import after it is
 # the render's phase, as for every page render.
 COMMAND_PHASE = "figure_build"
-# What a build command's output keeps in the build history: its last lines, cut like latexmk's (engine._compile).
+# What a build command's output keeps in the build history: its last lines, cut like latexmk's (latex_build._compile).
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 # The last finished run of the document's build command: the commit the manuscript had checked out when it started,
@@ -83,9 +84,10 @@ LocalPublication: TypeAlias = Literal["current", "pending", "unknown"]
 
 @dataclass(frozen=True)
 class FileRead:
-    """One read of a file: its bytes and its stat signature "<mtime_ns>:<size>:<inode>" (engine.stat_signature) taken
-    from the same open descriptor, so both describe the same version even while a producer replaces the file. The
-    signature of a map as read is map_signature, which adds the digest of these bytes."""
+    """One read of a file: its bytes and its stat signature "<mtime_ns>:<size>:<inode>"
+    (file_identity_queries.stat_signature) taken from the same open descriptor, so both describe the same version even
+    while a producer replaces the file. The signature of a map as read is map_signature, which adds the digest of these
+    bytes."""
 
     raw: bytes
     signature: str
@@ -165,15 +167,15 @@ def _map_text(text: str) -> str:
 
 
 def _file_signature(path: Path | None) -> str:
-    """The stat signature (engine.stat_signature) of the regular file at path, not following a symlink in its last
-    part; NO_FILE when there is no path or no such regular file."""
+    """The stat signature (file_identity_queries.stat_signature) of the regular file at path, not following a symlink in
+    its last part; NO_FILE when there is no path or no such regular file."""
     if path is None:
         return NO_FILE
     try:
         st = os.stat(path, follow_symlinks=False)
     except OSError:
         return NO_FILE
-    return engine.stat_signature(st) if stat.S_ISREG(st.st_mode) else NO_FILE
+    return file_identity_queries.stat_signature(st) if stat.S_ISREG(st.st_mode) else NO_FILE
 
 
 def _read_file(path: Path, limit: int | None) -> FileRead | None:
@@ -195,7 +197,7 @@ def _read_file(path: Path, limit: int | None) -> FileRead | None:
         return None
     finally:
         os.close(fd)
-    return FileRead(raw, engine.stat_signature(st))
+    return FileRead(raw, file_identity_queries.stat_signature(st))
 
 
 def _parsed_map(raw: bytes) -> FigureMap | None:
@@ -317,8 +319,8 @@ def settled_record(D: BuildDoc) -> str | None:
         return None
 
 
-# A signature as _pair_signature writes it: the map's stat signature (engine.stat_signature) and digest, a bar, then the
-# PDF's stat signature or NO_FILE.
+# A signature as _pair_signature writes it: the map's stat signature (file_identity_queries.stat_signature) and digest,
+# a bar, then the PDF's stat signature or NO_FILE.
 _STAT_SIGNATURE = r"-?[0-9]+:[0-9]+:[0-9]+"
 _SIGNATURE_SHAPE = re.compile(
     "%s:[0-9a-f]{%d}\\|(?:%s|%s)" % (_STAT_SIGNATURE, MAP_DIGEST_HEX, _STAT_SIGNATURE, re.escape(NO_FILE))
@@ -637,7 +639,7 @@ def superseded_run(D: BuildDoc, head: str) -> str | None:
     the detail of a run a pull overtook (a LaTeX rebuild's pull does not wait for a figure's build lock): its output
     came from head's inputs while the scripts a pin reads lines from are another commit's, so it is not published and
     the command stays due for the commit checked out now (docs/adr/0059-figure-document-builds.md D4)."""
-    now = engine.checked_out_head(D)
+    now = page_publication_service.checked_out_head(D)
     if now == head:
         return None
     detail = "superseded: the checkout moved from %s to %s during the run; the command runs again for %s"
@@ -647,17 +649,18 @@ def superseded_run(D: BuildDoc, head: str) -> str | None:
 def render_figure_doc(
     D: BuildDoc, cfg: BuildConfig, ready: FigureImport, head: str | None = None
 ) -> BuildOk | BuildFailed:
-    """The 'build' of figure document D from a verified pair, the figure counterpart of engine.render_pdf_doc. The PDF
-    and map bytes are staged in D's state folder (STAGE_DIR), the pages are rendered from the staged PDF at cfg.dpi
-    (engine.render_pages), and the new page directory holds the PDF copy (D.pdf_name), the map copy
-    (limn.builds.published_maps.FIGMAP_NAME) and the source record (limn.builds.built_source.SOURCE_NAME: the lines of the
-    scripts the map names, source_record); then pages.cur moves to it (engine.commit_pages). The signature is settled
-    after the commit, or after a failed render, so a pair that cannot be rendered is retried only when a file changes.
-    src_hash binds the pair to this registration. head is the commit head.txt names (a build command's start, _import_built);
-    None reads the commit checked out now. With head given, the checkout is looked at again once the source record is
-    read: when it is no longer head (superseded_run), nothing is rendered, the pair is settled as a rejection and the
-    answer is BuildFailed figure_build, so a pin's lines never come from another commit than the pages. A staging
-    failure is BuildFailed pdf_copy; the staging folder never survives."""
+    """The 'build' of figure document D from a verified pair, the figure counterpart of
+    pdf_document_service.render_pdf_doc. The PDF and map bytes are staged in D's state folder (STAGE_DIR), the pages are
+    rendered from the staged PDF at cfg.dpi (page_publication_service.render_pages), and the new page directory holds
+    the PDF copy (D.pdf_name), the map copy (limn.builds.published_maps.FIGMAP_NAME) and the source record
+    (limn.builds.built_source.SOURCE_NAME: the lines of the scripts the map names, source_record); then pages.cur moves
+    to it (page_publication_service.commit_pages). The signature is settled after the commit, or after a failed render,
+    so a pair that cannot be rendered is retried only when a file changes. src_hash binds the pair to this registration.
+    head is the commit head.txt names (a build command's start, _import_built); None reads the commit checked out now.
+    With head given, the checkout is looked at again once the source record is read: when it is no longer head
+    (superseded_run), nothing is rendered, the pair is settled as a rejection and the answer is BuildFailed
+    figure_build, so a pin's lines never come from another commit than the pages. A staging failure is BuildFailed
+    pdf_copy; the staging folder never survives."""
     t0 = time.time()
     src_hash = registered_figure_hash(D, figure_src_hash(ready.pdf_raw, ready.map_raw))
     stage = D.dir / STAGE_DIR
@@ -675,7 +678,7 @@ def render_figure_doc(
             companions.append(stage / built_source.SOURCE_NAME)
         moved = None if head is None else superseded_run(D, head)
         if moved is None:
-            newdir = engine.render_pages(
+            newdir = page_publication_service.render_pages(
                 D, stage / D.pdf_name, companions, cfg.dpi, remember_geometry=cfg.remember_geometry
             )
     except OSError as e:
@@ -688,7 +691,7 @@ def render_figure_doc(
     if isinstance(newdir, PagesNotRendered):
         settle(D, ready.signature)
         return BuildFailed(newdir.kind, newdir.detail, None, [], round(time.time() - t0, 1), None, None, src_hash)
-    published = engine.commit_pages(D, newdir, head=head)
+    published = page_publication_service.commit_pages(D, newdir, head=head)
     settle(D, ready.signature)
     pages = len(list(newdir.glob("page-*.png")))
     return BuildOk("", round(time.time() - t0, 1), None, None, src_hash, published, newdir.name, pages)
@@ -742,7 +745,7 @@ def _import_built(
     if kept is not None:
         settle(D, ready.signature)
         name, pages, src_hash = kept
-        kept_head = engine.keep_head(D, head)
+        kept_head = page_publication_service.keep_head(D, head)
         mtime = source_mtime_store.src_mtime(D, cfg.state, force=True)
         return BuildUnchanged(round(time.time() - t0, 1), None, mtime, src_hash, kept_head, name, pages)
     result = render_figure_doc(D, cfg, ready, head)
@@ -796,7 +799,7 @@ def command_build(
         """This build's failure of `kind`, with what the command printed (None when it never ran)."""
         return BuildFailed(kind, detail, output, [], round(time.time() - t0, 1), None, None, None)
 
-    head = engine.checked_out_head(D)
+    head = page_publication_service.checked_out_head(D)
     document_store.state_update(D, phase=COMMAND_PHASE)
     exe = executable_in_tree(command, manuscript, cfg.state)
     if exe is None:

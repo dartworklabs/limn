@@ -254,8 +254,9 @@ class GivenVerdict:
 
 @dataclass
 class FreshnessMemo:
-    """One document's memo of whether its PDF is outdated and of the files read to tell (limn.builds.engine.outdated has
-    the rules). A file's entry is a function of its bytes under one stamp. All of it is under the lock."""
+    """One document's memo of whether its PDF is outdated and of the files read to tell
+    (limn.builds.page_validity.outdated has the rules). A file's entry is a function of its bytes under one stamp. All
+    of it is under the lock."""
 
     epoch: int = 0
     _files: dict[str, KeptFile] = field(default_factory=dict)

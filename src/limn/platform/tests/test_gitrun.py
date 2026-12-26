@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import token_files
-from limn.builds import engine as build_engine
+from limn.builds import page_publication_service
 from limn.platform import git as gitrun
 from limn.platform.effects import reading
 from limn.platform.git import KEPT_GIT_VARS, git_command, git_env
@@ -707,8 +707,8 @@ class CallSites(unittest.TestCase):
         state = Path(self.tmp.name) / "state"
         (state / "pages-1").mkdir(parents=True)
         head = self.assert_hygienic(
-            "build_engine.commit_pages",
-            lambda: build_engine.commit_pages(
+            "page_publication_service.commit_pages",
+            lambda: page_publication_service.commit_pages(
                 SimpleNamespace(dir=state, src=repo, holds_lock=threading.Lock()), state / "pages-1"
             ),
         )

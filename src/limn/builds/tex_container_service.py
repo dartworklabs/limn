@@ -44,7 +44,7 @@ from limn.platform.tool_route import drop_route, set_route
 from limn.runtime.startup import StartupRefused
 
 IMAGE_DIR = Path(__file__).with_name("tex_image")
-RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")  # what engine.latexmk_env names in LATEXMKRCSYS
+RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")  # what latexmk_service.latexmk_env names in LATEXMKRCSYS
 RUNNER = "/limn/run.pl"  # tex_image/run.pl inside the containers
 SERVER = "/limn/serve.pl"  # tex_image/serve.pl inside the `read` container
 POPPLER = ("pdfinfo", "pdftoppm", "pdftotext")
@@ -289,8 +289,8 @@ def write_command(folder: Path, tool: str, docker: str, container: str, image_id
 
     The command replaces itself with the docker client, so a kill of the command is a kill of the client. The client's
     standard input is a FIFO opened for reading and writing: it never ends while the client lives (run.pl).
-    The text names the image, and an unchanged file is left alone: limn.builds.engine counts the file's stat as part of
-    how a PDF was made, so a new image builds from scratch and a restart does not."""
+    The text names the image, and an unchanged file is left alone: limn.builds.cold_recipe counts the file's stat as
+    part of how a PDF was made, so a new image builds from scratch and a restart does not."""
     where = '"$PWD"' if in_folder else "/tmp"
     text = (
         "#!/bin/sh\n# Written by limn serve; image %s\n"

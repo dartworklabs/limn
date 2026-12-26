@@ -233,7 +233,7 @@ class BuildQueries:
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
     compute_entry_marks: EntryMarkComputation = no_entry_marks
     judge: freshness_queries.Judge = freshness_queries.by_times_alone
-    """Tells whether a build is outdated; the run gives limn.builds.engine.outdated."""
+    """Tells whether a build is outdated; the run gives limn.builds.page_validity.outdated."""
     # What a list of pins did not wait for, measured over the same cache of marks.
     backlog: mark_store.MarkBacklog = field(init=False)
 

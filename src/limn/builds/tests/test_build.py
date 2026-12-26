@@ -36,15 +36,26 @@ from limn.builds import (
     build_history_parse,
     build_history_store,
     build_inputs_queries,
+    cold_recipe,
     document_store,
-    engine as build_engine,
     figure as build_figure,
     figure_map as figmap,
+    file_identity_queries,
     freshness_queries,
+    latex_build,
+    latex_errors_queries,
+    latexmk_service,
+    manuscript_copy_service,
+    mapped_build,
     mark_store,
+    page_drawing_service,
     page_folder_store,
+    page_publication_service,
+    page_validity,
+    pdf_document_service,
     published_maps,
     run as build_run,
+    run_reads,
     source_list_queries,
     source_mtime_store,
     source_scan_queries,
@@ -74,6 +85,7 @@ from limn.builds.values import (
 )
 from limn.documents import reads as limn_meta
 from limn.platform import files
+from limn.platform.process import run_logged
 from limn.runtime.documents import NO_APART, ApartPaths, Doc, FreshnessMemo, InputSetCache, MemoClock, RunPaths
 from limn.web.errors import HTTPError
 
@@ -96,7 +108,18 @@ BUILD_PYS = tuple(
         source_list_queries,
         source_mtime_store,
         source_scan_queries,
-        build_engine,
+        cold_recipe,
+        file_identity_queries,
+        latex_build,
+        latex_errors_queries,
+        latexmk_service,
+        manuscript_copy_service,
+        mapped_build,
+        page_drawing_service,
+        page_publication_service,
+        page_validity,
+        pdf_document_service,
+        run_reads,
         build_run,
     )
 )
@@ -264,25 +287,25 @@ class LatexErrors(unittest.TestCase):
         """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            build_engine.latex_errors(log.splitlines()),
+            latex_errors_queries.latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(build_engine.latex_errors(["! e"] * 9)), 5)
+        self.assertEqual(len(latex_errors_queries.latex_errors(["! e"] * 9)), 5)
 
     def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
         """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
         log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
-        self.assertEqual(build_engine.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
         self.assertEqual(next(log), "not even asked for")
 
     def test_the_line_number_belongs_to_the_error_right_before_it(self):
         """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
         for between, line in ((38, 5), (39, None)):
             log = ["! e", *[""] * between, "l.5 x"]
-            self.assertEqual(build_engine.latex_errors(log), [{"line": line, "msg": "e"}])
+            self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": line, "msg": "e"}])
 
     def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
         """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
@@ -290,7 +313,7 @@ class LatexErrors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "main.log"
             log.write_text("printed\n" * 5000 + "! e\nl.5 x\n" + "printed\n" * 5000, encoding="utf-8")
-            self.assertEqual(list(build_engine.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
+            self.assertEqual(list(latex_errors_queries.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
 
     @given(
         st.lists(st.sampled_from([["! e"], ["l.7 x"], [""] * 25, [" ! no"], ["x! no"], ["é"], ["z" * 1024 + "! no"]])),
@@ -301,10 +324,13 @@ class LatexErrors(unittest.TestCase):
     def test_no_error_of_a_log_is_passed_over(self, parts, block, ended):
         """The errors found in a log's file are those of all its lines, wherever a block of the search ends."""
         lines = [line for part in parts for line in part]
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_engine, "LOG_BLOCK", block):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(latex_errors_queries, "LOG_BLOCK", block):
             log = Path(tmp) / "main.log"
             log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
-            self.assertEqual(build_engine.latex_errors(build_engine.error_lines(log)), build_engine.latex_errors(lines))
+            self.assertEqual(
+                latex_errors_queries.latex_errors(latex_errors_queries.error_lines(log)),
+                latex_errors_queries.latex_errors(lines),
+            )
 
 
 class CompileTimeout(unittest.TestCase):
@@ -328,7 +354,7 @@ class CompileTimeout(unittest.TestCase):
             )
             started = time.monotonic()
             try:
-                rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
+                rc, out, timed_out = run_logged([sys.executable, "-c", code], Path(folder), 1)
             finally:
                 self.stop(pidfile)  # while the folder, and the pid in it, still exist
             self.assertLess(time.monotonic() - started, 15)
@@ -342,7 +368,7 @@ class CompileTimeout(unittest.TestCase):
             "import time\nprint('started', flush=True)\ntry:\n    time.sleep(60)\n"
             "except KeyboardInterrupt:\n    print('stood at line 11')\n"
         )
-        rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
         self.assertEqual((rc, timed_out), (None, True))
         self.assertEqual(out.splitlines()[:2], ["started", "stood at line 11"])
         self.assertIn("시간 초과 1초", out.splitlines()[-1])
@@ -351,7 +377,7 @@ class CompileTimeout(unittest.TestCase):
         """The interrupt is a courtesy: whatever ignores it ends soon after its time all the same."""
         code = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)\n"
         started = time.monotonic()
-        rc, _out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        rc, _out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((rc, timed_out), (None, True))
 
@@ -377,7 +403,7 @@ class RunawayOutput(unittest.TestCase):
 
     def run_code(self, code: str, timeout: int) -> tuple[tuple[int | None, str, bool], float]:
         """run_logged's answer for a Python program, and the memory it took."""
-        return peak_mb(lambda: build_engine.run_logged([sys.executable, "-c", code], self.folder, timeout))
+        return peak_mb(lambda: run_logged([sys.executable, "-c", code], self.folder, timeout))
 
     def test_the_two_ends_of_a_long_output_are_kept(self):
         """Of 64 MB the first lines (the first errors) and the last lines (latexmk's own words) are kept, a line between
@@ -429,7 +455,7 @@ class RunawayOutput(unittest.TestCase):
         cfg = document_store.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
         path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, {"PATH": path}):
-            return peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+            return peak_mb(lambda: latex_build.compile_tex(D, cfg, None))
 
     def test_the_first_errors_of_a_runaway_log_are_reported(self):
         """TeX's log of such a run is as long: the build reports the errors at its start without holding all of it."""
@@ -518,7 +544,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
     def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
         """A build someone asked for runs in a thread that ends with the program, wherever it is."""
         server, tool = self.tool_of(
-            "import sys, threading\nfrom pathlib import Path\nfrom limn.builds.engine import run_logged\n"
+            "import sys, threading\nfrom pathlib import Path\nfrom limn.platform.process import run_logged\n"
             "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
             "build.start(); sys.stdin.read()",
             str(self.folder),
@@ -545,7 +571,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
         """So can the end of the program, which does not wait for the thread that starts the tool."""
         server, tool = self.tool_of(
             self.SLOW_START + "import sys, threading\nfrom pathlib import Path\n"
-            "from limn.builds.engine import run_logged\n"
+            "from limn.platform.process import run_logged\n"
             "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
             "build.start(); sys.stdin.read()",
             str(self.folder),
@@ -562,7 +588,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
                 "-c",
                 "import atexit, sys, threading, time\nfrom pathlib import Path\nending = threading.Event()\n"
                 "atexit.register(lambda: (ending.set(), time.sleep(1)))\n"  # runs after what limn registers below
-                "from limn.builds.engine import run_logged\n"
+                "from limn.platform.process import run_logged\n"
                 "def build():\n    ending.wait(); run_logged(['latexmk'], Path(sys.argv[1]), 60)\n"
                 "threading.Thread(target=build, daemon=True).start()",
                 str(self.folder),
@@ -617,7 +643,7 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         def tracked():
             """The tracked build of exactly D - no thread-local document involved."""
             return build_run.run_tracked(
-                D, cfg.state, lambda: build_engine.compile_tex(D, cfg, None), "2026-09-26 10:00:00", build_failure_log
+                D, cfg.state, lambda: latex_build.compile_tex(D, cfg, None), "2026-09-26 10:00:00", build_failure_log
             )
 
         return build_run.build_in_background(D, tracked, "2026-09-26 10:00:00", build_failure_log)
@@ -832,7 +858,7 @@ class Outcomes(unittest.TestCase):
         cfg = self.cfg if timeout is None else replace(self.cfg, timeout=timeout)
         env = dict(self.env, LIMN_TEST_LATEXMK=latexmk, LIMN_TEST_PDFTOPPM=pdftoppm)
         with mock.patch.dict(os.environ, env):
-            return build_engine.compile_tex(self.D, cfg, pull)
+            return latex_build.compile_tex(self.D, cfg, pull)
 
     def test_ok_when_a_fresh_pdf_and_synctex_come_out(self):
         """A clean build is BuildOk naming its new page directory, which pages.cur now points at."""
@@ -901,7 +927,7 @@ class Outcomes(unittest.TestCase):
         try:
             with (
                 mock.patch.dict(os.environ, dict(env, LIMN_TEST_RUNS=str(runs))),
-                mock.patch.object(build_engine, "STILL_S", still_s),
+                mock.patch.object(latex_build, "STILL_S", still_s),
             ):
                 res = self.compile(latexmk)
         finally:
@@ -966,7 +992,7 @@ class Outcomes(unittest.TestCase):
         pdf = self.D.src / "main.pdf"
         pdf.write_bytes(b"%PDF")
         with mock.patch.dict(os.environ, self.env):
-            out = build_engine.render_pages(self.D, pdf, [self.D.src / "gone.synctex.gz"], 72)
+            out = page_publication_service.render_pages(self.D, pdf, [self.D.src / "gone.synctex.gz"], 72)
         self.assertIsInstance(out, PagesNotRendered)
         self.assertEqual(out.kind, "pdf_copy")
         self.assertIn("gone.synctex.gz", out.detail)
@@ -976,17 +1002,19 @@ class Outcomes(unittest.TestCase):
         """A view-only render is BuildOk without log, pull or src_mtime; a failed one BuildFailed with no latexmk
         output; a missing PDF BuildAborted naming it."""
         with mock.patch.dict(os.environ, dict(self.env, LIMN_TEST_PDFTOPPM="ok")):
-            ok = build_engine.render_pdf_doc(self.P, self.cfg)
+            ok = pdf_document_service.render_pdf_doc(self.P, self.cfg)
         self.assertIsInstance(ok, BuildOk)
         self.assertEqual((ok.log, ok.pull, ok.src_mtime), ("", None, None))
         with mock.patch.dict(os.environ, dict(self.env, LIMN_TEST_PDFTOPPM="fail")):
-            failed = build_engine.render_pdf_doc(self.P, self.cfg)
+            failed = pdf_document_service.render_pdf_doc(self.P, self.cfg)
         self.assertIsInstance(failed, BuildFailed)
         self.assertEqual((failed.kind, failed.output, failed.src_mtime), ("render", None, None))
         self.assertEqual(failed.detail, "page 1: pdftoppm exit 1: Syntax Error: stand-in")
         self.assertEqual(build_failure_log(failed), BUILD_FAILURES["render"].format(detail=failed.detail))
         self.P.main.unlink()
-        self.assertEqual(build_engine.render_pdf_doc(self.P, self.cfg), BuildAborted("pdf_missing", str(self.P.main)))
+        self.assertEqual(
+            pdf_document_service.render_pdf_doc(self.P, self.cfg), BuildAborted("pdf_missing", str(self.P.main))
+        )
 
     def test_tracked_failure_records_its_log_text(self):
         """run_tracked hands a failure to describe: the build state's log_tail and builds.json's last.log_tail hold
@@ -995,7 +1023,7 @@ class Outcomes(unittest.TestCase):
         env = dict(self.env, LIMN_TEST_LATEXMK="nopdf")
         with mock.patch.dict(os.environ, env):
             res = build_run.run_tracked(
-                self.D, self.state, lambda: build_engine.compile_tex(self.D, self.cfg, None), "t0", build_failure_log
+                self.D, self.state, lambda: latex_build.compile_tex(self.D, self.cfg, None), "t0", build_failure_log
             )
         text = build_failure_log(res)
         self.assertTrue(text.startswith("새 PDF 가 나오지 않았습니다.\n"), text)
@@ -1422,7 +1450,7 @@ class RebuildRules(unittest.TestCase):
         pdf_pages = self.pdf.dir / "pages"
         pdf_pages.mkdir()
         (pdf_pages / "page-1.png").write_bytes(blank_png(10, 10))
-        files.atomic_write(self.pdf.dir / "pdf_sig.txt", build_engine.pdf_signature(self.pdf))
+        files.atomic_write(self.pdf.dir / "pdf_sig.txt", pdf_document_service.pdf_signature(self.pdf))
         self.assertFalse(build_run.needs_build(self.pdf, False, 72))
         self.pdf.main.write_bytes(b"%PDF-1.4 changed, longer")
         self.assertTrue(build_run.needs_build(self.pdf, True, 72))
@@ -2083,7 +2111,7 @@ class AsyncBuild(Base):
                 raise TimeoutError("test did not release compiler")
             return 1, "controlled compiler failure", False
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=controlled_compile):
+        with mock.patch.object(latex_build, "run_logged", side_effect=controlled_compile):
             try:
                 out = self.talk(req("POST", "/api/rebuild?async=1"))
                 self.assertIn(b" 202 ", out.split(b"\r\n", 1)[0])
