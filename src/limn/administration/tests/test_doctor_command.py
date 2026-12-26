@@ -4,6 +4,7 @@
 machine but the programs in SYSTEM. Every run of the command is checked to leave the home and the manuscript as they were.
 """
 
+import fcntl
 import http.server
 import json
 import os
@@ -14,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -194,6 +196,20 @@ def account(tmp_path) -> Iterator[Account]:
     made.tailscale()
     yield made
     made.stop()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def ports_to_itself() -> Iterator[None]:
+    """Let another checkout's run of this module on the same machine end first, for up to a minute. Both look for free
+    ports in one range, so one takes the port the other has just been told, and each `limn doctor` asks the servers of both."""
+    with (Path(tempfile.gettempdir()) / f"limn-tests-{os.getuid()}-18300.lock").open("w") as lock:
+        for _ in range(120):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.5)
+        yield
 
 
 def free_port() -> int:
