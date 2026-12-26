@@ -83,7 +83,7 @@ import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
 import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.ts';
-import { mentionsMe } from './view-card-parts.ts';
+import { badgeName, mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { syncMarkReview } from './view-mark-review.ts';
 import { seatCardChanges } from './flow-inline-change.ts';
@@ -821,7 +821,7 @@ function marks() {
       if (index === 0)
         setHtml(
           mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
+          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${badgeName(pin)}" data-tip="${tip}">${pin.id}</button>`,
         );
       place.page.appendChild(mark);
     });

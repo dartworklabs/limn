@@ -317,6 +317,7 @@ class PinListVerdicts(unittest.TestCase):
                         r"""
             const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
+            const badgeName=pin=>'핀 #'+pin.id;   // what a badge is called (pins/view-card-parts.ts)
             const isMarkdownDoc=()=>false;
             const $$=()=>[]; const esc=s=>String(s);
             const page1={appendChild:m=>LOG.push(['mark',m.dataset.pin])};

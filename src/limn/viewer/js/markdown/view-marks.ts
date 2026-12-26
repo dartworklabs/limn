@@ -168,7 +168,7 @@ function drawPinMarks() {
     badge.dataset.id = String(pin.id);
     badge.dataset.pin = String(pin.id);
     badge.textContent = String(pin.id);
-    badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
+    badge.setAttribute('aria-label', lineMarks().badgeName(pin));
     const note = String(pin.note || '')
         .replace(/\s+/g, ' ')
         .trim(),

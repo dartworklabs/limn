@@ -21865,7 +21865,7 @@ function drawPinMarks() {
     badge.dataset.id = String(pin.id);
     badge.dataset.pin = String(pin.id);
     badge.textContent = String(pin.id);
-    badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
+    badge.setAttribute('aria-label', lineMarks().badgeName(pin));
     const note = String(pin.note || '')
         .replace(/\s+/g, ' ')
         .trim(),
@@ -29541,6 +29541,24 @@ function locCopy(pin) {
   const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
 }
+function badgeName(pin) {
+  const state =
+    pinState(pin) === PIN_STATE.REVIEW
+      ? '검토 대기'
+      : pin.stale
+        ? '위치 잃음'
+        : claimActive(pin)
+          ? '처리 중'
+          : reopenedTurn(pin)
+            ? '다시 열림'
+            : '열림';
+  return [
+    translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }),
+    translate(state),
+    ...(isQuestion(pin) ? [translate('질문')] : []),
+    ...(isRegion(pin) ? [] : [locText(pin)]),
+  ].join(' · ');
+}
 const PLACE_WORDS_MAX = 40;
 function placeWords(pin) {
   const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
@@ -34335,7 +34353,7 @@ function marks() {
       if (index === 0)
         setHtml(
           mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
+          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${badgeName(pin)}" data-tip="${tip}">${pin.id}</button>`,
         );
       place.page.appendChild(mark);
     });
@@ -48478,7 +48496,7 @@ setLinePick({
   renderComposer,
   renderVerdictRow,
 });
-setLineMarks({ draw: marks, quoteOpen });
+setLineMarks({ draw: marks, quoteOpen, badgeName });
 setComposerVerdict({
   drawRow: renderVerdictRow,
   figureBody: figureVerdictBody,

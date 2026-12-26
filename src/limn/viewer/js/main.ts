@@ -259,7 +259,7 @@ import {
   SELECTION_POPOVER_BOX,
   placeSelectionPopover,
 } from './composer/view-selection-popover.ts';
-import { MESSAGE_OPEN } from './pins/view-card-parts.ts';
+import { MESSAGE_OPEN, badgeName } from './pins/view-card-parts.ts';
 // Refresh claim ages while the page is open.
 import './pins/flow-claims.ts';
 import { tickRel, ARC_OPEN, openTrash } from './pins/view-cards.ts';
@@ -537,7 +537,7 @@ setLinePick({
   renderComposer,
   renderVerdictRow,
 });
-setLineMarks({ draw: marks, quoteOpen });
+setLineMarks({ draw: marks, quoteOpen, badgeName });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
 // reply that share the composer's text tools, and what a verdict adds to the pin list.

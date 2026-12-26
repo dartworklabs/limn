@@ -56,6 +56,8 @@ function linePick(): LinePick {
 interface LineMarks {
   /** Whether the card or composer is showing its full source context. */
   quoteOpen(key?: string): boolean;
+  /** The name of a pin's badge. */
+  badgeName(pin: Pin): string;
   /** Draws the pins' marks on the document. */
   draw(): void;
 }

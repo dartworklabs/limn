@@ -9,6 +9,8 @@ import unittest
 
 from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, put_build, search_pdf
 
+from helpers import add_pin
+from helpers_access import ALICE_ACTOR
 from helpers_browser import BrowserBase, settle, until
 
 WIDE = {"viewport": {"width": 1440, "height": 900}}
@@ -194,6 +196,24 @@ class PageForAListener(SearchBase):
                 page = self.pages(lang)
                 links = page.locator("#p1 .pdf-ref")
                 self.assertEqual(links.evaluate_all("all=>all.map(link=>link.getAttribute('aria-label'))"), names)
+
+
+class PageOutline(SearchBase):
+    """What a listener jumps by: the pins on the page."""
+
+    def test_a_pins_badge_says_the_pins_state_and_lines(self):
+        """The colour of a badge tells an open pin from one that waits for review; its name says it, with the lines, and
+        that the pin is a question."""
+        where = {"file": str(self.main), "page": 1, "frac": [0.1, 0.2, 0.4, 0.03], "note": "Shorten"}
+        first = add_pin({**where, "lo": 5, "hi": 7}, ALICE_ACTOR).record["id"]
+        second = add_pin({**where, "lo": 9, "hi": 9, "kind_req": "question"}, ALICE_ACTOR).record["id"]
+        page = self.view()
+        until(page, "() => document.querySelectorAll('.mark-jump').length === 2")
+        names = page.locator(".mark-jump").evaluate_all("all=>all.map(badge=>badge.getAttribute('aria-label'))")
+        self.assertEqual(
+            sorted(names),
+            ["핀 #%d 카드로 이동 · 열림 · L5-L7" % first, "핀 #%d 카드로 이동 · 열림 · 질문 · L9" % second],
+        )
 
 
 if __name__ == "__main__":

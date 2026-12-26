@@ -41,6 +41,7 @@ const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, d
 const DOCS=[{key:'d', kind:'tex'}, {key:'fig', kind:'figure'}];   // documents/state.ts (DOC_KIND comes with the closed tables)
 const reviewPending=()=>false;   // no PDF index and no page wrappers in this harness
 const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
+const badgeName=pin=>'핀 #'+pin.id;   // what a badge is called (pins/view-card-parts.ts)
 const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
 const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
 const $$=()=>[]; const esc=s=>String(s);
