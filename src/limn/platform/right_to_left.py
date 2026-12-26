@@ -22,6 +22,9 @@ _FACING = str.maketrans("()[]{}<>«»‹›", ")(][}{><»«›‹")
 TOUCH = 0.12  # of a letter's height, how far apart two pieces of one word are at most
 SPACE_MAX = 1.5  # the widest space within one text, in heights of a word: a wider one parts two columns or cells
 LEVEL_SHARE = 0.5  # of a word's height, how far its middle may be from that of another of its row
+NEXT_ROW = 3.0  # heights of a word from middle to middle, how far the rows are at most that a row stands between
+NEXT_SAYS = 12  # letters, about two words: what a row next to another says of its direction at most
+LEVELS_ASKED = 8  # levels there may be between two rows of a column, those of the columns beside it
 
 # What a letter or a word is: read to the left, to the right, a number (which is read to the right), or neither.
 _Way = Literal["left", "right", "number", "none"]
@@ -48,6 +51,12 @@ def _word_way(text: str) -> _Way:
     if left or right:
         return "left" if left >= right else "right"
     return "number" if "number" in ways else "none"
+
+
+def mixes_directions(texts: Iterable[str]) -> bool:
+    """Whether some of the words are read to the left and some to the right."""
+    ways = {_word_way(text) for text in texts}
+    return "left" in ways and "right" in ways
 
 
 def _runs(ways: Sequence[_Way], leftward: bool, one_number: bool) -> Iterator[tuple[int, int]]:
@@ -131,9 +140,9 @@ def pieces_joined(words: Sequence[OnPage]) -> list[tuple[int, ...]]:
     the order of their first pieces."""
     joined: list[list[int]] = []
     for level in _levels(words):
+        before: OnPage | None = None
         for index in level:
             word = words[index]
-            before = words[joined[-1][-1]] if joined and joined[-1][-1] in level else None
             if (
                 before is not None
                 and word.left - before.right <= TOUCH * (word.bottom - word.top)
@@ -142,12 +151,43 @@ def pieces_joined(words: Sequence[OnPage]) -> list[tuple[int, ...]]:
                 joined[-1].append(index)
             else:
                 joined.append([index])
+            before = word
     return sorted((tuple(pieces) for pieces in joined), key=min)
 
 
+def _parts(words: Sequence[OnPage], level: Sequence[int]) -> list[list[int]]:
+    """A level of a page parted at its wide spaces, those between two columns or cells."""
+    parts = [list(level[:1])]
+    for before, index in zip(level, level[1:], strict=False):
+        word = words[index]
+        if word.left - words[before].right > SPACE_MAX * (word.bottom - word.top):
+            parts.append([])
+        parts[-1].append(index)
+    return parts
+
+
+def _next_to(
+    words: Sequence[OnPage], levels: Sequence[Sequence[Sequence[int]]], number: int, part: Sequence[int]
+) -> Iterator[Sequence[int]]:
+    """The rows right above and right below a part of level `number` of a page: of each side the nearest that stands over
+    or under it, and no further than the lines of one text are."""
+    first = words[part[0]]
+    left, right = first.left, max(words[at].right for at in part)
+    middle, height = (first.top + first.bottom) / 2, first.bottom - first.top
+    for beside in (
+        reversed(levels[max(0, number - LEVELS_ASKED) : number]),
+        iter(levels[number + 1 : number + 1 + LEVELS_ASKED]),
+    ):
+        over = (row for level in beside for row in level if words[row[0]].left < right and left < words[row[-1]].right)
+        row = next(over, None)
+        if row is not None and abs((words[row[0]].top + words[row[0]].bottom) / 2 - middle) <= NEXT_ROW * height:
+            yield row
+
+
 def printed_rows(words: Sequence[OnPage]) -> list[PrintedRow]:
-    """The rows of a page's words. One is read from the right where most of its letters are, and where most of the page's
-    are and it has any."""
+    """The rows of a page's words. One is read from the right that has a word read so and none read to the right. One with
+    both, a foreign name in a sentence, is a row of the text it stands in: the rows above and below say which way that is
+    read, against the letters of the row itself, and where they do not, most of its letters or most of the page's."""
     ways: list[_Way] = [_word_way(word.text) for word in words]
     sizes = [len(word.text) for word in words]
 
@@ -156,18 +196,19 @@ def printed_rows(words: Sequence[OnPage]) -> list[PrintedRow]:
         return sum(sizes[at] * ((ways[at] == "left") - (ways[at] == "right")) for at in row)
 
     page_leans = leans(range(len(words)))
-    rows: list[PrintedRow] = []
-    for level in _levels(words):
-        parts = [level[:1]]
-        for before, index in zip(level, level[1:], strict=False):
-            word = words[index]
-            if word.left - words[before].right > SPACE_MAX * (word.bottom - word.top):
-                parts.append([])
-            parts[-1].append(index)
-        for part in parts:
-            has_one = any(ways[at] == "left" for at in part)
-            rows.append(PrintedRow(tuple(part), has_one and max(leans(part), page_leans) > 0))
-    return rows
+    levels = [_parts(words, level) for level in _levels(words)]
+
+    def is_leftward(number: int, part: Sequence[int]) -> bool:
+        """Whether a part of level `number` is read from the right."""
+        if not any(ways[at] == "left" for at in part):
+            return False
+        own = leans(part)
+        if all(ways[at] != "right" for at in part):
+            return True
+        beside = sum(max(-NEXT_SAYS, min(NEXT_SAYS, leans(row))) for row in _next_to(words, levels, number, part))
+        return max(beside, beside + own) > 0 if beside else max(own, page_leans) > 0
+
+    return [PrintedRow(tuple(part), is_leftward(number, part)) for number, level in enumerate(levels) for part in level]
 
 
 def in_reading_order(words: Sequence[OnPage]) -> list[int]:

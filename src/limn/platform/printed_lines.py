@@ -320,7 +320,7 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
     record is the page's, and order that of the build's inputs."""
     out: list[WordLines | None] = [None] * len(words)
     rows = printed_rows(words) if any(has_leftward(word.text) for word in words) else []
-    record = read_leftwards(record, words, rows)
+    record, rows = read_leftwards(record, words, rows)
     bounds, spots = Bounds(record, order), spotted(words, record, turned_stretches(words, rows))
     others = _of_other_files(bounds, spots)
     for index, lines in chain(_entries(words, bounds, others), _read_back(words, bounds, others)):

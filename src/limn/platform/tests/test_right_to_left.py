@@ -4,6 +4,7 @@ leftward_rows: the record of such a page in the order TeX made it (docs/adr/0107
 Run: uv run pytest -q src/limn/platform/tests/test_right_to_left.py
 """
 
+import time
 from dataclasses import dataclass
 
 import pytest
@@ -18,6 +19,8 @@ from limn.platform.right_to_left import (
     printed_rows,
     turned_stretches,
 )
+
+from helpers_cpu import cpu_budget
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,46 @@ def test_two_columns_are_read_one_by_one() -> None:
     assert [len(each.words) for each in printed_rows(words)] == [2, 2]
 
 
+ENGLISH = ("We", "walked", "along", "the", "river", "all", "day")
+HEBREW = ("קיר", "חלון", "אנרגיה", "שיטה", "מדידה", "תוצאות")
+
+
+@pytest.mark.parametrize(
+    ("beside", "words", "leftward"),
+    [
+        (ENGLISH, ("Next", "םילשורי"), False),  # more of its letters are Hebrew
+        (ENGLISH, ("the", "phrase", "תא", "םיהלא", "ארב", "תישארב"), False),
+        (HEBREW, ("in", "the", "beginning", "of", "days", "קיר"), True),  # most of its letters are Latin
+        (HEBREW, ("Next", "םילשורי"), True),
+        (ENGLISH, HEBREW[:4], True),
+        (ENGLISH, (*HEBREW, "LaTeX"), True),  # a sentence of its own, and no word in an English one
+    ],
+)
+@pytest.mark.parametrize("above", [True, False])
+def test_a_row_of_both_directions_is_read_as_the_rows_next_to_it(beside, words, leftward, above) -> None:
+    """A foreign name in the last row of a paragraph is most of it, and turns it no more than it does another row."""
+    tops = (100.0, 112.0) if above else (112.0, 100.0)
+    lines = [*row(*beside, top=tops[0]), *row(*words, top=tops[1])]
+    (found,) = [each for each in printed_rows(lines) if lines[each.words[0]].top == tops[1]]
+    assert found.leftward is leftward
+
+
+def test_a_row_of_both_directions_far_from_others_is_read_as_most_of_its_letters() -> None:
+    """The row of another column, and one a wide space away, say nothing of it."""
+    alone = row("Next", "םילשורי", top=100.0)
+    far = [Printed(w.left + 300, w.top, w.right + 300, w.bottom, w.text) for w in row(*ENGLISH, top=112.0)]
+    assert [each.leftward for each in printed_rows([*alone, *far])] == [True, False]
+    assert [each.leftward for each in printed_rows([*alone, *row(*ENGLISH, top=160.0)])] == [True, False]
+
+
+def test_a_row_of_thousands_of_letters_is_joined_quickly() -> None:
+    """LuaTeX makes a word of every letter: each looks at the one before it alone."""
+    words = row(*("א" for _ in range(30_000)), space=0.0)
+    start = time.process_time()
+    assert len(pieces_joined(words)) == 1
+    assert time.process_time() - start < cpu_budget(0.5)
+
+
 class Page:
     """A page's record while it is made, with one row of the text."""
 
@@ -111,10 +154,13 @@ class Page:
             parent.kids.append(node)
         return node
 
-    def read(self) -> Node:
-        """The row of the record as it is read, with three Hebrew words over it."""
-        words = [Printed(at, 100.0, at + 28.0, 110.0, "חלון") for at in (100.0, 136.0, 172.0)]
-        record = read_leftwards(PageRecord(tuple(self.nodes), {}), words, printed_rows(words))
+    def read(self, *texts: str) -> Node:
+        """The row of the record as it is read, with three words over it, Hebrew ones where no others are named."""
+        words = [
+            Printed(at, 100.0, at + 28.0, 110.0, text)
+            for at, text in zip((100.0, 136.0, 172.0), texts or ["חלון"] * 3, strict=False)
+        ]
+        record, _ = read_leftwards(PageRecord(tuple(self.nodes), {}), words, printed_rows(words))
         assert [node.at for node in record.nodes] == list(range(len(record.nodes)))
         return record.nodes[1]
 
@@ -157,4 +203,44 @@ def test_a_page_read_from_the_left_keeps_its_record() -> None:
     page = Page(100.0)
     record = PageRecord(tuple(page.nodes), {})
     words = row("heat", "flow")
-    assert read_leftwards(record, words, printed_rows(words)) is record
+    assert read_leftwards(record, words, printed_rows(words))[0] is record
+
+
+def test_a_line_with_a_hebrew_name_is_read_from_the_left_where_its_record_begins_there() -> None:
+    """Most letters are Hebrew, but LuaTeX would record a line read from the right at its right edge, and XeTeX with a
+    mark of the direction before its first word."""
+    page = Page(100.0)
+    for h, line in ((132.0, 4), (168.0, 5), (200.0, 6)):
+        page.node(page.row, "g", h, line)
+    row = page.read("At", "חלון", "חלון")
+    assert not row.leftward
+    assert [kid.line for kid in row.kids] == [4, 5, 6]
+
+
+@pytest.mark.parametrize(("at", "leftward"), [((100.0, 136.0), False), ((236.0, 272.0), True)])
+def test_a_short_line_with_a_mark_of_the_direction_begins_at_the_edge_it_stands_at(at, leftward) -> None:
+    """Some documents have XeTeX mark each line, whichever way it is read."""
+    page = Page(100.0)
+    page.row.w = 200.0
+    page.node(page.row, "$", 100.0, 3)
+    page.node(page.row, "g", at[1] - 4.0, 4)
+    words = [Printed(here, 100.0, here + 28.0, 110.0, text) for here, text in zip(at, ("LaTeX", "חלון"), strict=True)]
+    record, rows = read_leftwards(PageRecord(tuple(page.nodes), {}), words, printed_rows(words))
+    assert record.nodes[1].leftward is leftward
+    assert [each.leftward for each in rows] == [leftward]
+
+
+def test_a_long_page_read_from_the_right_is_put_in_order_quickly() -> None:
+    """A line looks at the words at its height, and a word that stands beside all of them is one of these."""
+    page, words = Page(100.0), [Printed(400.0, 0.0, 410.0, 80_000.0, "stamp")]
+    for number in range(6_000):
+        line = Node("(", 1, 9, 100.0, 12.0 * number + 8.0, 100.0, 8.0, 2.0, len(page.nodes), page.nodes[0])
+        page.nodes.append(line)
+        page.nodes[0].kids.append(line)
+        page.node(line, "g", 132.0, 4)
+        words.append(Printed(100.0, 12.0 * number, 130.0, 12.0 * number + 10.0, "חלון"))
+    rows = printed_rows(words)
+    start = time.process_time()
+    record, _ = read_leftwards(PageRecord(tuple(page.nodes), {}), words, rows)
+    assert time.process_time() - start < cpu_budget(0.5)
+    assert sum(node.leftward for node in record.nodes) == 6_000

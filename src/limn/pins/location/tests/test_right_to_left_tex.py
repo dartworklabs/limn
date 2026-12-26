@@ -106,6 +106,54 @@ class RightToLeftTex(unittest.TestCase):
         """LuaTeX records a row from the right, and its boxes at their right edges."""
         self.assert_told("lualatex", LUATEX)
 
+    def assert_names_told(self, engine: str, direction: str, name: str, words: str) -> None:
+        """Build a paragraph of English whose short last row is mostly a Hebrew name, and one row of Hebrew that is mostly a Latin
+        name, and hold the words of these rows to their lines. `name` and `words` set their {} in the other
+        direction."""
+        font = hebrew_font()
+        if not font:
+            self.skipTest("no font with Hebrew letters is installed")
+        lines = [
+            f'\\documentclass{{article}}\\pagestyle{{empty}}\\parindent0pt\\font\\hebrew="[{font}]" at 10pt',
+            "\\TeXXeTstate=1" if engine == "xelatex" else "",
+            "\\begin{document}",
+            "Alpha bravo charlie delta echo foxtrot golf hotel india juliet\\hfil\\break",
+            "Next " + name.replace("{}", "ירושלים וחיפה"),
+            "end.",
+            "",
+            "{" + direction.replace("\n", "") + "\\hebrew",
+            "חלון " + words.replace("{}", "Jerusalem"),
+            "סוף.\\par}",
+            "\\end{document}",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = built(Path(tmp).resolve(), engine, "\n".join(lines))
+            words_there = source.PageWordsCache().read(pdf, 1, None)
+            page = TracedPages().read(pdf, 1, lambda: words_there, lambda name: lines)
+        if page is None:
+            raise LookupError("the build kept no record of its page")
+        said = {
+            word.text: [line for _, line in came.at]
+            for word, came in zip(words_there, page.came, strict=True)
+            if came is not None
+        }
+        want = {"Next": 5, "ירושלים": 5, "וחיפה": 5, "end.": 6, "חלון": 9, "Jerusalem": 9, "סוף.": 10}
+        self.assertEqual({word: said.get(word) for word in want}, {word: [line] for word, line in want.items()})
+
+    @needs_tex("xelatex", "pdftotext")
+    def test_a_row_xetex_set_that_is_mostly_a_foreign_name_is_told_line_by_line(self) -> None:
+        """The letters of the row lean the other way than its text."""
+        self.assert_names_told(
+            "xelatex", XETEX, "{\\hebrew\\beginR {}\\endR}", "{\\fontencoding{OT1}\\selectfont\\beginL {}\\endL}"
+        )
+
+    @needs_tex("lualatex", "pdftotext")
+    def test_a_row_luatex_set_that_is_mostly_a_foreign_name_is_told_line_by_line(self) -> None:
+        """The letters of the row lean the other way than its text."""
+        self.assert_names_told(
+            "lualatex", "\\textdir TRT\\pardir TRT", "{\\textdir TRT\\hebrew {}}", "{\\textdir TLT\\rmfamily {}}"
+        )
+
     def marks_hold_their_words(self, engine: str, direction: str) -> None:
         """Build one paragraph in each of two columns, the second of another word. The mark of a paragraph's lines is
         one piece that ends within 4 points of the paragraph's words on the right, and within a word (15 points) of
