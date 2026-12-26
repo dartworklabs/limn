@@ -611,9 +611,7 @@ class WatchLoop(Watched):
         """A paper beside data: the first round lists the folders, the next ones ask each folder and each manuscript file
         for its times and leave the 300 others alone. An edit is seen all the same, and a file that came has its folder
         alone listed again."""
-        for k in range(300):
-            (self.src / "sec").mkdir(exist_ok=True)
-            (self.src / "sec" / ("run%d.dat" % k)).touch()
+        (self.src / "sec").mkdir(exist_ok=True)
         requests = self.requests([self.doc])
 
         def round_calls() -> tuple[int, int]:
@@ -625,9 +623,12 @@ class WatchLoop(Watched):
         with self.at(100), mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 0):
             folders, _ = round_calls()
             self.assertEqual(folders, 1 + sum(p.is_dir() for p in self.src.rglob("*")))
-            listed, asked = round_calls()
-            self.assertEqual(listed, 0)
-            self.assertLess(asked, 30)
+            alone = round_calls()
+            for k in range(300):
+                (self.src / "sec" / ("run%d.dat" % k)).touch()
+            self.assertEqual(round_calls()[0], 1)
+            self.assertEqual(alone[0], 0)
+            self.assertEqual(round_calls(), alone)
             os.utime(self.doc.main, (self.old + 700, self.old + 700))
             self.assertEqual(round_calls()[0], 0)
             self.assertEqual(self.doc.mcache[1], self.old + 700)
