@@ -87,7 +87,6 @@ def run_instances(args: Sequence[str]) -> int:
         print("limn: bash is required", file=sys.stderr)
         return 1
     os.execve(bash, [bash, str(HERE / "administration" / "instances.sh"), *args], instances_env())
-    return 1  # not reached
 
 
 def own_listener(port: int) -> bool:
@@ -128,6 +127,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8 mode."""
     if argv is None:
         enter_utf8_mode()
+        # Closed by the caller, print() would write what belongs there to stdout, beside the answer.
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w")  # noqa: SIM115 - it stays open as long as the program runs
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
@@ -155,7 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return run_demo(
                 args[1:],
-                lambda options, listening: server.serve(server.build_arg_parser().parse_args(options), listening),
+                lambda options, listening: server.serve(server.parsed_options(options), listening),
                 temporary_token,
             )
         except (RuntimeError, ValueError, OSError) as e:

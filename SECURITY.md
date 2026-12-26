@@ -251,9 +251,9 @@ when it does. SyncTeX and Poppler run in a second container that reads the state
 shares the machine's kernel, so this limits what a manuscript can reach; it does not make an untrusted one safe to open.
 
 Comparison builds (`/api/revision-build`) are different: they compile past commits inside a `bwrap` sandbox with
-`latexmk -norc -no-shell-escape`, with no home directory, source repository or network. Running the main build the
-same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not a promise, and nothing changes
-today — some manuscripts rely on their `latexmkrc`. The details are in
+`latexmk -norc -no-shell-escape`, with no home directory, source repository, network or environment variable of the
+server. Running the main build the same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not
+a promise, and nothing changes today — some manuscripts rely on their `latexmkrc`. The details are in
 [build-sync.md](docs/handbook/build-sync.md) (Korean).
 
 ## Reporting a vulnerability

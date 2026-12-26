@@ -8,33 +8,35 @@ run settings and a frozen clock or a patched setting in a test reaches them.
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple, Protocol, TypeAlias
+from typing import Literal, NamedTuple, Protocol, TypeAlias
 
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.lookup import PinLocation
 from limn.pins.mentions import NoteTags
-from limn.pins.model import Actor, Agent, EventType, Person, Pin, PinNotFound
+from limn.pins.model import Actor, Agent, EventType, Person, Pin, PinNotFound, Record, ThreadEntry
 from limn.pins.needs import BuildAnswers, VerdictKeys
 from limn.pins.store import PinStore, pin_index
 from limn.security.access import AuthorityScope, Role, is_agent_actor
 from limn.security.audit import AuditAction
 
-Json: TypeAlias = dict[str, Any]  # a request's actor, a stored pin record, a notice
-Row: TypeAlias = dict[str, Any]  # one stored pin record as JSON gives it (limn.pins.store.Row)
-Event: TypeAlias = dict[str, Any]  # one events.jsonl record before emit fills in seq/at/ts
+Json: TypeAlias = dict[str, object]  # what audit.jsonl records, and a person known for an @-tag
+Identity: TypeAlias = Mapping[str, str]  # who a request is, as limn.security.access gives it: {login, name, pic?}
+Row: TypeAlias = dict[str, object]  # one stored pin record as JSON gives it (limn.pins.store.Row)
+Event: TypeAlias = dict[str, object]  # one events.jsonl record before emit fills in seq/at/ts
 LocalPublication: TypeAlias = Literal["current", "pending", "unknown"]
 
 
 class MakeEvent(Protocol):
-    """One notice about pin r by actor for the logins in to, or None when nobody is left to tell."""
+    """One notice about a pin by actor for the logins in to, or None when nobody is left to tell. msg is the entry of the
+    pin's thread it is about, when there is one; text replaces what the notice quotes of it."""
 
     def __call__(
         self,
         typ: EventType,
-        r: Mapping[str, Any],
-        actor: Mapping[str, Any],
-        to: Iterable[str | None] | None,
-        msg: Mapping[str, Any] | None = None,
+        pin: Pin,
+        actor: Identity,
+        to: Iterable[str | None],
+        msg: ThreadEntry | None = None,
         text: str | None = None,
     ) -> Event | None:
         """Build the notice; recording it is emit_events' job."""
@@ -50,8 +52,8 @@ class NoteTagger(Protocol):
         old_note: str,
         pins: Sequence[Pin],
         hints: Sequence[str] | None,
-        actor: Mapping[str, Any],
-        pid: object,
+        actor: Identity,
+        pid: int,
     ) -> NoteTags:
         """Resolve note against the people on pins; old_note is the note before this save ('' for a new pin)."""
         ...
@@ -84,15 +86,15 @@ class PinContext:
     hm: Callable[[], str]
     make_event: MakeEvent
     emit_events: Callable[[list[Event | None]], None]
-    who: Callable[[Mapping[str, Any]], Json]  # an actor as notices and audit.jsonl record it
+    who: Callable[[Identity], Json]  # an actor as notices and audit.jsonl record it
     audit: Callable[[AuditAction, Json, Json], object]
-    known_people: Callable[[Sequence[Pin]], Mapping[str, Json]]  # @-tag candidates: people.json plus those on pins
+    known_people: Callable[[Sequence[Pin]], Mapping[str, Record]]  # @-tag candidates: people.json plus those on pins
     note_tags: NoteTagger
     role_of: Callable[[str], Role]  # a login's people.json role
     # A known person's display name, else the login: known from people.json and the people on the given pins. A
     # transaction passes its own pins, so a name it writes into a thread never comes from another reader's pins.
     person_name: Callable[[str, Sequence[Pin]], str]
-    locate: Callable[[Mapping[str, Any]], PinLocation | None]  # where a record's file is under the manuscript root now
+    locate: Callable[[Record], PinLocation | None]  # where a record's file is under the manuscript root now
     stamp: Callable[[Row], PinLocation | None]  # records that location in a pin's record (file, file_rel)
     thread_max: int  # cap on one pin's replies
     trash_days: int  # how long a dropped pin stays restorable
@@ -101,14 +103,14 @@ class PinContext:
     # effect that brings those files up to date - one fast-forward pull and the import it lets in - before a close
     # awaiting review is written (lifecycle.rules.refreshes_before_close). Only a figure reports local publication.
     # By default nothing is watched.
-    watches_files: Callable[[Mapping[str, Any]], bool] = lambda record: False
-    refresh_files: Callable[[Mapping[str, Any]], LocalPublication | None] = lambda record: None
+    watches_files: Callable[[Record], bool] = lambda record: False
+    refresh_files: Callable[[Record], LocalPublication | None] = lambda record: None
     # The verdict keys a document declares now (limn.pins.needs.VerdictKeys), read just before a new pin's transaction
     # takes the pin lock. By default no document declares any, so every verdict pin is refused.
     verdict_keys: VerdictKeys = lambda doc: ()
     # Whether the document a pin record belongs to has pages (not one the browser draws from its source, ADR-0025 D2).
     # By default every document has.
-    has_pages: Callable[[Mapping[str, Any]], bool] = lambda record: True
+    has_pages: Callable[[Record], bool] = lambda record: True
     # The run's copies of the versions it answered line numbers from (RuntimeResources.counted_copies). By default an
     # empty one of this context's own: no earlier version is known.
     counted: SyncedCopies = field(default_factory=lambda: SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS))
@@ -122,7 +124,7 @@ class PinContext:
         return AuthorityScope(self.store.lock, str(self.store.files.state.resolve()))
 
 
-def is_agent(actor: Mapping[str, Any] | None) -> bool:
+def is_agent(actor: Identity | None) -> bool:
     """An agent actor: a headerless loopback request (LOCAL_ACTOR, login "local") or an API-token principal (login
     "agent:<name>"). Picks defaults (a close goes to review, never recorded in people.json) and refuses confirm; the
     role check in the handler (check_role) additionally covers people whose people.json role is agent. The rule is
@@ -130,20 +132,19 @@ def is_agent(actor: Mapping[str, Any] | None) -> bool:
     return is_agent_actor(actor)
 
 
-def who(actor: Mapping[str, Any]) -> Json:
+def who(actor: Identity) -> Json:
     """An actor as notices (events.jsonl `by`) and audit.jsonl record it: its login (default "local", the headerless
     loopback agent) and its name (default "") - never its picture or role. Always a new dict."""
     return {"login": actor.get("login", "local"), "name": actor.get("name", "")}
 
 
-def typed_actor(actor: Mapping[str, Any]) -> Actor:
-    """The typed actor of a request's actor dict: an Agent when is_agent() says so, otherwise a Person (with its
-    picture only when it is a non-empty string)."""
+def typed_actor(actor: Identity) -> Actor:
+    """The typed actor of a request's identity: an Agent when is_agent() says so, otherwise a Person (with its picture
+    only when it has one)."""
     login, name = actor.get("login", "local"), actor.get("name", "")
     if is_agent(actor):
         return Agent(login, name)
-    pic = actor.get("pic")
-    return Person(login, name, pic if isinstance(pic, str) and pic else None)
+    return Person(login, name, actor.get("pic") or None)
 
 
 class LoadedPin(NamedTuple):

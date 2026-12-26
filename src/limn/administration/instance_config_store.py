@@ -71,4 +71,4 @@ def config_file(name: str) -> Path:
         file = folder / ("%s.env" % name)
         if file.is_file():
             return file
-    raise NoConfig("no config found: %s" % (cfg / ("%s.env" % name)))
+    raise NoConfig("no config found: %s; limn list shows the instances there are" % (cfg / ("%s.env" % name)))

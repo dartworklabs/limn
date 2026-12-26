@@ -1,7 +1,7 @@
 """HTTP bodies for the pin JSON routes after common GET guards."""
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.pins.listing import input as listing_input
 from limn.pins.listing.markdown import PinMarkdown
@@ -47,7 +47,7 @@ def markdown(app: ListingApp, request: GetRequest, base: str) -> str:
     return app.pin_markdown.current_text(base, request.principal)
 
 
-def pin_answer(result: dict[str, Any] | PinNotFound) -> dict[str, object]:
+def pin_answer(result: dict[str, object] | PinNotFound) -> dict[str, object]:
     """GET /api/pins/{id}: the pin as the full list renders it, or 404 pin_not_found."""
     match result:
         case dict():

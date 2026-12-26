@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import final
 
 from limn.platform.files import vendor_file as find_vendor_file
 from limn.runtime.config import RunConfig
@@ -27,6 +28,7 @@ class ViewerSubsystem:
     routes: RouteBundle
 
 
+@final
 @dataclass(frozen=True)
 class ViewerShell:
     """Run-specific viewer assets and package metadata used by shell routes."""

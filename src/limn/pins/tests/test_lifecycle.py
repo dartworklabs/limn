@@ -46,6 +46,7 @@ PURE_IMPORTS = {
     "limn.pins.location.anchor_resync",
     "limn.pins.location.rows_rules",  # which row of a table a row became; pure, and itself checked below
     "limn.platform.script_words",  # the words of a line in any script; pure, and itself checked below
+    "limn.platform.hangul_spacing",  # a Korean line in the spacing of another; pure, and itself checked below
     "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
     "limn.pins.location.cells_rules",  # what a line of a table says apart from its values; pure, and itself checked below
     "operator",
@@ -132,6 +133,7 @@ class Purity(unittest.TestCase):
                     "location/overlaps.py",
                     "location/likeness.py",
                     "../platform/script_words.py",
+                    "../platform/hangul_spacing.py",
                     "location/line_diff.py",
                     "location/rewordings.py",
                     "location/followed_lines.py",

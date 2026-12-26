@@ -4,26 +4,16 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeGuard
 
 from limn.administration.doctor_values import CannotPublish, DocKey, Host, Login, Reason
+from limn.platform.json_parse import is_list, is_object
 
 MANUSCRIPT_RE = re.compile(r"^원고: `(.+)`$", re.MULTILINE)
 
 
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Whether a parsed JSON value is an object."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Whether a parsed JSON value is an array."""
-    return isinstance(value, list)
-
-
 def _object(value: object) -> dict[str, object]:
     """A JSON object, or an empty one for anything else."""
-    return value if _is_object(value) else {}
+    return value if is_object(value) else {}
 
 
 def _decoded(text: str) -> dict[str, object]:
@@ -96,7 +86,7 @@ def documents_in(docs: str) -> tuple[ServedDocument, ...]:
     """The documents a server's GET /api/docs lists, in order."""
     listed = _decoded(docs).get("docs")
     found: list[ServedDocument] = []
-    for row in map(_object, listed if _is_list(listed) else []):
+    for row in map(_object, listed if is_list(listed) else []):
         key, name, path, kind = (row.get(field) for field in ("key", "name", "path", "kind"))
         if isinstance(key, str) and isinstance(name, str) and isinstance(path, str) and isinstance(kind, str):
             pair = _object(row.get("pair"))

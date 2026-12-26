@@ -174,6 +174,59 @@ def test_what_a_row_does_not_break_is_not_taken_for_one_word():
     assert lines_told(["heat loss is"], "heatloss", "heat", "loss is") == "2, 3, 3"
 
 
+def test_a_particle_that_is_printed_apart_from_its_word_is_on_the_line_of_that_word():
+    """The page parts a Korean particle from a word in another font, which the source writes it right behind. Where the
+    particle stands for itself too, the order tells which one it is."""
+    assert lines_told(["글자 bold 는 다음 글"], "글자 bold는", "다음 글") == "1, 1, 1, 2, 2"
+    assert lines_told(["글자 bold 는 다음 굵은 는"], "글자 bold는", "다음 굵은 는") == "1, 1, 1, 2, 2, 2"
+    assert lines_told(["글자 x 는 다음 글"], "글자 x는", "다음 글") == "1, 1, 1, 2, 2"
+    assert lines_told(["글자 bold 는 다음"], "글자 bold", "는 다음", "bold는") == "1, 1, 2, 2"
+
+
+def test_a_syllable_left_alone_by_the_end_of_a_page_is_on_the_line_of_its_word():
+    """A Korean word is broken between any two syllables, and the page or the column may end there: what is left at the top
+    of the next, or at the foot of this one, is told by the word beside it."""
+    lines = ("\\section{개요}", "위한 외부 파일 기법", "나눈 것이 다른 내부 규칙")
+    assert lines_told(["부 파일 기법"], *lines) == "2, 2, 2"
+    assert lines_told(["위한 외"], *lines) == "2, 2"
+    assert lines_told(["이 다른 내부"], "이 글", *lines) == "4, 4, 4"
+    assert lines_told(["이 다른 내부"], *lines, "이 다른 내부") == "4, 4, 4"
+
+
+@pytest.mark.parametrize(
+    ("row", "above", "below"),
+    [
+        ("이 결과는 크다", "온도 높이", "\\cmd{} 결과는 크다"),
+        ("高 方法好", "温度高", "\\cmd{} 方法好"),
+        ("い 方法は良い", "温度が高い", "\\cmd{} 方法は良い"),
+    ],
+)
+def test_a_letter_a_command_may_print_is_not_taken_for_the_end_of_the_word_above(row, above, below):
+    """A command that stands before the text prints the letter as well as a page that ends within a word leaves it, so the
+    letter is told both lines."""
+    lone, *rest = told([row], above, below)
+    assert lone[1] == "between 1 2"
+    assert {how for _, how in rest} == {"written 2"}
+
+
+@pytest.mark.parametrize(
+    ("row", "above", "below"),
+    [
+        ("the model s", "the \\pkg{} s", "models work"),
+        ("the model s", "the \\pkg{} \\si{\\second}", "models work"),
+        ("is 10 m", "is \\qty{10}{\\meter}", "10m pipe"),
+    ],
+)
+def test_a_latin_letter_is_not_made_one_word_with_the_one_before_it(row, above, below):
+    """ "model s" is not models, nor "10 m" 10m: a line has the letter, or a command printed it."""
+    assert told([row], above, below)[-1][1] != "written 2"
+
+
+def test_a_word_of_two_letters_that_are_printed_apart_is_that_word():
+    """As a logo and a listing set it: k o.TeX, i f."""
+    assert lines_told(["the i f here"], "the", "if here") == "1, 2, 2, 2"
+
+
 def test_a_part_of_a_word_is_looked_for_only_at_the_ends_of_a_row_or_where_no_whole_is():
     """In the middle of a row "heat" is no part of "heater", at its end it may be."""
     assert lines_told(["a heat b"], "a heater", "heat b") == "1, 2, 2"

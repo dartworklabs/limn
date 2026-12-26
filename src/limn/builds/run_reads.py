@@ -276,7 +276,8 @@ def synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[s
     (sources_read) leave out. A name is taken from the folder latexmk ran in when it is relative, and kept when it
     lies inside the copy - named by where it really lies there, the name a pick knows it by - and the manuscript has a
     plain file at that path. So a file latexmk or a tool made in the copy alone (an .aux, a .toc) is left out; one the
-    checkout also holds (the leftovers of a compile run there) is named, as a pick on it is answered from that file.
+    checkout also holds (the leftovers of a compile run there) is named, as a pick may be answered from that file; a pick
+    on an entry of a .toc is answered by its heading all the same (tex_order.reading_order).
     Empty when the SyncTeX file names nothing that can be read (synctex.synctex_inputs) or the copy's root cannot
     be resolved; the record then holds the scan's files alone."""
     listed = synctex.synctex_inputs(syn)

@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.8.5 — 2026-12-27
+
+New:
+
+- `limn wait` follows its instance. It reads the instance's address before every
+  request, so it goes along when the port changes and ends at once when the
+  instance is removed. It used to ask at the old port until its time was up.
+- Each failure of `limn wait`, `limn token` and `limn doctor` says what to do about
+  it. `limn wait` tells a refused token from a missing one and from a server that is
+  away. `limn token list` says why the other commands refuse a token file.
+- `limn snippet` and `limn url` say when an instance opens on its own machine only, and
+  `limn url` gives the public address of one behind a proxy. Both gave an address on
+  the tailnet that led nowhere.
+
+Korean manuscripts:
+
+- A pin stays when only the spacing of its sentence is corrected. Of 256 such edits
+  in real texts 96 lost the pin.
+- A drag on a word gives that word's lines when its particle is printed apart from it
+  (`\emph{Bold}는`), when the page ends in the middle of the word, and when the line
+  ends behind a formula (`$k^2$이`). Such a drag took in the next line or gave the
+  line of the section, often without a warning.
+- The quote of a pin over several rows keeps its words whole. It said 사용하 고 for
+  사용하고, which an agent could not find in the manuscript.
+- Search finds a word that goes over the end of a line in short paragraphs that are
+  set wide.
+- An entry of the table of contents is answered by its heading when the title is
+  short or its number is glued to it (제 2 장본론), and, in any language, when
+  `main.toc`, `main.lof` or `main.lot` lies beside the manuscript.
+
+Faster:
+
+- A page left open asks for less: a poll of a book of 260 pages is 2 kB instead of
+  17, which was 12 MB an hour.
+
+Fixed:
+
+- `limn wait` comes back from a server or proxy that sends its answer a byte at a
+  time and never ends. An agent that waited there slept for good.
+- `limn token create` leaves no valid token behind when nobody could read it: a pipe
+  that was closed, a full disk.
+- The `curl` line of `limn token create --save --print` holds the instance's own
+  address, and the lines that `limn snippet` prints work under `LC_ALL=C` with a
+  Korean path.
+- With `--members-only` the list of people is changed by an owner alone. Someone
+  taken off the list while a request of theirs was running stood on it again
+  afterwards.
+- A broken `.aux` or a long line of listing commands no longer keeps the server busy.
+- A document builds again when half a character stands in what Limn stored about its
+  last build, and one odd field there no longer hides a build from the history.
+- A pin with an odd number, two pins with one number, or half a character in
+  `pairs.json` no longer end every list and save with an error 500.
+- A build after the server was killed starts cold when the `.aux` was only half
+  written.
+- The sandbox of a comparison starts with an empty environment.
+
+Skill and agents:
+
+- The skill says what the quote `«…»` of a pin is for, that a POST on a number no pin
+  has answers `200` with `"ok": false`, and what each exit status of `limn wait`
+  means. A light model had left a pin on a whole table open because it could not
+  tell which cell was meant, though the quote named it.
+
+Development:
+
+- Stored pins and build records are read into types once, where they come in. The
+  places whose type nobody knew went from 1,003 to 127.
+- rollup 5.2.1, typescript-eslint 8.77.0 and globals 17.15.1.
+
+The agent contract (`pins.md`, the HTTP API) is unchanged, but for `nopages=1` of
+`GET /api/meta`, which leaves the page list out.
+
 ## 0.8.4 — 2026-12-27
 
 New:

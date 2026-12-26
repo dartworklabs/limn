@@ -1,6 +1,6 @@
 """Build status and rebuild response bodies, preserving the agent contract."""
 
-from typing import Any, NoReturn, TypeAlias
+from typing import NoReturn, TypeAlias
 
 from limn.builds.values import (
     BuildAborted,
@@ -14,6 +14,7 @@ from limn.builds.values import (
     CopyFailed,
     FailedBuild,
     FinishedBuild,
+    LatexError,
     ViewOnlyNoRebuild,
 )
 from limn.platform.never import assert_never
@@ -29,7 +30,7 @@ def _last_log_lines(text: object) -> str:
     return "\n".join(str(text or "").splitlines()[-LOG_TAIL_LINES:])
 
 
-def diet_log(payload: dict[str, Any], full: bool) -> dict[str, Any]:
+def diet_log(payload: Body, full: bool) -> Body:
     """The build state as GET /api/build answers it (docs/handbook/build-sync.md §에이전트 응답 다이어트): log/log_tail
     are dropped when state=='ok' (even a success ran a few KB via font paths), and for any other state (ok_errors,
     fail, ...) trimmed to their last LOG_TAIL_LINES lines - on a copy. With full (?log=1) payload itself comes back.
@@ -80,7 +81,7 @@ def finished_build_body(result: FinishedBuild) -> Body:
             return _failed_body([], build_failure_log(result), 0.0)
 
 
-def _new_pages_body(result: BuildOk | BuildOkWithErrors, state: str, errors: list[Any]) -> Body:
+def _new_pages_body(result: BuildOk | BuildOkWithErrors, state: str, errors: list[LatexError]) -> Body:
     """The body of a build that made new page images: ok true, its state and errors, the log, then the source keys
     and the new pages (src_hash, head, build, pages)."""
     body: Body = {"ok": True, "state": state, "errors": errors, "log": result.log, "elapsed_s": result.elapsed_s}
@@ -89,12 +90,12 @@ def _new_pages_body(result: BuildOk | BuildOkWithErrors, state: str, errors: lis
     return body
 
 
-def _failed_body(errors: list[Any], log: str, elapsed_s: float) -> Body:
+def _failed_body(errors: list[LatexError], log: str, elapsed_s: float) -> Body:
     """The leading keys of a failed build's body (ok false, state fail, errors, log, elapsed_s)."""
     return {"ok": False, "state": "fail", "errors": errors, "log": log, "elapsed_s": elapsed_s}
 
 
-def _put_source(body: Body, pull: dict[str, Any] | None, src_mtime: float | None) -> None:
+def _put_source(body: Body, pull: Body | None, src_mtime: float | None) -> None:
     """Append the pull record (only when a pull ran) and the compiled manuscript's mtime (only for a LaTeX build)."""
     if pull is not None:
         body["pull"] = pull

@@ -4,7 +4,7 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.pins.listing import projection as view
 from limn.pins.location.estimation import EstContext
@@ -13,22 +13,22 @@ from limn.pins.needs import BoxesFor, FollowElement
 from limn.pins.retention import expires_ts, unexpired, without_live_shadows
 from limn.pins.store import PinReader
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 class Places(Protocol):
     """One computation's answers about where the pins' files are (the composition root's PinPlaces): each file is
     judged once for all of them, so one listing takes one value and drops it when it has answered."""
 
-    def public(self, record: Record) -> Json:
+    def public(self, record: Record, /) -> Json:
         """One record with its current file path exposed to the API, and its suggestion's state when it has one."""
         ...
 
-    def shown(self, record: Record) -> view.Shown:
+    def shown(self, record: Record, /) -> view.Shown:
         """What public() finds out about one record now, without making its copy."""
         ...
 
-    def public_trashed(self, record: Record) -> Json:
+    def public_trashed(self, record: Record, /) -> Json:
         """One Trash entry's record with its current file path exposed to the API: no computed pin field."""
         ...
 
@@ -60,11 +60,11 @@ class ListingDeps(Protocol):
         """A fresh view of where the pins' files are, for one listing."""
         ...
 
-    def pin_doc_key(self, record: Record) -> str:
+    def pin_doc_key(self, record: Record, /) -> str:
         """The document that owns one pin."""
         ...
 
-    def _doc_est_context(self, key: str) -> EstContext | None:
+    def doc_est_context(self, key: str) -> EstContext | None:
         """Current build facts for one document."""
         ...
 
@@ -158,7 +158,7 @@ class PinListing:
             places.overlaps_by_id(pins),
             places.public,
             self.deps.pin_doc_key,
-            self.deps._doc_est_context,
+            self.deps.doc_est_context,
             time.time(),
             self.deps.element_follower,
             places.superseded_by_id(pins),

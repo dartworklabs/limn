@@ -31,6 +31,7 @@ class Rebuildable(Protocol):
     @property
     def key(self) -> str:
         """The document key (?doc=), which the view-only refusal names."""
+        ...
 
     @property
     def kind(self) -> DocKind:

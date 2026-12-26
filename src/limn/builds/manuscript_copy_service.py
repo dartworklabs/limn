@@ -10,10 +10,10 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from limn.builds import source_parse
 from limn.builds.document_store import BuildDoc
 from limn.builds.source_list_queries import BUILD_EXCLUDE_DIRS
 from limn.platform.files import in_folder, state_in_source
+from limn.platform.json_parse import is_list
 from limn.platform.process import ends_with_limn
 
 
@@ -170,7 +170,7 @@ def _gone_from(failed: tuple[object, ...], src: Path) -> list[str] | None:
     leads nowhere fails with the same reason, and is there."""
     gone: list[str] = []
     match failed:
-        case (rows,) if source_parse.is_list(rows):
+        case (rows,) if is_list(rows):
             pass
         case tuple():
             return None

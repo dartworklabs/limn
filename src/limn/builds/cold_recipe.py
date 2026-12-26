@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -32,7 +33,7 @@ def asked_engine(main: str, rc: str) -> EngineName | None:
 KPSEWHICH_S = 10.0  # seconds kpsewhich may take to name its lists
 
 
-def resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) -> list[str]:
+def resolve_styles(D: BuildDoc, spelled: Sequence[str], tracked: frozenset[str]) -> list[str]:
     """The style files a side tool's log names (warm.log_styles), as absolute paths of files that exist: relative to the
     folder latexmk runs in, where makeindex and bibtex ran. Left out: a bare name the tool found elsewhere (a TeX Live
     .bst), which the .fdb_latexmk sources already cover, and a file of tracked - the reads inside the copy (relative to
@@ -61,7 +62,7 @@ class _ColdDigests(NamedTuple):
     their document, and a build still finds that latexmk runs in another way now, when it does."""
 
 
-def cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path | None = None) -> _ColdDigests:
+def cold_digests(D: BuildDoc, styles: Sequence[str], magic: int | None, root: Path | None = None) -> _ColdDigests:
     """warm.cold_digest of every latexmkrc latexmk may read (rc_paths) by its bytes,
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
     styles - side tools' style files - by their bytes inside the copy, their stat outside it. latexmk itself sees only
@@ -119,12 +120,12 @@ def cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path |
     )
 
 
-def cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
+def cold_digest(D: BuildDoc, styles: Sequence[str], magic: int | None) -> str:
     """The cold digest a build of D records and the next one compares (cold_digests)."""
     return cold_digests(D, styles, magic).bound
 
 
-def manuscript_cold_digest(D: BuildDoc, styles: list[str]) -> str:
+def manuscript_cold_digest(D: BuildDoc, styles: Sequence[str]) -> str:
     """The cold digest a build of the manuscript as it is now would have, before any copy is made."""
     text = head_text(D.main, MAGIC_HEAD)
     return cold_digests(D, styles, magic_pdf_mode(text) if text is not None else None, D.src).bound

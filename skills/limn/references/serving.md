@@ -78,7 +78,7 @@ General guidance on serving results to a user may allow other bindings; Limn is 
 
 ## 5. Install and update
 
-`uv tool install git+https://github.com/dartworklabs/limn@v0.8.4`, then check with `limn version`.
+`uv tool install git+https://github.com/dartworklabs/limn@v0.8.5`, then check with `limn version`.
 
 - LaTeX needs `latexmk`, `synctex` and Poppler, or Docker, in which Limn then runs them. Typst needs the matching `limn-typst` helper on PATH. Typst and a PDF without its source also need Poppler, or Docker in its place. Markdown and text need nothing.
 - On Linux, run `limn auto-update status` as the service owner to check the schedule. Only enable hourly updates with `limn auto-update enable` when the owner requests them. This affects all managed instances sharing that account's installation. Use `limn auto-update check` to inspect a candidate without installing it.

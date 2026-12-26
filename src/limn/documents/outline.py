@@ -74,6 +74,10 @@ _ACCENTS = {  # accent macros and the combining mark each puts on the letter aft
     "c": "\u0327",
     "k": "\u0328",
 }
+_TOC_WRITE = re.compile(r"\\@writefile\s*\{toc\}")
+_MACRO = re.compile(r"\\([A-Za-z@]+|.)")
+_LETTER = re.compile(r"\s*(?:\{\s*)?(\\[ij](?![A-Za-z@])|[^\W\d_])\s*")
+_BRACE = re.compile(r"\\.|[{}]", re.DOTALL)
 # What stands before the number of a table-of-contents line: LaTeX's and KOMA's \numberline {n}title, memoir's own for
 # chapters and parts, and the AMS classes' \tocsection {name}{n}{title}.
 _NUMBERLINE = re.compile(r"\s*(?:\\protect\s*)?\\(?:chapter|part)?numberline(?![A-Za-z@])")
@@ -109,10 +113,10 @@ def tex_group(text: str, pos: int) -> tuple[str, int] | None:
 def _accented(text: str, pos: int, mark: str) -> tuple[str, int]:
     """The letter at pos (bare, in a group, or a dotless ``\\i``/``\\j``) under the combining mark, composed, and the
     index just past it. Raises ValueError when no single letter stands there."""
-    match = re.match(r"\s*(?:\{\s*)?(\\[ij](?![A-Za-z@])|[^\W\d_])\s*", text[pos:])
+    match = _LETTER.match(text, pos)
     if not match:
         raise ValueError("accent without a letter")
-    end = pos + len(match[0])
+    end = match.end()
     if "{" in match[0]:
         if text[end : end + 1] != "}":
             raise ValueError("accent over more than a letter")
@@ -140,11 +144,11 @@ def tex_plain(text: str, depth: int = 0) -> str:
             value, i = group
             out.append(tex_plain(value, depth + 1))
         elif c == "\\":
-            match = re.match(r"\\([A-Za-z@]+|.)", text[i:])
+            match = _MACRO.match(text, i)
             if not match:
                 raise ValueError("bad macro")
             macro = match[1]
-            i += len(match[0])
+            i = match.end()
             if macro in ("protect", "relax", "ignorespaces"):
                 continue
             if macro in ("&", "%", "#", "_", "$", "{", "}"):
@@ -193,6 +197,33 @@ def _number_and_title(entry: str) -> tuple[str, str] | None:
     return "", entry
 
 
+def _toc_lines(source: str) -> list[str]:
+    """The content of the group after each ``\\@writefile{toc}`` of an .aux text, in file order. One whose group never
+    closes, as in a file cut short, is left out, and so is one inside another's group. The text is read once however
+    many there are: what each group closes with is found in the same pass over the braces."""
+    writes = [(match.start(), match.end()) for match in _TOC_WRITE.finditer(source)]
+    opens: dict[int, int] = {}  # the brace that opens a group to the start of its \\@writefile
+    for start, end in writes:
+        while end < len(source) and source[end].isspace():
+            end += 1
+        if source[end : end + 1] == "{":
+            opens[end] = start
+    closed: list[tuple[int, int, int]] = []
+    waiting: list[int] = []  # the braces open here, a wanted one as its index and any other as -1
+    for brace in _BRACE.finditer(source):
+        if brace[0] == "{":
+            waiting.append(brace.start() if brace.start() in opens else -1)
+        elif brace[0] == "}" and waiting and (at := waiting.pop()) >= 0:
+            closed.append((opens[at], at + 1, brace.start()))
+    lines: list[str] = []
+    past = 0
+    for start, first, last in sorted(closed):
+        if start >= past:
+            lines.append(source[first:last])
+            past = last
+    return lines
+
+
 def toc_labels(source: str) -> list[dict[str, str]]:
     """The outline rows of an .aux text, in file order, at most LABELS_MAX: each ``\\@writefile{toc}{\\contentsline
     {level}{[\\numberline {number}]title}{page}{anchor}}`` of a sectioning level (TOC_LEVELS) becomes
@@ -202,11 +233,7 @@ def toc_labels(source: str) -> list[dict[str, str]]:
     whose number, title or page tex_plain cannot convert becomes a placeholder with empty number and title and the raw
     page (cut to PAGE_MAX), so later rows keep their positions."""
     labels: list[dict[str, str]] = []
-    for match in re.finditer(r"\\@writefile\s*\{toc\}", source):
-        outer = tex_group(source, match.end())
-        if not outer:
-            continue
-        line = outer[0]
+    for line in _toc_lines(source):
         marker = re.match(r"\s*(?:\\select@language\s*\{\w*\}\s*)?\\contentsline\s*", line)
         if not marker:
             continue

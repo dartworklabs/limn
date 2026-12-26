@@ -25,7 +25,7 @@ import re
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NoReturn, TypeAlias, TypeGuard
@@ -39,6 +39,7 @@ from limn.platform.files import (
     TreePathRefusal,
     file_in_tree,
 )
+from limn.platform.json_parse import is_list, is_object
 from limn.runtime.documents import MAP_SUFFIX, Doc
 
 VERDICTS_FORMAT = "limn-verdicts/1"
@@ -137,16 +138,6 @@ def _no_constant(name: str) -> NoReturn:
     raise _Invalid("not JSON: %s" % name)
 
 
-def _is_object(value: object) -> TypeGuard[Mapping[str, object]]:
-    """A JSON object, as _unique_object makes one."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """A JSON list."""
-    return isinstance(value, list)
-
-
 def _usable_label(label: object) -> TypeGuard[str]:
     """Is label a button name the file may give: a string of 1 to LABEL_MAX characters, none of them in
     LABEL_REFUSED_CATEGORIES?"""
@@ -161,7 +152,7 @@ def _choice(item: object) -> VerdictChoice:
     """One entry of `verdicts` as a choice, or _Invalid: an object with a key that fits KEY_RE, an optional label
     (_usable_label; without one the button shows the key, which may be longer than a label) and an optional boolean
     confirm. Other names in it are ignored."""
-    if not _is_object(item):
+    if not is_object(item):
         raise _Invalid("a verdict is an object")
     key = item.get("key")
     if not isinstance(key, str) or not KEY_RE.fullmatch(key):
@@ -188,13 +179,13 @@ def parse_verdicts(raw: bytes) -> VerdictWords | VerdictsUnusable:
         return VerdictsUnusable("too_large")
     try:
         top = _loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_no_constant)
-        if not _is_object(top) or top.get("format") != VERDICTS_FORMAT:
+        if not is_object(top) or top.get("format") != VERDICTS_FORMAT:
             raise _Invalid("not a limn-verdicts/1 object")
         page = top.get("page", False)
         if not isinstance(page, bool):
             raise _Invalid("page is not a boolean")
         items = top.get("verdicts")
-        if not _is_list(items) or not 1 <= len(items) <= VERDICTS_MAX:
+        if not is_list(items) or not 1 <= len(items) <= VERDICTS_MAX:
             raise _Invalid("verdicts is a list of 1-5 entries")
         choices = tuple(_choice(item) for item in items)
         if len({choice.key for choice in choices}) != len(choices):

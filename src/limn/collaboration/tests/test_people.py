@@ -49,7 +49,7 @@ def agent(a):
 def record(book, actor, now, role=None, default_role="editor", managed="not-managed"):
     """record_person on an instance whose access flag reads `managed`; the default is the unmanaged instance these
     tests run on, where a first visit still records a row."""
-    return record_person(book, actor, now, role, default_role, lambda: managed)
+    return record_person(book, actor, now, role, default_role, lambda login: managed != "not-managed")
 
 
 class ModuleBoundary(unittest.TestCase):
@@ -332,17 +332,17 @@ class ManagedRecording(unittest.TestCase):
         under the lock, so an unread flag is an unopened transaction), and past that life the path is tried again."""
         flags = []
 
-        def managed():
+        def row_admits(login):
             """Say the flag is on, and count the reads that happen under the lock."""
             flags.append(1)
-            return "managed"
+            return True
 
         actor = {"login": "dana@example.com", "name": "Dana"}
-        self.assertFalse(record_person(self.book, actor, 0.0, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, 0.0, "owner", "editor", row_admits))
         self.assertEqual(self.book.seen, {(str(self.book.path), "dana@example.com"): ("Dana", None, 0.0)})
-        self.assertFalse(record_person(self.book, actor, 1.0, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, 1.0, "owner", "editor", row_admits))
         self.assertEqual(len(flags), 1)
-        self.assertFalse(record_person(self.book, actor, people.PEOPLE_TOUCH_S, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, people.PEOPLE_TOUCH_S, "owner", "editor", row_admits))
         self.assertEqual(len(flags), 2)
         self.assertFalse(self.book.path.exists())
 
@@ -357,14 +357,14 @@ class ManagedRecording(unittest.TestCase):
             order.append("rows")
             return real(path)
 
-        def managed():
+        def row_admits(login):
             """Note the read of the flag, and say the flag is on."""
             order.append("flag")
             self.assertTrue((self.book.state / ".people.lock").exists())
-            return "managed"
+            return True
 
         with mock.patch.object(people, "load_people", watched):
-            record_person(self.book, {"login": "a@example.com", "name": "A"}, 0.0, None, "editor", managed)
+            record_person(self.book, {"login": "a@example.com", "name": "A"}, 0.0, None, "editor", row_admits)
         self.assertEqual(order, ["rows", "flag"])
         self.assertFalse(self.book.path.exists())
 

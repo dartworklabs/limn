@@ -60,7 +60,7 @@ uv run pytest -q -rs
 
 ## 실행 인자
 
-전체 인자와 기본값은 `limn serve --help`와 [`runtime/args.py`](../../src/limn/runtime/args.py)의 `serve_parser`가 정한다. 공통 인자의 거절은 [`runtime/startup.py`](../../src/limn/runtime/startup.py), 문서 선택의 거절은 [`administration/serve_documents.py`](../../src/limn/administration/serve_documents.py)가 정한다. 운영과 안전에 영향을 주는 값은 다음과 같다.
+전체 인자와 기본값은 `limn serve --help`와 [`runtime/args.py`](../../src/limn/runtime/args.py)의 `serve_parser`와 `ServeOptions`가 정한다. 공통 인자의 거절은 [`runtime/startup.py`](../../src/limn/runtime/startup.py), 문서 선택의 거절은 [`administration/serve_documents.py`](../../src/limn/administration/serve_documents.py)가 정한다. 운영과 안전에 영향을 주는 값은 다음과 같다.
 
 | 선택 | 현재 동작과 이유 |
 | --- | --- |

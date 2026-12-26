@@ -30,7 +30,8 @@ def _invalid_constant(_text: str) -> object:
 
 
 def is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """JSON names are always strings when parsed with the standard decoder."""
+    """Whether a decoded JSON value is an object. Its own copy of limn.platform.json_parse's: the runner that rolls
+    an update back holds this file and runs where Limn is not installed."""
     return isinstance(value, dict)
 
 

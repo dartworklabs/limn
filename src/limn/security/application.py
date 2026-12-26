@@ -126,6 +126,10 @@ class SecurityApplication:
         """Whether access.json hands admission to people.json now."""
         return self.access_file().managed
 
+    def row_admits(self, login: str) -> bool:
+        """Whether a people.json row is what lets this login in now (access.row_admits)."""
+        return access.row_admits(login, self.managed_access(), self.settings().access_settings)
+
     def member_rows(self) -> list[PersonRow] | None:
         """The rows of people.json now, or None while the file cannot be used."""
         rows = self.load_people()

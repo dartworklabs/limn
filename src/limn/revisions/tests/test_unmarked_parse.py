@@ -93,6 +93,13 @@ class Listings(unittest.TestCase):
                 self.assertEqual(show_hidden(hide_lengths(command + blanks + b"word")), command + blanks + b"word")
                 self.assertEqual(short_verb_characters([command + blanks + b"word"]), b"")
 
+    def test_options_that_never_close_cost_one_pass(self):
+        """An option list is looked for in the few hundred bytes behind its command, not in the rest of the line behind
+        every one of them."""
+        with within_cpu(0.5):
+            self.assertEqual(short_verb_characters([rb"\lstMakeShortInline[" * 5000]), b"")
+            self.assertEqual(verbatim_environments([rb"\newverbatim[" * 5000]), ())
+
 
 class UnmarkedText(unittest.TestCase):
     """The names that are said for a piece of latexdiff's output."""

@@ -11,14 +11,13 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.element import (
     EL_FILE_MAX as MAP_MAX_PATH,
     EL_LINE_MAX as MAP_MAX_LINE,
     element_of,
 )
-from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
+from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_frac, is_object, is_region_pin, state_of
 from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPlace, Place
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
@@ -123,10 +122,11 @@ def requester_of(actor: Mapping[str, object], role: Role, source: IdentitySource
 class PinsMdInput:
     """Everything one rendering of pins.md reads.
 
-    rows: every live pin record (open, awaiting review, done), as stored. facts: PinFacts by pin id for each row that
-    is open or awaiting review. base: the base URL the guidance's curl examples use; None means loopback (the file
-    written to disk), a different value is a remote reader (GET /pins.md through another host). port: the loopback
-    port. manuscript, label, repo: the run's --manuscript, paper label and repository URL (None or "" = none).
+    rows: every live pin record (open, awaiting review, done), as stored. facts: PinFacts of each row that is open or
+    awaiting review, by the row's place in rows (two rows may hold one number). base: the base URL the guidance's
+    curl examples use; None means loopback (the file written to disk), a different value is a remote reader
+    (GET /pins.md through another host). port: the loopback port. manuscript, label, repo: the run's --manuscript,
+    paper label and repository URL (None or "" = none).
     docs: the configured documents in order, never empty. people: @-tag candidates by login ({name, ...}).
     now: the epoch seconds claims are measured against. updated: the refresh time as the header shows it.
     token_file: the shell path of this machine's agent token file when it exists, else None. requester: who the
@@ -155,12 +155,19 @@ def ceil5(minutes: float) -> int:
     return max(5, int(math.ceil(minutes / 5.0 - 1e-9)) * 5)
 
 
+def _text_in(stored: object, key: str) -> str:
+    """The text a stored object holds under key - the name of a recorded actor, a pin's note; "" when it holds none, and for
+    no object."""
+    value = stored.get(key) if is_object(stored) else None
+    return value if isinstance(value, str) else ""
+
+
 def claim_md(r: Record, now: float) -> str:
     """The in-progress marker for pins.md's number column - "처리 중(이름, 약 15분)". The remaining estimate is rounded up to 5-minute
     steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name, and so does one whose stored
     estimate is no finite time (a hand-edited Infinity, which the store keeps): one pin never fails the sheet. The lock auto-expiry
     time is never used (it was misread as the estimated completion time). now is epoch seconds."""
-    name = md_cell((r.get("claimed_by") or {}).get("name") or "?")
+    name = md_cell(_text_in(r.get("claimed_by"), "name") or "?")
     eta = r.get("eta_ts")
     if not is_finite_num(eta):
         return "처리 중(%s)" % name
@@ -185,10 +192,9 @@ def region_text_of(r: Record) -> str:
     """A view-only pin's location text: "쪽 3, 영역 가로 12-55% 세로 30-48%". A frac that is not four finite numbers (a
     hand-edited NaN or Infinity is one the store keeps) reads as the zero box, so one such pin never fails the sheet."""
     frac = r.get("frac")
-    fr = frac if isinstance(frac, list) and len(frac) == 4 else [0, 0, 0, 0]
     try:
-        x, y, w, h = [float(v) * 100 for v in fr]
-    except (TypeError, ValueError, OverflowError):
+        x, y, w, h = [float(v) * 100 for v in frac] if is_frac(frac) else [0.0] * 4
+    except OverflowError:
         x = y = w = h = 0.0
     if not all(math.isfinite(v) for v in (x, y, w, h, x + w, y + h)):
         x = y = w = h = 0.0
@@ -293,7 +299,7 @@ def josa_ro(n: int) -> str:
     return "으로" if n % 10 in (0, 3, 6) else "로"
 
 
-def rel_badge(rel: Sequence[Mapping[str, Any]], by_id: Mapping[int, Record], me: Record | None = None) -> str:
+def rel_badge(rel: Sequence[Record], by_id: Mapping[int, Record], me: Record | None = None) -> str:
     """Picks one representative relationship for pins.md / card tags, as a short label that says what to do.
 
     1. If there's a pin with the exact same range (the same spot marked twice), the one with the smallest id: '#N과 같은 범위'
@@ -302,31 +308,29 @@ def rel_badge(rel: Sequence[Mapping[str, Any]], by_id: Mapping[int, Record], me:
     contains (wraps) is never shown. Since the rel entries from GET /api/pins are only {id,rel} (the
     contract), ranges are looked up from by_id (the full rows). Without me (this pin), same-range pins
     can't be singled out, so only inside and partial are considered. The viewer's relBadge() is the same rule."""
-    if me is not None:
-        same = [
-            x
-            for x in rel
-            if (by_id.get(x["id"]) or {}).get("lo") == me.get("lo")
-            and (by_id.get(x["id"]) or {}).get("hi") == me.get("hi")
-        ]
-        if same:
-            n = min(x["id"] for x in same)
-            return "#%d%s 같은 범위" % (n, josa(n, "과", "와"))
-    insides = [x for x in rel if x["rel"] == "inside"]
+    others = [(pid, x["rel"]) for x in rel if is_int(pid := x["id"])]
+    same = [pid for pid, _ in others if me is not None and _lines_of(by_id.get(pid)) == _lines_of(me)]
+    if same:
+        return "#%d%s 같은 범위" % (min(same), josa(min(same), "과", "와"))
+
+    def span(pid: int) -> tuple[int, int]:
+        """An enclosing pin's line span (a number not known, or now a pin's without lines, last), then its id - the
+        smallest enclosing pin wins."""
+        lo, hi = _lines_of(by_id.get(pid))
+        return hi - lo if is_int(lo) and is_int(hi) else 1 << 30, pid
+
+    insides = [pid for pid, how in others if how == "inside"]
     if insides:
-
-        def span(x: Mapping[str, Any]) -> tuple[int, int]:
-            """The enclosing pin's line span (unknown pins last), then its id - the smallest enclosing pin wins."""
-            o = by_id.get(x["id"])
-            return ((o["hi"] - o["lo"]) if o else 1 << 30, x["id"])
-
-        best = min(insides, key=span)
-        return "#%d 범위 안" % best["id"]
-    partials = [x for x in rel if x["rel"] == "partial"]
+        return "#%d 범위 안" % min(insides, key=span)
+    partials = [pid for pid, how in others if how == "partial"]
     if partials:
-        n = min(partials, key=lambda x: x["id"])["id"]
-        return "#%d%s 일부 겹침" % (n, josa(n, "과", "와"))
+        return "#%d%s 일부 겹침" % (min(partials), josa(min(partials), "과", "와"))
     return ""
+
+
+def _lines_of(r: Record | None) -> tuple[object, object]:
+    """The first and the last line a record names; None for each it does not."""
+    return (None, None) if r is None else (r.get("lo"), r.get("hi"))
 
 
 LEGEND = (
@@ -685,19 +689,26 @@ def superseded_marker(current: int) -> str:
 def code_fence(text: str) -> str:
     """The backtick fence that holds text verbatim in a Markdown code block: one backtick longer than the longest run
     of backticks in text, and at least three - no line of text can then close the block early."""
-    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    longest = max((run.end() - run.start() for run in re.finditer("`+", text)), default=0)
     return "`" * max(3, longest + 1)
 
 
-def suggestions_md(rows: Sequence[Record], facts: Mapping[int, PinFacts], base: str, sectioned: bool) -> list[str]:
+def _number_of(row: tuple[Record, PinFacts]) -> int:
+    """The pin's number, which the sections below the open tables are ordered by."""
+    record: Mapping[str, object] = row[0]
+    pid = record["id"]
+    return pid if is_int(pid) else 0
+
+
+def suggestions_md(rows: Sequence[tuple[Record, PinFacts]], base: str, sectioned: bool) -> list[str]:
     """The `## 제안 문안` section: one block per open pin in rows that carries a suggested edit, by id - a heading
     '### #<id> · <location> · <state>' (the location as the location column has it, after the document key in a
     sectioned sheet, like the review table), then - when the text adds characters that would hide or reorder text to its
     base - the SUGGEST_HIDDEN line naming them, then the text in a code fence long enough to hold it (code_fence), or
     SUGGEST_DELETES for an empty text. The text's lines are written as they are: the block is the same text as
     GET <base>/api/pins/N's suggest.text, which the section names as the authority. [] when no such pin is open."""
-    picked = [(r, suggestion_of(r.get("suggest"))) for r in sorted(rows, key=lambda x: x["id"])]
-    shown = [(r, s) for r, s in picked if s is not None]
+    picked = [(r, f, suggestion_of(r.get("suggest"))) for r, f in sorted(rows, key=_number_of)]
+    shown = [(r, f, s) for r, f, s in picked if s is not None]
     if not shown:
         return []
     out = [
@@ -706,8 +717,7 @@ def suggestions_md(rows: Sequence[Record], facts: Mapping[int, PinFacts], base: 
         "",
         "정확한 바이트의 정본은 GET %s/api/pins/N 의 suggest.text 다. 아래 블록은 같은 글이다." % base,
     ]
-    for r, suggestion in shown:
-        f = facts[r["id"]]
+    for r, f, suggestion in shown:
         where = (
             md_cell(region_text_of(r))
             if is_region_pin(r)
@@ -791,7 +801,7 @@ def thread_md(r: Record, facts: PinFacts) -> str:
     if not msgs:
         return ""
     shown = msgs[-THREAD_MD_SHOW:]
-    parts = []
+    parts: list[str] = []
     for m in shown:
         by = m.by or {}
         name = by.get("name") or by.get("login") or "?"
@@ -802,7 +812,7 @@ def thread_md(r: Record, facts: PinFacts) -> str:
     return head + " " + " ⏎ ".join(parts)
 
 
-def review_md(rows: Sequence[Record], facts: Mapping[int, PinFacts], sectioned: bool) -> list[str]:
+def review_md(rows: Sequence[tuple[Record, PinFacts]], sectioned: bool) -> list[str]:
     """The "awaiting review" subsection at the bottom of pins.md - pins closed by an agent that a person hasn't confirmed yet. A
     different 4-column table from the open table, so it's never misread as open pins. The expected confirmer is the author (anyone
     can confirm, but the viewer suggests the author). No subsection at all if empty."""
@@ -816,13 +826,12 @@ def review_md(rows: Sequence[Record], facts: Mapping[int, PinFacts], sectioned: 
         "| # | 위치 | 확인할 사람 | 닫을 때 남긴 답 |",
         "|---|---|---|---|",
     ]
-    for r in sorted(rows, key=lambda x: x["id"]):
-        f = facts[r["id"]]
+    for r, f in sorted(rows, key=_number_of):
         syms = ["%s" % r.get("id")] + (["질문"] if r.get("kind_req") == "question" else [])
         loc = location_col(r, f)
         if sectioned:
             loc = "`%s` · %s" % (md_cell(f.doc_key), loc)
-        who_ = (r.get("author") or {}).get("name") or (r.get("author") or {}).get("login") or "작성자 기록 없음"
+        who_ = _text_in(r.get("author"), "name") or _text_in(r.get("author"), "login") or "작성자 기록 없음"
         ans = flat(r.get("close_reply"), THREAD_MD_CHARS) or "(설명 없이 닫힘)"
         if r.get("close_ref"):
             ans += " (%s)" % flat(r["close_ref"], 80)
@@ -864,21 +873,17 @@ def pins_md_text(page: PinsMdInput) -> str:
     VERDICT_SUPERSEDED_GUIDANCE and the legend VERDICT_SUPERSEDED_LEGEND, after the verdict ones. The review table shows
     no marker, as it shows no suggestion: agents do not work those pins, and the API answers every pin's verdict.
     Without an open verdict pin every byte is as before, and without a superseded one as it was with only verdicts."""
-    rows, facts = page.rows, page.facts
+    rows = page.rows
     loopback_base = "http://127.0.0.1:%d" % page.port
     is_remote = page.base is not None and page.base != loopback_base
     base = page.base or loopback_base
-    openn = [r for r in rows if state_of(r) is OpenPin]
-    reviewn = [r for r in rows if state_of(r) is ReviewPin]
+    openn = [(r, page.facts[i]) for i, r in enumerate(rows) if state_of(r) is OpenPin]
+    reviewn = [(r, page.facts[i]) for i, r in enumerate(rows) if state_of(r) is ReviewPin]
     n_done = len(rows) - len(openn) - len(reviewn)
 
     # The author's name is prefixed to the note only when there are 2+ authors (by login; legacy pins with no author
     # count as one group) - docs/handbook/api.md §메모 칸의 덧붙임.
-    author_groups = set()
-    for r in openn:
-        a = r.get("author")
-        author_groups.add(a.get("login") if a and a.get("login") else None)
-    multi_author = len(author_groups) > 1
+    multi_author = len({_text_in(r.get("author"), "login") for r, _ in openn}) > 1
 
     rows_by_doc: dict[str, list[str]] = {}
     any_symbol = False
@@ -890,8 +895,7 @@ def pins_md_text(page: PinsMdInput) -> str:
     n_superseded = 0
     n_pair = 0
     places = shown_places(page.pairs)
-    for r in openn:
-        f = facts[r["id"]]
+    for r, f in openn:
         syms: list[str] = []
         # A verdict pin's marker comes first, right after the number: what the pin is comes before how to treat it.
         verdict = verdict_marker(r, headings.get(f.doc_key))
@@ -934,7 +938,7 @@ def pins_md_text(page: PinsMdInput) -> str:
             any_symbol = True
         idcol = md_cell(" · ".join(["%s" % r.get("id")] + syms))
         note = md_cell(r.get("note") or "", newline=" ⏎ ")
-        if (suggested or verdict) and not (r.get("note") or "").strip():
+        if (suggested or verdict) and not _text_in(r, "note").strip():
             note = VERDICT_ONLY_NOTE if verdict else SUGGEST_ONLY_NOTE
         part = shared_part_md(r, f)
         if part:
@@ -943,7 +947,7 @@ def pins_md_text(page: PinsMdInput) -> str:
         if th:
             note = (note + " ⏎ " if note else "") + md_cell(th)
         if multi_author:
-            an = (r.get("author") or {}).get("name")
+            an = _text_in(r.get("author"), "name")
             if an:  # '[name]' rather than '@name' - so it's never misread as an @-tag (observed)
                 note = "[%s] " % md_cell(an) + note
         eq = element_quote(r)
@@ -969,8 +973,8 @@ def pins_md_text(page: PinsMdInput) -> str:
     # figure document (a pick that fell back to a region). Its fix is in the figure repository, not in LaTeX.
     figure_docs = {d.key for d in docs if d.has_element_map}
     n_region = n_figure = 0
-    for r in openn:
-        if element_of(r.get("el")) is not None or (is_region_pin(r) and facts[r["id"]].doc_key in figure_docs):
+    for r, f in openn:
+        if element_of(r.get("el")) is not None or (is_region_pin(r) and f.doc_key in figure_docs):
             n_figure += 1
         elif is_region_pin(r):
             n_region += 1
@@ -987,7 +991,7 @@ def pins_md_text(page: PinsMdInput) -> str:
             out.append("기준: %s · 빌드 %s" % (head_short, built_at))
             out.append("다른 체크아웃에서 처리하면 먼저 `git rev-parse --short HEAD` 가 같은지 확인")
     else:
-        parts = []
+        parts: list[str] = []
         for d in docs:
             parts.append(
                 "%s(`%s`%s) %d건"
@@ -1072,13 +1076,13 @@ def pins_md_text(page: PinsMdInput) -> str:
             + (VERDICT_SUPERSEDED_LEGEND if n_superseded else "")
         )
     header = ["| # | 쪽 | 위치 | 범위 | 메모 |", "|---|---|---|---|---|"]
-    suggestions = pairs_md(openn, places) + suggestions_md(openn, facts, base, sectioned)
+    suggestions = pairs_md([r for r, _ in openn], places) + suggestions_md(openn, base, sectioned)
     suggestions += lag_md(page.pairs.lag if page.pairs is not None else (), base)
     if not sectioned:
         rows_render = rows_by_doc.get(known[0], [])
         out += [""] + header
         out += rows_render if rows_render else ["| — | — | 열린 핀 없음 | | |"]
-        return "\n".join(out + suggestions + review_md(reviewn, facts, sectioned)) + "\n"
+        return "\n".join(out + suggestions + review_md(reviewn, sectioned)) + "\n"
     shown = 0
     for d in docs:
         rs = rows_by_doc.get(d.key)
@@ -1109,4 +1113,4 @@ def pins_md_text(page: PinsMdInput) -> str:
         )
     if not shown:
         out += ["", "열린 핀 없음"]
-    return "\n".join(out + suggestions + review_md(reviewn, facts, sectioned)) + "\n"
+    return "\n".join(out + suggestions + review_md(reviewn, sectioned)) + "\n"

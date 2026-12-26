@@ -401,8 +401,117 @@ def test_an_entry_of_the_contents_is_told_the_line_of_its_heading():
     ]
 
 
+@pytest.mark.parametrize(
+    "label",
+    ["Chapter 3:", "제3장", "Appendix C", "제 3 장", "3", "Chapter IV"],
+    ids=lambda label: label.replace(" ", "_"),
+)
+def test_a_short_entry_of_the_contents_is_told_its_heading_whatever_the_class_calls_it(label):
+    """The name and the number that a class prints before a heading are no words of the source, and may hold more letters
+    than the heading. An entry that shares one word with a heading beside others that none holds is not of that heading."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{Methods}",
+        "\\chapter{기타}",
+        "\\end{document}",
+    ]
+    rows = [(2, 1, label + " Methods 2"), (2, 2, label + " 기타 7"), (2, 3, label + " Other unwritten Methods 8")]
+    told = _rows_told(rows, source)
+    assert told == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 2), strict=True)
+    ]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["Using a Model", "Very Mild Weather", "Vitamin C Model", "한국의 A 팀", "データ A 表", "模型 A 论"],
+    ids=lambda heading: heading.replace(" ", "_"),
+)
+def test_an_entry_whose_own_words_look_like_a_label_is_told_its_heading(heading):
+    """The first words of a heading that a command no table knows wrote may be a word and a letter. They
+    are no label of the class, and what is behind them no heading that is that one word."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\section{%s}" % heading.split()[-1],
+        "\\mysec{%s}" % heading,
+        "\\end{document}",
+    ]
+    assert _rows_told([(2, 1, heading + " 3")], source) == [[("listed", (4,))] * len((heading + " 3").split())]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["한국의 값 모델", "温度 的 模型", "日本の 新 模型", "What a 模型"],
+    ids=lambda entry: entry.replace(" ", "_"),
+)
+def test_an_entry_whose_words_stand_nowhere_is_told_no_heading_that_is_its_last_word(entry):
+    """A letter without capitals is no number of a class, so what stands before it is no label."""
+    source = ["\\begin{document}", "\\tableofcontents", "\\section{%s}" % entry.split()[-1], "\\section{\\pkgtitle}"]
+    assert _rows_told([(2, 1, entry + " 2")], [*source, "\\end{document}"]) == [[("listed", (2,))] * 4]
+
+
+@pytest.mark.parametrize("label", ["第 3 章", "第3章"])
+def test_a_heading_of_one_chinese_letter_is_found_behind_its_label(label):
+    """As a Korean one is."""
+    source = ["\\begin{document}", "\\tableofcontents", "\\chapter{论}", "\\end{document}"]
+    entry = label + " 论 2"
+    assert _rows_told([(2, 1, entry)], source) == [[("listed", (3,))] * len(entry.split())]
+
+
+@pytest.mark.parametrize("label", ["제 3 장", "제3장"])
+def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_right_behind_the_label(label):
+    """A thesis class leaves no space between the two, so the page has 장본론 for a word. A heading that itself begins with such
+    a syllable is found whole."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{본론}",
+        "\\chapter{장비}",
+        "\\chapter{비교}",
+        "\\end{document}",
+    ]
+    rows = [(2, 1, label + "본론 2"), (2, 2, label + " 장비 7"), (2, 3, label + "없음 8")]
+    told = _rows_told(rows, source)
+    assert told == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 2), strict=True)
+    ]
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]
     assert _rows_told([(1, 3, "outer walls lose much heat")], source, late=True) == [[("written", (2,))] * 5]
     assert _rows_told([(1, 3, "References Smith heat in winter")], source, late=True) == [[None] * 5]
+
+
+@pytest.mark.parametrize(
+    ("space", "written", "line"),
+    [(0.0, ("여기서 $k$이", "상수는 이 크다"), 2), (3.5, ("이 $k$", "이 상수는 크다"), 3)],
+    ids=["right behind", "after a space"],
+)
+def test_a_particle_at_the_end_of_its_line_is_told_that_line_though_the_glue_before_it_names_the_next(
+    space, written, line
+):
+    """cjk-ko reads the letter after a Hangul syllable before it puts the glue before that syllable: behind a formula, the
+    glue of a particle that ends its line names the next. A glue that is a space is one between two words."""
+    source = ["\\begin{document}", *written, "\\end{document}"]
+    sheet = Node("[", 1, 4, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None)
+    row = Node("(", 1, 4, 10.0, 20.0, 300.0, 8.0, 0.0, 1, sheet)
+    sheet.kids.append(row)
+    ends = 50.0 + space
+    for kind, at, h in (("$", 2, 45.0), ("$", 2, 50.0), ("g", 3, ends), ("g", 3, ends + 14.0), ("g", 3, ends + 44.0)):
+        row.kids.append(Node(kind, 1, at, h, 20.0, 0.0, 0.0, 0.0, 2 + len(row.kids), row))
+    record = PageRecord((sheet, row, *row.kids), {1: "/copy/main.tex"})
+    words = [
+        Word(left, 12.0, right, 20.0, text, frozenset())
+        for left, right, text in (
+            (10.0, 41.0, written[0].split()[0]),
+            (45.0, 50.0, "k"),
+            (ends, ends + 10.0, "이"),
+            (ends + 14.0, ends + 40.0, "상수는"),
+        )
+    ]
+    came = printed_lines(words, record, reading_order(record.names, lambda _name: source))
+    assert [at is not None and tuple(number for _tag, number in at.at) for at in came] == [(2,), (2,), (line,), (3,)]

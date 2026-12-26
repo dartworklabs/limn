@@ -458,6 +458,13 @@ def revision_sandbox(work: Path, main_parent: Path, tool: str, args: list[str]) 
     return cmd + ["--", str(exe)] + args
 
 
+def _in_sandbox(cmd: list[str], work: Path, timeout: float) -> tuple[int, bytes, bytes] | StepFailed:
+    """Run a command of revision_sandbox (git_service.revision_exec), with bwrap itself started without an environment.
+    --clearenv empties that of the tool alone: bwrap goes on as the first process in there, and what it was started with
+    stands in the sandbox's /proc."""
+    return git_service.revision_exec(cmd, work, timeout, env={})
+
+
 def revision_compile(
     spec: RevisionSpec, jobdir: Path, timeout: int, text_commands_of: Callable[[str], tuple[str, ...]] = text_macros
 ) -> ComparisonBuilt | BuildFailure:
@@ -717,7 +724,7 @@ def _latexmk_ran(spec: RevisionSpec, work: Path, engine: ComparisonEngine, args:
         case StepFailed():
             return False
         case list() as cmd:
-            match git_service.revision_exec(cmd, work, max(0.01, left)):
+            match _in_sandbox(cmd, work, max(0.01, left)):
                 case StepFailed():
                     return False
                 case tuple():
@@ -810,7 +817,7 @@ def _typeset(
     )
     if isinstance(cmd, StepFailed):
         return _NotTypeset(cmd, "")
-    ran = git_service.revision_exec(cmd, work, max(1, math.ceil(deadline - time.monotonic())))
+    ran = _in_sandbox(cmd, work, max(1, math.ceil(deadline - time.monotonic())))
     if isinstance(ran, StepFailed):
         return _NotTypeset(ran, "")
     rc, stdout, stderr = ran
@@ -909,7 +916,7 @@ def _diff_and_build(
     short_verbs = short_verb_characters(tex_sources(work))
     before = spell_snapshot_for_latexdiff(work / "old", folders[0], short_verbs, encoding)
     before |= spell_snapshot_for_latexdiff(work / "new", folders[1], short_verbs, encoding)
-    ran = git_service.revision_exec(cmd, work, 60)
+    ran = _in_sandbox(cmd, work, 60)
     for path, data in before.items():
         path.write_bytes(data)
     if isinstance(ran, StepFailed):

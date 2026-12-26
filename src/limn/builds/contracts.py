@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from limn.builds.values import Json
 from limn.platform.text import BibliographyText, FreeText, PageNumber, SourceLine, SyncTeXInputName
@@ -37,7 +37,7 @@ class DocumentBuild:
     build stamps of the build the brief names - and is the same dict at every later access, so a caller that
     reports only the brief (GET /api/docs, the other documents of GET /api/meta) pays for nothing else."""
 
-    brief: dict[str, Any]
+    brief: Json
     _read: Callable[[], Json] = field(repr=False, compare=False)
     _kept: list[Json] = field(default_factory=list, init=False, repr=False, compare=False)
 
@@ -237,7 +237,7 @@ class RevisionBuildQueries:
     crosses."""
 
     history_files: Callable[[Doc], tuple[Path, ...] | None]
-    overlay: Callable[[Doc], dict[str, Any] | None]
+    overlay: Callable[[Doc], Json | None]
     history_apart: Callable[[Doc], tuple[Path, ...]]
 
 

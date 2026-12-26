@@ -709,6 +709,37 @@ class SearchLogic(unittest.TestCase):
                 ]
                 self.assertEqual(self.counts(lines, ["first next"]), {"first next": expected})
 
+    def test_two_short_paragraphs_at_a_hangul_line_pitch_are_read_over_their_line_ends(self):
+        """A Korean page at 1.6 font sizes a line whose paragraphs are two or three lines long holds no two full lines that
+        start together. A line that ends where another of the page does, at the furthest right edge, within a sentence,
+        runs on. One that ends a sentence there, one that stops short of the edge and one that no other line ends with
+        do not."""
+        short = [
+            ("축열조의 온도를 좁은 범위에서 일정하게 유", 100, 400, 700, 10),
+            ("지하여 난방 부하를 줄인다", 90, 250, 684, 10),
+            ("제어기는 외기 온도에 따라 목표를 스스로 바", 100, 400, 640, 10),
+            ("꾸며 사람의 조작을 기다리지 않는다", 90, 300, 624, 10),
+        ]
+        queries = ["유지하여", "바꾸며"]
+        self.assertEqual(self.counts(short, queries), {"유지하여": 1, "바꾸며": 1})
+        ended = [(text.replace("일정하게 유", "일정하게 둔다."), *box) for text, *box in short]
+        self.assertEqual(self.counts(ended, ["둔다. 지하여", "바꾸며"]), {"둔다. 지하여": 0, "바꾸며": 1})
+        lists = [(text, x0, x1 - 3 * at, y, size) for at, (text, x0, x1, y, size) in enumerate(short)]
+        self.assertEqual(self.counts(lists, queries), {"유지하여": 0, "바꾸며": 0})
+
+    def test_a_paragraph_that_ends_at_the_edge_is_not_read_on_over_the_space_between_two(self):
+        """The page shows its line pitch, 1.3 font sizes, and the next paragraph stands further below than that."""
+        apart = [
+            ("축열조의 온도를 좁은 범위에서 일정하게 두고", 100, 400, 700, 10),
+            ("남은 열은 밤에 쓰도록 모아 두는 방법을 유", 100, 400, 687, 10),
+            ("지하는 데 드는 비용을 겨울과 여름으로 나누", 100, 400, 668, 10),
+            ("어 살핀 다음에 두 값을 서로 견주어 본다", 100, 380, 655, 10),
+        ]
+        queries = ["유지하는", "나누어", "두고 남은"]
+        self.assertEqual(self.counts(apart, queries), {"유지하는": 0, "나누어": 1, "두고 남은": 1})
+        even = [(*line[:3], y, 10) for line, y in zip(apart, (700, 681, 662, 643), strict=True)]
+        self.assertEqual(self.counts(even, queries), {"유지하는": 1, "나누어": 1, "두고 남은": 1})
+
     def test_a_line_break_between_latin_letters_is_a_word_space_and_beside_hangul_may_be_none(self):
         """Between full lines of a paragraph: TeX never breaks a Latin word without a hyphen, so a break between two Latin
         letters or digits is a word space - 'first reading' crosses it, 'firstreading' and 'into' (in / to) do not. With

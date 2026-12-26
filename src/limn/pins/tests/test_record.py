@@ -14,8 +14,8 @@ import json
 import unittest
 from pathlib import Path
 
-from limn.pins.model import DonePin, OpenPin, Region, TrashedPin
-from limn.pins.record import THREAD_EVENTS, Broken, fits_record, is_int, parse_record, parse_trashed
+from limn.pins.model import THREAD_EVENTS, DonePin, OpenPin, Region, TrashedPin
+from limn.pins.record import Broken, fits_record, is_int, parse_record, parse_trashed
 
 from helpers import Base, ps
 

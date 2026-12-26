@@ -7,6 +7,7 @@ field of the row that this version reads and cannot use is what is left out.
 
 from typing import TypedDict, TypeGuard
 
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 
 
@@ -30,16 +31,6 @@ class PersonRow(_Named, total=False):
 _TEXTS = ("name", "pic", "first_seen", "last_seen")
 
 
-def _is_object(v: object) -> TypeGuard[dict[str, object]]:
-    """Is v a JSON object?"""
-    return isinstance(v, dict)
-
-
-def _is_list(v: object) -> TypeGuard[list[object]]:
-    """Is v a JSON array?"""
-    return isinstance(v, list)
-
-
 def is_shown(v: object) -> TypeGuard[str]:
     """Is v a text with something in it, as a login, a name or a picture's address must be to be shown?"""
     return is_text(v) and v != ""
@@ -52,7 +43,7 @@ def _is_row(v: dict[str, object]) -> TypeGuard[PersonRow]:
 
 def person_row(entry: object) -> PersonRow | None:
     """entry as a row, without the text fields that are none; None when it names nobody."""
-    if not _is_object(entry):
+    if not is_object(entry):
         return None
     kept = {key: v for key, v in entry.items() if key not in _TEXTS or v is None or is_text(v)}
     return kept if _is_row(kept) else None
@@ -61,7 +52,7 @@ def person_row(entry: object) -> PersonRow | None:
 def people_rows(document: object) -> list[PersonRow] | None:
     """The rows of a parsed people.json that name a person, in their order; None when it is no people file
     ({"people": [...]})."""
-    listed = document.get("people") if _is_object(document) else None
-    if not _is_list(listed):
+    listed = document.get("people") if is_object(document) else None
+    if not is_list(listed):
         return None
     return [row for row in map(person_row, listed) if row is not None]

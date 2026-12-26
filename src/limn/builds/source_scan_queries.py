@@ -58,7 +58,7 @@ def scan_sources(
     D: BuildDoc,
     root: Path,
     state_dir: Path,
-    reads: frozenset[str] = frozenset(),
+    reads: frozenset[str] = NO_INPUTS,
     keep_apart: bool = False,
     mtimes_from: Path | None = None,
 ) -> dict[str, ScannedSource]:
@@ -112,7 +112,7 @@ def mixed_typst_fingerprint(D: BuildDoc, scan: Mapping[str, ScannedSource]) -> s
     return _scan_digest(scan, b"\0typst\0" + registration(D) + b"\0")
 
 
-def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
+def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = NO_INPUTS) -> str:
     """Manuscript fingerprint over the files iter_sources yields (same arguments): fingerprint_of their scan."""
     return fingerprint_of(scan_sources(D, root, state_dir, reads), mapped=D if D.has_line_map else None)
 

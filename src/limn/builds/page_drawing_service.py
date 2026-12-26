@@ -37,7 +37,7 @@ def available_cpus() -> int:
     os.sched_getaffinity is looked up when called, not named statically: macOS and Windows lack it, and typeshed
     declares it only for the other platforms, so a static reference fails the type check as macOS while the Linux
     run passes."""
-    affinity = getattr(os, "sched_getaffinity", None)
+    affinity: Callable[[int], set[int]] | None = getattr(os, "sched_getaffinity", None)
     try:
         if affinity is not None:
             return max(1, len(affinity(0)))

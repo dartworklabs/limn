@@ -17,7 +17,6 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeGuard
 from urllib.parse import urlsplit
 
 from limn.administration.document_claims_rules import (
@@ -29,6 +28,7 @@ from limn.administration.document_claims_rules import (
     Port,
     Scheme,
 )
+from limn.platform.json_parse import is_list, is_object
 
 CLAIMS_FORMAT = "limn-claims/1"
 CLAIMS_MAX_BYTES = 64 * 1024
@@ -70,16 +70,6 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _no_constant(name: str) -> object:
     """json.loads' constant hook: NaN, Infinity and -Infinity are not JSON."""
     raise _Invalid("%s is not JSON" % name)
-
-
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Whether a parsed JSON value is an object (_unique_object makes every one a dict of str names)."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Whether a parsed JSON value is an array."""
-    return isinstance(value, list)
 
 
 def _printable(text: str) -> bool:
@@ -168,13 +158,13 @@ def _label(entry: dict[str, object]) -> str | None:
 def _instance(entry: object) -> InstanceClaim:
     """One entry of `instances`: an object with a url (parse_origin), an optional label and a list of documents
     (document_path). Other names in it are ignored."""
-    if not _is_object(entry):
+    if not is_object(entry):
         raise _Invalid("an entry of instances is an object")
     origin = parse_origin(entry.get("url"))
     if isinstance(origin, ClaimsMalformed):
         raise _Invalid(origin.reason)
     items = entry.get("documents")
-    if not _is_list(items):
+    if not is_list(items):
         raise _Invalid("the documents of %s are a list" % origin_text(origin))
     paths: list[DocumentPath] = []
     for item in items:
@@ -197,10 +187,10 @@ def parse_claims(raw: bytes) -> DocumentClaims | ClaimsMalformed:
         if text.startswith("\ufeff"):
             raise _Invalid("it starts with a byte order mark")
         top = _loads(text, object_pairs_hook=_unique_object, parse_constant=_no_constant)
-        if not _is_object(top) or top.get("format") != CLAIMS_FORMAT:
+        if not is_object(top) or top.get("format") != CLAIMS_FORMAT:
             raise _Invalid('it is not an object with "format": "%s"' % CLAIMS_FORMAT)
         entries = top.get("instances")
-        if not _is_list(entries):
+        if not is_list(entries):
             raise _Invalid('"instances" is not a list')
         instances = tuple(_instance(entry) for entry in entries)
     except _Invalid as why:
@@ -259,7 +249,7 @@ def document_flags(options: object) -> DocumentFlags:
     builds = _attribute(options, "doc_build", None)
     return DocumentFlags(
         manuscript if isinstance(manuscript, str) else "",
-        tuple(d for d in docs if isinstance(d, str)) if _is_list(docs) else (),
+        tuple(d for d in docs if isinstance(d, str)) if is_list(docs) else (),
         main if isinstance(main, str) and main else None,
-        tuple(b for b in builds if isinstance(b, str)) if _is_list(builds) else (),
+        tuple(b for b in builds if isinstance(b, str)) if is_list(builds) else (),
     )

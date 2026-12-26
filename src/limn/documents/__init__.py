@@ -1,7 +1,8 @@
 """Declared query, command and assembly surface of the documents capability."""
 
-from importlib import import_module
 from typing import TYPE_CHECKING
+
+from limn.platform.on_demand import load_contract
 
 if TYPE_CHECKING:
     from .application import DocumentsSubsystem as DocumentsSubsystem, assemble_documents as assemble_documents
@@ -18,7 +19,4 @@ _EXPORTS = {
 
 def __getattr__(name: str) -> object:
     """Load one declared contract without initializing unrelated routes or runtime resources."""
-    if name not in _EXPORTS:
-        raise AttributeError(name)
-    module, symbol = _EXPORTS[name]
-    return getattr(import_module(f".{module}", __name__), symbol)
+    return load_contract(__name__, _EXPORTS, name)

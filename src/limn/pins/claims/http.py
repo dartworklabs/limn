@@ -1,7 +1,7 @@
 """HTTP input and answers for pin claim and unclaim."""
 
 from collections.abc import Callable
-from typing import Any, Protocol, TypeAlias
+from typing import Protocol, TypeAlias
 
 from limn.pins.claims import input as claim_input
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, NotClaimed
@@ -23,12 +23,12 @@ class ClaimsApp(Protocol):
 
     pin_claims: PinClaims
 
-    def public(self, record: Record) -> dict[str, Any]:
+    def public(self, record: Record, /) -> dict[str, object]:
         """Render one pin record for the API."""
         ...
 
 
-def claim(app: ClaimsApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def claim(app: ClaimsApp, pid: int, actor: PostAuthority, body: dict[str, object]) -> Body:
     """Check the durations and optional revision before requesting a claim or extension."""
     ttl, eta = accepted(claim_input.parse_claim_body(body))
     result = app.pin_claims.claim_pin(pid, actor, ttl, eta, base_rev=base_revision(body))
@@ -56,13 +56,13 @@ def claim_answer(
             raise HTTPError(409, "conflict", pin=show(pin.record), reason="conflict")
         case ClaimClosedPin(pin=ReviewPin(record=record) | DonePin(record=record)):
             raise HTTPError(409, "done", pin=show(record), reason="done")
-        case ClaimedByOther(claimed_by=holder, claim_until=until, eta_ts=eta_ts):
+        case ClaimedByOther(held=held):
             raise HTTPError(
                 409,
                 "claimed",
-                claimed_by=holder,
-                claim_until=wire_value(until),
-                eta_ts=wire_value(eta_ts),
+                claimed_by=held.by,
+                claim_until=wire_value(held.until),
+                eta_ts=wire_value(held.eta),
                 reason="claimed",
             )
     if eta is not None:

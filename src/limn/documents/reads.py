@@ -21,6 +21,7 @@ from typing import TypedDict
 
 from limn.documents.needs import BuildFacts
 from limn.documents.outline import toc_labels
+from limn.platform.values import is_num
 from limn.runtime.documents import Doc
 
 
@@ -142,7 +143,7 @@ def meta(
         "multi": multi,
         # Is the manuscript newer than the PDF on screen - the server judges this numerically (independent of browser clock/timezone).
         "stale_build": facts["stale_build"],
-        "src_age_s": round(max(0.0, now - sm), 1) if sm else None,
+        "src_age_s": round(max(0.0, now - sm), 1) if is_num(sm) and sm else None,
         "src_mtime": sm,
         "build_src_mtime": facts["build_src_mtime"],
         "pages_build": facts["pages_build"],

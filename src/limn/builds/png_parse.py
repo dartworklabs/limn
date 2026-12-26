@@ -70,7 +70,7 @@ def png_from_ppm(img: Ppm, dpi: int) -> bytes:
     stride = img.width * 3
     rows_per_piece = max(1, PIECE_BYTES // (stride + 1))
     z = zlib.compressobj(ZLIB_LEVEL)
-    parts = []
+    parts: list[bytes] = []
     for top in range(0, img.height, rows_per_piece):
         piece = bytearray()
         for y in range(top, min(img.height, top + rows_per_piece)):

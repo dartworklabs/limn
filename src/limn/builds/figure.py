@@ -37,9 +37,9 @@ from limn.builds import (
     page_publication_service,
     published_maps,
     source_mtime_store,
-    source_parse,
     warm,
 )
+from limn.builds.build_history_parse import publication_matches
 from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.figure_map import DETAIL_TEXT_MAX, MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
 from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildUnchanged, OutputFailureKind, PagesNotRendered
@@ -544,9 +544,9 @@ def matches_registration(D: BuildDoc, pages: Path) -> bool:
         return False
     pair_hash = figure_src_hash(published_pdf, published_map)
     history = build_history_store.load_builds(D)
-    if source_parse.publication_matches(history, pages.name, registered_figure_hash(D, pair_hash)):
+    if publication_matches(history, pages.name, registered_figure_hash(D, pair_hash)):
         return True
-    if not source_parse.publication_matches(history, pages.name, pair_hash):
+    if not publication_matches(history, pages.name, pair_hash):
         return False
     match read_figure_import(D):
         case FigureImport() as pair:

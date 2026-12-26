@@ -386,7 +386,7 @@ cmd_stop() {
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
     # A unit left behind when its config was deleted by hand can still be stopped.
-    load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
+    load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n; limn list shows the instances there are"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
     say "$(unit_of "$n") stopped and disabled (config, port reservation, and serve entry stay as-is — turn back on: limn start $n)"
 }
@@ -395,7 +395,7 @@ cmd_remove() {
     local n=${1:-}
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
-    load "$n" || die "no config found: $n"
+    load "$n" || die "no config found: $n; limn list shows the instances there are"
     local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
     stop_unit "$n" || rc=$?
     case $rc in

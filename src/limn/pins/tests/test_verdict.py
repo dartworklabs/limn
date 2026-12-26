@@ -489,6 +489,13 @@ class LargeHistories(unittest.TestCase):
             with self.subTest(where=type(where).__name__):
                 self.assertLess(lines_of(2000, make, where, want) / lines_of(1000, make, where, want), 2.5)
 
+    def test_a_number_below_one_is_a_number_like_any_other(self):
+        """A stored id is any integer: a verdict numbered 0 or below that is alone on its lines answers nothing, and the
+        order of the numbers holds on both sides of 0."""
+        self.assertEqual(placed([latex(0)]), {})
+        self.assertEqual(placed([latex(-3), latex(-2), latex(0)]), {-3: 0, -2: 0})
+        self.assertEqual(placed([latex(-1), latex(1)]), {-1: 1})
+
     def test_a_hand_edited_anchor_offset_never_breaks_the_index(self):
         """An offset that is a list or an object is still comparable and hashable: two pins that store the same one are
         about the same text, and a different one is not."""

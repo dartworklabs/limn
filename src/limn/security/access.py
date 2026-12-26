@@ -697,6 +697,17 @@ def admit(
             )
 
 
+def row_admits(login: str, managed: ManagedAccess, settings: AccessSettings) -> bool:
+    """Is a people.json row what lets this login in, by the rule of admit()? True while access.json hands admission to
+    people.json or cannot be used, and under --members-only for a login --allow does not name. Such a row is a
+    membership, which only an owner gives: the server that records a person making a change (people_store.record_person)
+    creates none, or a request still running would bring back someone the owner has just removed. Under --auth local
+    without the flag every person is the machine's own user, who is let in without a row."""
+    if managed != "not-managed":
+        return True
+    return settings.members_only and settings.auth != "local" and login not in settings.allow
+
+
 def admitted_without_people(p: Principal) -> bool:
     """Does the instance admit this principal whatever people.json holds? admit() filters only the people a header
     vouches for, so a token principal and the machine's own user under --auth local (via "local-owner") are always let

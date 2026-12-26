@@ -13,10 +13,10 @@ Pure: the caller passes the live pins and the Trash entries it read under the pi
 """
 
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Iterable
+from typing import TypeGuard
 
-from limn.pins.model import Pin, TrashedPin
+from limn.pins.model import Pin, Record, TrashedPin
 
 # The stored and request field name.
 IDEM_FIELD = "idem"
@@ -27,15 +27,15 @@ IDEM_MAX = 64
 _IDEM_RE = re.compile(r"[A-Za-z0-9_-]{%d,%d}\Z" % (IDEM_MIN, IDEM_MAX))
 
 
-def is_idem(value: object) -> bool:
+def is_idem(value: object) -> TypeGuard[str]:
     """Is value a well-formed key: a string of IDEM_MIN..IDEM_MAX characters of [A-Za-z0-9_-]?"""
     return isinstance(value, str) and _IDEM_RE.match(value) is not None
 
 
-def idem_of(record: Mapping[str, Any]) -> str | None:
+def idem_of(record: Record) -> str | None:
     """The key a stored record holds, or None when it holds none or a value that is not a well-formed key."""
     value = record.get(IDEM_FIELD)
-    return value if isinstance(value, str) and is_idem(value) else None
+    return value if is_idem(value) else None
 
 
 def keyed_pin(key: str, pins: Iterable[Pin], trash: Iterable[TrashedPin]) -> int | None:

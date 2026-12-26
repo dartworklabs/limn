@@ -215,6 +215,8 @@ chk "snippet of a trusted-proxy instance names its public host in the entry whil
     "grep -qF '\"url\": \"https://review.example.org/\"' <<< \"\$out\" && ! grep -qF '\"url\": \"https://box.tail0000.ts.net:19061/\"' <<< \"\$out\""
 chk "...and its AGENTS.md block gives agents that same address, never the tailnet one" \
     "grep -qF 'Viewer: https://review.example.org/ ' <<< \"\$out\" && grep -qF 'https://review.example.org/pins.md' <<< \"\$out\" && ! grep -q 'ts.net:19061' <<< \"\$out\""
+chk "...and url prints it, alone and in the list" \
+    "[[ \$('$PV' url cl-k 2>&1) == 'https://review.example.org/' ]] && '$PV' url 2>/dev/null | has -E '^cl-k +https://review.example.org/$'"
 claim "https://review.example.org/" paper/main.tex
 out=$(LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-k 2>&1)
 chk "...run hands its server no tailnet URL" "grep -qx 'instance-url=(unset)' <<< \"\$out\""

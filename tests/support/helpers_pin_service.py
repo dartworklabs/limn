@@ -53,10 +53,10 @@ class Recorder:
         self.emitted = []
         self.audits = []
 
-    def make_event(self, typ, r, actor, to, msg=None, text=None):
+    def make_event(self, typ, pin, actor, to, msg=None, text=None):
         """A notice as (type, pin id, recipients without the actor), None when nobody is left - like events.make_event."""
         rcpt = [lg for lg in to or [] if lg and lg != actor.get("login") and lg != "local"]
-        return {"type": typ, "pin": r.get("id"), "to": rcpt} if rcpt else None
+        return {"type": typ, "pin": pin.core.id, "to": rcpt} if rcpt else None
 
     def emit(self, evs):
         """Record one emit call: the list as passed, Nones included."""

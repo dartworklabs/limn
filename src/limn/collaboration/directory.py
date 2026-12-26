@@ -9,7 +9,6 @@ from limn.platform.effects import require_writer
 from limn.security import access, people_store as people
 from limn.security.access import is_agent_actor
 from limn.security.people_parse import PersonRow
-from limn.security.values import ManagedAccess
 
 
 @dataclass(frozen=True)
@@ -23,7 +22,7 @@ class PeopleDirectory:
     warning: Callable[[], people.UnreadableWarning]
     participants: Callable[[bool], Sequence[Mapping[str, object]]]
     roles: Callable[[], access.PeopleRoles]
-    managed: Callable[[], ManagedAccess]
+    row_admits: Callable[[str], bool]
     clock: Callable[[], float]
 
     def book(self) -> people.PeopleBook:
@@ -38,14 +37,14 @@ class PeopleDirectory:
         return rows
 
     def record(self, actor: access.Actor, now: float | None = None, role: access.Role | None = None) -> bool:
-        """Record a human after a real change; read scopes and local/token agents cannot record people. While the
-        access flag is on, the write updates an existing row and creates none (people.record_person)."""
+        """Record a human after a real change; read scopes and local/token agents cannot record people. Where a
+        row is what lets the person in, the write updates an existing one and creates none (people.record_person)."""
         require_writer()
         login = actor.get("login")
         if not login or is_agent_actor(actor):
             return False
         return people.record_person(
-            self.book(), actor, self.clock() if now is None else now, role, access.DEFAULT_ROLE, self.managed
+            self.book(), actor, self.clock() if now is None else now, role, access.DEFAULT_ROLE, self.row_admits
         )
 
     def known(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:

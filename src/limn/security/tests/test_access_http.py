@@ -647,6 +647,29 @@ class AccessHttp(AccessBase):
         code, d = self.call("GET", "/api/pins", headers=BOB)
         self.assertEqual((code, d["reason"]), (403, "not_member"), d)
 
+    def test_a_removed_member_is_not_recorded_back_under_members_only_either(self):
+        """The same race on an instance run with --members-only: there too a row is the membership, so the request that
+        outlives the removal leaves none, whatever role the person had."""
+        set_config(members_only=True)
+        for hour, role in enumerate(("viewer", "editor", "agent")):  # hours apart: past the recorder's memo
+            with self.subTest(role=role):
+                self.set_people([OWNER_ROW, {"login": "bob@example.com", "name": "Bob", "role": role}])
+                self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 200)
+                self.set_people([OWNER_ROW])
+                bob = {"login": "bob@example.com", "name": "Bob"}
+                self.assertFalse(ps.APP.web.recorder.record(bob, now=3600.0 * hour))
+                self.assertEqual([x["login"] for x in self.people_file()], ["alice@example.com"])
+                code, d = self.call("GET", "/api/pins", headers=BOB)
+                self.assertEqual((code, d["reason"]), (403, "not_member"), d)
+
+    def test_members_only_still_records_who_is_let_in_without_a_row(self):
+        """A login --allow names, and the machine's own user, get their first row as before: it admits neither."""
+        set_config(members_only=True, allow=frozenset({"carol@example.com"}))
+        self.assertTrue(ps.APP.web.recorder.record({"login": "carol@example.com", "name": "Carol"}))
+        set_config(members_only=True, allow=frozenset(), auth="local")
+        self.assertTrue(ps.APP.web.recorder.record({"login": "dana", "name": "dana"}, role="owner"))
+        self.assertEqual([x["login"] for x in self.people_file()][-2:], ["carol@example.com", "dana"])
+
     def test_a_members_visit_is_still_recorded_on_a_managed_instance(self):
         """Only the creation stops: a member's row keeps its last_seen, so the panel still shows who has been in."""
         self.manage()

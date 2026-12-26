@@ -4,12 +4,13 @@ The viewer is type-checked with tsc (docs/handbook/viewer.md §타입 검사), b
 in the browser checks them against the server. This test does. Every pin, thread entry and person in the recorded API
 answers of tests/data/contract_snapshot*.json and verdict_snapshot.json (the agent contract, docs/handbook/verification.md §4) must have each of
 its fields declared, with a TypeScript type that fits the JSON value, so a field the server adds or retypes fails here
-until the declaration follows. A declared field those flows never show must be one the server's record tables
+until the declaration follows. A declared field those flows never show must be one the server's record types
 (limn.pins.model) define, so the declaration cannot drift into fields that do not exist.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_types.py
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -58,13 +59,46 @@ PIN_FROM_HANDLER = {
 PIN_FROM_PAIR = {
     "pair": "a line pin's place in the other document of its linked pair (spec §5), computed on read",
 }
-# The server tables a declared but unrecorded field may come from, per interface.
-SERVER_FIELDS = {
-    "Pin": set().union(
-        model.CORE_SHAPES, model.CLAIM_SHAPES, model.CLOSE_SHAPES, model.CONFIRMATION_SHAPES, model.DROPPED_SHAPES
-    ),
-    "ThreadEntry": set(model.THREAD_ENTRY_SHAPES),
+BY = {"login": "alice@example.com", "name": "Alice Kim"}
+# A thread entry and the pins that hold, between them, every field the server knows (limn.pins.model), each of its kind.
+ENTRY = {"id": 1, "by": BY, "at": "t", "text": "x", "ev": "close", "ref": "PR 1", "mentions": ["bob@example.com"]}
+CORE = {
+    **{"id": 1, "doc": "ms", "note": "n", "at": "t", "author": BY, "rev": 1, "kind_req": "fix", "assignee": "agent"},
+    **{"mentions": ["bob@example.com"], "anchor": {}, "synced_at": 1.5, "stale": True, "sync": "lost"},
+    **{"name": "main.tex", "kind": "lines", "scope": "para", "via": "synctex", "score": 0.5, "fill": 0.5},
+    **{"rival": False, "raw_lo": 1, "raw_hi": 2, "page": 1, "frac": [0, 0, 1, 1], "pdf_build": "b", "frac_build": "a"},
+    **{"file_rel": "main.tex", "edited_at": "t", "edited_by": BY},
 }
+CLAIM = {"claimed_by": BY, "claimed_at": "t", "claim_ts": 1, "claim_until": 2, "eta_ts": 2}
+CLOSE = {"done_at": "t", "closed_by": BY, "close_reply": "r", "close_ref": "PR 1", "changes": [], "changes_at": "t"}
+CONFIRMATION = {"confirmed_by": BY, "confirmed_at": "t"}
+DROPPED = {"dropped_at": "t", "dropped_by": BY}
+
+
+def known_pin_fields() -> set[str]:
+    """The fields of a pin the server's record types take out of a stored record, where it points and its thread left
+    out. Fails when an attribute of those types is empty here, so a field the server learns has to be added above."""
+    place = {"file": "/ms/main.tex", "lo": 1, "hi": 2, "thread": [ENTRY]}
+    claimed = model.OpenPin.from_record({**CORE, **place, **CLAIM})
+    dropped = model.TrashedPin.from_record({**CORE, **place, "done": True, **CLOSE, **CONFIRMATION, **DROPPED})
+    closed = dropped.pin
+    assert isinstance(closed, model.DonePin)
+    for part in (claimed.core, claimed.claim, closed.close, closed.confirmation, dropped.dropped):
+        empty = [f.name for f in dataclasses.fields(part) if getattr(part, f.name) is None]
+        assert not empty, "%s holds no %s" % (type(part).__name__, empty)
+    assert closed.fields == {"done": True} and not claimed.fields
+    return {*CORE, *CLAIM, *CLOSE, *CONFIRMATION, *DROPPED}
+
+
+def known_entry_fields() -> set[str]:
+    """The fields of a thread entry the server's record type takes out of a stored one, under the same rule."""
+    entry = model.ThreadEntry.from_record(ENTRY)
+    assert not entry.fields and None not in [getattr(entry, f.name) for f in dataclasses.fields(entry) if f.init]
+    return set(ENTRY)
+
+
+# The fields the server knows, which a declared but unrecorded field may come from, per interface.
+SERVER_FIELDS = {"Pin": known_pin_fields(), "ThreadEntry": known_entry_fields()}
 
 
 def interfaces(text: str) -> dict[str, dict[str, str]]:

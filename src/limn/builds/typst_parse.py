@@ -11,9 +11,9 @@ from posixpath import basename
 from typing import NamedTuple, TypeGuard
 
 from limn.builds.line_map_rules import How
-from limn.builds.source_parse import is_object
 from limn.builds.tex_log_parse import ERRORS_MAX, MESSAGE_MAX
 from limn.builds.values import LatexError
+from limn.platform.json_parse import is_object
 from limn.platform.values import is_finite_num, is_int
 
 MAPPED_SUFFIXES = (".typ", ".hwp", ".hwpx", ".docx")

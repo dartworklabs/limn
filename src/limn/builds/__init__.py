@@ -1,7 +1,8 @@
 """Declared, purpose-specific query and assembly surface of the builds capability."""
 
-from importlib import import_module
 from typing import TYPE_CHECKING
+
+from limn.platform.on_demand import load_contract
 
 if TYPE_CHECKING:
     from .application import BuildSubsystem as BuildSubsystem, assemble_builds as assemble_builds
@@ -66,7 +67,4 @@ _EXPORTS = {
 
 def __getattr__(name: str) -> object:
     """Load only the requested contract, leaving storage and map models private."""
-    if name not in _EXPORTS:
-        raise AttributeError(name)
-    module, symbol = _EXPORTS[name]
-    return getattr(import_module(f".{module}", __name__), symbol)
+    return load_contract(__name__, _EXPORTS, name)

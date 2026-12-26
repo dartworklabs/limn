@@ -632,7 +632,13 @@ class LightPoll(unittest.TestCase):
         self.assertEqual(
             got,
             {
-                "log": [["query"], ["api", "/api/meta?light=1&ev=4"], ["handle", "m"], ["staleBadge"], ["loadPins"]],
+                "log": [
+                    ["query"],
+                    ["api", "/api/meta?light=1&nopages=1&ev=4"],
+                    ["handle", "m"],
+                    ["staleBadge"],
+                    ["loadPins"],
+                ],
                 "rev": "r2",
             },
         )
@@ -664,7 +670,7 @@ class LightPoll(unittest.TestCase):
         """pollHiddenNotify asks whether they are on; pollHiddenNotifyOnce joins the query and says the answer while
         the tab is still hidden."""
         got = self.poll("HIDDEN=true;", call="pollHiddenNotify()")
-        self.assertEqual(got["log"], [["on"], ["query"], ["api", "/api/meta?light=1&ev=4"], ["handle", "m"]])
+        self.assertEqual(got["log"], [["on"], ["query"], ["api", "/api/meta?light=1&nopages=1&ev=4"], ["handle", "m"]])
         off = self.poll("HIDDEN=true; function notifyOn(){LOG.push(['on']); return false;}", call="pollHiddenNotify()")
         self.assertEqual(off["log"], [["on"]])
 

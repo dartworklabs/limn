@@ -10,10 +10,9 @@ nothing else.
 
 import argparse
 import os
-from typing import Literal, TypeGuard
+from typing import Literal
 
-from limn.runtime.config import UI_LANGS
-from limn.runtime.startup import LABEL_MAX
+from limn.runtime.config import LABEL_MAX, UI_LANGS, UiLang
 from limn.security.access import AUTH_PROVIDERS
 
 
@@ -29,42 +28,49 @@ def positive_integer(raw: str) -> int:
     return value
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Whether value is a list (argparse's append action collects one); its items stay opaque until checked."""
-    return type(value) is list
+class ServeOptions(argparse.Namespace):
+    """The options of `limn serve` as its parser fills them in (serve_parser), each with its type and with what holds
+    when it is not given."""
 
-
-def doc_build_values(a: argparse.Namespace) -> list[str]:
-    """The --doc-build values of a parsed command line, in order (none when the option was not given). The namespace
-    holds them untyped; this is where they become strings."""
-    raw: object = getattr(a, "doc_build", None)
-    return [v for v in raw if type(v) is str] if _is_list(raw) else []
-
-
-def pair_values(a: argparse.Namespace) -> list[str]:
-    """The --pair values of a parsed command line, in order (none when the option was not given), as strings."""
-    raw: object = getattr(a, "pair", None)
-    return [v for v in raw if type(v) is str] if _is_list(raw) else []
-
-
-def asked_port(a: argparse.Namespace) -> int | None:
-    """The --port of a parsed command line, or None when the server is to find a free one (not given, or 0)."""
-    raw: object = getattr(a, "port", None)
-    return raw if type(raw) is int and raw else None
-
-
-def tex_mode(a: argparse.Namespace) -> Literal["auto", "host", "docker"]:
-    """The --tex value of a parsed command line; auto when the namespace has none."""
-    raw: object = getattr(a, "tex", None)
-    if raw == "host":
-        return "host"
-    return "docker" if raw == "docker" else "auto"
-
-
-def tex_image(a: argparse.Namespace) -> str | None:
-    """The --tex-image value of a parsed command line, or None for Limn's own image."""
-    raw: object = getattr(a, "tex_image", None)
-    return raw if type(raw) is str and raw else None
+    def __init__(self, float_envs: str) -> None:
+        """What holds without an argument; the environment is read here, i.e. at startup."""
+        super().__init__()
+        self.manuscript: str = ""  # required
+        self.main: str | None = None
+        self.doc: list[str] = []
+        self.doc_build: list[str] = []
+        self.pair: list[str] = []
+        self.port: int | None = None  # None and 0: the server finds a free one
+        self.max_connections: int | None = None
+        self.state_dir: str | None = None
+        self.dpi: int = 150
+        self.float_envs: str = float_envs
+        self.build_timeout: int = 900
+        self.no_build: bool = False
+        self.tex: Literal["auto", "host", "docker"] = "auto"
+        self.tex_image: str | None = None
+        self.allow: str = ""
+        self.no_origin_check: bool = False
+        self.git_pull: bool = False
+        self.pdfjs_dir: str | None = None
+        self.label: str | None = None
+        self.accent: str | None = None
+        self.ui_lang: UiLang | None = None
+        self.instance_url: str | None = os.environ.get("LIMN_INSTANCE_URL") or None
+        self.ignore_claims: bool = False
+        self.auth: str | None = None
+        self.agent_loopback: bool | None = None  # neither --agent-loopback nor --no-agent-loopback
+        self.tailnet_agent: bool = False
+        self.bind: str = "127.0.0.1"
+        self.i_know_this_is_insecure: bool = False
+        self.public_host: list[str] = []
+        self.trusted_proxies: str = "127.0.0.1,::1"
+        self.proxy_user_header: str = "X-Forwarded-User"
+        self.proxy_name_header: str = "X-Forwarded-Preferred-Username"
+        self.proxy_email_header: str | None = None
+        self.members_only: bool = False
+        self.local_user: str | None = None
+        self.agent_token_file: str | None = os.environ.get("LIMN_AGENT_TOKEN_FILE") or None
 
 
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
@@ -82,7 +88,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--doc",
         action="append",
-        default=[],
         metavar="KEY=NAME:PATH",
         help="A document the viewer can switch to (repeatable). PATH is relative to --manuscript. "
         ".tex = LaTeX, .typ = Typst (build root is that folder), .hwp/.hwpx = HWP and .docx = Word (a paragraph stands "
@@ -96,7 +101,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--doc-build",
         action="append",
-        default=[],
         metavar="KEY=PATH",
         help="The build command of figure document KEY (repeatable): an executable file inside the manuscript tree, "
         "PATH relative to --manuscript. Run without a shell or arguments in the document folder, within "
@@ -107,7 +111,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--pair",
         action="append",
-        default=[],
         metavar="SOURCE=TRANSLATION",
         help="Declares two LaTeX documents a translation pair (repeatable): SOURCE and TRANSLATION are the keys of "
         "two --doc documents, both LaTeX documents built from source; a document is in one pair only",
@@ -116,7 +119,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--max-connections",
         type=positive_integer,
-        default=None,
         metavar="N",
         help="Maximum admitted live connections for this listener (positive integer; omitted: unlimited). "
         "Counts active and idle keep-alive connections; excess sockets close before HTTP parsing",
@@ -125,12 +127,10 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--dpi",
         type=positive_integer,
-        default=150,
         help="Resolution of the PNG pages shown before, or instead of, vector rendering (default 150)",
     )
     ap.add_argument(
         "--float-envs",
-        default=default_envs,
         metavar="ENV,...",
         help="LaTeX environments that are the first choice of range for a selection inside them (default %s)"
         % default_envs,
@@ -138,7 +138,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--build-timeout",
         type=positive_integer,
-        default=900,
         metavar="SECONDS",
         help="Seconds after which latexmk or a figure document's build command is ended and the build counts as failed "
         "(default 900)",
@@ -147,7 +146,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--tex",
         choices=("auto", "host", "docker"),
-        default="auto",
         help="Where latexmk, synctex and Poppler run for a LaTeX document. auto (default): on this machine when latexmk "
         "is on PATH, else in Docker containers when Docker answers. host: always this machine. docker: always "
         "containers; refuses to start without Docker. The first run in Docker makes the TeX image, which takes minutes",
@@ -160,7 +158,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     )
     ap.add_argument(
         "--allow",
-        default="",
         help="Allowed logins (comma-separated). Everyone is allowed if empty. The list is not asked about a token or, "
         "while the headerless loopback agent is on (see --no-agent-loopback), a loopback request with no identity "
         "header (curl/agent); a request to *.ts.net with no "
@@ -204,7 +201,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     claims = ap.add_argument_group("document claims (docs/adr/0058-document-claims.md)")
     claims.add_argument(
         "--instance-url",
-        default=os.environ.get("LIMN_INSTANCE_URL") or None,
         metavar="URL",
         help="The URL this instance is reached at, matched against the repository's .limn/claims.json together "
         "with the --public-host names (default $LIMN_INSTANCE_URL, which limn run sets to the instance's tailnet "
@@ -232,7 +228,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         dest="agent_loopback",
         action="store_const",
         const=False,
-        default=None,
         help="Refuse (401) loopback requests with no identity header or token instead of treating them "
         "as the agent (the deprecated v0.1 behaviour, on by default under --auth tailscale)",
     )
@@ -253,7 +248,6 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     )
     acc.add_argument(
         "--bind",
-        default="127.0.0.1",
         help="Listen address (default 127.0.0.1). A non-loopback address needs --auth trusted-proxy or "
         "--i-know-this-is-insecure",
     )
@@ -265,25 +259,21 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     acc.add_argument(
         "--public-host",
         action="append",
-        default=[],
         metavar="NAME[:PORT]",
         help="A public host name the server is reached under (repeatable or comma-separated): accepted as "
         "Host and as https Origin (port 443 unless given), and used as the pins.md base URL",
     )
     acc.add_argument(
         "--trusted-proxies",
-        default="127.0.0.1,::1",
         metavar="IP/CIDR,...",
         help="Peers whose identity headers --auth trusted-proxy trusts (default 127.0.0.1,::1)",
     )
     acc.add_argument(
         "--proxy-user-header",
-        default="X-Forwarded-User",
         help="Header carrying the user under --auth trusted-proxy (default X-Forwarded-User)",
     )
     acc.add_argument(
         "--proxy-name-header",
-        default="X-Forwarded-Preferred-Username",
         help="Header carrying the display name (default X-Forwarded-Preferred-Username)",
     )
     acc.add_argument(
@@ -297,10 +287,10 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     acc.add_argument("--local-user", help="The owner's login under --auth local (default $USER, then 'owner')")
     acc.add_argument(
         "--agent-token-file",
-        default=os.environ.get("LIMN_AGENT_TOKEN_FILE") or None,
         metavar="PATH",
         help="Where agents on this machine keep this instance's token (limn token create <instance> "
         "--save; default $LIMN_AGENT_TOKEN_FILE, which limn run sets). Never read: once the file "
         "exists, pins.md and the 401 for a headerless local request tell agents to send it",
     )
+    ap.set_defaults(**vars(ServeOptions(default_envs)))
     return ap

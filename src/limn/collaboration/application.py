@@ -13,7 +13,6 @@ from limn.collaboration.notices import Notices
 from limn.runtime.documents import Doc
 from limn.security import access, people_store as people
 from limn.security.people_parse import PersonRow
-from limn.security.values import ManagedAccess
 from limn.web.routes import RouteBundle
 
 Json = dict[str, object]
@@ -36,11 +35,11 @@ class PeopleView:
         warning: Callable[[], people.UnreadableWarning],
         participants: Callable[[bool], Sequence[Mapping[str, object]]],
         roles: Callable[[], access.PeopleRoles],
-        managed: Callable[[], ManagedAccess],
+        row_admits: Callable[[str], bool],
         clock: Callable[[], float],
     ) -> "PeopleView":
         """Create a view from the run's people resources and pin facts."""
-        return cls(PeopleDirectory(state, people_file, lock, seen, warning, participants, roles, managed, clock))
+        return cls(PeopleDirectory(state, people_file, lock, seen, warning, participants, roles, row_admits, clock))
 
     def load(self) -> list[PersonRow] | people.PeopleUnreadable:
         """Load the current people file fail-closed."""
@@ -100,7 +99,7 @@ def assemble_collaboration(
     warning: Callable[[], people.UnreadableWarning],
     participants: Callable[[bool], Sequence[Mapping[str, object]]],
     roles: Callable[[], access.PeopleRoles],
-    managed: Callable[[], ManagedAccess],
+    row_admits: Callable[[str], bool],
     events_path: Callable[[], Path],
     events_lock: Callable[[], threading.Lock],
     cache: Callable[[], events.ReadCache],
@@ -117,7 +116,7 @@ def assemble_collaboration(
         warning=warning,
         participants=participants,
         roles=roles,
-        managed=managed,
+        row_admits=row_admits,
         clock=clock,
     )
     notices = Notices(events_path, events_lock, cache, clock, stamp, docs)

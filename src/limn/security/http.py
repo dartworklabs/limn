@@ -10,8 +10,9 @@ whether the authority it was handed is the people store's, for this very operati
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import NamedTuple, TypeGuard
+from typing import NamedTuple
 
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.tailnet import TailnetUser
 from limn.runtime.config import RunConfig
 from limn.security.access_service import (
@@ -369,16 +370,6 @@ def member_remove(wiring: AccessWiring, authority: Mapping[str, object], body: M
     return {"ok": True, "member": None if entry is None else _member(entry)}
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Is value a JSON array? (The guard types its elements as the opaque values they are.)"""
-    return type(value) is list
-
-
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Is value a JSON object?"""
-    return type(value) is dict
-
-
 def _targets(body: Mapping[str, object], managed: bool) -> list[TargetMember] | None:
     """The checked lines of the transition screen, parsed. Without `members`, turning the flag off passes None: leave
     the viewer/editor rows as they are, decided inside the transaction from the rows it reads (nothing is read here, so
@@ -386,11 +377,11 @@ def _targets(body: Mapping[str, object], managed: bool) -> list[TargetMember] | 
     members = body.get("members")
     if members is None and not managed:
         return None
-    if not _is_list(members):
+    if not is_list(members):
         raise _bad_request("members")
     targets: list[TargetMember] = []
     for item in members:
-        fields = item if _is_object(item) else {}
+        fields = item if is_object(item) else {}
         login, role = fields.get("login"), fields.get("role")
         if type(login) is not str or type(role) is not str:
             raise _bad_request("members")

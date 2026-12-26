@@ -770,6 +770,16 @@ class LightMeta(Base):
         for k in ("src_mtime", "build_src_mtime", "pins_rev", "build", "pages_build"):
             self.assertIn(k, d)
 
+    def test_a_poll_that_has_the_pages_is_not_sent_them_again(self):
+        """nopages=1 leaves the page list out of either read, and changes nothing else of it."""
+        for query in ("?light=1", "?light=0", "?ev=0"):
+            with self.subTest(query=query):
+                answers = (self.talk(req("GET", "/api/meta" + query + more)) for more in ("", "&nopages=1"))
+                whole, less = (json.loads(answer.split(b"\r\n\r\n", 1)[1]) for answer in answers)
+                self.assertIn("pages_build", less)
+                self.assertEqual([*whole], ["pages", *less])
+                self.assertEqual({**whole, "src_age_s": 0}, {**less, "pages": whole["pages"], "src_age_s": 0})
+
     def test_pins_rev_changes_only_when_file_changes(self):
         rev0 = pin_change_token(ps.APP.C.pins_jsonl)
         self.add()

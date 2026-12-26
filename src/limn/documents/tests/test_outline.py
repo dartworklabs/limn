@@ -15,6 +15,8 @@ from pathlib import Path
 from limn.documents import outline
 from limn.documents.outline import tex_group, tex_plain, toc_labels
 
+from helpers_cpu import within_cpu
+
 OUTLINE_PY = Path(outline.__file__)
 PURE_IMPORTS = {"__future__", "re", "typing", "unicodedata"}
 
@@ -183,6 +185,16 @@ class TocLabels(unittest.TestCase):
         """An anchor keeps 200 characters; no more rows are read than the viewer lists."""
         self.assertEqual(len(toc_labels(toc("section", "T", "1", "x" * 300))[0]["anchor"]), 200)
         self.assertEqual(len(toc_labels(toc("section", "T") * 2050)), 2000)
+
+    def test_groups_that_never_close_or_stand_in_each_other_cost_one_pass(self):
+        """A file may hold any number of them: the text is read once, not once from each to its end. The lines after
+        one that was cut short are still read."""
+        write = "\\@writefile{toc}{"
+        for aux in (write * 4000, write * 4000 + "}" * 4000):
+            with self.subTest(closed=aux.endswith("}")), within_cpu(1):
+                self.assertEqual(toc_labels(aux), [])
+        rows = toc_labels(write + "\\contentsline {section}{Cut\n" + toc("section", r"\numberline {2}Whole \{ one"))
+        self.assertEqual([(row["number"], row["title"]) for row in rows], [("2", "Whole { one")])
 
     def test_empty_source_has_no_rows(self):
         """Nothing written, nothing shown."""

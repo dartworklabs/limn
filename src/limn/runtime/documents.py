@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypeAlias
+from typing import Literal, NamedTuple, TypeAlias
 
 from limn.platform.tex_names import Names
 from limn.security.values import AuthorityScope
@@ -339,11 +339,13 @@ class DrawnMemo:
 
 @dataclass(frozen=True)
 class GoodByproducts:
-    """The LaTeX byproducts a good build left, by their path below the build copy, with the recipe of the pages that
-    were on screen then (limn.builds.warm) and the signature of the manuscript that was built with them next."""
+    """The LaTeX byproducts a good build left, by their path below the build copy, with the style files and the cold
+    digest of the pages that were on screen then (limn.builds.warm.Recipe) and the signature of the manuscript that was
+    built with them next."""
 
     files: Mapping[str, bytes]
-    recipe: object
+    styles: tuple[str, ...]
+    cold: str
     taken: bytes
 
 
@@ -425,7 +427,7 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
     return ApartPaths(tuple(folders), tuple(files), tuple(mains))
 
 
-def fresh_build_state() -> dict[str, Any]:
+def fresh_build_state() -> dict[str, object]:
     """A document's build state before its first build (what GET /api/build reports then)."""
     return {
         "state": "idle",
@@ -490,10 +492,10 @@ class Doc:
         legacy: bool = False,
         root: bool | None = None,
         lock: threading.Lock | None = None,
-        bstate: dict[str, Any] | None = None,
+        bstate: dict[str, object] | None = None,
         bstate_lock: threading.Lock | None = None,
         builds_lock: threading.Lock | None = None,
-        mcache: list[Any] | None = None,
+        mcache: list[object] | None = None,
         *,
         paths: RunPaths,
         apart: ApartPaths = NO_APART,
@@ -516,11 +518,11 @@ class Doc:
         self.paths: RunPaths = paths
         self.root: bool = legacy if root is None else root
         self.lock: threading.Lock = lock or threading.Lock()
-        self.bstate = bstate if bstate is not None else fresh_build_state()
+        self.bstate: dict[str, object] = bstate if bstate is not None else fresh_build_state()
         self.bstate_lock: threading.Lock = bstate_lock or threading.Lock()
         self.builds_lock: threading.Lock = builds_lock or threading.Lock()
         self.holds_lock: threading.Lock = threading.Lock()
-        self.mcache = list(mcache) if mcache is not None else [None, 0.0, 0.0]
+        self.mcache: list[object] = list(mcache) if mcache is not None else [None, 0.0, 0.0]
         self.mcache_lock: threading.Lock = threading.Lock()
         self.mcache_epoch: int = 0
         # What limn.builds.source_mtime_store keeps beside the memo (it owns the rules; this is only where they live): when a

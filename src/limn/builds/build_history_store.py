@@ -8,17 +8,25 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
-from limn.builds import source_parse
-from limn.builds.build_history_parse import no_builds, parsed_builds, previous_build, restored_last
+from limn.builds.build_history_parse import (
+    BuildEntry,
+    History,
+    LastBuild,
+    no_builds,
+    parsed_builds,
+    previous_build,
+    restated_builds,
+    restored_last,
+)
 from limn.builds.document_store import BuildDoc, cur_pages, cur_pdf, read_built_at, read_built_src_mtime, state_update
 from limn.builds.page_folder_store import count_folder_pages, is_slimmed
 from limn.builds.source_mtime_store import src_mtime
 from limn.builds.source_scan_queries import doc_fingerprint
-from limn.builds.values import Json
 from limn.platform.effects import require_writer
 from limn.platform.files import atomic_write
+from limn.platform.values import is_int
 
 BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 200 bytes each)
 
@@ -38,7 +46,7 @@ def previous_pages(D: BuildDoc) -> Path | None:
     except OSError:
         return None
     current = cur_pages(D).name
-    recorded = source_parse.build_names(load_builds(D))
+    recorded = list(load_builds(D)["by"])
     before = recorded[: recorded.index(current)] if current in recorded else []
     name = next((n for n in reversed(before) if n in names), None) or previous_build(names, current)
     return None if name is None else D.dir / name
@@ -72,7 +80,7 @@ class HistoryBroken:
 class HistoryRead:
     """builds.json held a JSON object; ``data`` is the history parsed from it (parsed_builds)."""
 
-    data: Json
+    data: History
 
 
 HistoryFile: TypeAlias = HistoryMissing | HistoryUnreadable | HistoryBroken | HistoryRead
@@ -90,7 +98,7 @@ def _read_history(D: BuildDoc) -> HistoryFile:
     return HistoryRead(h) if h is not None else HistoryBroken(raw)
 
 
-def load_builds(D: BuildDoc) -> Json:
+def load_builds(D: BuildDoc) -> History:
     """{seq, builds, last, by} for reading. Empty history if the file is missing, unreadable or broken - the server
     still runs without history (estimation just stays conservative). Writers use _history_for_write instead, which
     never writes over a history it could not read."""
@@ -127,7 +135,7 @@ def _keep_aside(D: BuildDoc, raw: bytes) -> Path:
         return path
 
 
-def _history_for_write(D: BuildDoc) -> Json | None:
+def _history_for_write(D: BuildDoc) -> History | None:
     """The history a writer starts from, or None when it must not write this time. Missing: the empty history. Read:
     that history. Unreadable: None, with a warning - the file is left for a later read. Broken: its bytes are kept
     aside first (_keep_aside) and the empty history is returned; if they cannot be kept, None, with a warning, so the
@@ -153,7 +161,7 @@ def _history_for_write(D: BuildDoc) -> Json | None:
             return no_builds()
 
 
-def _write_builds(D: BuildDoc, h: dict[str, Any]) -> None:
+def _write_builds(D: BuildDoc, h: History) -> None:
     """Write the history, keeping the last BUILDS_KEEP builds. A failed write only warns - the build itself already succeeded."""
     body = {"seq": h["seq"], "last": h["last"], "builds": h["builds"][-BUILDS_KEEP:]}
     try:
@@ -162,20 +170,21 @@ def _write_builds(D: BuildDoc, h: dict[str, Any]) -> None:
         print("warning: failed to write build history: %s" % e, file=sys.stderr)
 
 
-def record_build(D: BuildDoc, last: dict[str, Any], ent: dict[str, Any] | None) -> int:
+def record_build(D: BuildDoc, last: LastBuild, ent: BuildEntry | None) -> int:
     """Add one finished build to the history and return the new seq. seq still advances (in memory) even if the
     history cannot be read or written; an unreadable history is left as it is (_history_for_write)."""
     with D.builds_lock:
         h = _history_for_write(D)
         with D.bstate_lock:
-            seq: int = max(h["seq"] if h is not None else 0, int(D.bstate.get("seq") or 0)) + 1
+            counted = D.bstate.get("seq")
+        seq = max(h["seq"] if h is not None else 0, counted if is_int(counted) else 0) + 1
         if h is None:
             return seq
         h["seq"] = seq
-        h["last"] = dict(last, seq=seq, build=ent["build"] if ent else None)
+        h["last"] = {**last, "seq": seq, "build": ent["build"] if ent else None}
         if ent:
-            ent = dict(ent, seq=seq)
-            h["builds"] = [b for b in h["builds"] if b["build"] != ent["build"]] + [ent]
+            made: BuildEntry = {**ent, "seq": seq}
+            h["builds"] = [b for b in h["builds"] if b["build"] != made["build"]] + [made]
         _write_builds(D, h)
         return seq
 
@@ -198,13 +207,13 @@ def confirm_build(D: BuildDoc, name: str, src_mtime: float) -> None:
 
 def restate_fingerprint(D: BuildDoc, name: str, fingerprint: str) -> None:
     """Build `name` was proved to be made from this fingerprint (page_validity.RegisteredPages.restated): record it
-    there and in its equals (source_parse.restated_builds). A history that cannot be read or written is left as it
+    there and in its equals (restated_builds). A history that cannot be read or written is left as it
     is."""
     with D.builds_lock:
         h = _history_for_write(D)
         if h is None:
             return
-        _write_builds(D, dict(h, builds=source_parse.restated_builds(h, name, fingerprint)))
+        _write_builds(D, {**h, "builds": restated_builds(h, name, fingerprint)})
 
 
 def seed_builds(D: BuildDoc, state_dir: Path) -> None:
@@ -235,7 +244,7 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
                     ref = cur_pdf(D, cur).stat().st_mtime
                 except OSError:
                     ref = None
-            ent = {
+            ent: BuildEntry = {
                 "build": cur.name,
                 "seq": h["seq"],
                 "src_mtime": bsm,
@@ -250,8 +259,9 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
                     ent["src_mtime"] = now_m
             h["builds"].append(ent)
             _write_builds(D, h)
-    kw = {"seq": h["seq"]}
-    restored = restored_last(h.get("last"), h["seq"])
-    if restored is not None:
-        kw.update(restored, pages=0 if restored["state"] == "fail" else count_folder_pages(cur))
-    state_update(D, **kw)
+    last = h["last"]
+    if last is None:
+        state_update(D, seq=h["seq"])
+        return
+    pages = 0 if last["state"] == "fail" else count_folder_pages(cur)
+    state_update(D, seq=h["seq"], **restored_last(last, h["seq"]), pages=pages)

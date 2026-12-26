@@ -13,6 +13,7 @@ import argparse
 import ast
 import dataclasses
 import errno
+import inspect
 import io
 import ipaddress
 import os
@@ -21,6 +22,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
+import typing
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1004,6 +1007,28 @@ class DocumentClaims(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
 
+def _fits(value: object, hint: object) -> bool:
+    """Whether value is of the declared type hint: a class, a Literal, a list of one of them, or a union with None."""
+    origin, inner = typing.get_origin(hint), typing.get_args(hint)
+    if origin is typing.Literal:
+        return value in inner
+    if origin is list:
+        return isinstance(value, list) and all(_fits(item, inner[0]) for item in value)
+    if inner:
+        return any(_fits(value, one) for one in inner)
+    return type(value) is hint
+
+
+def declared_options() -> dict[str, object]:
+    """The type that ServeOptions declares for each option."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(args.ServeOptions.__init__)))
+    return {
+        node.target.attr: eval(ast.unparse(node.annotation), vars(args))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Attribute)
+    }
+
+
 class Parser(unittest.TestCase):
     """serve_parser(): the command line takes the server's description, version and --float-envs default."""
 
@@ -1020,6 +1045,25 @@ class Parser(unittest.TestCase):
                     parse(option, value)
                 self.assertIn("%s: must be a positive integer" % option, said.getvalue())
         self.assertEqual((parse("--dpi", "200").dpi, parse("--build-timeout", "60").build_timeout), (200, 60))
+
+    def test_the_declared_options_are_those_of_the_parser(self):
+        """ServeOptions names every option and no other, a command line without options leaves what it says, and one
+        with all of them is of the declared types: nothing else checks what argparse fills in."""
+        ap = args.serve_parser("d", "v", "e")
+        declared = declared_options()
+        actions = [a for a in ap._actions if a.dest not in ("help", "version")]
+        self.assertEqual(sorted(declared), sorted({a.dest for a in actions}))
+        given: list[str] = []
+        for a in actions:
+            if a.option_strings != ["--no-agent-loopback"]:
+                value = str(next(iter(a.choices))) if a.choices else "7"
+                given += [a.option_strings[0], *([] if a.nargs == 0 else [value])]
+        for argv in (["--manuscript", "m"], given, ["--manuscript", "m", "--no-agent-loopback"]):
+            parsed = ap.parse_args(argv, args.ServeOptions("e"))
+            self.assertEqual(vars(parsed), vars(ap.parse_args(argv)))
+            for name, hint in declared.items():
+                with self.subTest(argv=argv[2:3], option=name):
+                    self.assertTrue(_fits(getattr(parsed, name), hint), (getattr(parsed, name), hint))
 
     def test_given_values_reach_help_version_and_defaults(self):
         """What the composition root passes is what `limn serve --help` / --version show and --float-envs defaults to."""

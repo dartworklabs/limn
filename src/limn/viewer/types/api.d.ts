@@ -458,6 +458,10 @@ interface Meta {
   src_sig?: string;
 }
 
+// The same answer to a request with nopages=1, which is what the polls ask (documents/flow-polling.ts): the page list is
+// the one they have until pages_build changes.
+type PolledMeta = Omit<Meta, 'pages'>;
+
 // An event of the light poll addressed to the identity asking (GET /api/meta?light=1&ev=<seq>,
 // limn/collaboration/events.py make_event, EventLog.emit and events_since): its type is one of the notified ones, to
 // holds the logins it is for, doc_name is its document's name, kind_req the pin's request kind, msg the thread entry
