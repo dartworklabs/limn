@@ -50,7 +50,7 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, the copy hits
     an OS error, or files of the manuscript go on vanishing. The caller must not compile dest after that.
     """
-    _own_folders(dest)
+    _own_copy(dest)
     gone = _copy_once(src, dest, state, keep)
     for _ in range(COPY_ATTEMPTS - 1):
         if not gone:
@@ -59,20 +59,22 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     lost = [name for name in gone if ".git" not in PurePosixPath(name).parts]
     if lost:
         raise ManuscriptCopyError("files kept vanishing while they were copied: %s" % ", ".join(lost[:3]))
-    _own_folders(dest)
+    _own_copy(dest)
 
 
-def _own_folders(dest: Path) -> None:
-    """Let this account write in every folder of the copy: a copy has the modes of its original, and in a manuscript kept
-    read-only LaTeX could write no .aux and the next copy could remove nothing. Best effort: what stays closed fails
+def _own_copy(dest: Path) -> None:
+    """Let this account write in every folder and file of the copy: a copy has the modes of its original, and in a
+    manuscript kept read-only LaTeX could write no .aux, BibTeX not replace a committed .bbl, and the next copy remove
+    nothing. Links are left alone, since what they lead to may be the manuscript's. Best effort: what stays closed fails
     where it is written."""
-    for folder, below, _ in os.walk(dest):
-        for name in (".", *below):
+    for folder, folders, files in os.walk(dest):
+        for name in (".", *folders, *files):
             path = os.path.join(folder, name)
             with contextlib.suppress(OSError):
                 mode = os.lstat(path).st_mode
-                if stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
-                    os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU)
+                wanted = stat.S_IRWXU if stat.S_ISDIR(mode) else stat.S_IRUSR | stat.S_IWUSR
+                if mode & wanted != wanted and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                    os.chmod(path, stat.S_IMODE(mode) | wanted)
 
 
 COPY_ATTEMPTS = 3
@@ -141,7 +143,7 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
                 if gone is None:
                     raise
                 return gone
-            _own_folders(dest)
+            _own_copy(dest)
             for place, text in links.items():
                 os.symlink(text, dest / place)
         return []

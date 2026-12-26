@@ -357,8 +357,9 @@ class LinkedSourceCopy(unittest.TestCase):
                     self.assertEqual({n: (repo / n).read_text(encoding="utf-8") for n in tree(repo)}, before)
 
     def test_the_copy_of_a_read_only_manuscript_can_be_written_and_made_again(self):
-        """LaTeX writes beside its sources, so the folders of the copy are this account's to write whatever the
-        manuscript's allow, and the next copy takes out what the manuscript no longer has. The manuscript's own stay."""
+        """LaTeX writes beside its sources and BibTeX over a committed .bbl, so the folders and files of the copy are this
+        account's to write whatever the manuscript's allow, and the next copy takes out what the manuscript no longer
+        has. The manuscript's own modes stay, those of a file that a link leads to as well."""
         for how, rsync in (("rsync", shutil.which("rsync")), ("copytree", None)):
             if how == "rsync" and rsync is None:
                 continue
@@ -366,9 +367,11 @@ class LinkedSourceCopy(unittest.TestCase):
                 paper, dest = Path(tmp).resolve() / "paper", Path(tmp) / "state" / "build"
                 (paper / "parts").mkdir(parents=True)
                 dest.mkdir(parents=True)
-                for name in ("main.tex", "parts/one.tex", "parts/two.tex"):
+                for name in ("main.tex", "main.bbl", "parts/one.tex", "parts/two.tex"):
                     (paper / name).write_text(name, encoding="utf-8")
+                    (paper / name).chmod(0o444)
                 (paper / "alias.tex").symlink_to("main.tex")
+                (paper / "same.tex").symlink_to(paper / "main.tex")
                 with mock.patch.object(shutil, "which", return_value=rsync):
                     for left in (["one.tex", "two.tex"], ["one.tex"]):
                         paper.chmod(0o555)
@@ -376,7 +379,9 @@ class LinkedSourceCopy(unittest.TestCase):
                         manuscript_copy_service.copy_manuscript(paper, dest, Path(tmp) / "state")
                         self.assertEqual((paper / "parts").stat().st_mode & 0o777, 0o555)
                         self.assertEqual(sorted(p.name for p in (dest / "parts").iterdir()), left)
-                        (dest / "main.aux").write_text("written by the build", encoding="utf-8")
+                        self.assertEqual((paper / "main.tex").stat().st_mode & 0o777, 0o444)
+                        for name in ("main.aux", "main.bbl"):
+                            (dest / name).write_text("written by the build", encoding="utf-8")
                         (dest / "parts" / "one.aux").write_text("written by the build", encoding="utf-8")
                         paper.chmod(0o755)
                         (paper / "parts").chmod(0o755)
