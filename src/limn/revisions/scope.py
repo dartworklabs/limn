@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
-from limn.platform.text import name_among, split_lines, split_lines_with_ends
+from limn.platform.text import name_among, split_lines, split_lines_with_ends, without_mark
 from limn.revisions.needs import LocatedPin
 from limn.revisions.refusal_values import PinNotInDoc
 
@@ -26,14 +26,16 @@ _U0_HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
 def _norm(line: str) -> str:
-    """Collapse whitespace exactly as stored pin anchors do."""
-    return " ".join(line.split())
+    """Collapse whitespace and leave out a byte order mark exactly as stored pin anchors do."""
+    return " ".join(without_mark(line).split())
 
 
 def _find_line(lines: Sequence[str], needle: str, near: int) -> int | None:
-    """Return the nearest one-based exact or stable-prefix anchor match."""
+    """Return the nearest one-based exact or stable-prefix anchor match, the needle read without the byte order mark
+    that releases through 0.8.3 stored with a file's first line."""
     if not needle:
         return None
+    needle = without_mark(needle)
     candidates = [index for index, text in enumerate(lines) if text == needle]
     key = needle[:40] if len(needle) >= 12 else None
     if not candidates and key is not None:

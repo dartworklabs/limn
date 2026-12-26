@@ -271,6 +271,37 @@ class NoteTagging(unittest.TestCase):
         self.assertEqual(tag_note("@Bob Park fix this!", "@Bob Park fix this", PEOPLE, None, None), NoteTags((B,), []))
         self.assertEqual(tag_note("@Bob Park again @Bob Park", "@Bob Park", PEOPLE, None, None), NoteTags((B,), [B]))
 
+    def test_someone_nobody_knows_any_more_stays_called_while_their_tag_stands(self):
+        """Seojun was taken off the list and has acted on no pin: editing the rest of the note keeps the call, by any
+        spelling of the name, and taking the tag out ends it."""
+        left = {login: row for login, row in PEOPLE.items() if login != S}
+        for tag in ("@김서준님,", "@seojun", "@seojun@example.com"):
+            with self.subTest(tag=tag):
+                before = "Ask %s about this, @Alice Kim." % tag
+                self.assertEqual(tag_note(before + " And more.", before, left, None, BL, (S, A)), NoteTags((S, A), []))
+                self.assertEqual(tag_note("Ask @Alice Kim.", before, left, None, BL, (S, A)), NoteTags((A,), []))
+
+    def test_a_tag_of_someone_gone_calls_nobody_else_of_that_first_name(self):
+        """The note called Bob Park by '@Bob' when two people had that name; with him off the list the word alone would
+        name Bob Lee, whom nobody called. A tag that the edit adds is read as any other."""
+        left = {login: row for login, row in PEOPLE.items() if login != B}
+        self.assertEqual(tag_note("@Bob, shorten this", "@Bob, look", left, None, A, (B,)), NoteTags((B,), []))
+        self.assertEqual(
+            tag_note("@Bob, look @Bob Lee @seojun", "@Bob, look", left, None, A, (B,)), NoteTags((B, BL, S), [BL, S])
+        )
+        both = "@Bob, look with @nobody"  # a tag of nobody at all beside it changes nothing
+        self.assertEqual(tag_note(both + " now", both, left, None, A, (B,)), NoteTags((B,), []))
+
+    def test_a_tag_of_somebody_known_who_does_not_stand_is_not_taken_for_someone_gone(self):
+        """Alice added her own '@Alice Kim', which called nobody, to a note that called Seojun. With Seojun off the list
+        an edit by another person reads her tag as hers, and only the tag that names nobody now as Seojun's."""
+        left = {login: row for login, row in PEOPLE.items() if login != S}
+        for tag in ("@김서준님,", "@seojun"):
+            with self.subTest(tag=tag):
+                before = "Ask %s about this. @Alice Kim adds." % tag
+                self.assertEqual(tag_note(before + " More.", before, left, None, BL, (S,)), NoteTags((S, A), []))
+                self.assertEqual(tag_note("@Alice Kim adds.", before, left, None, BL, (S,)), NoteTags((A,), []))
+
     def test_the_editor_is_never_tagged(self):
         """me is left out of both the mentions and the newly tagged."""
         self.assertEqual(tag_note("@Alice Kim @Bob Park", "", PEOPLE, None, A), NoteTags((B,), [B]))

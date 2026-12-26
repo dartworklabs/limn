@@ -117,12 +117,16 @@ def _same_source(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bo
 def position_basis(
     cur: str, history: Mapping[str, Mapping[str, Any]], mtime: float | None, built_at: float | None
 ) -> PositionHistory:
-    """Interpret owned history without mutating it, including a missing current entry."""
-    by = dict(history)
-    by.setdefault(cur, {"src_mtime": mtime, "src_hash": None})
-    if mtime is None and is_num(by[cur].get("src_mtime")):
-        mtime = float(by[cur]["src_mtime"])
-    exact = frozenset(name for name, entry in by.items() if _same_source(entry, by[cur]))
+    """Interpret owned history without mutating it. A current build that the history does not have yet shares its source
+    with no other: the pages are swapped before mtime (built_src_mtime.txt) and the history follow, so mtime may still
+    be the build's before, which would then seem to be the same manuscript."""
+    entry = history.get(cur)
+    if entry is None:
+        return PositionHistory(cur, frozenset() if mtime is None else frozenset({cur}), built_at, mtime)
+    recorded: object = entry.get("src_mtime")
+    if mtime is None and is_num(recorded):
+        mtime = float(recorded)
+    exact = frozenset(name for name, other in history.items() if _same_source(other, entry))
     return PositionHistory(cur, exact, built_at, mtime)
 
 

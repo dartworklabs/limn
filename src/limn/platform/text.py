@@ -101,6 +101,12 @@ def manuscript_text(raw: bytes) -> str | None:
     return raw.decode(_ENCODINGS.get(named, "cp1252"), errors="replace")
 
 
+def without_mark(line: str) -> str:
+    """The line without the byte order mark that an editor may write at the head of a file: the mark says how the file is
+    encoded and is no text of its first line, though split_lines keeps it there. Pure."""
+    return line.removeprefix("\ufeff")
+
+
 def split_lines(text: str) -> list[str]:
     """The lines of a manuscript, a diff's side or any text a person keeps in a file, without their ends: the one rule
     by which Limn numbers lines.

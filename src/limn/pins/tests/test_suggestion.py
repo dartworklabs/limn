@@ -145,6 +145,13 @@ class State(unittest.TestCase):
         """A file that turned CRLF still reads as the base."""
         self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "a\r\nb\r", False), "ready")
 
+    def test_a_byte_order_mark_does_not_make_the_first_line_changed(self):
+        """A file that gained or lost its byte order mark still reads as the base; a mark that is not at the head of the
+        lines is a character of theirs."""
+        self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "\ufeffa\nb", False), "ready")
+        self.assertEqual(suggest_state(Suggestion("\ufeffa\nb", "c"), "a\nb", False), "ready")
+        self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "a\n\ufeffb", False), "changed")
+
     @given(
         st.lists(st.text(alphabet=st.characters(blacklist_characters="\r\n")), min_size=1, max_size=8),
         st.data(),

@@ -24,7 +24,7 @@ from limn.pins.idem import IDEM_FIELD, is_idem
 from limn.pins.location.range_choice import VIAS
 from limn.pins.model import Actor, DonePin, KindReq, LineSpan, OpenPin, Pin, Record, ReviewPin, is_kind_req
 from limn.pins.pages import PAGE_FIELDS, page_fields_kept
-from limn.pins.suggestion import Suggestion, lines_text
+from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
 from limn.pins.verdict import verdict_of
 from limn.platform.values import is_finite_num, is_int
@@ -711,7 +711,7 @@ def decide_edit(
         if suggest_facts.lines is None:
             return PinOutsideTree()
         current = lines_text(suggest_facts.lines, *after)
-        if current != request.suggest.base:
+        if not reads_as(request.suggest, current):
             return EditBaseChanged(pin, current or "")
     return PinEdited(
         by,
@@ -777,7 +777,7 @@ def decide_new_suggestion(
         return refused
     assert span is not None  # check_suggestion refuses a place without lines
     current = lines_text(lines, *span)
-    if current != suggestion.base:
+    if not reads_as(suggestion, current):
         return SuggestBaseChanged(current or "")
     return suggestion
 
