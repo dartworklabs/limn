@@ -518,7 +518,7 @@ def test_a_main_file_that_is_a_link_is_known_by_the_file_behind_it(tmp_path):
             """Print nothing."""
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorded) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         found = doctor_service.answering(server.server_address[1])
         server.shutdown()
     assert found is not None
@@ -615,7 +615,7 @@ def another_server(port: int) -> Iterator[list[dict[str, str]]]:
             """Print nothing."""
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Closed)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     try:
         yield asked
     finally:

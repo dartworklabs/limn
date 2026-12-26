@@ -138,7 +138,7 @@ class LiveBase(BrowserBase):
             finishing.set()
 
         self.httpd = ps.Server(("127.0.0.1", 0), Gated)
-        self.serving = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.serving = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.serving.start()
         # Cleanups run last in, first out: the contexts opened later are closed before the listener stops.
         self.addCleanup(self.stop_serving)
