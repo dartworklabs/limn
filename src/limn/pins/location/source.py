@@ -54,6 +54,23 @@ CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
 DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
 WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
+# The letters and marks at the places 16 to 31 of TeX's T1 fonts, but for a part of a sign and a mark without ink.
+_PLACED = {
+    0x10: "\u201c",
+    0x11: "\u201d",
+    0x12: "\u201e",
+    0x13: "\u00ab",
+    0x14: "\u00bb",
+    0x15: "\u2013",
+    0x16: "\u2014",
+    0x19: "\u0131",
+    0x1A: "\u0237",
+    0x1B: "ff",
+    0x1C: "fi",
+    0x1D: "fl",
+    0x1E: "ffi",
+    0x1F: "ffl",
+}
 
 
 Asked = TypeVar("Asked")
@@ -761,6 +778,16 @@ class PageWord:
     text: str
 
 
+def printed_words(report: str) -> tuple[PageWord, ...]:
+    """The words of `pdftotext -bbox`'s report, in its order. A TeX without the outlines of its T1 fonts makes fonts of
+    bitmaps, whose PDF names a letter by its place in the font alone, and pdftotext answers that place: "first" as U+001C
+    and "rst". No text on a page has such a character by right, so each is read as the letters that stand there."""
+    return tuple(
+        PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]).translate(_PLACED))
+        for m in WORD_BOX_RE.finditer(report)
+    )
+
+
 def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple[PageWord, ...]:
     """The words of the whole paper, as pdftotext places them, put on the page as displayed (turned, as rendered_turn
     answers it): moved by what is cut off, those wholly in a part cut off left out. A word the edge cuts stays whole."""
@@ -784,13 +811,7 @@ def displayed_words(
         return []
     turns = geometry_cache.read(pdf)
     return [
-        shown_words(
-            tuple(
-                PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
-                for m in WORD_BOX_RE.finditer(page)
-            ),
-            rendered_turn(turns, number, size),
-        )
+        shown_words(printed_words(page), rendered_turn(turns, number, size))
         for number, (page, size) in enumerate(zip(run.stdout.split("<page ")[1:], pages, strict=False), 1)
     ]
 
@@ -994,10 +1015,7 @@ class PageWordsCache:
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return ()
-        words = tuple(
-            PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
-            for m in WORD_BOX_RE.finditer(run.stdout)
-        )
+        words = printed_words(run.stdout)
         if key is not None and run.returncode == 0 and file_version(pdf) == key:
             with self._lock:
                 self._entries[key, page] = words

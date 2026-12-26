@@ -473,6 +473,21 @@ def test_the_image_has_the_packages_papers_commonly_use(running, package):
 
 
 @needs_docker
+def test_the_image_has_the_outlines_of_the_t1_fonts(running):
+    """Without them (cm-super) TeX draws the letters of every paper that loads T1 as bitmaps, a second of each first
+    build, and the PDF names them by number alone: nobody finds "first" or copies it."""
+    _state, build = running
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\usepackage[T1]{fontenc}\\begin{document}The first efficient flow\\end{document}"
+    )
+    make = ["latexmk", "-pdf", "-interaction=nonstopmode", "main.tex"]
+    subprocess.run(make, cwd=build, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+    assert (
+        "The first efficient flow" in tool_route.run_text_tool(["pdftotext", str(build / "main.pdf"), "-"], 20).stdout
+    )
+
+
+@needs_docker
 def test_a_container_that_was_removed_comes_back(running):
     """What a restart of Docker does to a running server, and the same tools work afterwards."""
     state, build = running

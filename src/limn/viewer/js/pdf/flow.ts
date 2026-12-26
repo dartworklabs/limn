@@ -15,7 +15,7 @@
 //   openVectorDocument), the changes view and a PDF that cannot be read (searchOffer hides it).
 import { BAND, IS_MAC, MID_OVERLAY, SIDE_OPEN, imeKey } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
-import { searchFold } from '../platform/text-fold.ts';
+import { placedLetters, searchFold } from '../platform/text-fold.ts';
 import { onFontsIn } from '../platform/fonts.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { relayout, setSide, showComposerPanel, topAnchor } from '../layout/flow.ts';
@@ -1244,7 +1244,7 @@ function searchCount(search: PageSearch) {
         : translate('결과 없음')) + miss;
   if (status.textContent !== say) status.textContent = say;
 }
-// A page's text in PDF document doc: its items and styles, and the page's viewport at scale 1. The one place a page's
+// A page's text in PDF document doc: its items (their letters as placedLetters reads them) and styles, and the page's viewport at scale 1. The one place a page's
 // text is read - the search reads every page through it, and a selection made with no network the page it was drawn
 // on (offline/flow.ts offlineQuote). Rejects as PDF.js does when the page cannot be read.
 async function pageText(
@@ -1254,7 +1254,11 @@ async function pageText(
   const page = await doc.getPage(pageNumber),
     textContent = await page.getTextContent(),
     viewport = page.getViewport({ scale: 1 });
-  return { items: textContent.items, styles: textContent.styles, vp: viewport };
+  // Marked content, which has no text of its own, stands among the items too.
+  const items = textContent.items.map((item) =>
+    typeof item.str === 'string' ? { ...item, str: placedLetters(item.str) } : item,
+  );
+  return { items, styles: textContent.styles, vp: viewport };
 }
 // The most text a page may hold for a drag to follow it. Reading a page and each step of a drag over it cost by the
 // text item, and a page of this many still answers a step well within a frame.

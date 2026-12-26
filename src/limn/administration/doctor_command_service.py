@@ -184,7 +184,7 @@ def container_lines(kind: Kind) -> tuple[str, str]:
         case Typst() | ViewOnlyPdf() | FigureMap():
             absent, size = "Poppler, which draws the pages, is not installed here, so Limn runs it", "0.7 GB"
         case Latex() | BrowserText():
-            absent, size = "TeX is not installed here, so Limn runs it", "1.3 GB"
+            absent, size = "TeX is not installed here, so Limn runs it", "1.4 GB"
     return (
         "%s in a Docker container. Nothing to install." % absent,
         "The first start makes the image: it takes minutes and about %s of disk." % size,
