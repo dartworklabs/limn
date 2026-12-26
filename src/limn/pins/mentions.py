@@ -10,7 +10,8 @@ Pure: no files, no clock, no HTTP, no server. Every fact (the people, the record
 
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from itertools import product
 from typing import Any, NamedTuple, TypeAlias
 
 from limn.pins.editing.values import ASSIGNEE_AGENT
@@ -21,6 +22,7 @@ from limn.platform.values import is_num
 # A person of the @-tag candidates or an events.jsonl record as read from JSON.
 Row: TypeAlias = Mapping[str, Any]
 
+_NAMELESS: Row = {}  # a person of whom only the login is known
 TAG_WORD_MAX = 100  # the characters read of a tag that names nobody
 NOTE_MENTION_COOLDOWN_S = 600  # a note save re-tagging the same person on the same pin notifies them at most this often per editor (issue #10 L3)
 
@@ -216,25 +218,25 @@ def tag_note(
     (none for a new pin): such a tag stays as long as its words do, whoever edits the rest - also `me`, who was called
     by somebody else, and the one of two people of the same first name who was picked then, unless hints pick the other
     now. A tag of `me` that did not stand is left out. Someone standing whom people no longer has (taken off the list,
-    with no act on a pin) has no name to look for: what _said_of_gone() finds in the old note goes on calling them, and
-    nobody else who has that first name unless hints pick them. notify is everyone in people whose '@name' occurs more often in the new note
-    than in old_note (the note before this edit, whose shared names are read as they stood; empty for a new pin). A typo
-    fix next to an existing '@Bob' tags nobody new, while an edit or note_append that writes '@Bob' again does, even
-    though the note already tagged him. The caller narrows notify with note_mention_targets() - reading the recent events
-    only when notify is not empty."""
-    theirs = _said_of_gone(old_note, people, standing)
+    with no act on a pin) has no name to look for: what _calls_of_gone() finds in the old note goes on calling them, and
+    nobody else who has that first name unless hints pick them. notify is everyone in people whose '@name' occurs more
+    often in the new note than in old_note (the note before this edit, whose shared names are read as they stood; empty
+    for a new pin). A typo fix next to an existing '@Bob' tags nobody new, while an edit or note_append that writes
+    '@Bob' again does, even though the note already tagged him. The caller narrows notify with note_mention_targets() -
+    reading the recent events only when notify is not empty."""
+    known = {**{lg: _NAMELESS for lg in standing}, **people}
+    kept = _calls_of_gone(old_note, known, people, standing)
 
     def calls(text: str, picked: Iterable[str]) -> list[str]:
-        """Whom each tag of a text calls, a shared name whom picked has of them. A tag that said somebody gone calls who
-        of picked has its name, where no other tag of the text is that pick."""
-        tags = list(_tags(text, people, picked, standing))
-        chosen = {*picked} - {lg for said, pick in tags if said not in theirs for lg in pick}
-        return [lg for said, pick in tags for lg in (pick if chosen & {*pick} else theirs.get(said, pick))]
+        """Whom each tag of a text calls: a shared name, and one that called somebody gone, whom picked has of its
+        people, else whom it called. Who has a tag of their own in the text was picked for that one."""
+        chosen = {*picked} - (_named_alone(text, known, kept) if standing else set())
+        tags = _tags(text, known, chosen, standing)
+        return [lg for said, pick in tags for lg in (pick if chosen & {*pick} else kept.get(said, pick))]
 
     called = calls(note or "", hints or ())
     counts, before = (
-        Counter(lg for lg in logins if lg != me and lg in people)
-        for logins in (called, calls(old_note or "", standing))
+        Counter(lg for lg in logins if lg != me and lg in people) for logins in (called, calls(old_note or "", ()))
     )
     return NoteTags(
         tuple(dict.fromkeys(lg for lg in called if lg != me or me in standing)),
@@ -242,40 +244,55 @@ def tag_note(
     )
 
 
-def _said_of_gone(note: str, people: Mapping[str, Row], standing: Sequence[str]) -> dict[str, list[str]]:
-    """What the tags of a note say that called somebody gone, each with the logins it called; empty with nobody gone.
-
-    Gone is who of standing is in people no more. Nothing tells their name, so each of them is found by the first of
-    these that is among the tags which call nobody who stands: one that says their login or its part before the @, one
-    that this part begins with (a first name), one that names nobody now, one that names somebody else (a first name
-    that both had). A tag beside it is a call of the person it names (the writer's own name, which calls nobody while
-    they write it) or of nobody. The last two kinds do not say which of several people gone they called: as many tags
-    as people are theirs in the order of standing, which is the note's, and any other number of them each says all."""
-    left = [lg for lg in standing if lg not in people]
-    tags = _tags(note or "", people, standing, ()) if left else ()
-    loose = {said: pick for said, pick in tags if said and not {*pick} & {*standing}}
-    theirs: dict[str, list[str]] = {}
-    for says in (_says_login, _begins_login):
-        found = {lg: [said for said in loose if says(said, lg.lower())] for lg in left}
-        for lg, words in found.items():
-            for said in words:
-                theirs.setdefault(said, []).append(lg)
-        left = [lg for lg in left if not found[lg]]
-    rest = [said for said in loose if said not in theirs]
-    rest = [said for said in rest if not loose[said]] or rest
-    if left:
-        theirs |= {said: left[at : at + 1] if len(rest) == len(left) else left for at, said in enumerate(rest)}
-    return theirs
+def _named_alone(text: str, people: Mapping[str, Row], but: Container[str] = ()) -> set[str]:
+    """Whom a tag of the text names whom nobody shares that name with, the tags that say one of `but` aside."""
+    return {lg for said, pick in _tags(text, people, (), ()) if said not in but for lg in pick}
 
 
-def _says_login(said: str, login: str) -> bool:
-    """Is what a tag says this login or its part before the @. Both in lower case."""
-    return said in (login, login.split("@")[0])
+def _calls_of_gone(
+    note: str, known: Mapping[str, Row], people: Mapping[str, Row], standing: Sequence[str]
+) -> dict[str, list[str]]:
+    """What the tags of a note say that called somebody gone, each with everybody of standing whom it called.
+
+    Gone is who of standing is not in people: known has their login and nothing tells their name. Who has no tag that
+    says the login is looked for among the tags that call nobody who stands: first those that name nobody now, then
+    those that name somebody else (a first name that both had), and of each first one that the login begins with (a
+    first name). The others do not say which of several people gone they called: as many tags as people are theirs in the
+    order of standing, which is the note's, and any other number of them each says all. A tag is one person's while
+    there is another; who is left without one stays called by the tags of the others. A tag that is nobody's then calls
+    the person it names (the writer's own name, which calls nobody while they write it) or nobody."""
+    if all(lg in people for lg in standing):
+        return {}
+    alone = _named_alone(note, known)
+    tags = dict(_tags(note, known, (), [lg for lg in standing if lg not in alone]))
+    stood = {said: [lg for lg in pick if lg in standing] for said, pick in tags.items() if said}
+    found: dict[str, list[str]] = {}
+
+    def take(pairs: Iterable[tuple[str, str]]) -> None:
+        """Keep these (what a tag says, login) of everybody gone who had no tag before."""
+        for said, lg in [(said, lg) for said, lg in pairs if lg not in found]:
+            found.setdefault(lg, []).append(said)
+
+    def free(names_somebody: bool) -> list[str]:
+        """The tags of this kind that are nobody's yet."""
+        taken = {said for words in found.values() for said in words}
+        return [said for said in stood if not stood[said] and said not in taken and bool(tags[said]) is names_somebody]
+
+    gone = [lg for lg in standing if lg not in people]
+    take((said, lg) for said, logins in stood.items() for lg in logins if lg in gone)
+    for names_somebody in (False, True):
+        take(pair for pair in product(free(names_somebody), gone) if _begins_login(*pair))
+        rest, left = free(names_somebody), [lg for lg in gone if lg not in found]
+        take(zip(rest, left, strict=True) if len(rest) == len(left) else product(rest, left))
+    take(pair for pair in product(stood, gone) if _begins_login(*pair))
+    take(product(stood, gone))
+    kept = {said: [lg for lg in gone if said in found.get(lg, ())] for said in stood}
+    return {said: list(dict.fromkeys([*stood[said], *theirs])) for said, theirs in kept.items() if theirs}
 
 
 def _begins_login(said: str, login: str) -> bool:
-    """Does the login begin with what a tag says, which is no single letter. Both in lower case."""
-    return len(said) > 1 and login.startswith(said)
+    """Does the login begin with what a tag says, in lower case, which is no single letter."""
+    return len(said) > 1 and login.lower().startswith(said)
 
 
 def note_tags(
