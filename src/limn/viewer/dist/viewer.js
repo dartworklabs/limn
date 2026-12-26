@@ -14575,7 +14575,7 @@ function drawnParts({ width, height, cell, dark }) {
   );
 }
 
-function cellsOf$1({ width, height, cell }, area) {
+function cellsOf({ width, height, cell }, area) {
   const within = (value, most) => Math.min(most, Math.max(0, value));
   return {
     left: within(Math.floor(area.left / cell), width),
@@ -14586,7 +14586,7 @@ function cellsOf$1({ width, height, cell }, area) {
 }
 
 function inkWithin(grid, area) {
-  const cells = cellsOf$1(grid, area);
+  const cells = cellsOf(grid, area);
   const found = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   for (let y = cells.top; y < cells.bottom; y++) {
     for (let x = cells.left; x < cells.right; x++) {
@@ -14608,7 +14608,7 @@ function inkWithin(grid, area) {
 }
 
 function inkBands(grid, area) {
-  const cells = cellsOf$1(grid, area);
+  const cells = cellsOf(grid, area);
   const bands = [];
   let start = -1;
   for (let y = cells.top; y <= cells.bottom; y++) {
@@ -14627,7 +14627,7 @@ function inkBands(grid, area) {
 function withoutInk(grid, areas) {
   const dark = grid.dark.slice();
   for (const area of areas) {
-    const { left, right, top, bottom } = cellsOf$1(grid, area);
+    const { left, right, top, bottom } = cellsOf(grid, area);
     for (let y = top; y < bottom; y++) dark.fill(0, y * grid.width + left, y * grid.width + right);
   }
   return { ...grid, dark };
@@ -16234,7 +16234,7 @@ function readWidth(width) {
   while (across * 2 <= Math.min(width, READ_ACROSS)) across *= 2;
   return across;
 }
-function cellsOf(source, rows) {
+function inkCells(source, rows) {
   let from = source;
   for (let across = readWidth(source.width); ; across /= 2) {
     const canvas = document.createElement('canvas');
@@ -16252,20 +16252,20 @@ function rowsOf(height, width) {
   return Math.max(1, Math.round((CELLS_ACROSS * height) / width));
 }
 function isBare(canvas) {
-  const drawn = canvas.width ? cellsOf(canvas, rowsOf(canvas.height, canvas.width)) : null;
+  const drawn = canvas.width ? inkCells(canvas, rowsOf(canvas.height, canvas.width)) : null;
   return !!drawn && isFlat(drawn);
 }
 async function lacksPicture(canvas, picture) {
   try {
     const rows = rowsOf(canvas.height, canvas.width),
-      drawn = cellsOf(canvas, rows),
+      drawn = inkCells(canvas, rows),
       width = readWidth(picture.naturalWidth),
       bitmap = await createImageBitmap(picture, {
         resizeWidth: width,
         resizeHeight: (rows * width) / CELLS_ACROSS,
         resizeQuality: 'high',
       }),
-      shown = cellsOf(bitmap, rows);
+      shown = inkCells(bitmap, rows);
     bitmap.close();
     return !!drawn && !!shown && lacksInk(drawn, shown);
   } catch (error) {

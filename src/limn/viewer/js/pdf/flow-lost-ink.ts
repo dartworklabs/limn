@@ -11,7 +11,7 @@ function readWidth(width: number) {
 }
 /** The mean colours of a page's cells. It halves the source step by step: a browser that shrinks a picture at one go may
  * look at a few of its pixels only, and miss thin strokes on one side of the comparison. */
-function cellsOf(source: HTMLCanvasElement | ImageBitmap, rows: number) {
+function inkCells(source: HTMLCanvasElement | ImageBitmap, rows: number) {
   let from: HTMLCanvasElement | ImageBitmap = source;
   for (let across = readWidth(source.width); ; across /= 2) {
     const canvas = document.createElement('canvas');
@@ -31,7 +31,7 @@ function rowsOf(height: number, width: number) {
 }
 /** Whether nothing is on a canvas: one colour all over. */
 function isBare(canvas: HTMLCanvasElement) {
-  const drawn = canvas.width ? cellsOf(canvas, rowsOf(canvas.height, canvas.width)) : null;
+  const drawn = canvas.width ? inkCells(canvas, rowsOf(canvas.height, canvas.width)) : null;
   return !!drawn && isFlat(drawn);
 }
 /** Whether the canvas of a page that PDF.js has drawn lacks what the server's picture of the page shows (lacksInk). The
@@ -39,14 +39,14 @@ function isBare(canvas: HTMLCanvasElement) {
 async function lacksPicture(canvas: HTMLCanvasElement, picture: HTMLImageElement) {
   try {
     const rows = rowsOf(canvas.height, canvas.width),
-      drawn = cellsOf(canvas, rows),
+      drawn = inkCells(canvas, rows),
       width = readWidth(picture.naturalWidth),
       bitmap = await createImageBitmap(picture, {
         resizeWidth: width,
         resizeHeight: (rows * width) / CELLS_ACROSS,
         resizeQuality: 'high',
       }),
-      shown = cellsOf(bitmap, rows);
+      shown = inkCells(bitmap, rows);
     bitmap.close();
     return !!drawn && !!shown && lacksInk(drawn, shown);
   } catch (error) {

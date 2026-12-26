@@ -121,6 +121,23 @@ class FigureReadTime(FigureBase):
         self.assertEqual([pins[i]["rev"] for i in (self.july, self.august)], [0, 0])
         self.assertEqual(ps.APP.C.pins_jsonl.read_bytes(), before)
 
+    def test_an_element_on_a_page_the_pdf_does_not_have_is_lost(self):
+        """The new map puts the figure on page 9 of a PDF of one page: the pin says that its element is lost, and is
+        not sent to a page that is not there."""
+        late = b2_map()
+        late["pages"][0]["page"] = 9
+        write_build(self.fig, BUILD2, late)
+        pin = self.listed()[self.july]
+        self.assertEqual((pin["el_sync"], pin.get("mark"), pin.get("mark_page")), ("lost", None, None))
+
+    def test_an_element_is_not_lost_while_the_pages_cannot_be_counted(self):
+        """The page pictures of the build cannot be found at this moment: that says nothing about how many pages the PDF
+        has, so the pin stays on its element."""
+        write_build(self.fig, BUILD2, b2_map())
+        for picture in (self.fig.dir / BUILD2).glob("page-*.png"):
+            picture.unlink()
+        self.assertNotEqual(self.listed()[self.july]["el_sync"], "lost")
+
     def test_an_editor_holding_the_pin_saves_after_its_element_is_lost(self):
         """An editor loaded rev before a re-render lost the element: its save with that base_rev is accepted."""
         rev = self.listed()[self.august]["rev"]

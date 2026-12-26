@@ -24,7 +24,8 @@ from pathlib import Path
 from types import FrameType
 from typing import TypeAlias, final
 
-DRAIN_S = 5.0  # seconds a killed group's output is still read before the pipes are closed unread
+# Seconds the output of a group that is over - killed, or its leader ended - is still read before the pipes are closed
+DRAIN_S = 5.0
 
 
 def end_group(process: subprocess.Popen[str] | subprocess.Popen[bytes], drain_s: float = DRAIN_S) -> tuple[str, str]:
@@ -185,8 +186,10 @@ class _Output:
         return time.monotonic() - self._got_on
 
     def _drain(self, process: subprocess.Popen[str], deadline: float, give_up: GiveUp) -> bool:
-        """Take what process prints on its piped stdout until the pipe closes. Whether it did so before the deadline
-        and before give_up, asked every ASK_EVERY_S, said to end it."""
+        """Take what process prints on its piped stdout until the pipe closes, or until DRAIN_S after process itself has
+        ended: what it started and left behind can hold the pipe for as long as it likes. Whether one of the two came,
+        or process at least had ended, before the deadline and before give_up, asked every ASK_EVERY_S, said to end
+        it."""
         assert process.stdout is not None, "stdout is piped"
         source = process.stdout.fileno()
         ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
@@ -194,6 +197,8 @@ class _Output:
         ask_at = time.monotonic() + ASK_EVERY_S
         while (now := time.monotonic()) < deadline:
             if now >= ask_at:
+                if process.poll() is not None:  # over, so no time limit and no give_up applies any more
+                    return self._drain_rest(source, ready, now + DRAIN_S)
                 if give_up(self.still_s()):
                     return False
                 ask_at = time.monotonic() + ASK_EVERY_S
@@ -202,12 +207,24 @@ class _Output:
                 if not data:
                     return True
                 self.add(data)
-        return False
+        return process.poll() is not None
+
+    def _drain_rest(self, source: int, ready: select.poll, deadline: float) -> bool:
+        """Take what is still written to source, the output of a process that has ended, until it closes or the deadline
+        passes. True: the process was in time either way."""
+        while (now := time.monotonic()) < deadline:
+            if ready.poll((deadline - now) * 1000):
+                data = os.read(source, 1 << 16)
+                if not data:
+                    break
+                self.add(data)
+        return True
 
     def read(self, process: subprocess.Popen[str], timeout: float, give_up: GiveUp) -> bool:
-        """Take all that process prints on its piped stdout until the pipe closes and process ends. Whether both came
-        within timeout seconds, and before give_up said to end it. When not, the process group has been interrupted, as
-        Ctrl+C does, and had INTERRUPT_S to print what it has to say to that; the caller ends it."""
+        """Take all that process prints on its piped stdout until process has ended and the pipe has closed (_drain says
+        how long a pipe held by others is read). Whether process ended within timeout seconds, and before give_up said to
+        end it. When not, the process group has been interrupted, as Ctrl+C does, and had INTERRUPT_S to print what it
+        has to say to that; the caller ends it."""
         deadline = time.monotonic() + timeout
         if self._drain(process, deadline, give_up):
             try:
@@ -245,6 +262,10 @@ def run_logged(
     left the group cannot hold the build open. The group ends with the server too (ends_with_limn). give_up can end it
     the same way before its time; whoever passes it knows that it did, and the answer is that of a timeout.
 
+    The command is over when the process started here has ended: what it left running, a preview server or a browser say,
+    neither keeps the answer waiting for more than DRAIN_S nor turns it into a timeout, and is killed with the rest of
+    the group. Only a process in a session of its own goes on.
+
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
     inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
     None, combined output, timed out); of a long output the two ends are kept (_Output). A program that is not there
@@ -271,6 +292,8 @@ def run_logged(
     if ended:
         if p.stdout is not None:
             p.stdout.close()
+        with contextlib.suppress(OSError):  # as a rule nobody is left in the group
+            os.killpg(p.pid, signal.SIGKILL)
         return p.returncode, output.text(), False
     rest, _ = end_group(p)
     output.add(rest.encode("utf-8"))

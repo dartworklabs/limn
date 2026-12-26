@@ -97,7 +97,7 @@ After `limn add`, `limn snippet <name>` prints the block to paste into the paper
 | `.typ` (`--doc paper=Paper:paper::src/main.typ`) | Typst |
 | `.hwp`, `.hwpx`, `.docx` | HWP or Word: pins carry paragraph numbers (not for `--main`; an old `.doc` must be saved as `.docx` first) |
 | `.pdf` | View-only |
-| ending in `.limnmap.json` (lower case) | Figure document: Limn imports the PDF its element map names |
+| ending in `.limnmap.json` (lower case) | Figure document: Limn imports the PDF its element map names. How to write both: [figure-map.md](figure-map.md) |
 | `.md` | Markdown: the viewer draws its source, with no build (not for `--main`) |
 | A plain-text or source-code file whose suffix is on a closed list of 48 (`.txt`, `.py`, `.json`, `.yaml`, `.toml`, `.bib`, `.sh`, `.js`, … in any case; never `.typ`, `.ipynb`, `.env`, `.pem`, `.key` or a file without a suffix) | Text: the viewer shows its lines as they are, with no build |
 

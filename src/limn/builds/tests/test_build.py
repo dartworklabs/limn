@@ -382,6 +382,76 @@ class CompileTimeout(unittest.TestCase):
         self.assertEqual((rc, timed_out), (None, True))
 
 
+class LeftBehind(unittest.TestCase):
+    """run_logged's end of a command that started something and did not wait for it: the command's own end counts."""
+
+    def run_leaving(self, how: str) -> tuple[tuple[int | None, str, bool], float, int]:
+        """Run a program that prints, starts a sleeper with the Popen arguments `how` and ends with 3: run_logged's
+        answer, the seconds it took and the sleeper's pid (killed when the test ends)."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch("limn.platform.process.DRAIN_S", 0.5):
+            pidfile = Path(folder) / "pid"
+            code = (
+                "import subprocess, sys\nprint('drawn', flush=True)\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']%s)\n"
+                "open(%r, 'w').write(str(c.pid)); sys.exit(3)\n" % (how, str(pidfile))
+            )
+            started = time.monotonic()
+            got = run_logged([sys.executable, "-c", code], Path(folder), 8)
+            took = time.monotonic() - started
+            pid = int(pidfile.read_text())
+        self.addCleanup(self.kill, pid)
+        return got, took, pid
+
+    @staticmethod
+    def kill(pid: int) -> None:
+        """Kill pid if it is still there."""
+        with contextlib.suppress(OSError):
+            os.kill(pid, 9)
+
+    @staticmethod
+    def ended(pid: int) -> bool:
+        """Whether pid ends within five seconds; a zombie that waits for its new parent counts as ended."""
+        for _ in range(50):
+            asked = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+            )  # ps fails when there is no such process
+            state = asked.stdout
+            if not state.strip() or state.strip().startswith("Z"):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_a_process_left_with_the_output_open_does_not_make_a_finished_command_time_out(self):
+        """A preview server started for the drawing and forgotten keeps the pipe open: the command still ends with its
+        own exit status, soon after it ended, and the forgotten process ends too."""
+        (rc, out, timed_out), took, pid = self.run_leaving("")
+        self.assertEqual((rc, timed_out), (3, False))
+        self.assertTrue(out.startswith("drawn\n"))
+        self.assertLess(took, 7)
+        self.assertTrue(self.ended(pid))
+
+    def test_a_silent_process_left_behind_ends_with_the_command(self):
+        """One that let go of the output holds nothing up, but one more of them would stay after every build."""
+        (rc, out, timed_out), _took, pid = self.run_leaving(", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL")
+        self.assertEqual((rc, out, timed_out), (3, "drawn\n", False))
+        self.assertTrue(self.ended(pid))
+
+    def test_a_process_in_a_session_of_its_own_does_not_hold_the_answer(self):
+        """It is out of the group's reach and goes on, but the command's answer does not wait for it."""
+        (rc, _out, timed_out), took, _pid = self.run_leaving(", start_new_session=True")
+        self.assertEqual((rc, timed_out), (3, False))
+        self.assertLess(took, 7)
+
+    def test_a_command_that_ended_just_before_its_time_did_end(self):
+        """The time limit falls into the seconds in which the rest of the output is read: the command was in time."""
+        with mock.patch("limn.platform.process.DRAIN_S", 30):
+            started = time.monotonic()
+            code = "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])\n"
+            rc, _out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 2)
+        self.assertEqual((rc, timed_out), (0, False))
+        self.assertLess(time.monotonic() - started, 10)
+
+
 def peak_mb(work) -> tuple[object, float]:
     """What work() returns and the most memory, in MiB, this process's Python objects took while it ran."""
     tracemalloc.start()

@@ -233,7 +233,7 @@ limn serve --manuscript . --auth local \
 | 상위 폴더의 파일도 읽는 하위 폴더 원고 | `--doc 'main=Manuscript:.::paper/main.tex'`로 원고 폴더 전체를 빌드에 포함합니다. |
 | 노트나 코드 | `--doc 'notes=Notes:notes.md'`는 Markdown을 화면에 그립니다. `--doc 'code=Code:plot.py'`는 원문을 줄 단위로 보여 줍니다. 두 경우 모두 핀은 해당 파일의 줄을 가리킵니다. |
 | 원본 소스가 없는 PDF | `--doc 'review=Review:review.pdf'`로 보기 전용 탭을 엽니다. |
-| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
+| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 처음에 쓸 코드는 [안내](skills/limn/references/figure-map.md)(영어)에 있습니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
 
 ### 판정 버튼 두기
 
