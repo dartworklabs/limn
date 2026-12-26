@@ -26,6 +26,7 @@ from limn.builds.artifacts import PagesNotRendered
 from limn.builds.values import PagesDrawn
 
 from helpers import needs_tex
+from helpers_crash import Flushes
 
 
 @dataclass
@@ -250,6 +251,19 @@ class RenderWithStandIns(unittest.TestCase):
                 self.assertEqual([p["name"] for p in build.page_list(out, 72)], names)
                 last = out / names[-1]
                 self.assertEqual(decode_rgb_png(last.read_bytes()), (4, 2, bytes([int(pages)]) * 24))
+
+    def test_a_page_folder_gets_its_name_once_every_page_is_on_the_disk(self):
+        """pages.cur outlives a loss of power, and a start without a build shows what it names: no page may be empty."""
+        flushes, lost, real = Flushes(), [], os.rename
+
+        def rename(source, target):
+            """os.rename, after a look at what the disk has of the folder."""
+            lost.append(flushes.missing(Path(source)))
+            real(source, target)
+
+        with flushes.watching(), mock.patch.object(os, "rename", rename):
+            self.assertIsInstance(self.render(LIMN_TEST_PAGES="3"), Path)
+        self.assertEqual(lost, [[]])
 
     def test_at_most_the_given_number_of_pdftoppm_run_at_once(self):
         """With a pool of 2, six pages never have more than two pdftoppm processes at once, and do overlap."""
