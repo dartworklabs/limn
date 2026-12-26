@@ -8,6 +8,7 @@ import http.server
 import inspect
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -19,7 +20,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,7 +90,7 @@ class Account:
     programs: Path
     servers: list[subprocess.Popen[bytes]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
-    first_port: int = field(default_factory=lambda: min(free_port(), 65500))  # of the twenty this account's limn knows
+    first_port: int = field(default_factory=lambda: free_port(in_a_row=20))  # the first of those its limn knows
 
     def program(self, name: str, script: str = "exit 0") -> None:
         """Put a shell script on this account's PATH."""
@@ -219,10 +220,16 @@ def test_doctor_looks_where_serve_chooses():
     assert range(chosen["start"].default, chosen["end"].default) == doctor_service.SERVE_PORTS
 
 
-def free_port() -> int:
-    """A port that the system gives and nothing listens on right now."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        return server.getsockname()[1]
+def free_port(in_a_row: int = 1) -> int:
+    """The first of `in_a_row` ports that nothing listens on right now. They are below those that a system gives by
+    itself (from 32768 on Linux, from 49152 on macOS): out of these, any connection of this computer could take the port
+    that doctor has just named before the test starts its server there."""
+    while True:
+        first = random.randrange(20000, 32000)
+        with suppress(OSError):
+            for port in range(first, first + in_a_row):
+                socket.create_server(("127.0.0.1", port)).close()
+            return first
 
 
 def latex(account: Account, text: str = "") -> None:
