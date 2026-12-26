@@ -302,7 +302,13 @@ def test_anchor_does_not_stand_without_a_usable_anchor():
 
 
 def test_anchor_does_not_stand_on_lines_outside_the_file():
-    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare."""
+    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare: the
+    line right after the last is none, and line 0 is not the last. An empty anchor line stands on no blank line."""
+    short = ["Voles.", "", "Amber."]
+    amber, empty = {"head": "Amber.", "tail": "Amber."}, {"head": "", "tail": "Amber."}
+    assert anchor_stands(amber, 3, 3, short)
+    assert not any(anchor_stands(amber, lo, hi, short) for lo, hi in ((0, 3), (4, 3), (3, 4)))
+    assert not anchor_stands(empty, 2, 3, short)
     assert not anchor_stands(ALPHA, 2, 9, STAND)
     assert not anchor_stands(dict(ALPHA, head_off=0), 0, 4, ["Alpha head sentence starts here."] + STAND)
 

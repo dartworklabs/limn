@@ -36,8 +36,9 @@ class Holder(unittest.TestCase):
 
     def test_the_only_file_with_the_text_is_it(self):
         """Another file that is nearly the same does not make the exact one uncertain."""
-        near = [*LINES[:-1], "Changed."]
-        self.assertEqual(holder(LINES, {Path("a"): LINES, Path("b"): near}), MovedTo(Path("a")))
+        text = [*LINES, "", "The end."]
+        near = [*text[:-1], "Changed."]
+        self.assertEqual(holder(text, {Path("a"): text, Path("b"): near}), MovedTo(Path("a")))
 
     def test_an_edited_copy_is_it_when_it_is_the_only_one_like_it(self):
         """Four lines in five must be common; two such files, or one below that, are no answer."""
