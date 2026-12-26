@@ -526,7 +526,7 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 
 ### 실행 환경과 격리
 
-Linux의 `bwrap`, `latexdiff`, `latexmk` 가 필요하다. 실행 파일은 `/usr` 아래 시스템 설치본만 허용한다. 두 명령은 bwrap 격리 안에서 돈다. 이 격리는 홈 디렉토리, 원본 저장소, 네트워크를 노출하지 않는다.
+Linux의 `bwrap`, `latexdiff`, `latexmk` 가 필요하다. 실행 파일은 `/usr` 아래 시스템 설치본만 허용한다. 두 명령은 bwrap 격리 안에서 돈다. 이 격리는 홈 디렉토리, 원본 저장소, 네트워크, 서버의 환경 변수를 노출하지 않는다. `bwrap` 은 격리 안에서 첫 프로세스로 남으므로 그것부터 빈 환경으로 띄운다.
 
 ```text
 latexdiff --flatten --math-markup=off
