@@ -21,7 +21,6 @@ The probes (free_port, probe_port, git_remote_url, tighten_state_perms) touch on
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import errno
 import hashlib
@@ -39,7 +38,8 @@ from typing import NamedTuple
 from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
 from limn.platform.text import is_utf8, name_fault, truncate_quote
-from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
+from limn.runtime.args import ServeOptions
+from limn.runtime.config import ACCENT_PALETTE, LABEL_MAX as LABEL_MAX, AccessOptions as AccessOptions, RunConfig
 from limn.security.access import (
     AUTH_PROVIDERS,
     HEADER_NAME_RE,
@@ -55,9 +55,6 @@ from limn.security.access import (
 from limn.security.values import ManagedAccess
 
 APP_NAME = "limn"
-# Label shown so tabs don't get confused when multiple manuscript viewers are open at once (§Running multiple manuscript instances at once).
-# The length cap is a safeguard so the tool bar / tab title doesn't grow unbounded from one long paper name.
-LABEL_MAX = 40
 ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -106,7 +103,7 @@ class PortTaken(StartupRefused):
 # ---------------------------------------------------------------- access (docs/adr/0002-access-control.md)
 
 
-def access_options(a: argparse.Namespace) -> AccessOptions | StartupRefused:
+def access_options(a: ServeOptions) -> AccessOptions | StartupRefused:
     """The access options (--auth, tokens/loopback agent, --bind, proxy, members) of a parsed `limn serve` command
     line, or the refusal with a clear message for a refused combination - main() stops before any build, so a
     misconfigured unit fails fast. The checks run in a fixed order, which decides the message of a line with several
@@ -162,15 +159,15 @@ def access_options(a: argparse.Namespace) -> AccessOptions | StartupRefused:
         auth=auth,
         bind=bind,
         agent_loopback=agent_loopback,
-        tailnet_agent=bool(a.tailnet_agent),
+        tailnet_agent=a.tailnet_agent,
         public_hosts=public_hosts,
         trusted_proxies=trusted_proxies,
         proxy_user_header=a.proxy_user_header,
         proxy_name_header=a.proxy_name_header,
         proxy_email_header=a.proxy_email_header,
-        members_only=bool(a.members_only),
+        members_only=a.members_only,
         local_user=a.local_user,
-        insecure=bool(a.i_know_this_is_insecure) and not loop_bind and auth != "trusted-proxy",
+        insecure=a.i_know_this_is_insecure and not loop_bind and auth != "trusted-proxy",
         agent_token_file=Path(a.agent_token_file).expanduser() if a.agent_token_file else None,
     )
 

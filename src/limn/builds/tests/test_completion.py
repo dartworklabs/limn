@@ -1,6 +1,7 @@
 """Completion payload contracts, bounded history properties, and pure dependency guards."""
 
 import ast
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -154,19 +155,19 @@ def test_pages_drawn_refuses_what_is_not_a_plain_integer(done, total):
 @pytest.mark.parametrize(
     ("state", "phase", "drawn", "expected"),
     [
-        ("running", "render", PagesDrawn(0, 3), {"done": 0, "total": 3}),
-        ("running", "render", PagesDrawn(2, 3), {"done": 2, "total": 3}),
-        ("running", "render", PagesDrawn(3, 3), {"done": 3, "total": 3}),
+        ("running", "render", {"done": 0, "total": 3}, {"done": 0, "total": 3}),
+        ("running", "render", {"done": 2, "total": 3}, {"done": 2, "total": 3}),
+        ("running", "render", {"done": 3, "total": 3}, {"done": 3, "total": 3}),
         ("running", "render", None, None),
         ("running", "latex", None, None),
-        ("running", "latex", PagesDrawn(3, 3), None),
-        ("running", "copy", PagesDrawn(1, 3), None),
+        ("running", "latex", {"done": 3, "total": 3}, None),
+        ("running", "copy", {"done": 1, "total": 3}, None),
         ("running", "pull", None, None),
         ("running", None, None, None),
-        ("ok", None, PagesDrawn(3, 3), None),
-        ("ok_errors", None, PagesDrawn(3, 3), None),
-        ("fail", None, PagesDrawn(1, 3), None),
-        ("fail", "render", PagesDrawn(1, 3), None),
+        ("ok", None, {"done": 3, "total": 3}, None),
+        ("ok_errors", None, {"done": 3, "total": 3}, None),
+        ("fail", None, {"done": 1, "total": 3}, None),
+        ("fail", "render", {"done": 1, "total": 3}, None),
         ("idle", None, None, None),
     ],
     ids=[
@@ -199,7 +200,10 @@ def test_progress_is_the_page_count_only_while_a_running_build_renders(state, ph
 @given(
     st.sampled_from(BUILD_STATES),
     st.sampled_from(["pull", "copy", "latex", "render", None]),
-    st.one_of(st.none(), st.integers(1, 500).flatmap(lambda n: st.builds(PagesDrawn, st.integers(0, n), st.just(n)))),
+    st.one_of(
+        st.none(),
+        st.integers(1, 500).flatmap(lambda n: st.builds(PagesDrawn, st.integers(0, n), st.just(n)).map(asdict)),
+    ),
 )
 def test_progress_is_a_share_of_a_counted_render_or_nothing(state, phase, drawn):
     """Whatever the build state holds, progress is None outside a running render, and in one it is a share 0..1 of a
@@ -213,7 +217,8 @@ def test_progress_is_a_share_of_a_counted_render_or_nothing(state, phase, drawn)
 
 @pytest.mark.parametrize("module", [completion, build_values])
 def test_completion_dependency_closure_has_no_io_imports(module):
-    """The projection and its shared outcome owner cannot import clocks, files, or effectful build helpers."""
+    """The projection and its shared outcome owner cannot import clocks, files, or effectful build helpers: beside the
+    outcomes only the module that says what a record of the history holds, which is a parser and so free of I/O."""
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -221,4 +226,10 @@ def test_completion_dependency_closure_has_no_io_imports(module):
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
-    assert imported <= {"dataclasses", "typing", "collections.abc", "limn.builds.values"}
+    assert imported <= {
+        "dataclasses",
+        "typing",
+        "collections.abc",
+        "limn.builds.values",
+        "limn.builds.build_history_parse",
+    }

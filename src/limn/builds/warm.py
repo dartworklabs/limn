@@ -9,13 +9,18 @@ file work.
 """
 
 import hashlib
+import json
 import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, TypeAlias
+from typing import NamedTuple, TypeAlias
 
-from limn.builds.source_parse import is_object, number_pairs
+from limn.builds.build_history_parse import History
+from limn.builds.source_parse import is_list, is_object, number_pairs
+from limn.platform.text import is_text
+from limn.platform.values import is_int
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
 BYPRODUCT_SUFFIXES = (
@@ -265,7 +270,7 @@ def recipe(
     styles: Sequence[str],
     cold: str,
     unread: FilesThere | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """How a LaTeX build made its pages, besides its fingerprint, as its page folder's RECIPE_NAME holds it: the page
     image dpi, the main file below the build root, latexmk's switches, the files it read (inside and outside the copy)
     and their reads_digest - both None for a build that published no .fls, which no rebuild may then skip - and the
@@ -288,18 +293,72 @@ def recipe(
     }
 
 
-def _strings(v: object) -> list[str] | None:
-    """v when it is a list of strings, else None."""
-    return v if isinstance(v, list) and all(isinstance(x, str) for x in v) else None
+@dataclass(frozen=True)
+class Recipe:
+    """A stored recipe (recipe()): what the next build and every summary ask of it. A field that is None matches nothing.
+
+    styles and cold decide whether a build starts cold. reads, digest and unread say what the build read; reads is None
+    for a build without a .fls."""
+
+    styles: tuple[str, ...]
+    cold: str
+    dpi: int | None
+    main: str | None
+    latexmk: tuple[str, ...] | None
+    reads: Reads | None
+    digest: str | None
+    unread: FilesThere | None
 
 
-def _cold_part(stored: object) -> tuple[list[str], str] | None:
-    """(styles, cold) of a recipe (as recipe() makes it, read back from JSON), or None for anything that is not one -
-    another format, a missing or mistyped field."""
-    if not isinstance(stored, dict) or stored.get("format") != RECIPE_FORMAT:
+_loads: Callable[[bytes], object] = json.loads
+
+
+def _texts(value: object, fits: Callable[[str], bool] = lambda _text: True) -> tuple[str, ...] | None:
+    """A JSON list of texts that all fit, else None."""
+    if not is_list(value):
         return None
-    styles, cold = _strings(stored.get("styles")), stored.get("cold")
-    return (styles, cold) if styles is not None and isinstance(cold, str) else None
+    texts = tuple(filter(is_text, value))
+    return texts if len(texts) == len(value) and all(map(fits, texts)) else None
+
+
+def _names_inside(name: str) -> bool:
+    """Can name be a file below the build root, as _split writes it?"""
+    return "\x00" not in name and all(part not in ("", ".", "..") for part in name.split("/"))
+
+
+def _names_outside(name: str) -> bool:
+    """Can name be a file by its absolute path?"""
+    return "\x00" not in name and os.path.isabs(name)
+
+
+def parsed_recipe(raw: bytes) -> Recipe | None:
+    """The recipe in a page folder's RECIPE_NAME, or None for bytes that are none: another format, or no style files or
+    cold digest. A name that no file can have, in what the build read, makes that unknown: such a name would be looked
+    for in the copy, the manuscript and the machine."""
+    try:
+        stored = _loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not is_object(stored) or stored.get("format") != RECIPE_FORMAT:
+        return None
+    styles, cold = _texts(stored.get("styles"), _names_outside), stored.get("cold")
+    if styles is None or not is_text(cold):
+        return None
+    inside, outside = _texts(stored.get("inside"), _names_inside), _texts(stored.get("outside"), _names_outside)
+    dpi, main, digest = stored.get("dpi"), stored.get("main"), stored.get("digest")
+    reads = None
+    if inside is not None and outside is not None and is_text(digest):
+        reads = Reads(frozenset(inside), frozenset(outside))
+    return Recipe(
+        styles=styles,
+        cold=cold,
+        dpi=dpi if is_int(dpi) else None,
+        main=main if is_text(main) else None,
+        latexmk=_texts(stored.get("latexmk")),
+        reads=reads,
+        digest=digest if is_text(digest) else None,
+        unread=number_pairs(stored.get("unread")),
+    )
 
 
 def fls_lists(text: str, folder: Path, name: str) -> bool:
@@ -311,56 +370,24 @@ def fls_lists(text: str, folder: Path, name: str) -> bool:
     )
 
 
-def stored_reads(stored: object) -> Reads | None:
-    """The files a recipe says its build read, or None when it records none (a build without a .fls) or is not such a
-    recipe."""
-    if _cold_part(stored) is None or not isinstance(stored, dict) or not isinstance(stored.get("digest"), str):
-        return None
-    inside, outside = _strings(stored.get("inside")), _strings(stored.get("outside"))
-    if inside is None or outside is None:
-        return None
-    return Reads(frozenset(inside), frozenset(outside))
-
-
-def stored_unread(stored: object) -> FilesThere | None:
-    """The files a recipe says were there and not read (recipe's unread), or None when it does not say, as an older
-    Limn's."""
-    return number_pairs(stored.get("unread")) if is_object(stored) else None
-
-
-def stored_styles(stored: object) -> list[str]:
-    """The style files a valid recipe lists (none for anything that is not one)."""
-    part = _cold_part(stored)
-    return [] if part is None else list(part[0])
-
-
-def stored_cold(stored: object) -> str | None:
-    """The cold_digest a valid recipe recorded, or None for anything that is not one."""
-    part = _cold_part(stored)
-    return None if part is None else part[1]
-
-
-def goes_cold(stored: object, cold_now: str) -> bool:
-    """Must this build clear the copy's byproducts before latexmk? Yes unless the build on screen recorded a valid
-    recipe - with or without a .fls - whose cold_digest equals cold_now; an unknown recipe (no recipe.json, an older
-    format) goes cold too."""
-    return stored_cold(stored) != cold_now
+def goes_cold(stored: Recipe | None, cold_now: str) -> bool:
+    """Must this build clear the copy's byproducts before latexmk? Yes unless the build on screen recorded a recipe -
+    with or without a .fls - whose cold_digest equals cold_now; an unknown recipe (no recipe.json, an older format)
+    goes cold too."""
+    return stored is None or stored.cold != cold_now
 
 
 def recipe_matches(
-    stored: object, dpi: int, main_rel: PurePosixPath, latexmk_args: Sequence[str], digest: str, cold: str
+    stored: Recipe | None, dpi: int, main_rel: PurePosixPath, latexmk_args: Sequence[str], digest: str, cold: str
 ) -> bool:
     """Does the recipe a build stored still hold: the same dpi, main file and switches, `digest` - the reads_digest the
-    caller made now over the files the recipe lists (stored_reads) - and `cold` - the cold_digest made now - equal to
+    caller made now over the files the recipe lists (Recipe.reads) - and `cold` - the cold_digest made now - equal to
     the ones it recorded?"""
     return (
-        stored_reads(stored) is not None
-        and isinstance(stored, dict)
-        and stored.get("dpi") == dpi
-        and stored.get("main") == main_rel.as_posix()
-        and stored.get("latexmk") == list(latexmk_args)
-        and stored.get("digest") == digest
-        and stored.get("cold") == cold
+        stored is not None
+        and stored.reads is not None
+        and (stored.dpi, stored.main, stored.latexmk) == (dpi, main_rel.as_posix(), tuple(latexmk_args))
+        and (stored.digest, stored.cold) == (digest, cold)
     )
 
 
@@ -426,22 +453,21 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
     return False
 
 
-def keeps_pages(history: Mapping[str, object], current: str, fingerprint: str | None) -> bool:
+def keeps_pages(history: History, current: str, fingerprint: str | None) -> bool:
     """May a rebuild keep page directory `current` (the one on screen) as far as the history says? Only when the last
     finished build (history["last"], limn.builds.build_history_store.load_builds) was ok and made `current`, and `current`'s
     history entry has this fingerprint (not None). A last build that failed or had LaTeX errors never matches, so such a
     manuscript is always rebuilt. The caller also needs the build's recipe to match (recipe_matches)."""
-    by = history.get("by")
-    ent = by.get(current) if is_object(by) else None
+    entry = history["by"].get(current)
     return (
         fingerprint is not None
         and made_last(history, current)
-        and is_object(ent)
-        and ent.get("src_hash") == fingerprint
+        and entry is not None
+        and entry.get("src_hash") == fingerprint
     )
 
 
-def made_last(history: Mapping[str, object], current: str) -> bool:
+def made_last(history: History, current: str) -> bool:
     """Was the last finished build ok, and is it the one that made page directory `current`?"""
-    last = history.get("last")
-    return is_object(last) and last.get("state") == "ok" and last.get("build") == current
+    last = history["last"]
+    return last is not None and last["state"] == "ok" and last.get("build") == current

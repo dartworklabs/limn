@@ -27,6 +27,7 @@ from limn.builds import (
     source_scan_queries,
     warm,
 )
+from limn.builds.build_history_parse import publication_matches, published_for
 from limn.builds.cold_recipe import KPSEWHICH_S, cold_digest, cold_digests, manuscript_cold_digest
 from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.file_identity_queries import file_digest, signature, small_regular, stat_token
@@ -127,9 +128,9 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
     if not (pages / (D.main.stem + ".fls")).is_file():
         return None
     stored = stored_recipe(pages)
-    reads = warm.stored_reads(stored)
-    if reads is None or not source_parse.is_object(stored):
+    if stored is None or stored.reads is None:
         return None
+    reads = stored.reads
 
     def digest(f: Path) -> bytes | None:
         """The digest of f's bytes."""
@@ -137,11 +138,11 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
         return None if kept is None else kept.digest
 
     D.freshness.keep_only({str(D.src / rel) for rel in reads.inside})
-    if reads_digest(D.src, reads, digest=digest) != stored.get("digest"):
+    if reads_digest(D.src, reads, digest=digest) != stored.digest:
         return True
-    if manuscript_cold_digest(D, warm.stored_styles(stored)) != warm.stored_cold(stored):
+    if warm.goes_cold(stored, manuscript_cold_digest(D, stored.styles)):
         return True
-    return _files_came(D, pages, reads, warm.stored_unread(stored))
+    return _files_came(D, pages, reads, stored.unread)
 
 
 def _mapped_outdated(D: BuildDoc, made: Mapping[str, bytes]) -> bool:
@@ -166,16 +167,11 @@ RECIPE_CAP = (
 )  # it names the files of a recorder file, and of the bibliography's tools
 
 
-def stored_recipe(folder: Path) -> object:
-    """The recipe a page folder holds (warm.RECIPE_NAME) as parsed JSON, or None when it has none, it is not a small plain
-    file, or it is not JSON."""
+def stored_recipe(folder: Path) -> warm.Recipe | None:
+    """The recipe a page folder holds, or None when it has none, it is not a small plain file, or it is no recipe
+    (warm.parsed_recipe)."""
     data = small_regular(folder / warm.RECIPE_NAME, RECIPE_CAP)
-    if data is None:
-        return None
-    try:
-        return json.loads(data.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None
+    return None if data is None else warm.parsed_recipe(data)
 
 
 @dataclass(frozen=True)
@@ -221,7 +217,7 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     registered = source_scan_queries.registration(doc)
     if doc.view_only:
         # Equal bytes are the same document wherever they lie, and all that a digest without a registration can prove.
-        if source_parse.published_for(history, pages.name, registered):
+        if published_for(history, pages.name, registered):
             return RegisteredPages()
         digest = file_digest(doc.main)
         if digest is None or digest != file_digest(pages / doc.pdf_name):
@@ -234,18 +230,18 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
         # One scan for both forms: an edit saved between two would be recorded as what the pages show.
         scan = source_scan_queries.scan_sources(doc, doc.src, state, build_inputs_queries.build_inputs(doc))
         bound = source_scan_queries.fingerprint_of(scan, mapped=doc)
-        if source_parse.publication_matches(history, pages.name, bound):
+        if publication_matches(history, pages.name, bound):
             return RegisteredPages()
         # Only Typst builds were recorded before the binding.
         mixed = source_scan_queries.mixed_typst_fingerprint(doc, scan) if doc.uses_typst else None
-        if mixed is not None and source_parse.publication_matches(history, pages.name, mixed):
+        if mixed is not None and publication_matches(history, pages.name, mixed):
             return RegisteredPages(bound)
-        return OutdatedPages() if source_parse.published_for(history, pages.name, registered) else UnattributedPages()
+        return OutdatedPages() if published_for(history, pages.name, registered) else UnattributedPages()
     stored = stored_recipe(pages)
-    if not source_parse.is_object(stored) or stored.get("main") != main:
+    if stored is None or stored.main != main:
         return UnattributedPages()
-    cold = warm.stored_cold(stored)
-    now = cold_digests(doc, warm.stored_styles(stored), magic_mode(doc))
+    cold = stored.cold
+    now = cold_digests(doc, stored.styles, magic_mode(doc))
     if cold == now.bound:
         return RegisteredPages()
     if cold == now.mixed:
@@ -285,9 +281,16 @@ def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
         print("warning: failed to restate the build on screen: %s" % e, file=sys.stderr)
 
 
+_loads: Callable[[bytes], object] = json.loads
+
+
 def _restate_recipe(pages: Path, field: str, value: str | None) -> None:
     """Write value in one field of the recipe page folder pages holds; without a recipe there is nothing to write."""
-    stored = stored_recipe(pages)
+    raw = small_regular(pages / warm.RECIPE_NAME, RECIPE_CAP)
+    try:
+        stored = None if raw is None else _loads(raw)
+    except (ValueError, RecursionError):
+        return
     if source_parse.is_object(stored):
         atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, field: value}, ensure_ascii=False))
 

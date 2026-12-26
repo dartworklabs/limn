@@ -63,7 +63,7 @@ from limn.administration.document_claims_rules import (
 from limn.platform.files import BoundedBytes, FileAbsent, OverLimit, ReadRefused, listed_path, read_file_bounded
 from limn.platform.never import assert_never
 from limn.platform.text import same_name
-from limn.runtime.args import serve_parser
+from limn.runtime.args import ServeOptions, serve_parser
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import StartupRefused, access_options
 
@@ -558,11 +558,11 @@ def server_flags(argv: Sequence[str]) -> ServerFlags:
     instance manager sees the documents and addresses the server will. Arguments that server would refuse give no
     documents and no flags: it does not start."""
     parser = serve_parser("", "", "")
-    # Not the environment's $LIMN_INSTANCE_URL: only a --instance-url in the arguments counts here.
-    parser.set_defaults(instance_url=None, ignore_claims=False)
+    options = ServeOptions("")
+    options.instance_url = None  # not the environment's $LIMN_INSTANCE_URL: only one in the arguments counts here
     try:
         with contextlib.redirect_stderr(io.StringIO()):
-            parsed, _unknown = parser.parse_known_args(list(argv))
+            parsed, _unknown = parser.parse_known_args(list(argv), options)
     except SystemExit:
         return ServerFlags(StartupRefused("the server would refuse its arguments"), None, (), False)
     flags = claims_flags(parsed)

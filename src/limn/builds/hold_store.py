@@ -18,15 +18,18 @@ live share goes with them. See docs/handbook/build-sync.md §쪽 폴더 보존�
 import contextlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TypeGuard
 
 from limn.builds.build_history_parse import valid_build_name
 from limn.builds.document_store import BuildDoc
+from limn.builds.source_parse import is_object
 from limn.platform.files import atomic_write
+from limn.platform.text import is_text
 
 HOLDS_NAME = "holds.json"
 MAX_HOLDS = 8  # live held builds per document; a new one past this drops the build expiring soonest
@@ -42,8 +45,10 @@ HOLDER_MAX = 64
 # owns: ASCII letters, digits, '_' and '-' only, and \Z keeps a trailing newline out.
 _HOLDER_RE = re.compile(r"[A-Za-z0-9_-]{%d,%d}\Z" % (HOLDER_MIN, HOLDER_MAX))
 
+_loads: Callable[[bytes], object] = json.loads
 
-def is_holder(value: object) -> bool:
+
+def is_holder(value: object) -> TypeGuard[str]:
     """Is value a well-formed holder: a string of HOLDER_MIN..HOLDER_MAX characters of [A-Za-z0-9_-]?"""
     return isinstance(value, str) and _HOLDER_RE.match(value) is not None
 
@@ -88,12 +93,9 @@ def _shares(entry: dict[str, object], now: datetime) -> tuple[dict[str, datetime
     `holders` that is not an object, is an older Limn's single share: "" until its `until`. A share whose key is
     neither "" nor a well-formed holder, whose end is not an aware time, or which has ended is dropped."""
     raw = entry.get("holders")
-    if not isinstance(raw, dict):
-        raw, dropped = {ANONYMOUS: entry.get("until")}, "holders" in entry
-    else:
-        dropped = False
+    dropped = "holders" in entry and not is_object(raw)
     live: dict[str, datetime] = {}
-    for holder, end in raw.items():
+    for holder, end in (raw if is_object(raw) else {ANONYMOUS: entry.get("until")}).items():
         until = _parse_until(end)
         if (holder != ANONYMOUS and not is_holder(holder)) or until is None or until <= now:
             dropped = True
@@ -112,15 +114,15 @@ def _read(D: BuildDoc, now: datetime) -> tuple[dict[str, Hold], bool]:
     if len(raw) > HOLDS_MAX_BYTES:
         return {}, True
     try:
-        data = json.loads(raw)
+        data = _loads(raw)
     except (ValueError, RecursionError):
         return {}, True
-    if not isinstance(data, dict):
+    if not is_object(data):
         return {}, True
     live: dict[str, Hold] = {}
     dropped = False
     for name, entry in data.items():
-        if not valid_build_name(name) or not isinstance(entry, dict):
+        if not valid_build_name(name) or not is_object(entry):
             dropped = True
             continue
         shares, lost = _shares(entry, now)
@@ -129,7 +131,7 @@ def _read(D: BuildDoc, now: datetime) -> tuple[dict[str, Hold], bool]:
             dropped = True
             continue
         at, by = entry.get("at"), entry.get("by")
-        live[name] = Hold(shares, at if isinstance(at, str) else "", by if isinstance(by, str) else "")
+        live[name] = Hold(shares, at if is_text(at) else "", by if is_text(by) else "")
     return live, dropped
 
 
@@ -153,7 +155,7 @@ def _write(D: BuildDoc, holds: dict[str, Hold]) -> None:
 
 
 @contextmanager
-def retention(D: BuildDoc, now: datetime | None = None) -> Iterator[set[str]]:
+def retention(D: BuildDoc, now: datetime | None = None) -> Generator[set[str], None, None]:
     """Hold D's holds lock (D.holds_lock) while the caller decides which of D's page directories to keep, and give it
     the names of the builds held and unexpired at `now` (by any share). page_publication_service.commit_pages deletes
     and slims inside this block, and set_hold checks that its build is still there under the same lock, so a hold

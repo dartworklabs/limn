@@ -23,9 +23,9 @@ HELD_MAX = 32 << 20  # bytes of one document's byproducts; with more the build a
 _LARGE = (".pdf", ".xdv", ".dvi", ".ps")  # made anew by any run
 
 
-def hold(D: BuildDoc, kept: Iterable[str], recipe: object, taken: bytes) -> None:
+def hold(D: BuildDoc, kept: Iterable[str], styles: tuple[str, ...], cold: str, taken: bytes) -> None:
     """Read the byproducts among kept (paths below the build copy) that a good build left there, right before latexmk
-    changes them. recipe is that of the pages on screen, taken the signature of the manuscript about to be built."""
+    changes them. styles and cold are what the recipe of the pages on screen says of them, taken the signature of the manuscript about to be built."""
     files: dict[str, bytes] = {}
     room = HELD_MAX
     for rel in kept:
@@ -39,7 +39,7 @@ def hold(D: BuildDoc, kept: Iterable[str], recipe: object, taken: bytes) -> None
             return
         files[rel] = data
     if files:
-        D.good.held = GoodByproducts(files, recipe, taken)
+        D.good.held = GoodByproducts(files, styles, cold, taken)
 
 
 def give_back(D: BuildDoc, files: Mapping[str, bytes], kept: Iterable[str]) -> None:
