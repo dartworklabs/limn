@@ -10,7 +10,9 @@ let MARKDOWN_SEQUENCE = 0;
 // ---------------- The parse worker
 // A markdown-it token as the parse worker sends it (md-parse.mjs plain: a Token's own fields, as plain data - its
 // prototype does not survive postMessage), its inline children alike. An attribute's value is a string, but an ordered
-// list's start, which markdown-it keeps as the number its first marker has.
+// list's start, which markdown-it keeps as the number its first marker has. ends: how many line ends of the source an
+// inline child took in that no softbreak stands for; cuts: where in its content they were, for a code span and a raw HTML
+// tag (-1: before its first character) - both absent when there is none.
 interface MarkdownToken {
   type: string;
   tag: string;
@@ -22,6 +24,8 @@ interface MarkdownToken {
   level: number;
   markup: string;
   attrs: [string, string | number][] | null;
+  ends?: number;
+  cuts?: number[];
   children: MarkdownToken[] | null;
 }
 // What the page asks the worker (md-parse.mjs onmessage): the source and the limits it parses within.
@@ -48,7 +52,7 @@ interface MarkdownParseJob {
 // Whether a value is a token as the worker sends it (plain), its children too. Pure.
 function isMarkdownToken(value: unknown): value is MarkdownToken {
   if (!isRecord(value)) return false;
-  const { map, attrs, children } = value;
+  const { map, attrs, children, ends, cuts } = value;
   return (
     typeof value.type === 'string' &&
     typeof value.tag === 'string' &&
@@ -68,7 +72,9 @@ function isMarkdownToken(value: unknown): value is MarkdownToken {
             typeof attribute[0] === 'string' &&
             (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
         ))) &&
-    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
+    (children === null || (Array.isArray(children) && children.every(isMarkdownToken))) &&
+    (ends === undefined || typeof ends === 'number') &&
+    (cuts === undefined || (Array.isArray(cuts) && cuts.every((cut) => typeof cut === 'number')))
   );
 }
 // The worker's message as its answer (md-parse.mjs postMessage), or null for a message of no known form. Pure.

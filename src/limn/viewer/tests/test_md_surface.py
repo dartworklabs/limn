@@ -813,14 +813,44 @@ DRAWN_BLOCK = {
 }
 
 
-class FootnoteRule(unittest.TestCase):
-    """mdReference as served in the parse worker, on the vendored markdown-it."""
+class InlineEndsRule(unittest.TestCase):
+    """mdCountingEnds and mdReference as served in the parse worker, on the vendored markdown-it."""
 
     def setUp(self):
         if not shutil.which("node"):
             if os.environ.get("LIMN_TEST_REQUIRE_NODE") == "1":
                 self.fail("node required (LIMN_TEST_REQUIRE_NODE=1) but not installed")
             self.skipTest("node not available")
+
+    def test_every_word_of_any_paragraph_is_told_the_line_it_is_written_on(self):
+        """In thirty thousand generated paragraphs - words of their own numbers between code span runs, brackets, link and
+        image parts, tags, quotes, emphasis, math, escapes and line ends, in and out of a quote or a list item - the lines
+        of the inline token are exact, and each word a child draws (a code span's and a tag's cut where cuts says) is on
+        the source line inlineLines and linePieces give it. The oracle is the word's number: it stands once in the source;
+        a cut piece is on its line letter for letter. Mutations: count no ends in a link -> not exact, fails; cut a code span one character off -> a word is on the next
+        line, fails."""
+        got = worker_node(
+            "const parts=['`','``','*','**','~~','[','](','](/a ','\\\\','\\n','\\n','\\n',' ',' ',')','![','](b.png','<b ','<b','>','</b>',"
+            "'\\x22','][r]','[r]','$','&amp;','<https://e.org>','  \\n','](/a\\n\"t\")',"
+            "'](/a \"t\\nt\")','][r\\n]','](\\n/a)','` ',' `'], heads=['','> ','- ','1. '];"
+            "let seed=2463534242; const next=n=>{seed^=seed<<13; seed^=seed>>>17; seed^=seed<<5; return (seed>>>0)%n;};"
+            "const bad=[]; let words=0,ended=0,cut=0; for(let d=0;d<30000&&bad.length<3;d++){let s=''; const k=4+next(16);"
+            "for(let i=0;i<k;i++) s+=(next(5)<3?parts[next(parts.length)]:'w'+i+'w');"
+            "const head=heads[next(heads.length)], src=head+s+'\\n\\n[r]: /u'; const rows=src.split('\\n');"
+            "for(const t of md.parse(src,{})){if(t.type!=='inline'||!t.map) continue; const m=inlineLines(t);"
+            "if(!m.exact){bad.push(['inexact',src]); continue;}"
+            "t.children.forEach((c,i)=>{if(c.ends) ended++; if(c.type==='image') return; if(c.cuts) cut++;"
+            "(c.cuts?linePieces(c.content,c.cuts):[c.content]).forEach((piece,j)=>{for(const w of piece.match(/w\\d+w/g)||[]){words++;"
+            "if(!rows[m.lines[i]+j-1].includes(w)) bad.push([w,m.lines[i]+j,src]);}"
+            "if(c.cuts&&!rows[m.lines[i]+j-1].includes(piece.trim())) bad.push([piece,m.lines[i]+j,src]);});});}}"
+            "out={bad,words,ended,cut};",
+            "inlineLines",
+            "linePieces",
+        )
+        self.assertEqual(got["bad"], [])
+        self.assertGreater(got["words"], 50000)
+        self.assertGreater(got["ended"], 1000)
+        self.assertGreater(got["cut"], 300)
 
     def test_a_footnotes_note_is_text_whatever_it_says(self):
         """'[^1]: note' is a paragraph where the note is one word, an address or a link too - markdown-it reads those as a

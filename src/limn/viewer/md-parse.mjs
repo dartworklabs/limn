@@ -4,7 +4,9 @@
 // itself from what comes back; the page stops it (terminate) when the time limit passes or newer source comes.
 // It parses with the vendored markdown-it - raw HTML as its own tokens, no linkify, no typographer - and answers
 //   {id, ok:true, tokens}  the token stream as plain objects (a Token's prototype does not survive postMessage): per
-//                          token its type, tag, nesting, map, content, info, hidden, level, attrs and children;
+//                          token its type, tag, nesting, map, content, info, hidden, level, attrs and children, and for an
+//                          inline child that took line ends in without a softbreak how many (ends) and, where its content
+//                          is drawn as written, their indexes in it (cuts; mdCountingEnds);
 //   {id, ok:false, limit, count, max}  when a limit is hit, and no tokens: 'nesting' when a block token or an inline
 //                          child reaches level max-1 (markdown-it drops what lies deeper without a word, so reaching it
 //                          counts as over), 'blocks' or 'inlines' when there are more tokens than max;
@@ -12,8 +14,8 @@
 // Before any answer it says {ready:true}, once: its own code and the parser's have arrived. The page counts the time
 // limit of a parse from there, not the download.
 // Rules of Limn's own are added (mdParser, ADR-0032): YAML front matter (mdFrontMatter) and TeX math kept as written
-// (mdMathBlock, mdMathInline); and one of markdown-it's is wrapped: a footnote is no link reference definition
-// (mdReference).
+// (mdMathBlock, mdMathInline); and two of markdown-it's are wrapped: a footnote is no link reference definition
+// (mdReference), and an inline token says which line ends of the source it took in (mdCountingEnds).
 import markdownit from '/vendor/markdown-it/markdown-it.esm.min.mjs?v=__MARKDOWN_IT_VERSION__';
 
 postMessage({ ready: true }); // the import above has been loaded by the time this runs
@@ -28,6 +30,8 @@ function mdParser(nesting) {
   md.block.ruler.before('fence', 'math_block', mdMathBlock, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
   md.inline.ruler.before('escape', 'math_inline', mdMathInline);
   md.block.ruler.at('reference', mdReference(), { alt: [] });
+  for (const name of ['backticks', 'link', 'image', 'html_inline'])
+    md.inline.ruler.at(name, mdCountingEnds(mdOwnRule('inline', name)));
   return md;
 }
 // markdown-it's own rule of that name in a chain ('block', 'inline'), for a rule of Limn's that calls it.
@@ -43,6 +47,43 @@ function mdReference() {
   const rule = mdOwnRule('block', 'reference');
   return (state, start, end, silent) =>
     !state.src.startsWith('[^', state.bMarks[start] + state.tShift[start]) && rule(state, start, end, silent);
+}
+// An inline rule of markdown-it's whose text may run over line ends that make no softbreak: a code span (a line end in it is
+// a space), a raw HTML tag, a link's address, title or label, an image's description. The last token it makes for a text
+// then says how many such line ends lie in that text (ends), so the source line of every token after it can be told
+// (markdown/view-inline.ts inlineLines); the breaks and the counts of tokens within the text (a link's label) are not
+// counted again. A code span and a raw HTML tag, whose text is drawn as written, also say where in their content those
+// line ends were (cuts).
+function mdCountingEnds(rule) {
+  return (state, silent) => {
+    const from = state.pos,
+      first = state.tokens.length;
+    if (!rule(state, silent)) return false;
+    if (silent) return true;
+    const at = mdLineEnds(state.src.slice(from, state.pos));
+    let ends = at.length;
+    for (let i = first; ends && i < state.tokens.length; i++) {
+      const { type, ends: within } = state.tokens[i];
+      ends -= type === 'softbreak' || type === 'hardbreak' ? 1 : within || 0;
+    }
+    if (!ends) return true;
+    const last = state.tokens[state.tokens.length - 1];
+    last.ends = ends;
+    if (last.type === 'html_inline') last.cuts = at;
+    else if (last.type === 'code_inline') {
+      // the content is the text between the backticks, less a blank at both ends when it has them
+      const { length } = last.markup,
+        blank = state.pos - from - 2 * length > last.content.length ? 1 : 0;
+      last.cuts = at.map((end) => end - length - blank);
+    }
+    return true;
+  };
+}
+// The indexes of the line ends in text.
+function mdLineEnds(text) {
+  const at = [];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) at.push(i);
+  return at;
 }
 // TeX math is kept as written (ADR-0032, docs/superpowers/specs/2026-11-05-more-line-formats.md §수식): nothing is
 // rendered, but no emphasis, link or escape takes a character inside it. The delimiters are Pandoc's tex_math_dollars and
@@ -351,6 +392,8 @@ function plain(t) {
     level: t.level,
     markup: t.markup,
     attrs: t.attrs,
+    ends: t.ends,
+    cuts: t.cuts,
     children: t.children ? t.children.map(plain) : null,
   };
 }

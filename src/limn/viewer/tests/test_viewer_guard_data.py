@@ -60,7 +60,9 @@ Setext two
 ----------
 
 Paragraph with **strong**, __strong__, *em*, _em_, ~~strike~~, `code`, ``code with ` tick``, a [link](http://example.com
-"title"), a [bare link](</a path>), an autolink <https://example.com>, an email <alice@example.com>, an image
+"title"), a `code span
+over two` line ends `and
+one`, a [bare link](</a path>), an autolink <https://example.com>, an email <alice@example.com>, an image
 ![alt *text*](img.png "image title"), a reference image ![ref alt][ref], entities &amp; &copy; &#35; &#x41;, an escape
 \* and \_, inline <span class="x">html</span> and <br/>, a hard break with spaces<two spaces>
 next line\
@@ -150,14 +152,18 @@ KINDS = {
     "[number, number] | null": {"null", "line pair"},
     "[string, string | number][] | null": {"null", "empty list", "attributes"},
     "MarkdownToken[] | null": {"null", "empty list", "tokens"},
+    "number | undefined": {"undefined", "number"},
+    "number[] | undefined": {"undefined", "line pair", "numbers"},
 }
 
 
 def declared_token_fields() -> dict[str, str]:
-    """interface MarkdownToken's fields in markdown/flow-parse.ts, as name -> type text."""
+    """interface MarkdownToken's fields in markdown/flow-parse.ts, as name -> type text; one that may be absent (name?) has
+    "| undefined" added, as the worker sends it."""
     body = re.search(r"^interface MarkdownToken \{\n(.*?)^\}", PARSER_TS.read_text(encoding="utf-8"), re.M | re.S)
     assert body, "interface MarkdownToken not found"
-    return dict(re.findall(r"^  (\w+): (.+);$", body.group(1), re.M))
+    found = re.findall(r"^  (\w+)(\??): (.+);$", body.group(1), re.M)
+    return {name: kind + (" | undefined" if optional else "") for name, optional, kind in found}
 
 
 def markdown_corpus() -> dict[str, str]:
@@ -202,9 +208,11 @@ class MarkdownWorkerTokens(unittest.TestCase):
                     const CORPUS = %s, LIMITS = {nesting: 20, blocks: 30000, inlines: 150000};
                     const kindOf = (value) => {
                       if (value === null) return 'null';
+                      if (value === undefined) return 'undefined';
                       if (!Array.isArray(value)) return typeof value;
                       if (!value.length) return 'empty list';
                       if (value.length === 2 && value.every((n) => typeof n === 'number')) return 'line pair';
+                      if (value.every((n) => typeof n === 'number')) return 'numbers';
                       if (value.every((a) => Array.isArray(a) && a.length === 2 && typeof a[0] === 'string'
                           && (typeof a[1] === 'string' || typeof a[1] === 'number'))) return 'attributes';
                       if (value.every((t) => t && typeof t === 'object' && !Array.isArray(t))) return 'tokens';

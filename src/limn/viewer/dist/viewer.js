@@ -20552,7 +20552,7 @@ let MARKDOWN_JOB = null;
 let MARKDOWN_SEQUENCE = 0;
 function isMarkdownToken(value) {
   if (!isRecord(value)) return false;
-  const { map, attrs, children } = value;
+  const { map, attrs, children, ends, cuts } = value;
   return (
     typeof value.type === 'string' &&
     typeof value.tag === 'string' &&
@@ -20572,7 +20572,9 @@ function isMarkdownToken(value) {
             typeof attribute[0] === 'string' &&
             (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
         ))) &&
-    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
+    (children === null || (Array.isArray(children) && children.every(isMarkdownToken))) &&
+    (ends === undefined || typeof ends === 'number') &&
+    (cuts === undefined || (Array.isArray(cuts) && cuts.every((cut) => typeof cut === 'number')))
   );
 }
 function markdownParseAnswer(value) {
@@ -21094,6 +21096,7 @@ function onImageError(event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
+  for (const key of ['lo', 'hi', 'kind']) if (box.dataset[key]) fallback.dataset[key] = box.dataset[key];
   const here = isMarkdownDoc() && !!box.closest('#md');
   if (here) refreshMovedSpot();
   box.replaceWith(fallback);
@@ -21104,13 +21107,27 @@ function onImageError(event) {
 function inlineLines(token) {
   const first = token.map ? token.map[0] + 1 : 0,
     ends = (String(token.content || '').match(/\n/g) || []).length;
-  let breaks = 0;
+  let passed = 0;
   const lines = (token.children || []).map((child) => {
-    const at = first + breaks;
-    if (child.type === 'softbreak' || child.type === 'hardbreak') breaks++;
+    const at = first + passed;
+    passed += child.type === 'softbreak' || child.type === 'hardbreak' ? 1 : child.ends || 0;
     return at;
   });
-  return { exact: first > 0 && breaks === ends, lo: first, hi: first ? first + ends : 0, lines };
+  return { exact: first > 0 && passed === ends, lo: first, hi: first ? first + ends : 0, lines };
+}
+function linePieces(content, cuts) {
+  let from = 0;
+  const pieces = cuts.map((cut) => {
+    const piece = content.slice(from, cut + 1);
+    from = Math.max(from, cut + 1);
+    return piece;
+  });
+  return [...pieces, content.slice(from)];
+}
+function coverLines(element, first, last) {
+  element.dataset.lo = String(first);
+  element.dataset.hi = String(last);
+  element.dataset.kind = 'lines';
 }
 function* drawInline(
   token,
@@ -21120,50 +21137,72 @@ function* drawInline(
 ) {
   const lineInfo = inlineLines(token),
     children = token.children || [];
-  const makeLineSpan = (line) => {
+  const makeSpan = (line) => {
     const span = countedElement('span', context);
     span.className = 'ln';
-    if (lineInfo.exact) span.dataset.line = String(line);
-    else if (lineInfo.lo) {
-      span.dataset.lo = String(lineInfo.lo);
-      span.dataset.hi = String(lineInfo.hi);
-      span.dataset.kind = 'lines';
-    }
-    parent.appendChild(span);
+    if (line) span.dataset.line = String(line);
     return span;
   };
-  let stack = [makeLineSpan(lineInfo.lo)];
+  let stack = [makeSpan(lineInfo.exact ? lineInfo.lo : 0)],
+    drawnLine = lineInfo.lo;
+  if (!lineInfo.exact && lineInfo.lo) {
+    stack[0].dataset.lo = String(lineInfo.lo);
+    stack[0].dataset.hi = String(lineInfo.hi);
+    stack[0].dataset.kind = 'lines';
+  }
+  parent.appendChild(stack[0]);
+  const goTo = (line) => {
+    const [left] = stack,
+      next = [makeSpan(line)];
+    for (const open of stack.slice(1)) {
+      const copy = open.cloneNode(false);
+      if (!(copy instanceof HTMLElement)) continue;
+      ++context.els;
+      next[next.length - 1].appendChild(copy);
+      next.push(copy);
+    }
+    parent.appendChild(next[0]);
+    if (!left.textContent && !left.querySelector('img,br')) left.remove();
+    stack = next;
+    drawnLine = line;
+  };
+  function* drawCode(child, line, className) {
+    const isCut = lineInfo.exact && !!child.cuts;
+    if (isCut) goTo(0);
+    const element = countedElement('code', context);
+    if (className) element.className = className;
+    stack[stack.length - 1].appendChild(element);
+    if (!isCut) {
+      yield* drawText(element, child.content, work, context);
+      return;
+    }
+    for (const [i, piece] of linePieces(child.content, child.cuts || []).entries()) {
+      if (!piece) continue;
+      const span = makeSpan(line + i);
+      element.appendChild(span);
+      yield* drawText(span, piece, work, context);
+      if (isPauseDue(work)) yield;
+    }
+  }
   let skip = 0;
   let deferredTails;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
-      top = stack[stack.length - 1];
+      line = lineInfo.lines[i];
+    if (lineInfo.exact && line !== drawnLine && !skip && !/break$|_close$/.test(child.type)) goTo(line);
+    const top = stack[stack.length - 1];
     switch (child.type) {
       case 'text':
         if (isPlainText(child.content, context)) top.appendChild(document.createTextNode(child.content));
         else yield* drawText(top, child.content, work, context);
         break;
-      case 'code_inline': {
-        const element = countedElement('code', context);
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'code_inline':
+        yield* drawCode(child, line, '');
         break;
-      }
       case 'softbreak':
       case 'hardbreak':
         if (!skip)
           top.appendChild(child.type === 'hardbreak' ? countedElement('br', context) : document.createTextNode('\n'));
-        if (lineInfo.exact) {
-          const next = [makeLineSpan(lineInfo.lines[i] + 1)];
-          for (const open of stack.slice(1)) {
-            const copy = open.cloneNode(false);
-            if (!(copy instanceof HTMLElement)) continue;
-            ++context.els;
-            next[next.length - 1].appendChild(copy);
-            next.push(copy);
-          }
-          stack = next;
-        }
         break;
       case 'strong_open':
       case 'em_open':
@@ -21193,11 +21232,7 @@ function* drawInline(
           top.appendChild(drawn);
           if (run.last > i) {
             skip = (run.last - i) / 2;
-            if (lineInfo.exact) {
-              drawn.dataset.lo = String(lineInfo.lines[i]);
-              drawn.dataset.hi = String(lineInfo.lines[run.last]);
-              drawn.dataset.kind = 'lines';
-            }
+            if (lineInfo.exact) coverLines(drawn, line, lineInfo.lines[run.last]);
           }
           break;
         }
@@ -21217,16 +21252,15 @@ function* drawInline(
       case 'link_close':
         if (stack.length > 1) stack.pop();
         break;
-      case 'image':
-        top.appendChild(yield* drawImage(child, work, context));
-        break;
-      case 'html_inline': {
-        const element = countedElement('code', context);
-        element.className = 'md-html-in';
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'image': {
+        const picture = yield* drawImage(child, work, context);
+        if (lineInfo.exact && child.ends) coverLines(picture, line, line + child.ends);
+        top.appendChild(picture);
         break;
       }
+      case 'html_inline':
+        yield* drawCode(child, line, 'md-html-in');
+        break;
       default:
         if (child.content) yield* drawText(top, child.content, work, context);
     }

@@ -7,15 +7,18 @@ import { deferFormula, inlineTexRun, drawTexBox, inlineTexBody } from './view-ma
 import { drawImage } from './view-images.ts';
 
 // ---------------- Rendered text -> source lines
-// The source line each child of an inline token starts on (pure): the token's first line plus the line breaks
-// (softbreak, hardbreak) before the child. The children are flat - emphasis and links are open/close tokens among them
-// - so a break inside one is counted too. That names the right line only when every line end in the token's source
-// became such a break. A code span (it turns the line end into a space), a raw HTML tag, a link's destination or title,
-// a reference label or an image's alt text that runs over a line end swallows it, and every child after it would be
-// labelled one line early; markdown-it gives inline children no source offsets to recover from that. So exact is true
-// only when the breaks and the line ends of token.content are as many, and then lines[i] is child i's line; otherwise
-// the caller gives the whole token one range, lo..hi (its first to last line).
-function inlineLines(token: { map?: number[] | null; content?: string; children?: { type: string }[] | null }): {
+// The source line each child of an inline token starts on (pure): the token's first line plus the line ends before the
+// child - the line breaks (softbreak, hardbreak), and those a child took in without a break (ends, md-parse.mjs
+// mdCountingEnds): a code span or a raw HTML tag that runs over a line end, a link's destination, title or label, an
+// image's description. The children are flat - emphasis and links are open/close tokens among them - so a break inside
+// one is counted too. Together they are every line end of the token's source: exact is true then, and lines[i] is child
+// i's line. Where they are not as many, no line is told: the caller gives the whole token one range, lo..hi (its first
+// to last line).
+function inlineLines(token: {
+  map?: number[] | null;
+  content?: string;
+  children?: { type: string; ends?: number }[] | null;
+}): {
   exact: boolean;
   lo: number;
   hi: number;
@@ -23,20 +26,39 @@ function inlineLines(token: { map?: number[] | null; content?: string; children?
 } {
   const first = token.map ? token.map[0] + 1 : 0,
     ends = (String(token.content || '').match(/\n/g) || []).length;
-  let breaks = 0;
+  let passed = 0;
   const lines = (token.children || []).map((child) => {
-    const at = first + breaks;
-    if (child.type === 'softbreak' || child.type === 'hardbreak') breaks++;
+    const at = first + passed;
+    passed += child.type === 'softbreak' || child.type === 'hardbreak' ? 1 : child.ends || 0;
     return at;
   });
-  return { exact: first > 0 && breaks === ends, lo: first, hi: first ? first + ends : 0, lines };
+  return { exact: first > 0 && passed === ends, lo: first, hi: first ? first + ends : 0, lines };
+}
+// The parts of a child's content that stand on source lines of their own (pure): cut where its line ends were (cuts, in
+// order), the character that stands for a line end - a code span's blank - kept with the line it ends. A part may be
+// empty: a code span may open or close at a line's edge.
+function linePieces(content: string, cuts: number[]): string[] {
+  let from = 0;
+  const pieces = cuts.map((cut) => {
+    const piece = content.slice(from, cut + 1);
+    from = Math.max(from, cut + 1);
+    return piece;
+  });
+  return [...pieces, content.slice(from)];
+}
+// Gives element, which cannot be told apart by lines (a drawn formula, an image), the lines it covers: first..last.
+function coverLines(element: HTMLElement, first: number, last: number) {
+  element.dataset.lo = String(first);
+  element.dataset.hi = String(last);
+  element.dataset.kind = 'lines';
 }
 // An inline token's children into parent, its lines as inlineLines tells them. Exact: one span per source line
-// (data-line); a break inside emphasis or a link ends the open elements in the old line's span and opens shallow copies
-// of them in the new one, so the text after the break is under its own line. Not exact: one span with the token's whole
-// range (data-lo/data-hi, kind 'lines'), so a selection inside it takes all of those lines - never a wrong one, and
-// never a suggestion's wrong base. A table cell's inline token has no map: its span carries nothing and the row's range
-// stands for it.
+// (data-line), opened when the first child on that line is drawn; a line that starts inside emphasis or a link opens
+// shallow copies of the open elements in its span, so its text is under its own line. A code span or a raw HTML tag over
+// line ends is one element with a line span for each of its parts (drawCode), and stands in no line's span itself. Not
+// exact: one span with the token's whole range (data-lo/data-hi, kind 'lines'), so a selection inside it takes all of
+// those lines - never a wrong one, and never a suggestion's wrong base. A table cell's inline token has no map: its span
+// carries nothing and the row's range stands for it.
 function* drawInline(
   token: MarkdownToken,
   parent: HTMLElement,
@@ -45,55 +67,81 @@ function* drawInline(
 ): Generator<void, void, void> {
   const lineInfo = inlineLines(token),
     children = token.children || [];
-  const makeLineSpan = (line: number) => {
+  const makeSpan = (line: number) => {
     const span = countedElement('span', context);
     span.className = 'ln';
-    if (lineInfo.exact) span.dataset.line = String(line);
-    else if (lineInfo.lo) {
-      span.dataset.lo = String(lineInfo.lo);
-      span.dataset.hi = String(lineInfo.hi);
-      span.dataset.kind = 'lines';
-    }
-    parent.appendChild(span);
+    if (line) span.dataset.line = String(line);
     return span;
   };
-  let stack: HTMLElement[] = [makeLineSpan(lineInfo.lo)];
+  // The open elements, outermost first: the span of the line being drawn, then the emphasis and links open in it.
+  let stack: HTMLElement[] = [makeSpan(lineInfo.exact ? lineInfo.lo : 0)],
+    drawnLine = lineInfo.lo; // the line of that span; 0: one that stands for no line
+  if (!lineInfo.exact && lineInfo.lo) {
+    stack[0].dataset.lo = String(lineInfo.lo);
+    stack[0].dataset.hi = String(lineInfo.hi);
+    stack[0].dataset.kind = 'lines';
+  }
+  parent.appendChild(stack[0]);
+  // Goes on in a span of its own for line (0: for no line), with the elements that are open opened again in it. The span
+  // left behind goes when nothing was drawn in it.
+  const goTo = (line: number) => {
+    const [left] = stack,
+      next = [makeSpan(line)];
+    for (const open of stack.slice(1)) {
+      const copy = open.cloneNode(false);
+      if (!(copy instanceof HTMLElement)) continue;
+      ++context.els;
+      next[next.length - 1].appendChild(copy);
+      next.push(copy);
+    }
+    parent.appendChild(next[0]);
+    if (!left.textContent && !left.querySelector('img,br')) left.remove();
+    stack = next;
+    drawnLine = line;
+  };
+  // A <code> of class className with content in it, one line span for each source line the child is on when it is on more
+  // than one.
+  function* drawCode(child: MarkdownToken, line: number, className: string) {
+    const isCut = lineInfo.exact && !!child.cuts;
+    if (isCut) goTo(0);
+    const element = countedElement('code', context);
+    if (className) element.className = className;
+    stack[stack.length - 1].appendChild(element);
+    if (!isCut) {
+      yield* drawText(element, child.content, work, context);
+      return;
+    }
+    for (const [i, piece] of linePieces(child.content, child.cuts || []).entries()) {
+      if (!piece) continue;
+      const span = makeSpan(line + i);
+      element.appendChild(span);
+      yield* drawText(span, piece, work, context);
+      if (isPauseDue(work)) yield;
+    }
+  }
   // The pieces of a drawn formula still to pass over: its head drew all of them at once (inlineTexRun), so they add
   // nothing here.
   let skip = 0;
   let deferredTails: HTMLElement[] | undefined;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
-      top = stack[stack.length - 1];
+      line = lineInfo.lines[i];
+    if (lineInfo.exact && line !== drawnLine && !skip && !/break$|_close$/.test(child.type)) goTo(line);
+    const top = stack[stack.length - 1];
     switch (child.type) {
       case 'text':
         if (isPlainText(child.content, context)) top.appendChild(document.createTextNode(child.content));
         else yield* drawText(top, child.content, work, context);
         break;
-      case 'code_inline': {
-        const element = countedElement('code', context);
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'code_inline':
+        yield* drawCode(child, line, '');
         break;
-      }
       case 'softbreak':
       case 'hardbreak':
         // Inside a drawn formula the line end is already in the box's data-tex (drawInline's math_inline): writing it
-        // again would put it in the quote twice. The line still starts its own span, so what follows the formula is
-        // under it.
+        // again would put it in the quote twice.
         if (!skip)
           top.appendChild(child.type === 'hardbreak' ? countedElement('br', context) : document.createTextNode('\n'));
-        if (lineInfo.exact) {
-          const next = [makeLineSpan(lineInfo.lines[i] + 1)];
-          for (const open of stack.slice(1)) {
-            const copy = open.cloneNode(false);
-            if (!(copy instanceof HTMLElement)) continue;
-            ++context.els;
-            next[next.length - 1].appendChild(copy);
-            next.push(copy);
-          }
-          stack = next;
-        }
         break;
       case 'strong_open':
       case 'em_open':
@@ -130,11 +178,7 @@ function* drawInline(
           top.appendChild(drawn);
           if (run.last > i) {
             skip = (run.last - i) / 2;
-            if (lineInfo.exact) {
-              drawn.dataset.lo = String(lineInfo.lines[i]);
-              drawn.dataset.hi = String(lineInfo.lines[run.last]);
-              drawn.dataset.kind = 'lines';
-            }
+            if (lineInfo.exact) coverLines(drawn, line, lineInfo.lines[run.last]);
           }
           break;
         }
@@ -154,16 +198,15 @@ function* drawInline(
       case 'link_close':
         if (stack.length > 1) stack.pop();
         break;
-      case 'image':
-        top.appendChild(yield* drawImage(child, work, context));
-        break;
-      case 'html_inline': {
-        const element = countedElement('code', context);
-        element.className = 'md-html-in';
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'image': {
+        const picture = yield* drawImage(child, work, context);
+        if (lineInfo.exact && child.ends) coverLines(picture, line, line + child.ends);
+        top.appendChild(picture);
         break;
       }
+      case 'html_inline':
+        yield* drawCode(child, line, 'md-html-in');
+        break;
       default:
         if (child.content) yield* drawText(top, child.content, work, context);
     }
