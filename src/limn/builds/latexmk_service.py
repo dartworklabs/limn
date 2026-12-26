@@ -72,6 +72,12 @@ def latexmk_args(D: BuildDoc, magic: int | None, root: Path | None = None) -> tu
     return ("-e", after_rc(mode), *LATEXMK_SWITCHES)
 
 
+def main_argument(name: str) -> str:
+    """The main file as latexmk is told of it, from the folder it is in: its name, and one that begins with a dash behind
+    a `./`, since latexmk has no `--` and would look the name up among its switches."""
+    return "./" + name if name.startswith("-") else name
+
+
 def earlier_args(args: tuple[str, ...]) -> tuple[str, ...]:
     """What latexmk_args would have answered in the versions that ran latexmk with EARLIER_SWITCHES, for its answer
     now."""

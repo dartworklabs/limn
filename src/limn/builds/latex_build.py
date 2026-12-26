@@ -28,7 +28,7 @@ from limn.builds.cold_recipe import cold_digest, resolve_styles
 from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.file_identity_queries import is_file_in, read_text, signature
 from limn.builds.latex_errors_queries import error_lines
-from limn.builds.latexmk_service import latexmk_args, latexmk_env, magic_mode
+from limn.builds.latexmk_service import latexmk_args, latexmk_env, magic_mode, main_argument
 from limn.builds.manuscript_copy_service import ManuscriptCopyError, copied_signature, copy_manuscript
 from limn.builds.page_publication_service import Checkout, checked_out_head, commit_pages, keep_head, render_pages
 from limn.builds.page_validity import stored_recipe
@@ -468,7 +468,7 @@ def _compile(
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
     rc, out, timed_out = run_logged(
-        ["latexmk", *args, *rerun, D.main.name],
+        ["latexmk", *args, *rerun, main_argument(D.main.name)],
         D.out,
         cfg.timeout,
         env=latexmk_env(D),

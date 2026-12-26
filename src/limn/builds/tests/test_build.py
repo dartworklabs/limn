@@ -92,6 +92,7 @@ from limn.web.errors import HTTPError
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req, set_config
 from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
+from helpers_odd_names import odd_names
 from helpers_process import process_gone
 
 BUILD_PYS = tuple(
@@ -2286,6 +2287,26 @@ class AsyncBuild(Base):
         self.assertEqual(res.kind, "timeout")
         self.assertEqual(res.errors[0], {"line": 3, "msg": "Undefined control sequence. \\undefinedmacro"})
         self.assertEqual(res.errors[1], {"line": 5, "msg": "Interruption."})
+
+    def test_no_main_file_is_told_to_latexmk_as_a_switch(self):
+        """Whatever the main file's name is, the word latexmk gets for it names that file from its folder and does not
+        begin with a dash; a name that begins with none is told as it is."""
+        for stem in odd_names():
+            name = stem + ".tex"
+            with self.subTest(name=ascii(name)):
+                word = latexmk_service.main_argument(name)
+                self.assertFalse(word.startswith("-"))
+                self.assertEqual(os.path.normpath(word), name)
+                self.assertEqual(word == name, not name.startswith("-"))
+
+    @needs_tex("latexmk", "pdflatex", "pdftoppm")
+    def test_a_main_file_that_begins_with_a_dash_is_built(self):
+        """latexmk took such a name for one of its switches and built nothing."""
+        doc = ps.APP.docs[0]
+        main = doc.main.rename(doc.main.with_name("-draft.tex"))
+        with mock.patch.object(Doc, "main", main):
+            res = ps.APP.build_requests.build_all(doc)
+        self.assertIsInstance(res, BuildOk)
 
     @needs_tex("latexmk", "pdftoppm")
     def test_real_build_progresses_through_all_phases(self):
