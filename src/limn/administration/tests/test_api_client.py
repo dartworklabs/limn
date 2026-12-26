@@ -11,12 +11,16 @@ from limn.administration.api_client_service import Answer, call
 
 
 def drip(listener: socket.socket, head: bytes, stop: threading.Event) -> None:
-    """Answer every connection with `head` and then a byte now and then until `stop`."""
+    """Answer every connection with `head` and then a byte now and then until `stop`.
+
+    `listener` has a timeout, so that a wait for a connection sees `stop`: macOS refuses to shut a listening socket
+    down, and closing one does not end the wait on Linux.
+    """
     while not stop.is_set():
         try:
             peer, _ = listener.accept()
-        except OSError:
-            return
+        except TimeoutError:
+            continue
         with peer:
             try:
                 peer.recv(65536)
@@ -37,11 +41,11 @@ def slow_server(request) -> Iterator[str]:
     }[request.param]
     stop = threading.Event()
     with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(0.05)
         thread = threading.Thread(target=drip, args=(listener, head, stop))
         thread.start()
         yield "http://127.0.0.1:%d" % listener.getsockname()[1]
         stop.set()
-        listener.shutdown(socket.SHUT_RDWR)
         thread.join()
 
 
