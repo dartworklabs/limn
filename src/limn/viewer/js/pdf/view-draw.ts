@@ -309,6 +309,21 @@ function watchCanvas(canvas: HTMLCanvasElement, pageNumber: number) {
     scheduleVectorDraw(LOSS_REST);
   });
 }
+// Has PDF.js let go of what it read to draw the pages out of sight: their canvases stay up, so a scroll shows them at
+// once, and only the first zoom after it reads such a page again. Kept for every page near the view, the strokes and
+// pictures of a document of drawings came to more than a phone gives a tab.
+function letHiddenDataGo() {
+  const area = $('#left').getBoundingClientRect();
+  VECTOR_PDF.st.forEach((pageState, pageNumber) => {
+    const page = pageState.page,
+      pageElement = document.getElementById('p' + pageNumber);
+    if (!page || !pageElement || VECTOR_PDF.cur?.n === pageNumber) return;
+    const pageRect = pageElement.getBoundingClientRect();
+    if (pageRect.bottom > area.top && pageRect.top < area.bottom) return;
+    pageState.page = null;
+    releasePageData(page);
+  });
+}
 // The portion of a page visible on screen (page CSS px). margin is extra room relative to the viewport size (the
 // detail canvas is drawn a bit larger).
 function visiblePagePortion(pageElement: HTMLElement, margin: number) {
@@ -390,12 +405,13 @@ function nextDrawJob() {
   return null;
 }
 // Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
-// next pump); one pump at a time.
+// next pump); one pump at a time. It runs after a scroll too, which is when the pages left behind let go of their data.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
     for (let i = 0; i < 400 && !heldUntil; i++) {
+      letHiddenDataGo();
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);

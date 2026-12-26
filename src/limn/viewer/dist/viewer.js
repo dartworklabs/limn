@@ -16504,6 +16504,18 @@ function watchCanvas(canvas, pageNumber) {
     scheduleVectorDraw(LOSS_REST);
   });
 }
+function letHiddenDataGo() {
+  const area = $('#left').getBoundingClientRect();
+  VECTOR_PDF.st.forEach((pageState, pageNumber) => {
+    const page = pageState.page,
+      pageElement = document.getElementById('p' + pageNumber);
+    if (!page || !pageElement || VECTOR_PDF.cur?.n === pageNumber) return;
+    const pageRect = pageElement.getBoundingClientRect();
+    if (pageRect.bottom > area.top && pageRect.top < area.bottom) return;
+    pageState.page = null;
+    releasePageData(page);
+  });
+}
 function visiblePagePortion(pageElement, margin) {
   const pdfArea = $('#left'),
     areaRect = pdfArea.getBoundingClientRect(),
@@ -16585,6 +16597,7 @@ async function pumpDrawJobs() {
   setVectorPumping(true);
   try {
     for (let i = 0; i < 400 && !heldUntil; i++) {
+      letHiddenDataGo();
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);

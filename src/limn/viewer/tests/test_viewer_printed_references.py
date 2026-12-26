@@ -367,7 +367,7 @@ class ReadingInTheBackground(PrintedPages):
         page.wait_for_function(PDF_READY)
         got = page.evaluate(KEPT)
         self.assertNotIn(N_LONG, got["drawn"])
-        self.assertEqual(got["kept"], got["drawn"])
+        self.assertLessEqual(set(got["kept"]), set(got["seen"]))
 
     def test_no_page_is_read_while_the_viewer_draws_or_the_reader_is_active(self):
         """The reading waits for the drawing, a search and the reader's hands, also when they begin in the idle moment
