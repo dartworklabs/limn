@@ -171,6 +171,8 @@ def merge_boxes(
     from the foot of column 1 into the head of column 2 answers the column 2 piece first, because that piece starts
     higher on the page. Reading order would need the columns told apart, which no box here says; the order is the one
     the viewer's pieces are pinned to, so changing it moves a badge and is a change of its own."""
+    # `synctex view` answers one box once for each node in it: a display's last line gives each printed line many times over.
+    rows = list(dict.fromkeys(rows))
     parent = list(range(len(rows)))
 
     def find(i: int) -> int:
