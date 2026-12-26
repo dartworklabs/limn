@@ -40,7 +40,7 @@ LINK = re.compile(r"\]\(([^)#\s:]+)(?:#[^)\s]*)?\)")
 FOREIGN = {
     "BuildView", "META.pins_revv",  # examples of what there is not
     "noImplicitAny", "strictNullChecks", "strictPropertyInitialization", "useUnknownInCatchVariables",
-    "noFallthroughCasesInSwitch", "noInlineConfig", "reportAny", "--writebaseline",  # tsc, ESLint, basedpyright
+    "noFallthroughCasesInSwitch", "noInlineConfig", "reportAny",  # tsc, ESLint, basedpyright
     "env_reset", "env_keep", "LD_PRELOAD", "OPENSSL_CONF",  # sudo and what it lets through
     "proxy_pass", "changeOrigin", "--single-branch",  # nginx, Vite, git
     "pNiceMatrix", "aNote", "linkStyle", "renderToString",  # LaTeX, a table's text, Mermaid, KaTeX

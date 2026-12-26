@@ -77,7 +77,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 | `src/limn/*/__init__.py` | 진입점과 다른 슬라이스의 테스트가 import하는 기능 표면, 요청한 값만 불러오는 지연 export | 진입점이 import하는 이름·테스트용 export·기능 소유권 변경 | architecture.md, code-style-roadmap.md, verification.md |
 | `tools/check_boundaries.py`, `tests/architecture/test_boundaries.py` | 기능 사이의 import 금지·진입점 import 승인 목록·테스트용 export 목록·승인된 importer가 없는 표면 이름·경계 코드의 기능 의존 검사 | import 해석·소유권·검증 규칙 변경 | verification.md, architecture.md |
 | `tools/check_fitness.py`, `tools/fitness-baseline/*`, `tests/architecture/test_fitness.py` | 파일 이름과 경로가 정하는 모듈 역할과 역할별 규칙(import·I/O·`isinstance`·`limn.web`·원시 타입, `cast`·무시 주석·와일드카드 `case`)의 검사와 슬라이스별 기준선 | 역할 어휘·역할 규칙·검토한 별칭·기준선 변경 | code-style-roadmap.md, verification.md, architecture.md |
-| `tools/check_types.py`, `.basedpyright/baseline.json`, `tests/architecture/test_type_gate.py` | basedpyright 타입 게이트의 두 플랫폼 실행, 줄기만 하는 기준선, 검사기 설정의 보장 시험 | 타입 규칙·끈 규칙·기준선 변경 | code-style-roadmap.md, verification.md |
+| `tools/check_types.py`, `tests/architecture/test_type_gate.py` | basedpyright 타입 게이트의 두 플랫폼 실행, 오류를 적어 두는 파일의 거부, 검사기 설정의 보장 시험 | 타입 규칙·끈 규칙 변경 | code-style-roadmap.md, verification.md |
 | `src/limn/vendor/**` | 번들한 PDF.js, markdown-it(번들에 든 의존성의 고지 `licenses/` 포함), KaTeX(모듈·스타일시트·글꼴), Pretendard 글꼴 조각과 스타일시트, Lucide 출처 | 버전 교체·파일 추가 | viewer.md, api.md, architecture.md, 해당 vendor README, `THIRD_PARTY_NOTICES.md` |
 | `src/limn/**/tests/**`, `tests/**` | 소유 패키지의 동작과 교차 기능 계약·구조 게이트 | 검사 추가·이동·합격 기준 변경 | verification.md |
 | `package.json`, `package-lock.json`, `tsconfig.json`, `tools/strict_ratchet.py`, `tools/strict-baseline.json`, `src/limn/viewer/types/*` | 뷰어 JS 타입 검사 도구와 그 설정·선언(서버와 휠에 들어가지 않는다) | 검사 범위·도구 버전·전역 선언 변경 | viewer.md, verification.md |

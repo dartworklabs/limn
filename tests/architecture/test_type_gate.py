@@ -157,8 +157,15 @@ def test_a_name_only_linux_declares_fails_the_macos_run(tmp_path, platform, repo
     assert (("cpus", "reportAttributeAccessIssue") in found) is reported
 
 
-def test_a_rewritten_baseline_fails_the_gate():
-    """basedpyright lowers its baseline silently; any change of the file's bytes, or its creation, is a failure."""
-    assert check_types.baseline_changed(b"{}", b"{}") is False
-    assert check_types.baseline_changed(b'{"files": {"a": []}}', b'{"files": {}}') is True
-    assert check_types.baseline_changed(None, b"{}") is True
+def test_no_error_is_recorded_instead_of_repaired(tmp_path, monkeypatch, capsys):
+    """basedpyright passes over the errors its baseline file holds: the repository has none and names none in its
+    settings, and the gate fails on one before it runs anything, whatever the file says."""
+    assert check_types.recorded_errors(ROOT) is None
+    assert "baselineFile" not in SETTINGS
+    recorded = tmp_path / ".basedpyright" / "baseline.json"
+    recorded.parent.mkdir()
+    recorded.write_text('{"files": {}}', encoding="utf-8")
+    monkeypatch.setattr(check_types, "ROOT", tmp_path)
+    monkeypatch.setattr(check_types.shutil, "which", lambda name: name)
+    assert check_types.main() == 1
+    assert ".basedpyright/baseline.json" in capsys.readouterr().err
