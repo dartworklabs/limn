@@ -2898,7 +2898,7 @@ function requestFallback() {
   if (!REQUEST_FALLBACK) throw new Error('setRequestFallback() has not run: api() has no copies to fall back on');
   return REQUEST_FALLBACK;
 }
-const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
+const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
 let heardAt = -Infinity;
 const WAITS_BEHIND_OTHERS = 4;
@@ -17533,13 +17533,24 @@ async function importPdfLibrary() {
 }
 class PdfUnanswered extends Error {}
 async function fetchPdf(url, signal) {
+  const silence = new AbortController(),
+    end = () => silence.abort(),
+    standing = patience(API_WAIT.FILE, end);
+  if (signal?.aborted) end();
+  else signal?.addEventListener('abort', end, { once: true });
   try {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal: silence.signal });
+    standing.came();
     if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
     if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-    return new Uint8Array(await response.arrayBuffer());
+    const whole = response.body ? await readBody(response.body, standing.came) : response;
+    return new Uint8Array(await whole.arrayBuffer());
   } catch (error) {
+    if (silence.signal.aborted && !signal?.aborted) throw new PdfUnanswered('PDF');
     throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  } finally {
+    standing.over();
+    signal?.removeEventListener('abort', end);
   }
 }
 async function loadPdfBuild(
@@ -17580,7 +17591,11 @@ async function loadPdfBuild(
 const reopening = askAgain(() => {
   if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
-    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => {
+      if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+      if (VECTOR_PDF.lib) openVectorDocument();
+      else bootVector();
+    },
     () => reopening.later(),
   );
 });
@@ -17595,6 +17610,7 @@ async function bootVector() {
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
+    if (error instanceof TypeError) reopening.later();
     return;
   }
   await openVectorDocument();

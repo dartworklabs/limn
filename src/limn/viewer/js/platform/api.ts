@@ -79,7 +79,7 @@ function requestFallback(): RequestFallback {
   if (!REQUEST_FALLBACK) throw new Error('setRequestFallback() has not run: api() has no copies to fall back on');
   return REQUEST_FALLBACK;
 }
-const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
+const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
 // When an answer that comes in pieces last brought a further one (performance.now()): on a thin line several answers take
 // turns, and a small one may stand behind a long one for more than its wait on a connection that is plainly there. An

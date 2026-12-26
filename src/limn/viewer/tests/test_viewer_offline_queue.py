@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 import helpers_js
-from helpers import extract_js_fn, js_const, js_request_api, js_seam_wired, run_node
+from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
 
 # The guards offline/flow.ts reads a stored record or a worker's answer through (GuardedRecords tests them); a pulled
 # function that reads one needs them beside it.
@@ -2429,6 +2429,8 @@ class OfflineKeys(unittest.TestCase):
                 extract_js_fn("withDocQuery"),
                 extract_js_fn("offlineDocFiles"),
                 "const PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true; class PdfUnanswered extends Error {}",
+                js_const("API_WAIT"),
+                js_patience(),
                 extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 """

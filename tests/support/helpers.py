@@ -178,11 +178,16 @@ def js_const(name: str) -> str:
     return helpers_js.declaration_source(HTML, name)
 
 
-def js_request_api() -> str:
-    """The page's requestApi (js/platform/api.ts) with what it measures a standing answer with, for a harness that runs
-    api() against its own fetch."""
+def js_patience() -> str:
+    """What the page measures a standing answer with (js/platform/api.ts patience and readBody)."""
     declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS")]
-    return "\n".join(declared + [extract_js_fn(name) for name in ("patience", "readBody", "requestApi")])
+    return "\n".join(declared + [extract_js_fn(name) for name in ("patience", "readBody")])
+
+
+def js_request_api() -> str:
+    """The page's requestApi (js/platform/api.ts) with js_patience(), for a harness that runs api() against its own
+    fetch."""
+    return js_patience() + "\n" + extract_js_fn("requestApi")
 
 
 # A seam (docs/handbook/viewer.md §모듈 경계) - one a lower module calls the features above it through: `let STORE: Kind |

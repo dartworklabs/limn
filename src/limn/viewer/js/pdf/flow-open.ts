@@ -32,7 +32,7 @@ import {
   trackVectorOpening,
 } from './state-vector.ts';
 import { askAgain } from './flow-again.ts';
-import { api, API_WAIT } from '../platform/api.ts';
+import { api, API_WAIT, patience, readBody } from '../platform/api.ts';
 const PDFJS_VERSION = '__PDFJS_VERSION__';
 // Whether PDF.js may decode pictures with the browser's ImageDecoder, which is several times faster than its own decoder.
 // Not in WebKit: in 26.6 the first picture of a page and of each worker comes back empty, without an error, and the page
@@ -91,15 +91,28 @@ async function importPdfLibrary(): Promise<PdfLibrary> {
 }
 /** The PDF did not arrive: the network, or a server that is starting or stands behind a proxy that says so. */
 class PdfUnanswered extends Error {}
-/** The bytes of a build's PDF. Rejects with PdfUnanswered where asking again can help. */
+/** The bytes of a build's PDF. Rejects with PdfUnanswered where asking again can help: also once nothing of it has come
+ * for API_WAIT.FILE. A connection that died without a word fails nothing by itself, and the PDF would be waited for as
+ * long as the page is open. However long the whole takes, a PDF that keeps coming is waited for. */
 async function fetchPdf(url: string, signal?: AbortSignal) {
+  const silence = new AbortController(),
+    end = () => silence.abort(),
+    standing = patience(API_WAIT.FILE, end);
+  if (signal?.aborted) end();
+  else signal?.addEventListener('abort', end, { once: true });
   try {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal: silence.signal });
+    standing.came();
     if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
     if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-    return new Uint8Array(await response.arrayBuffer());
+    const whole = response.body ? await readBody(response.body, standing.came) : response;
+    return new Uint8Array(await whole.arrayBuffer());
   } catch (error) {
+    if (silence.signal.aborted && !signal?.aborted) throw new PdfUnanswered('PDF');
     throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  } finally {
+    standing.over();
+    signal?.removeEventListener('abort', end);
   }
 }
 /** Open the named build with the viewer's PDF.js restrictions. A superseded fetch never starts a worker.
@@ -139,15 +152,20 @@ async function loadPdfBuild(
     throw error;
   }
 }
-// Opens the document on screen again once the server answers, after its PDF did not arrive.
+// Opens the document on screen again once the server answers, after its PDF or PDF.js itself did not arrive.
 const reopening = askAgain(() => {
   if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
-    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => {
+      if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+      if (VECTOR_PDF.lib) openVectorDocument();
+      else bootVector();
+    },
     () => reopening.later(),
   );
 });
-/** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. */
+/** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. PDF.js that did not arrive
+ * (a browser says so with a TypeError) is asked for again: without it no page is sharp and nothing can be searched. */
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
@@ -159,6 +177,7 @@ async function bootVector() {
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
+    if (error instanceof TypeError) reopening.later();
     return;
   }
   await openVectorDocument();

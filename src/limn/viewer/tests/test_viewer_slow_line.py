@@ -7,7 +7,7 @@ the machine it runs on.
 import json
 import unittest
 
-from helpers import extract_js_fn, js_const, js_request_api, js_seam_wired, run_node
+from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
 from helpers_notices import node_or_skip
 
 # The page around api(): its texts and notices, the kept copies answering nothing, a clock that moves only in pass(), and
@@ -150,3 +150,58 @@ class SlowAnswers(unittest.TestCase):
             """
         )
         self.assertEqual(got, {"got": "failed", "ended": True, "timers": 0})
+
+
+class SlowPdf(unittest.TestCase):
+    """fetchPdf() waits for a PDF for as long as it keeps coming, and not for one that stopped (pdf/flow-open.ts)."""
+
+    def setUp(self):
+        """Skip without node."""
+        node_or_skip(self)
+
+    def run_pdf(self, scenario):
+        """What the scenario's `done(value)` was given; `pdf` is the outcome of one fetchPdf() and SENT[0] its request."""
+        script = [
+            LINE,
+            js_const("API_WAIT"),
+            js_patience(),
+            "class PdfUnanswered extends Error {}",
+            extract_js_fn("fetchPdf"),
+            "const done=(v)=>console.log(JSON.stringify(v)), stop=new AbortController(), pdf={got:'waiting'};",
+            "fetchPdf('/pdf',stop.signal).then(b=>{pdf.got=new TextDecoder().decode(b);},"
+            "e=>{pdf.got=e instanceof PdfUnanswered?'unanswered':e.name;});",
+            "(async()=>{%s})();" % scenario,
+        ]
+        return json.loads(run_node("\n".join(script)))
+
+    def test_a_pdf_whose_connection_died_is_given_up_and_can_be_asked_for_again(self):
+        """The first piece came and no other: after the wait for a file it counts as unanswered, which has the viewer ask
+        again. It used to be waited for as long as the page was open."""
+        got = self.run_pdf(
+            """
+            await pass(1000); SENT[0].head(); SENT[0].piece('%PDF'); await pass(29000); const before=pdf.got;
+            await pass(2000); done({before,after:pdf.got,ended:SENT[0].ended,timers:TIMERS.length});
+            """
+        )
+        self.assertEqual(got, {"before": "waiting", "after": "unanswered", "ended": True, "timers": 0})
+
+    def test_a_pdf_that_keeps_coming_is_waited_for(self):
+        """Ten minutes of a thin line, a piece every twenty seconds: one request, and all its bytes in order."""
+        got = self.run_pdf(
+            """
+            await pass(1000); SENT[0].head();
+            for(let i=0;i<30;i++){await pass(20000); SENT[0].piece(String.fromCharCode(65+i%26));}
+            SENT[0].whole(); await pass(0); done({got:pdf.got,asked:SENT.length,timers:TIMERS.length});
+            """
+        )
+        self.assertEqual(got, {"got": "ABCDEFGHIJKLMNOPQRSTUVWXYZABCD", "asked": 1, "timers": 0})
+
+    def test_a_pdf_nobody_wants_any_more_is_ended_and_not_called_unanswered(self):
+        """The side pane left the document: its request ends, and nothing asks again."""
+        got = self.run_pdf(
+            """
+            await pass(1000); SENT[0].head(); await pass(0); stop.abort(); await pass(0);
+            done({got:pdf.got,ended:SENT[0].ended,timers:TIMERS.length});
+            """
+        )
+        self.assertEqual(got, {"got": "AbortError", "ended": True, "timers": 0})
