@@ -690,6 +690,10 @@ function isTabStop(x) {
 function setHidden(element, hidden) {
   if (element.hidden !== hidden) element.hidden = hidden;
 }
+function stopWatching(observer) {
+  observer.disconnect();
+  observer.takeRecords();
+}
 
 let LAST_POINTER = 'mouse',
   LAST_TOUCH_AT = 0;
@@ -16474,7 +16478,7 @@ function cancelVectorDraw() {
   }
 }
 function observeVectorPages() {
-  if (VECTOR_PDF.io) VECTOR_PDF.io.disconnect();
+  if (VECTOR_PDF.io) stopWatching(VECTOR_PDF.io);
   releaseAllVectorPages();
   VECTOR_PDF.near.clear();
   if (!window.IntersectionObserver) return;
@@ -17019,7 +17023,7 @@ function askInTurn() {
   if (next) askFor(next);
 }
 function watchPictures() {
-  watching.forEach((observer) => observer.disconnect());
+  watching.forEach(stopWatching);
   onScreen.clear();
   near.clear();
   shownAt = performance.now();
@@ -21645,7 +21649,8 @@ function scrollerOf(element) {
 const observers = new Map();
 function prepareDiagrams(root, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
-  observers.get(surface)?.disconnect();
+  const before = observers.get(surface);
+  if (before) stopWatching(before);
   observers.delete(surface);
   const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
@@ -33249,7 +33254,7 @@ function lazyWatch() {
   if (!window.IntersectionObserver) return;
   const scroller = listScroller(),
     height = scroller.clientHeight;
-  if (LAZY_IO) LAZY_IO.disconnect();
+  if (LAZY_IO) stopWatching(LAZY_IO);
   if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
     LAZY_ROOT = scroller;
     LAZY_HEIGHT = height;
@@ -37606,7 +37611,7 @@ function letFarLinesGo(lines) {
 }
 function watchFarLines(lines, viewHeight) {
   if (!FAR_OBSERVER || FAR_HEIGHT !== viewHeight) {
-    if (FAR_OBSERVER) FAR_OBSERVER.disconnect();
+    if (FAR_OBSERVER) stopWatching(FAR_OBSERVER);
     FAR_WATCHED.clear();
     FAR_HEIGHT = viewHeight;
     FAR_OBSERVER = new IntersectionObserver(sortFarLines, { root: $('#left'), rootMargin: viewHeight + 'px 0px' });

@@ -25,7 +25,7 @@ import { dismissReference } from './view-reference.ts';
 import { readReferences, releaseAllReferences, releaseReferences } from './view-reference-links.ts';
 import { searchOffer } from './flow.ts';
 import { isBare, isPictureThere, lacksPicture } from './flow-lost-ink.ts';
-import { $, $$, findMaybe } from '../platform/dom.ts';
+import { $, $$, findMaybe, stopWatching } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.
 function closeVectorDocument(doc: PdfDocument | null) {
   if (!doc) return;
@@ -115,7 +115,7 @@ function cancelVectorDraw() {
   }
 }
 function observeVectorPages() {
-  if (VECTOR_PDF.io) VECTOR_PDF.io.disconnect();
+  if (VECTOR_PDF.io) stopWatching(VECTOR_PDF.io);
   releaseAllVectorPages();
   VECTOR_PDF.near.clear();
   if (!window.IntersectionObserver) return;

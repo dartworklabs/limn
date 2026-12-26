@@ -147,9 +147,16 @@ function isTabStop(x: Element | null): x is HTMLElement {
 function setHidden(element: HTMLElement, hidden: boolean) {
   if (element.hidden !== hidden) element.hidden = hidden;
 }
+/** Stop an observer for good. What it saw and has not reported yet goes with it: disconnect() alone leaves those reports
+ * to come (Firefox does), and they tell of the page as it was before whatever the observer is stopped for. */
+function stopWatching(observer: IntersectionObserver) {
+  observer.disconnect();
+  observer.takeRecords();
+}
 
 export {
   setHidden,
+  stopWatching,
   $,
   $$,
   ICONS,

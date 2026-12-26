@@ -115,6 +115,16 @@ QUIET_LEFT = "() => JSON.stringify({frames: window.__limnIdle.frames, left: wind
 
 
 # ---------------------------------------------------------------- layout probes shared by the browser test files
+# The heights the cards the browser skips stand at (--card-h), and those they have once drawn, in whole pixels.
+KEPT_AND_REAL = """() => {const far = [...document.querySelectorAll('#list .pin.card.lazy')];
+  const kept = far.map(card => Math.round(parseFloat(card.style.getPropertyValue('--card-h'))));
+  const inner = card => {const s = getComputedStyle(card);
+    return card.getBoundingClientRect().height - ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+      .reduce((sum, side) => sum + parseFloat(s[side]), 0);};
+  far.forEach(card => card.classList.remove('lazy'));
+  const real = far.map(card => Math.round(inner(card)));
+  far.forEach(card => card.classList.add('lazy'));
+  return [kept, real];}"""
 # Every visible element matching the selector whose tap area is under 44px wide or high, as "name WxH(hit wxh)": from its
 # centre, the px that still answer it going left/right/up/down (each side counted to 60px), as the diagnosis measured them - the
 # touch twin of DesktopMisc's 24px probe. A hit area may sit off-centre (the sheet's tool bar reaches only downwards).

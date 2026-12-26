@@ -4,7 +4,7 @@
 // late together. So the pages on screen are asked for from the top, each once the one above it is there, and the pages
 // near it one at a time after them - not one that PDF.js has drawn by then: its picture is only looked at behind the
 // canvas (flow-lost-ink.ts), once it is on screen. A picture still on its way for a page that is scrolled far away is let go.
-import { $, findAll, findMaybe } from '../platform/dom.ts';
+import { $, findAll, findMaybe, stopWatching } from '../platform/dom.ts';
 import { VECTOR_KEEP_MARGIN } from './state-vector.ts';
 
 // The pages on screen, those near it (also the ones on it), and what watches each; none where the browser cannot tell.
@@ -81,7 +81,7 @@ function askInTurn() {
 }
 /** Watch the page boxes just built; those of the document before them are forgotten. */
 function watchPictures() {
-  watching.forEach((observer) => observer.disconnect());
+  watching.forEach(stopWatching);
   onScreen.clear();
   near.clear();
   shownAt = performance.now();

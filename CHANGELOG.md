@@ -92,6 +92,8 @@ Fixed:
   sure on the new pages.
 - The first line of a file that begins with a byte order mark is read like any other
   line.
+- In Firefox the pin list no longer moves under the reader who scrolls it after its
+  font has come in late: cards out of view kept the height they had before.
 - `GET / HTTP/3.0` and other versions that Limn does not speak are refused with a
   status line on Python 3.10 to 3.13 too.
 - `limn token create` and `revoke` work beside an entry of `tokens.json` that holds
