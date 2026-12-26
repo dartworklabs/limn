@@ -3,9 +3,22 @@
     "role-imports": 2,
     "isinstance": 4
   },
-  "revisions/core.py": {
+  "revisions/close_ref_service.py": {
+    "isinstance": 1
+  },
+  "revisions/commit_scope.py": {
     "role-unknown": 1,
-    "isinstance": 18
+    "isinstance": 3
+  },
+  "revisions/comparison.py": {
+    "role-unknown": 1
+  },
+  "revisions/comparison_spec.py": {
+    "role-unknown": 1,
+    "isinstance": 2
+  },
+  "revisions/context.py": {
+    "role-unknown": 1
   },
   "revisions/execution.py": {
     "role-unknown": 1,
@@ -15,8 +28,7 @@
     "role-imports": 1
   },
   "revisions/input.py": {
-    "role-imports": 1,
-    "io": 2
+    "io": 1
   },
   "revisions/jobs.py": {
     "role-unknown": 1,
@@ -28,6 +40,12 @@
   "revisions/needs.py": {
     "primitive": 15
   },
+  "revisions/paragraph_compare.py": {
+    "role-unknown": 1
+  },
+  "revisions/range_service.py": {
+    "isinstance": 2
+  },
   "revisions/routes.py": {
     "role-imports": 1
   },
@@ -38,5 +56,15 @@
   "revisions/service.py": {
     "role-imports": 4,
     "isinstance": 1
+  },
+  "revisions/source_diff.py": {
+    "role-unknown": 1,
+    "isinstance": 6
+  },
+  "revisions/source_service.py": {
+    "isinstance": 2
+  },
+  "revisions/window_service.py": {
+    "isinstance": 2
   }
 }

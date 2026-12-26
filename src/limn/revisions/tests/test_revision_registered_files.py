@@ -23,7 +23,7 @@ from limn.administration.serve_documents import make_docs
 from limn.builds import artifacts as build
 from limn.pins.location import lookup
 from limn.pins.location.lookup import recorded_folders, recorded_place, recorded_root
-from limn.revisions import core, execution
+from limn.revisions import comparison, comparison_spec, execution, pathspec_service, refusal_values
 from limn.runtime.documents import Doc
 
 from helpers import ApplicationFixture, blank_png, edit_stored, minimal_pdf, needs_tex, ps, set_config
@@ -94,8 +94,10 @@ class FigureDotNames(Repository):
         fig = figure_doc(self.src, ps.APP.C.paths)
         for rel in (".Private/hidden.py", "src/.old/x.py", "src/.x.py"):
             with self.subTest(rel=rel):
-                self.assertIsNone(core.registered_file(fig, fig.src / rel))
-        self.assertEqual(core.registered_file(fig, fig.src / "src" / "a.b.py"), fig.registered_src / "src" / "a.b.py")
+                self.assertIsNone(pathspec_service.registered_file(fig, fig.src / rel))
+        self.assertEqual(
+            pathspec_service.registered_file(fig, fig.src / "src" / "a.b.py"), fig.registered_src / "src" / "a.b.py"
+        )
 
 
 def large_map(parts):
@@ -133,11 +135,11 @@ class LargeFigureMap(Repository):
         """HISTORY_PATHS_MAX + 1 history files: the document has no history (too_many_files, with the limit) - its
         folder, which holds figs/unlisted.txt, is never named instead - and neither its commit diff nor a range is
         answered."""
-        first, head = self.history(core.HISTORY_PATHS_MAX + 1)
+        first, head = self.history(pathspec_service.HISTORY_PATHS_MAX + 1)
         code, body = self.call("GET", "/api/revisions?doc=fig", headers=CAROL)
         self.assertEqual(code, 200, body)
         got = (body["available"], body["revisions"], body.get("reason"), body.get("limit"))
-        self.assertEqual(got, (False, [], "too_many_files", core.HISTORY_PATHS_MAX))
+        self.assertEqual(got, (False, [], "too_many_files", pathspec_service.HISTORY_PATHS_MAX))
         self.assertNotIn(WITHHELD, str(body))
         for query in ("", "&base=%s" % first):
             with self.subTest(query=query):
@@ -148,7 +150,7 @@ class LargeFigureMap(Repository):
     def test_history_files_at_the_limit_are_named_one_by_one(self):
         """Exactly HISTORY_PATHS_MAX history files: the history is the figure's commit only, and the diff of the commit
         touching the unlisted files is refused as outside it."""
-        _, head = self.history(core.HISTORY_PATHS_MAX)
+        _, head = self.history(pathspec_service.HISTORY_PATHS_MAX)
         self.assertEqual(self.subjects("fig"), ["figure"])
         code, out = self.call("GET", "/api/revision-diff?doc=fig&commit=%s" % head, headers=CAROL)
         self.assertEqual((code, out.get("reason")), (404, "commit_not_recent"), out)
@@ -223,8 +225,8 @@ class ComparisonSnapshot(Repository):
         self.notes.write_text(WITHHELD + "AFTER\n", encoding="utf-8")
         self.main.write_text(body.replace("Old public", "New public"), encoding="utf-8")
         head = self.commit("visible change and hidden change")
-        spec = core.revision_spec(ps.APP.docs[0], head, None, ps.APP.revision_requests.context())
-        self.assertIsInstance(spec, core.RevisionSpec, spec)
+        spec = comparison_spec.revision_spec(ps.APP.docs[0], head, None, ps.APP.revision_requests.context())
+        self.assertIsInstance(spec, comparison.RevisionSpec, spec)
         return spec
 
     def test_a_snapshot_leaves_dot_named_folders_out(self):
@@ -257,8 +259,8 @@ class ComparisonSnapshot(Repository):
         """A ready comparison stored under the previous cache version's key (built when snapshots still copied
         dot-named folders) is not served: the commit's PDF is not ready."""
         spec = self.history("\\input{.private/notes}")
-        with mock.patch.object(core, "REVISION_CACHE_VERSION", "latex-pdf-v3"):
-            old = core.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head)
+        with mock.patch.object(comparison, "REVISION_CACHE_VERSION", "latex-pdf-v3"):
+            old = comparison.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head)
         self.assertNotEqual(old, spec.key)
         entry = ps.APP.docs[0].dir / "revisions" / old
         entry.mkdir(parents=True)
@@ -280,7 +282,7 @@ class ComparisonSnapshot(Repository):
                 job = self.src.parent / ("job-%s" % built)
                 job.mkdir()
                 result = execution.revision_compile(spec, job, 60)
-                self.assertEqual(isinstance(result, core.ComparisonBuilt), built, result)
+                self.assertEqual(isinstance(result, comparison.ComparisonBuilt), built, result)
                 log = (job / "build.log").read_text(encoding="utf-8") if (job / "build.log").exists() else ""
                 self.assertNotIn(WITHHELD, log)
                 if built:
@@ -356,8 +358,8 @@ class PinInLinkedFolder(Repository):
             "GET", "/api/revision-diff?doc=pp&commit=%s&pin=%d" % (self.fix, self.pin), headers=CAROL
         )
         self.assertEqual(code, 200, body)
-        spec = core.revision_spec(ps.APP.docs[0], self.fix, self.pin, ps.APP.revision_requests.context())
-        self.assertIsInstance(spec, core.RevisionSpec, spec)
+        spec = comparison_spec.revision_spec(ps.APP.docs[0], self.fix, self.pin, ps.APP.revision_requests.context())
+        self.assertIsInstance(spec, comparison.RevisionSpec, spec)
         return body["scope"], spec.scope, spec.key
 
     def test_a_folder_replaced_by_a_link_keeps_the_pins_file_and_ranges(self):
@@ -724,7 +726,7 @@ class DocumentPastStartup(Repository):
             "nt": Doc("nt", "노트", "markdown", self.src / ".Private", self.src / ".Private" / "notes.md", paths=paths),
             "dm": Doc("dm", "초안", "tex", self.src / "paper", self.src / "paper" / ".draft.tex", paths=paths),
         }
-        self.assertTrue(all(core.dot_named_document(d) for d in self.docs.values()))
+        self.assertTrue(all(pathspec_service.dot_named_document(d) for d in self.docs.values()))
         self.serve(list(self.docs.values()))
 
     def test_no_route_shows_such_a_documents_history(self):
@@ -743,8 +745,8 @@ class DocumentPastStartup(Repository):
                 code, out = self.call("GET", "/api/revision-build?doc=%s&commit=%s" % (key, self.head), headers=CAROL)
                 self.assertNotIn(WITHHELD, str(out))
         self.assertIsInstance(
-            core.revision_spec(self.docs["pp"], self.head, None, ps.APP.revision_requests.context()),
-            core.CommitNotRecent,
+            comparison_spec.revision_spec(self.docs["pp"], self.head, None, ps.APP.revision_requests.context()),
+            refusal_values.CommitNotRecent,
         )
 
     def test_a_snapshot_refuses_a_build_root_under_a_dot_named_part(self):
@@ -752,16 +754,18 @@ class DocumentPastStartup(Repository):
         .Private document names its build root from the manuscript root, and a snapshot of it is refused before any
         file is written; so is one whose main file is a dotfile. The public folder's snapshot is written."""
         ctx = ps.APP.revision_requests.context()
-        with mock.patch.object(core, "dot_named_document", return_value=False):
-            specs = {key: core.revision_spec(self.docs[key], self.head, None, ctx) for key in ("pp", "dm")}
+        with mock.patch.object(pathspec_service, "dot_named_document", return_value=False):
+            specs = {key: comparison_spec.revision_spec(self.docs[key], self.head, None, ctx) for key in ("pp", "dm")}
         for key, tree_source in (("pp", ".Private"), ("dm", "paper")):
             with self.subTest(doc=key):
                 spec = specs[key]
-                self.assertIsInstance(spec, core.RevisionSpec, spec)
-                assert isinstance(spec, core.RevisionSpec)
+                self.assertIsInstance(spec, comparison.RevisionSpec, spec)
+                assert isinstance(spec, comparison.RevisionSpec)
                 self.assertEqual(spec.tree_source, tree_source)
                 dest = self.src.parent / ("snapshot-" + key)
-                self.assertEqual(execution.revision_snapshot(spec, self.head, dest), core.StepFailed("unsafe_snapshot"))
+                self.assertEqual(
+                    execution.revision_snapshot(spec, self.head, dest), refusal_values.StepFailed("unsafe_snapshot")
+                )
                 self.assertFalse(dest.exists())
         public = specs["dm"]._replace(main=Path("main.tex"))
         dest = self.src.parent / "snapshot-public"
@@ -792,9 +796,9 @@ class GlobCharactersInTheFolder(Repository):
 
     def test_glob_literal_escapes_every_wildcard(self):
         """glob_literal escapes *, ?, [, ] and the backslash; dot_excludes escape the folder too."""
-        self.assertEqual(core.glob_literal("a*b?c[1]\\d"), "a\\*b\\?c\\[1\\]\\\\d")
-        self.assertEqual(core.glob_literal("plain/dir"), "plain/dir")
+        self.assertEqual(pathspec_service.glob_literal("a*b?c[1]\\d"), "a\\*b\\?c\\[1\\]\\\\d")
+        self.assertEqual(pathspec_service.glob_literal("plain/dir"), "plain/dir")
         self.assertEqual(
-            core.dot_excludes("paper[1]/"),
+            pathspec_service.dot_excludes("paper[1]/"),
             [":(exclude,glob)paper\\[1\\]/**/.*", ":(exclude,glob)paper\\[1\\]/**/.*/**"],
         )

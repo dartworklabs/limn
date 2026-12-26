@@ -18,8 +18,9 @@ from limn.administration.serve_documents import make_docs
 from limn.documents.source import SOURCE_MAX_BYTES
 from limn.platform.git import run_git
 from limn.platform.text import split_lines
-from limn.revisions import core as revisions
-from limn.revisions.core import REVISION_SOURCE_MAX, git_line_starts
+from limn.revisions import git_service, history_access_service
+from limn.revisions.side_service import REVISION_SOURCE_MAX
+from limn.revisions.source_service import git_line_starts
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -226,13 +227,13 @@ class RevisionSource(AccessBase):
         self.git("checkout", "--quiet", "main")
         self.git("merge", "--quiet", "--no-ff", "-m", "Merge pull request #5 from lab/topic", "topic")
         merge = self.git("rev-parse", "HEAD")
-        real = revisions.git
+        real = history_access_service.git
 
         def slow(args, *rest):
             """git, whose diff times out."""
             return (None, "", "") if args[0] == "diff" else real(args, *rest)
 
-        with mock.patch.object(revisions, "git", slow):
+        with mock.patch.object(history_access_service, "git", slow):
             code, body = self.sides(merge)
         self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
         self.assertEqual(self.sides(merge)[0], 200)
@@ -242,13 +243,13 @@ class RevisionSource(AccessBase):
         unreadable, not shown as if it had made the document."""
         told = self.sides(self.c["markdown edit"])
         self.assertIsNotNone(told[1]["base"])
-        real = revisions.git
+        real = git_service.git
 
         def slow(args, *rest):
             """git, which cannot list a commit's parents."""
             return (None, "", "") if "--parents" in args else real(args, *rest)
 
-        with mock.patch.object(revisions, "git", slow):
+        with mock.patch.object(git_service, "git", slow):
             code, body = self.sides(self.c["markdown edit"])
         self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
         self.assertEqual(self.sides(self.c["markdown edit"]), told)
@@ -323,7 +324,7 @@ class RevisionSource(AccessBase):
 
     def test_a_side_whose_path_held_a_folder_is_not_a_file(self):
         """plan.md replaced by a folder of that name (plan.md/old.txt), then by the file again: the folder's side is
-        not_a_file and nothing below the name is read (main's rule for the history, limn.revisions.core.files_pathspec,
+        not_a_file and nothing below the name is read (main's rule for the history, limn.revisions.pathspec_service.files_pathspec,
         keeps plan.md/old.txt out of the window too). Mutation: take any entry ls-tree names as the file (drop the mode
         and type check in _side_lines) -> the folder's object read as a blob fails as source_unreadable, fails."""
         self.md.unlink()

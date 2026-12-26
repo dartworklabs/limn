@@ -37,7 +37,7 @@ from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
 from limn.pins.trash import http as trash_http
 from limn.pins.trash.rules import NotInTrash
 from limn.revisions import answer as revision_answer
-from limn.revisions.core import DocumentBusy
+from limn.revisions.refusal_values import DocumentBusy
 from limn.runtime.documents import DocNotFound
 from limn.security.access import MEMBER_OPERATIONS, UPDATE_OPERATIONS
 from limn.viewer.assemble import ServedViewer

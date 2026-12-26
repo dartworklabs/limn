@@ -124,7 +124,8 @@ LostFiles: TypeAlias = Callable[[Pin], LostFile | None]
 
 class BuildRoot(Protocol):
     """A document as doc_scope reads it: only its build root. limn.runtime.documents.Doc is one, and so is the revision
-    services' document (limn.revisions.core.RevisionDoc), whose recorded paths the composition root locates too."""
+    services' document (limn.revisions.pathspec_service.RevisionDoc), whose recorded paths the composition root locates
+    too."""
 
     @property
     def src(self) -> Path:
@@ -343,7 +344,7 @@ def recorded_place(
       `state` (the tree rule, limn.platform.files.tree_part, judged on the path's own parts).
 
     The manuscript tree is asked nothing about the file (only `state` is resolved, and a path below a state folder in
-    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
+    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.commit_scope.revision_pin_scope), never from this path, so a folder replaced by a symlink
     after startup moves neither the pin nor its recorded ranges to another file, and a path is placed even when its
     file is gone, as the commit the pin was closed on still names it. folders is the startup's answer, never asked
     again. The tail guesses of locate_file, which read the tree as it is now, place a pin everywhere else (its

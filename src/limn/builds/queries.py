@@ -534,7 +534,8 @@ class BuildQueries:
 
     def history_files(self, doc: Doc) -> tuple[Path, ...] | None:
         """The files whose Git history is document doc's changes, chosen by what the document can do; None for a LaTeX
-        document, whose history is its folder's manuscript suffixes instead (limn.revisions.core.revision_scope).
+        document, whose history is its folder's manuscript suffixes instead
+        (limn.revisions.pathspec_service.revision_scope).
 
         - A document with an element map (a figure document), in this order: its map file, the PDF the map of the build
           on screen names (history_pdf: placed lexically under the folder the document was registered with, only when

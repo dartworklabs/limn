@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.platform.git import run_git
-from limn.revisions import core as revisions
+from limn.revisions import comparison, comparison_spec, pathspec_service, window_service
 
 from helpers import ps
 from helpers_access import AccessBase
@@ -97,8 +97,8 @@ class Sha256Names(AnyRepository):
 
     def test_a_comparison_pdf_has_its_two_sides(self):
         """The comparison of a commit names its first parent as the old side."""
-        spec = revisions.revision_spec(ps.APP.docs[0], self.ids[1], None, ps.APP.revision_context())
-        self.assertIsInstance(spec, revisions.RevisionSpec)
+        spec = comparison_spec.revision_spec(ps.APP.docs[0], self.ids[1], None, ps.APP.revision_context())
+        self.assertIsInstance(spec, comparison.RevisionSpec)
         self.assertEqual((spec.base, spec.head), (self.ids[2], self.ids[1]))
 
 
@@ -179,7 +179,7 @@ class HistoryGitDoesNotList(AnyRepository):
 
     def test_a_history_that_takes_too_long(self):
         """git out of time is no history without commits, and the answer is asked for again next time."""
-        with mock.patch.object(revisions, "GIT_TIMEOUT", 0):
+        with mock.patch.object(window_service, "GIT_TIMEOUT", 0):
             self.assert_unread("history_timeout")
         code, listed = self.call("GET", "/api/revisions")
         self.assertEqual((code, len(listed["revisions"])), (200, 6))
@@ -252,14 +252,14 @@ class LongHistory(AnyRepository):
         """The commits of the manuscript's files are those of a pattern for the folder and one for the folders below it,
         for half of the time git needs for these."""
         both = [":(glob)%s*.%s" % (below, ext) for ext in TEX_FILES for below in ("", "**/")]
-        paths = revisions.revision_scope(ps.APP.docs[0])[1]
+        paths = pathspec_service.revision_scope(ps.APP.docs[0])[1]
         self.assertEqual(self.log(paths), self.log(both))
         self.assertLess(cpu_of(lambda: self.log(paths)), 0.7 * cpu_of(lambda: self.log(both)))
 
     def test_a_range_walks_the_history_once(self):
         """The diff of two far commits names and counts the commits between them in one walk."""
         ids = self.log(["main.tex"])
-        window = revisions.revision_window(ps.APP.docs[0], windows=ps.APP.revision_context().windows)
+        window = window_service.revision_window(ps.APP.docs[0], windows=ps.APP.revision_context().windows)
         self.assertEqual([row["id"] for row in window[2]], ids)
         walk = cpu_of(lambda: self.log(window[1]))
         query = "/api/revision-diff?commit=%s&base=%s" % (ids[0], ids[-1])
@@ -281,6 +281,6 @@ class NamesOfFiles(AnyRepository):
             (self.src / name).write_text("x\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-qm", "all")
-        paths = revisions.revision_scope(ps.APP.docs[0])[1]
+        paths = pathspec_service.revision_scope(ps.APP.docs[0])[1]
         listed = run_git(["log", "--format=", "--name-only", "-z", "HEAD", "--", *paths], self.src, 10).stdout
         self.assertEqual(sorted(filter(None, listed.split("\0"))), sorted([*yes, "main.tex"]))

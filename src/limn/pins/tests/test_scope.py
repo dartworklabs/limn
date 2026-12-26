@@ -1,7 +1,7 @@
 """Pin revision projections and revision scoping on their own.
 
-Every revision route runs end to end through the handler in test_revisions.py. Here: limn.revisions.scope stays pure (no file,
-process, clock or HTTP import), neither module reads the server's globals or imports server.py or the HTTP layer,
+Every revision route runs end to end through the handler in test_revisions.py. Here: limn.revisions.scope, and the values
+and rows that it and the services share, stay pure (no file, process, clock or HTTP import), neither module reads the server's globals or imports server.py or the HTTP layer,
 and a refusal is a returned value of the ScopeRefusal set. The classes after them are the attribution rules of
 pin-scoped [View changes] (v0.3, issue #9, docs/adr/0005-pin-scoped-changes.md): git's -U0 output read into blocks,
 which blocks of a commit belong to a pin (recorded changes, else the pin's range mapped through the commit), the
@@ -25,9 +25,10 @@ from pathlib import Path
 
 from limn.pins.location.line_anchors import anchor_of
 from limn.pins.revision import revision_pin, valid_changes
-from limn.revisions import core as revisions, scope as scoping
+from limn.revisions import refusal_values, scope as scoping
 from limn.revisions.answer import SCOPE_REJECTIONS, scope_http_error
-from limn.revisions.core import matching_pin_changes, ref_commit
+from limn.revisions.close_ref_service import ref_commit
+from limn.revisions.commit_scope import matching_pin_changes
 
 from helpers import extract_js_fn, run_node
 from helpers_access import REPO_NEW as NEW, REPO_OLD as OLD
@@ -40,6 +41,7 @@ PURE_IMPORTS = {
     "dataclasses",
     "typing",
     "limn.platform.text",  # how lines are counted: text in, lines out
+    "limn.revisions.refusal_values",  # why a request has no answer: values only; itself checked below
     "limn.revisions.needs",  # the slice's own Protocols for the injected pin facts; itself checked below
 }
 NEEDS_IMPORTS = {"collections.abc", "pathlib", "typing"}  # declarations only: no feature, no effect
@@ -65,13 +67,29 @@ class Boundaries(unittest.TestCase):
         declarations of what it needs supplied (needs.py)."""
         self.assertLessEqual(imports_of(PKG / "revisions/scope.py"), PURE_IMPORTS)
         self.assertLessEqual(imports_of(PKG / "revisions/needs.py"), NEEDS_IMPORTS)
+        self.assertLessEqual(imports_of(PKG / "revisions/refusal_values.py"), PURE_IMPORTS)
+        self.assertLessEqual(imports_of(PKG / "revisions/history_parse.py"), PURE_IMPORTS)
 
     def test_neither_module_reads_server_globals(self):
         """The document and the instance's settings arrive as arguments (R5): no C., no cur_doc()."""
         for name in (
             "pins/revision.py",
             "revisions/scope.py",
-            "revisions/core.py",
+            "revisions/refusal_values.py",
+            "revisions/history_parse.py",
+            "revisions/git_service.py",
+            "revisions/pathspec_service.py",
+            "revisions/window_service.py",
+            "revisions/history_access_service.py",
+            "revisions/range_service.py",
+            "revisions/close_ref_service.py",
+            "revisions/source_service.py",
+            "revisions/comparison.py",
+            "revisions/context.py",
+            "revisions/commit_scope.py",
+            "revisions/paragraph_compare.py",
+            "revisions/source_diff.py",
+            "revisions/comparison_spec.py",
             "revisions/execution.py",
             "revisions/jobs.py",
             "runtime/documents.py",
@@ -90,13 +108,31 @@ class Boundaries(unittest.TestCase):
                     self.assertNotIn(name, source)
 
     def test_revisions_loads_without_server_or_the_http_layer(self):
-        """The revision core answers with values; the HTTP layer imports it, never the other way round."""
-        for name in ("core.py", "execution.py", "jobs.py"):
+        """The revision modules answer with values; the HTTP layer imports it, never the other way round."""
+        for name in (
+            "refusal_values.py",
+            "history_parse.py",
+            "git_service.py",
+            "pathspec_service.py",
+            "window_service.py",
+            "history_access_service.py",
+            "range_service.py",
+            "close_ref_service.py",
+            "source_service.py",
+            "comparison.py",
+            "context.py",
+            "commit_scope.py",
+            "paragraph_compare.py",
+            "source_diff.py",
+            "comparison_spec.py",
+            "execution.py",
+            "jobs.py",
+        ):
             with self.subTest(module=name):
                 self.assertFalse(
                     {n for n in imports_of(PKG / "revisions" / name) if n.startswith("limn.web") or n == "limn.server"}
                 )
-        code = "import sys, limn.revisions.core; print(sorted(m for m in sys.modules if m.startswith('limn.web') or 'server' in m))"
+        code = "import sys, limn.revisions.jobs, limn.revisions.source_diff, limn.revisions.source_service; print(sorted(m for m in sys.modules if m.startswith('limn.web') or 'server' in m))"
         r = subprocess.run(
             [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False, cwd=str(PKG.parent)
         )
@@ -140,7 +176,7 @@ class Refusals(unittest.TestCase):
         )
         for k in kinds:
             self.assertEqual(k(), k())
-        self.assertIn(scoping.PinNotInDoc, typing.get_args(revisions.DiffRefusal))
+        self.assertIn(refusal_values.PinNotInDoc, typing.get_args(refusal_values.DiffRefusal))
 
     def test_plan_refuses_with_values(self):
         """plan_scope_writes returns its refusal instead of raising: nothing to read, or a path that could escape."""
@@ -582,7 +618,7 @@ class ScopeDecisions(unittest.TestCase):
         row for every member of limn.revisions.scope.ScopeRefusal. The 404 gained its reason in 0.3.4 (every refusal names one,
         src/limn/web/tests/test_errors.py); its text is unchanged."""
         want = {
-            scoping.PinNotInDoc: (404, {"error": "이 문서의 핀이 아닙니다.", "reason": "pin_not_in_doc"}),
+            refusal_values.PinNotInDoc: (404, {"error": "이 문서의 핀이 아닙니다.", "reason": "pin_not_in_doc"}),
             scoping.ScopeUnreadable: (
                 422,
                 {"error": "이 핀의 변경만 골라 적용하지 못했습니다.", "reason": "scope_failed"},

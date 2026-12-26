@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.revisions import core, execution
+from limn.revisions import comparison, comparison_spec, execution, git_service, refusal_values
 from limn.revisions.answer import revision_failure_text
 from limn.revisions.scope import PinScope
 from limn.security.access import LOCAL_ACTOR
@@ -52,20 +52,20 @@ class CommittedManuscript(Base):
         self.git("commit", "--quiet", "-m", "x")
         return self.git("rev-parse", "HEAD").strip()
 
-    def spec(self, commit: str) -> core.RevisionSpec:
+    def spec(self, commit: str) -> comparison.RevisionSpec:
         """The comparison of commit, which must be one."""
         spec = revision_spec(commit)
-        assert isinstance(spec, core.RevisionSpec), spec
+        assert isinstance(spec, comparison.RevisionSpec), spec
         return spec
 
-    def compare(self, commit: str) -> tuple[core.ComparisonBuilt | core.BuildFailure, Path]:
+    def compare(self, commit: str) -> tuple[comparison.ComparisonBuilt | comparison.BuildFailure, Path]:
         """The outcome of the real build of commit's comparison, and its job folder."""
         job = Path(tempfile.mkdtemp(prefix="job-", dir=self.repo))
         return execution.revision_compile(self.spec(commit), job, 60), job
 
     def reworded(
         self, preamble: str, body: str = "The %s here."
-    ) -> tuple[core.ComparisonBuilt | core.BuildFailure, Path]:
+    ) -> tuple[comparison.ComparisonBuilt | comparison.BuildFailure, Path]:
         """compare() of a commit that changes oldword to newword in body, which has one place for it."""
         magic = XELATEX if preamble.startswith(XELATEX) else ""
         preamble = preamble.removeprefix(XELATEX)
@@ -84,12 +84,12 @@ class AskedEngine(CommittedManuscript):
         second = self.commit(XELATEX + DOC % ("", "two"))
         third = self.commit(XELATEX + DOC % ("", "three"), plain_rc="$pdf_mode = 1;\n")
         fourth = self.commit(XELATEX + DOC % ("", "four"), rc="$pdf_mode = 4;\n")
-        self.assertIsInstance(revision_spec(first), core.NoParent)
+        self.assertIsInstance(revision_spec(first), refusal_values.NoParent)
         asked = [self.spec(sha).asked_engine for sha in (second, third, fourth)]
         self.assertEqual(asked, ["xelatex", "pdflatex", "lualatex"])
         spec = self.spec(second)
         keys = {
-            core.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head, asked=engine)
+            comparison.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head, asked=engine)
             for engine in (None, "pdflatex", "xelatex")
         }
         self.assertEqual(len(keys), 2)
@@ -101,9 +101,9 @@ class AskedEngine(CommittedManuscript):
         head = self.commit(DOC % ("", "two"))
         self.assertIsNone(self.spec(head).asked_engine)
         part = PinScope(1, "pin", "changes", 1, 1, (("ms/main.tex", "ms/main.tex", 6, 1, 5, 1),))
-        with mock.patch.object(core, "revision_pin_scope", return_value=part):
+        with mock.patch.object(comparison_spec, "revision_pin_scope", return_value=part):
             spec = revision_spec(head, 1)
-        assert isinstance(spec, core.RevisionSpec), spec
+        assert isinstance(spec, comparison.RevisionSpec), spec
         self.assertEqual(spec.asked_engine, "xelatex")
 
     def test_the_answer_is_read_from_git_once_for_a_history(self):
@@ -111,7 +111,7 @@ class AskedEngine(CommittedManuscript):
         self.commit(DOC % ("", "one"))
         head = self.commit(XELATEX + DOC % ("", "two"))
         self.spec(head)
-        with mock.patch.object(core, "engine_of_commit", side_effect=AssertionError("read again")):
+        with mock.patch.object(comparison_spec, "engine_of_commit", side_effect=AssertionError("read again")):
             self.assertEqual(self.spec(head).asked_engine, "xelatex")
 
 
@@ -120,14 +120,14 @@ class FailureTexts(unittest.TestCase):
 
     def test_a_missing_font_is_named_and_a_long_list_cut(self):
         """The reason stays compile_failed, which the viewer and agents know."""
-        text, reason = revision_failure_text(core.FontsMissing(("Acme Batang",)))
+        text, reason = revision_failure_text(comparison.FontsMissing(("Acme Batang",)))
         self.assertIn(": Acme Batang.", text)
         self.assertEqual(reason, "compile_failed")
-        self.assertIn(": a, b, c, ….", revision_failure_text(core.FontsMissing(("a", "b", "c", "d")))[0])
+        self.assertIn(": a, b, c, ….", revision_failure_text(comparison.FontsMissing(("a", "b", "c", "d")))[0])
 
     def test_a_manuscript_for_lualatex_is_told_so(self):
         """Not that the compile failed, which would send the person looking for a mistake."""
-        text, reason = revision_failure_text(core.LuaNeeded())
+        text, reason = revision_failure_text(refusal_values.LuaNeeded())
         self.assertIn("LuaLaTeX", text)
         self.assertEqual(reason, "compile_failed")
 
@@ -147,7 +147,7 @@ class ComparisonBuilds(CommittedManuscript):
         for magic in ("", XELATEX):
             with self.subTest(magic=magic):
                 built, job = self.reworded(magic + KOREAN % "UnBatang.ttf", "한글 문장에 %s 있다.")
-                assert isinstance(built, core.ComparisonBuilt), built
+                assert isinstance(built, comparison.ComparisonBuilt), built
                 self.assertEqual(built.engine, "xelatex")
                 text = self.words(job)
                 for word in ("한글", "oldword", "newword"):
@@ -157,7 +157,7 @@ class ComparisonBuilds(CommittedManuscript):
     def test_a_manuscript_pdflatex_sets_keeps_it(self):
         """Nothing asks for another engine, or a latexmkrc asks for pdfLaTeX."""
         built, job = self.reworded("")
-        assert isinstance(built, core.ComparisonBuilt), built
+        assert isinstance(built, comparison.ComparisonBuilt), built
         self.assertEqual(built.engine, "pdflatex")
         self.assertIn("newword", self.words(job))
 
@@ -166,7 +166,7 @@ class ComparisonBuilds(CommittedManuscript):
         """An engine line copied from another paper: the comparison pdfLaTeX gives is not lost to it."""
         stops = "\\usepackage{iftex}\n\\RequirePDFTeX"
         built, _ = self.reworded(XELATEX + stops)
-        assert isinstance(built, core.ComparisonBuilt), built
+        assert isinstance(built, comparison.ComparisonBuilt), built
         self.assertEqual(built.engine, "pdflatex")
 
     @needs_tex(*TOOLS)
@@ -175,17 +175,17 @@ class ComparisonBuilds(CommittedManuscript):
         text is set in the font the comparison is whole and comes with the font named in a warning."""
         needs_tex_files(self, "fontspec.sty")
         built, _ = self.reworded(KOREAN % "Acme Myeongjo", "한글 문장에 %s 있다.")
-        self.assertEqual(built, core.FontsMissing(("Acme Myeongjo",)))
+        self.assertEqual(built, comparison.FontsMissing(("Acme Myeongjo",)))
         built, _ = self.reworded("\\usepackage{fontspec}\n\\newfontfamily\\acme{Acme Myeongjo}")
-        assert isinstance(built, core.ComparisonBuilt), built
+        assert isinstance(built, comparison.ComparisonBuilt), built
         self.assertTrue(any("Acme Myeongjo" in note for note in built.warnings), built.warnings)
 
     @needs_tex(*TOOLS)
     def test_a_manuscript_only_lualatex_sets_is_told_so(self):
         """It is neither run with LuaLaTeX, which would run its Lua, nor called a mistake of the manuscript."""
-        with mock.patch.object(core, "revision_exec", wraps=core.revision_exec) as ran:
+        with mock.patch.object(git_service, "revision_exec", wraps=git_service.revision_exec) as ran:
             built, _ = self.reworded("\\usepackage{iftex}\n\\RequireLuaTeX")
-        self.assertEqual(built, core.LuaNeeded())
+        self.assertEqual(built, refusal_values.LuaNeeded())
         self.assertFalse([call for call in ran.call_args_list if "lua" in " ".join(call.args[0]).lower()])
 
     @needs_tex(*TOOLS)
@@ -194,7 +194,7 @@ class ComparisonBuilds(CommittedManuscript):
         on the next page would be missing without a word."""
         errors = "First page.\\clearpage\n" + "\\nosuchcommand\n\n" * 101
         built, job = self.reworded(XELATEX, errors + "\\clearpage The %s.")
-        self.assertEqual(built, core.StepFailed("compile_failed"))
+        self.assertEqual(built, refusal_values.StepFailed("compile_failed"))
         self.assertFalse((job / "revision.pdf").exists())
 
     @needs_tex(*TOOLS)
@@ -206,7 +206,7 @@ class ComparisonBuilds(CommittedManuscript):
         doc = DOC % ("\\usepackage{xeCJK}\n\\setCJKmainfont{UnBatang.ttf}", "앞 문단.\n\n%s\n\n뒤 문단.")
         self.commit(doc % passage)
         built, job = self.compare(self.commit(doc % "짧은 글."))
-        assert isinstance(built, core.ComparisonBuilt), built
+        assert isinstance(built, comparison.ComparisonBuilt), built
         boxes = subprocess.check_output(["pdftotext", "-bbox", str(job / "revision.pdf"), "-"], text=True)
         page = re.search(r'<page width="([\d.]+)"', boxes)
         assert page is not None, boxes
@@ -227,7 +227,7 @@ class ComparisonBuilds(CommittedManuscript):
             "The %s."
         )
         built, job = self.reworded(XELATEX, body)
-        if isinstance(built, core.ComparisonBuilt):
+        if isinstance(built, comparison.ComparisonBuilt):
             self.assertEqual(built.engine, "xelatex")
             text = self.words(job)
             self.assertEqual((text.count("REFUSED"), text.count("OPENED")), (2, 0))
@@ -268,7 +268,7 @@ class StoredStatus(CommittedManuscript):
         def built(spec, jobdir, timeout):
             """A build that XeLaTeX finished."""
             (jobdir / "revision.pdf").write_bytes(b"%PDF-1.4\n")
-            return core.ComparisonBuilt([], "xelatex")
+            return comparison.ComparisonBuilt([], "xelatex")
 
         with mock.patch.object(execution, "revision_compile", side_effect=built):
             authority = post_authority(ps.APP.revision_requests, dict(LOCAL_ACTOR), "revision-build", ps.APP.docs[0])
