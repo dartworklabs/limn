@@ -1,6 +1,6 @@
 {
   "platform/files.py": {
-    "isinstance": 6
+    "isinstance": 3
   },
   "platform/git.py": {
     "isinstance": 1

@@ -7896,67 +7896,7 @@
                 }
             }
         ],
-        "./src/limn/platform/diagnostics.py": [
-            {
-                "code": "reportUnannotatedClassAttribute",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 18,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./src/limn/platform/effects.py": [
-            {
-                "code": "reportDeprecated",
-                "range": {
-                    "startColumn": 1,
-                    "endColumn": 15,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDeprecated",
-                "range": {
-                    "startColumn": 1,
-                    "endColumn": 15,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/limn/platform/files.py": [
-            {
-                "code": "reportDeprecated",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 26,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDeprecated",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 30,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDeprecated",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 30,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUnnecessaryIsInstance",
-                "range": {
-                    "startColumn": 42,
-                    "endColumn": 64,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUnnecessaryIsInstance",
                 "range": {

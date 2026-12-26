@@ -359,8 +359,6 @@ class VendorLeafNames(unittest.TestCase):
             "missing.css",
             "font.CSS",
             "",
-            None,
-            b"a.woff2",
         ):
             with self.subTest(name=name):
                 self.assertIsNone(files.vendor_file(self.base, name, FONT_SUFFIXES))

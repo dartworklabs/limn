@@ -31,6 +31,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TypeGuard, final
 
+from limn.platform.text import is_text
+
 STATUS_PATH = "/localapi/v0/status"
 LOCAL_HOST = "local-tailscaled.sock"
 UNIX_SOCKET_PATHS = (
@@ -98,8 +100,8 @@ def _is_object(value: object) -> TypeGuard[Json]:
 
 
 def _text(value: object) -> str:
-    """A JSON string as is; anything else as the empty string."""
-    return value if type(value) is str else ""
+    """A JSON string an answer can hold as is (is_text); anything else as the empty string."""
+    return value if is_text(value) else ""
 
 
 def project_users(status: Json) -> tuple[TailnetUser, ...]:
@@ -113,8 +115,8 @@ def project_users(status: Json) -> tuple[TailnetUser, ...]:
     for entry in table.values():
         if not _is_object(entry):
             continue
-        login = entry.get("LoginName")
-        if type(login) is not str or not login:
+        login = _text(entry.get("LoginName"))
+        if not login:
             continue
         pic = _text(entry.get("ProfilePicURL"))
         found.append(
