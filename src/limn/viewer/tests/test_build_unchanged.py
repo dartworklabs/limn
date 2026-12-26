@@ -153,6 +153,12 @@ class UnchangedAnswer(unittest.TestCase):
         self.assertEqual((out["asked"], out["line"]), (False, True))
         self.assertEqual(self.polls("ko", lost % "false")["timers"], [])
 
+    def test_a_rebuild_the_server_knows_nothing_of_is_asked_after_no_more(self):
+        """The server was started again before the asked build ended: it is idle at the old count. The ask is over, so a
+        look that gets no answer after that is not made again every second, and the next build is not this tab's."""
+        out = self.polls("ko", "await poll({state:'idle',seq:5},true); await poll(null,false);")
+        self.assertEqual((out["asked"], out["timers"], out["said"]), (False, [], []))
+
     def test_an_unchanged_mark_this_tab_did_not_ask_for_is_silent(self):
         """Another tab's or an agent's unchanged rebuild, or a running one, says nothing here: no line item, no message."""
         out = self.polls(

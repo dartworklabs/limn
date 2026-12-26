@@ -835,6 +835,7 @@ class QueuedPins(unittest.TestCase):
             let POLL_FAILS=0,STATUS_SYNC=null,META=null;
             function versionOutdated(){return false;} function $(){return {hidden:true};}
             function buildsFromSource(){return false;} function isViewer(){return false;}
+            function isMarkdownDoc(){return false;}
             """,
             extract_js_fn("noPdfYet"),
             extract_js_fn("statusInput"),

@@ -8547,7 +8547,7 @@ function statusInput() {
     outdated: versionOutdated(),
     sync: STATUS_SYNC,
     stale: !$('#meta-stale').hidden,
-    png: !$('#vec-chip').hidden,
+    png: !$('#vec-chip').hidden && !isMarkdownDoc(),
     canRebuild: !!META && buildsFromSource(META.kind) && !isViewer(),
     unchanged: SHOWN_BUILD.unchanged,
   };
@@ -8922,8 +8922,9 @@ async function pollBuildOnce() {
   const booted = BUILD.booted;
   BUILD.booted = true;
   if (BUILD.lastSeq === null) BUILD.lastSeq = seq;
-  if (seq === BUILD.lastSeq && BUILD.asked && build.unchanged === true) {
-    BUILD.asked = false;
+  const isAskOver = BUILD.asked && seq === BUILD.lastSeq;
+  if (isAskOver) BUILD.asked = false;
+  if (isAskOver && build.unchanged === true) {
     buildUnchanged(build);
   } else if (seq !== BUILD.lastSeq) {
     const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),

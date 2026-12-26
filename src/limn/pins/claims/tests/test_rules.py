@@ -4,7 +4,7 @@ import unittest
 
 from limn.pins.claims.input import CLAIM_TTL_MAX
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, ClaimRequest, NotClaimed, claim, unclaim
-from limn.pins.model import CLAIM_REACH_S, DonePin, OpenPin, ReviewPin
+from limn.pins.model import CLAIM_REACH_S, DonePin, OpenPin, ReviewPin, claim_unexpired
 
 from helpers_pin_rules import AGENT, ALICE_PERSON, AT, NOW, open_record, review_record
 
@@ -52,6 +52,10 @@ class ClaimTransitions(unittest.TestCase):
             claim(OpenPin.from_record(record), ALICE_PERSON, NOW, AT, ClaimRequest(30), None),
             ClaimedByOther({"login": "bob@example.com"}, NOW + 60, NOW + 30),
         )
+
+    def test_an_end_too_large_for_a_time_is_no_claim(self):
+        """A record may hold any JSON number, also one that no float can: the pin list is made from it all the same."""
+        self.assertFalse(claim_unexpired(10**400, NOW))
 
     def test_a_claim_made_by_a_clock_that_ran_ahead_is_no_claim_once_the_clock_is_right(self):
         """The longest claim lasts two hours. One that would last longer than twice that was timed by another clock: a

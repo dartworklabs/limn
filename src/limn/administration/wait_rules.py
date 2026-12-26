@@ -22,7 +22,7 @@ CLAIM_REACH_S = 4 * 3600
 
 def _claimed(until: Epoch | None, now: Epoch) -> bool:
     """Does a claim until `until` hold at `now`? The server answers the same (limn.pins.model.claim_unexpired)."""
-    return until is not None and until > now and (until - now <= CLAIM_REACH_S or until == math.inf)
+    return until is not None and until > now and (until <= now + CLAIM_REACH_S or until == math.inf)
 
 
 def waits_for_agent(pin: OpenPin, now: Epoch) -> bool:

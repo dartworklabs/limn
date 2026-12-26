@@ -117,7 +117,8 @@ def claim_unexpired(until: object, now: float) -> bool:
     """The one expiry rule of a claim: is `until` (a stored claim_until) a JSON number of epoch seconds after epoch
     `now`, and no further ahead than CLAIM_REACH_S? Epoch seconds are independent of timezone; a missing or
     non-numeric claim_until has lapsed, and one without a finite end holds."""
-    return is_num(until) and until > now and (until - now <= CLAIM_REACH_S or until == math.inf)
+    # Compared and not subtracted: a stored integer may be larger than any float.
+    return is_num(until) and until > now and (until <= now + CLAIM_REACH_S or until == math.inf)
 
 
 CLAIM_SHAPES: Shapes = {

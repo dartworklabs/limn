@@ -300,6 +300,8 @@ class MarkdownOnScreen(BlankPage):
         page.wait_for_function(CHIP)
         page.evaluate("switchDoc('nt')")
         page.wait_for_function("isMarkdownDoc() && !!document.querySelector('#md h1')")
+        # its chip belongs to the manuscript: the note is no picture of a PDF
+        self.assertNotIn("png", page.evaluate("statusList(statusInput()).map(item=>item.kind)"))
         page.evaluate("window.dispatchEvent(new Event('online'))")
         page.wait_for_function("!!VECTOR_PDF.lib", timeout=10000)
         page.evaluate("switchDoc('ms')")

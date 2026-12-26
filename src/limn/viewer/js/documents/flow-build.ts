@@ -151,8 +151,11 @@ async function pollBuildOnce() {
   const booted = BUILD.booted;
   BUILD.booted = true;
   if (BUILD.lastSeq === null) BUILD.lastSeq = seq;
-  if (seq === BUILD.lastSeq && BUILD.asked && build.unchanged === true) {
-    BUILD.asked = false;
+  // A rebuild runs by the time the server has answered the ask. Still at the old count and not running, it has ended: it
+  // kept the pages, or the server was started again and knows nothing of it.
+  const isAskOver = BUILD.asked && seq === BUILD.lastSeq;
+  if (isAskOver) BUILD.asked = false;
+  if (isAskOver && build.unchanged === true) {
     buildUnchanged(build);
   } else if (seq !== BUILD.lastSeq) {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on

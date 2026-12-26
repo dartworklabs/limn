@@ -727,6 +727,29 @@ class WatchLoop(Watched):
                 self.clock.wall_at = None
                 self.assertEqual(second.mcache[1], want)
 
+    def test_an_answer_kept_as_the_watchs_is_as_old_as_it_is(self):
+        """A round that takes long comes to the second document eight seconds after a summary measured it. An edit made in
+        between shows when the answer's own ten seconds are over, not ten seconds after the round came by."""
+        first, second, _third = self.twins()
+        newest, began = self.old + 500, time.time()
+        walks = source_mtime_store.WatchRound(source_list_queries.KeptFolders())
+
+        @contextlib.contextmanager
+        def after(seconds: float):
+            """Hold both clocks at so many seconds after the round began."""
+            self.clock.wall_at = began + seconds
+            with self.at(100 + seconds):
+                yield
+
+        with after(0):
+            walks.listing(first, self.state)
+            self.read(second)
+        os.utime(second.main, (newest, newest))
+        with after(8):
+            self.assertTrue(source_mtime_store.watch_src_mtime(second, self.state, walks))
+        with after(12):
+            self.assertEqual(self.read(second), newest)
+
     def test_a_newer_answer_than_the_shared_walk_is_kept_as_the_watchs(self):
         """After the first document's walk began, a summary or a pick measured the second one. Its turn leaves the
         summaries an answer about the build on screen that is no older, so the next one, five seconds on, asks the

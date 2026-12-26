@@ -62,16 +62,22 @@ def resolve_mentions(
 
 
 def mention_hits(
-    text: object, people: Mapping[str, Row], hints: Iterable[str] | None = None, exclude: str | None = None
+    text: object,
+    people: Mapping[str, Row],
+    hints: Iterable[str] | None = None,
+    exclude: str | None = None,
+    standing: Iterable[str] = (),
 ) -> list[str]:
     """Every resolved '@name' occurrence in text, in order and with repeats (resolve_mentions() is its de-duplicated
     form). Counting occurrences is what tells a note edit that *adds* another '@Bob' apart from one that only
     fixes a typo next to an existing '@Bob' (note_tags). The text is read with its letters composed (NFC), as the
-    names of people come (limn.security.people_store.known_people): a tag may be written decomposed (macOS)."""
+    names of people come (limn.security.people_store.known_people): a tag may be written decomposed (macOS).
+    standing is whom the text called before: a name that several people share is whom hints pick of them, and where they
+    pick none, who of them is in standing."""
     text = unicodedata.normalize("NFC", str(text or ""))
     if "@" not in text or not people:
         return []
-    toks, hint_set = mention_tokens(people), set(hints or ())
+    toks, hint_set, called = mention_tokens(people), set(hints or ()), set(standing)
     # What one tag can need: the longest candidate and the character after it. Lower case never has fewer characters.
     reach = max((len(tok) for tok, _ in toks), default=0) + 1
     found = []
@@ -86,7 +92,7 @@ def mention_hits(
             nxt = rest[len(tok) : len(tok) + 1]
             if tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
                 continue
-            pick = logins if len(logins) == 1 else logins & hint_set
+            pick = logins if len(logins) == 1 else (logins & hint_set) or (logins & called)
             for lg in sorted(pick):
                 if lg != exclude:
                     found.append(lg)
@@ -195,15 +201,16 @@ def tag_note(
 
     mentions is the note's resolved tags in first-seen order. standing names whom the note called before this save
     (none for a new pin): such a tag stays as long as its words do, whoever edits the rest - also `me`, who was called
-    by somebody else, and the one of two people of the same first name who was picked then. A tag of `me` that did not
-    stand is left out. notify is everyone whose '@name' occurs more
-    often in the new note than in old_note (the note before this edit; empty for a new pin). A typo fix next to an
+    by somebody else, and the one of two people of the same first name who was picked then, unless hints pick the other
+    now. A tag of `me` that did not stand is left out. notify is everyone whose '@name' occurs more
+    often in the new note than in old_note (the note before this edit, whose shared names are read as they stood; empty
+    for a new pin). A typo fix next to an
     existing '@Bob' tags nobody new, while an edit or note_append that writes '@Bob' again does, even though the note
     already tagged him. The caller narrows notify with note_mention_targets() - reading the recent events only when
     notify is not empty."""
-    called = mention_hits(note or "", people, (*(hints or ()), *standing), exclude=None if me in standing else me)
-    counts = Counter(mention_hits(note or "", people, hints, exclude=me))
-    before = Counter(mention_hits(old_note or "", people, hints, exclude=me))
+    called = mention_hits(note or "", people, hints, None if me in standing else me, standing)
+    counts = Counter(login for login in called if login != me)
+    before = Counter(mention_hits(old_note or "", people, standing, exclude=me))
     return NoteTags(tuple(dict.fromkeys(called)), [lg for lg in counts if counts[lg] > before[lg]])
 
 

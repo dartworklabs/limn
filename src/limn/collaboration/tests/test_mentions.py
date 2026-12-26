@@ -275,6 +275,27 @@ class NoteTagging(unittest.TestCase):
         """me is left out of both the mentions and the newly tagged."""
         self.assertEqual(tag_note("@Alice Kim @Bob Park", "", PEOPLE, None, A), NoteTags((B,), [B]))
 
+    def test_a_name_two_people_share_is_whom_the_editor_picks_and_else_whom_it_called(self):
+        """Whom the pin calls already is what the old note says and what the new one says where the editor picks nobody.
+        One picked instead takes the place, and hears of it."""
+        old, longer = "@Bob look", "@Bob look here"
+        self.assertEqual(tag_note(longer, old, PEOPLE, None, A, [B]), NoteTags((B,), []))
+        self.assertEqual(tag_note(longer, old, PEOPLE, [BL], A, [B]), NoteTags((BL,), [BL]))
+        self.assertEqual(tag_note(longer, old, PEOPLE, [B, BL], A, [B]), NoteTags((BL, B), [BL]))
+        self.assertEqual(tag_note(old + " @Bob", old, PEOPLE, None, A, [B]), NoteTags((B,), [B]))
+
+    def test_a_shared_name_that_calls_somebody_already_is_not_read_as_a_shorter_one(self):
+        """Two people are called 김서준 and a third 김서: a second '@김서준' tells the one the first stands for."""
+        people = {
+            "p1@example.com": {"name": "김서준"},
+            "p2@example.com": {"name": "김서준"},
+            "p3@example.com": {"name": "김서"},
+        }
+        self.assertEqual(
+            tag_note("@김서준 확인. @김서준 다시", "@김서준 확인.", people, None, A, ["p1@example.com"]),
+            NoteTags(("p1@example.com",), ["p1@example.com"]),
+        )
+
     def test_the_cooldown_leaves_out_a_person_notified_moments_ago(self):
         """note_mention_targets drops a target the same editor's note notified about the same pin within the window."""
         recent = [{"type": "mention", "pin": 3, "to": [B], "by": {"login": A}, "ts": 100.0}]

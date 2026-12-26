@@ -234,7 +234,8 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path, watch: WatchRound | None = Non
             with D.mcache_lock:
                 if not fresh and listing.began <= D.mcache[2] <= D.mcache_clock.wall():
                     if D.mcache[0] == key:
-                        D.mcache_watched = D.mcache_clock.steady()
+                        # The watch keeps it from when it was measured, not from now: this round may be a long one.
+                        D.mcache_watched = D.mcache_clock.steady() - (D.mcache_clock.wall() - D.mcache[2])
                         return True
                     listing = None
         _measure(D, state_dir, key, None, by_watch=True, listing=listing)

@@ -46,6 +46,7 @@ def pin(number=1, *, created=0, changed=(), posts=(), people=(), claimed_until=N
         ),
         pytest.param(pin(claimed_until=Epoch(1001.0 + 4 * 3600)), True, id="claimed by a clock that ran far ahead"),
         pytest.param(pin(claimed_until=Epoch(math.inf)), False, id="claimed without an end"),
+        pytest.param(pin(claimed_until=Epoch(10**400)), True, id="claimed until a number no clock can say"),
         pytest.param(pin(posts=[AgentPost(at(5))]), False, id="agent asked back"),
         pytest.param(pin(posts=[AgentPost(at(5)), PersonPost(at(9))]), True, id="person answered"),
         pytest.param(pin(posts=[PersonPost(at(5)), AgentPost(at(9))]), False, id="agent answered last"),
