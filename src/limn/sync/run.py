@@ -146,7 +146,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
     (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
-    ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). The options a person set for
+    their own merges into the branch do not count: with a strategy among them git makes a merge commit in spite of
+    --ff-only, with --squash it leaves the change staged. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
     nothing from a request reaches them."""
@@ -181,8 +183,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     if ref_locked(git, root, branch):
         return PullFailed("locked", head)
     before = before_merge(git, root, head)
+    own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    merge = ["merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    merge = [*own, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
     rc, _, _ = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
         refusal = refused_merge(git, root, rc, head)

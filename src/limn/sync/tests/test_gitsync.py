@@ -670,6 +670,20 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, True, usual), Pulled(self._head(self.root / "_seed"), new))
         self.assertEqual((self._head(d), self._changes(d)), (new, ""))
 
+    def test_the_merge_options_a_person_set_for_the_branch_never_make_limn_write_history(self):
+        """branch.<name>.mergeOptions belongs to the merges a person makes. With a strategy in it git answers --ff-only
+        with a merge commit that can drop the upstream's text, and with --squash it leaves the change staged: a pull
+        fast-forwards all the same, and the index and the files are the upstream's."""
+        for number, options in enumerate(("--strategy=ours", "--no-ff --squash --no-commit", "--no-commit")):
+            with self.subTest(options=options):
+                d = self._clone("options%d" % number)
+                self._run(["git", "config", "branch.main.mergeOptions", options], d)
+                before = self._head(d)
+                after = self._push_change("theirs%d" % number)
+                self.assertEqual(pull(d, True, gitrun.git), Pulled(before, after))
+                self.assertEqual((self._head(d), self._changes(d)), (after, ""))
+                self.assertEqual((d / "f.txt").read_text(encoding="utf-8"), "from theirs%d\n" % number)
+
     def _filtered_upstream(self, d):
         """An upstream commit that d cannot check out: it changes f.txt, removes gone.txt, adds a/new.txt and then a
         figure whose smudge filter fails in d until the file `filter` exists beside it (Git LFS without its server).
@@ -834,7 +848,7 @@ class ScriptedGit:
         return self.answers[command]
 
 
-MERGE = "merge --ff-only --no-overwrite-ignore @{u}"
+MERGE = "-c branch.main.mergeOptions= -c merge.autoStash=false merge --ff-only --no-overwrite-ignore @{u}"
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
