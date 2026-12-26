@@ -60,7 +60,7 @@ MAIN_LATEX_OWN_SUFFIXES=".bib .bst .cls .sty"
 # Whether a --main path names a figure map (any case): a figure document, added with --doc.
 main_is_figure_map() {
     local low
-    low=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')   # tr, not ${..,,}: macOS ships bash 3.2
+    low=$(printf '%s' "${1##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')   # tr, not ${..,,}: macOS ships bash 3.2
     [[ "${low%.limnmap.json}" != "$low" ]]
 }
 
@@ -74,7 +74,7 @@ main_is_text_doc() {
 
 doc_is_text() {
     local low suf
-    low=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')   # tr, not ${base,,}: macOS ships bash 3.2
+    low=$(printf '%s' "${1##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')   # tr, not ${base,,}: macOS ships bash 3.2
     [[ "${low%.limnmap.json}" == "$low" ]] || return 1
     suf=$(name_suffix "$low")
     [[ -n "$suf" && " $DOC_TEXT_SUFFIXES " == *" $suf "* ]]
@@ -86,7 +86,7 @@ name_suffix() {
     local base=${1##*/}
     while [[ "$base" == .* ]]; do base=${base#.}; done
     [[ "$base" == *.* && "$base" != *. ]] || return 0
-    printf '.%s' "$(printf '%s' "${base##*.}" | tr '[:upper:]' '[:lower:]')"
+    printf '.%s' "$(printf '%s' "${base##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
 }
 
 # physical_file <path> — the path of an existing file with every symlink resolved, as Python's Path.resolve() gives it

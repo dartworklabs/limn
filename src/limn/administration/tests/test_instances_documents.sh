@@ -180,6 +180,15 @@ out=$("$PV" add docs-tx --manuscript "$ms" --no-serve \
 rc=$?
 chk "text documents (.txt, an upper-case .PY) are accepted as plain paths" "[[ $rc -eq 0 ]]"
 chk "DOCS keeps the text entries as given" "grep -qx 'DOCS=\"ms=본문:main.tex;tx=노트:readme.txt;py=그림 코드:Plot.PY\"' '$T/src/docs-tx.env'"
+mkdir -p "$T/locales"
+# In Turkish the small letter of I has no dot: MAIN.INI would end in a suffix nobody knows.
+if localedef -c -i tr_TR -f UTF-8 "$T/locales/tr_TR.UTF-8" > /dev/null 2>&1 || [[ -d "$T/locales/tr_TR.UTF-8" ]]; then
+    : > "$ms/MAIN.INI"
+    out=$(LOCPATH="$T/locales" LC_ALL=tr_TR.UTF-8 "$PV" add turk-t --manuscript "$ms" --main MAIN.INI --no-start 2>&1)
+    rc=$?
+    chk "a suffix in capitals is read the same in a Turkish locale" "[[ $rc -eq 1 && ! -e '$T/src/turk-t.env' ]] && grep -q -- '--doc' <<< \"\$out\""
+    rm -f "$ms/MAIN.INI"
+fi
 "$PV" remove docs-tx > /dev/null 2>&1
 
 echo "── 8b. a name is measured in characters, whatever the locale ──"
@@ -327,15 +336,6 @@ if command -v flock > /dev/null 2>&1; then
     wait
     chk "remove waits for a doc add that is writing the config, so that it does not come back" \
         "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
-    # flock on a file system that has no locks, such as some NFS mounts.
-    mkdir -p "$T/nolocks"
-    printf '#!/bin/sh\necho "flock: 9: No locks available" >&2\nexit 71\n' > "$T/nolocks/flock"
-    chmod +x "$T/nolocks/flock"
-    out=$(PATH="$T/nolocks:$PATH" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
-    rc=$?
-    chk "a config folder that takes no locks does not keep add from working, and is not taken for one another command holds" \
-        "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && grep -q 'warning: .*cannot be locked' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
-    "$PV" remove lock-t > /dev/null 2>&1
     # The flock of BusyBox (Alpine Linux), which has no -w and says so with the status of a lock that is held.
     mkdir -p "$T/busybox"
     cat > "$T/busybox/flock" << STUB
@@ -354,6 +354,15 @@ STUB
     rc=$?
     chk "...and waits there for the command that holds the lock" "[[ $rc -eq 0 && -e '$T/lock-freed' && ! -e '$T/src/lock-t.env' ]]"
     wait
+    # flock on a file system that has no locks, such as some NFS mounts.
+    mkdir -p "$T/nolocks"
+    printf '#!/bin/sh\necho "flock: 9: No locks available" >&2\nexit 71\n' > "$T/nolocks/flock"
+    chmod +x "$T/nolocks/flock"
+    out=$(PATH="$T/nolocks:$PATH" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "a config folder that takes no locks does not keep add from working, and is not taken for one another command holds" \
+        "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && grep -q 'warning: .*cannot be locked' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
+    "$PV" remove lock-t > /dev/null 2>&1
     mkdir -p "$T/badlock/.lock"
     out=$(LIMN_CONFIG_DIR="$T/badlock" LIMN_SOURCE_DIR="$T/badlock" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
     rc=$?
