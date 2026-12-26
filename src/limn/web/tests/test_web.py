@@ -526,7 +526,13 @@ class Answers(unittest.TestCase):
         self.assert_refused(
             lambda: claims_http.claim_answer(ClaimedByOther(Claim({"login": "bob"}, until=1.0)), 30, None, show),
             409,
-            {"error": "claimed", "reason": "claimed", "claimed_by": {"login": "bob"}, "claim_until": 1.0, "eta_ts": None},
+            {
+                "error": "claimed",
+                "reason": "claimed",
+                "claimed_by": {"login": "bob"},
+                "claim_until": 1.0,
+                "eta_ts": None,
+            },
         )
 
     def test_reply_says_whether_it_reopened_and_refuses_a_full_thread(self):

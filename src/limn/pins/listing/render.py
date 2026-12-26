@@ -123,9 +123,9 @@ class PinsMdInput:
     """Everything one rendering of pins.md reads.
 
     rows: every live pin record (open, awaiting review, done), as stored. facts: PinFacts of each row that is open or
-    awaiting review, by the row's place in rows (two rows may hold one number). base: the base URL the guidance's curl examples use; None means loopback (the file
-    written to disk), a different value is a remote reader (GET /pins.md through another host). port: the loopback
-    port. manuscript, label, repo: the run's --manuscript, paper label and repository URL (None or "" = none).
+    awaiting review, by the row's place in rows (two rows may hold one number). base: the base URL the guidance's
+    curl examples use; None means loopback (the file written to disk), a different value is a remote reader
+    (GET /pins.md through another host). port: the loopback port. manuscript, label, repo: the run's --manuscript, paper label and repository URL (None or "" = none).
     docs: the configured documents in order, never empty. people: @-tag candidates by login ({name, ...}).
     now: the epoch seconds claims are measured against. updated: the refresh time as the header shows it.
     token_file: the shell path of this machine's agent token file when it exists, else None. requester: who the
