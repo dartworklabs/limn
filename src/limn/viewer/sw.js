@@ -132,15 +132,17 @@ async function dropOldScripts(c) {
     if (isScript(url) && url.pathname + url.search !== script) await c.delete(request);
   }
 }
-// How many builds of a document keep their copies: the one on screen, and the two a changes view lays over each other.
-const BUILDS_KEPT = 3;
+// How many builds of a document keep their copies besides the newest, by when they were copied last: what a changes view
+// lays over each other, and the build before, which a tab left on it opens again with.
+const BUILDS_KEPT = 2;
 // The build each document's last copy was of, so the copies are looked through once per build and not at every page.
 const lastBuild = new Map();
 // Drop the copies of a document's older builds. A page left open all day meets a new PDF at every rebuild, and what no
 // address asks for any more would stay until the browser, out of room, clears this whole site - the pins waiting to be
-// sent among it. The builds copied last stay (BUILDS_KEPT), and whatever their age those the page wrote down: the ones
-// kept for offline use, which it drops itself, and the ones a waiting pin was drawn on. Without that record nothing
-// goes. only is the one document to look at, or undefined for all.
+// sent among it. The newest build stays - older ones looked at since do not take its place - with the builds copied last
+// (BUILDS_KEPT), and whatever their age those the page wrote down: the ones kept for offline use, which it drops itself,
+// and the ones a waiting pin was drawn on. Without that record nothing goes. A build is named for the time it was made
+// (pages-<time>, then -1, -2 within a second). only is the one document to look at, or undefined for all.
 async function dropOldBuilds(c, only) {
   const builds = new Map(); // document -> build -> its copies, the build copied last at the end
   for (const request of await c.keys()) {
@@ -152,19 +154,39 @@ async function dropOldBuilds(c, only) {
     held.delete(of.build);
     builds.set(of.doc, held.set(of.build, [...copies, request]));
   }
-  if (!Array.from(builds.values()).some((held) => held.size > BUILDS_KEPT)) return;
+  const going = Array.from(builds).flatMap(([doc, held]) => {
+    const newest = Array.from(held.keys()).reduce((a, b) => (newer(a, b) ? a : b)),
+      others = Array.from(held).filter(([build]) => build !== newest);
+    return others.slice(0, -BUILDS_KEPT).map(([build, copies]) => ({ doc, build, copies }));
+  });
+  if (!going.length) return;
   const wanted = await recordedBuilds();
   if (!wanted) return;
-  for (const [doc, held] of builds)
-    for (const [build, copies] of Array.from(held).slice(0, -BUILDS_KEPT)) {
-      if (wanted.some((one) => one.build === build && (!one.doc || one.doc === doc))) continue;
-      for (const request of copies) await c.delete(request);
-    }
+  for (const { doc, build, copies } of going) {
+    if (wanted.some((one) => one.build === build && (!one.doc || one.doc === doc))) continue;
+    for (const request of copies) await c.delete(request);
+  }
+}
+// Whether build a was made after build b.
+function newer(a, b) {
+  return a.localeCompare(b, 'en', { numeric: true }) > 0;
 }
 // The builds the page's store names (offline/flow.ts), as {doc, build}: those kept for offline use with the older ones
 // it has not dropped yet, and those a waiting pin was drawn on - of any document where the pin names none. None for a
-// browser with no such store; null when it cannot be read.
-function recordedBuilds() {
+// browser with no such store; null when it cannot be read. A record that is not of that shape is an error.
+async function recordedBuilds() {
+  const records = await pageRecords();
+  if (!records) return null;
+  const { docs, old } = records.kept || {};
+  return [
+    ...Object.entries(docs || {}).map(([doc, entry]) => ({ doc, build: entry.build })),
+    ...(old || []),
+    ...records.pins,
+  ];
+}
+// What the page's store holds of builds, as it is written: {kept, pins}. No pins for a browser with no such store; null
+// when it cannot be read.
+function pageRecords() {
   return new Promise((resolve) => {
     let opening,
       absent = false;
@@ -178,25 +200,18 @@ function recordedBuilds() {
       absent = true;
       opening.transaction.abort(); // it is the page's to make
     };
-    opening.onerror = () => resolve(absent ? [] : null);
+    opening.onerror = () => resolve(absent ? { pins: [] } : null);
     opening.onsuccess = () => {
       const db = opening.result;
-      const done = (builds) => {
+      const done = (records) => {
         db.close();
-        resolve(builds);
+        resolve(records);
       };
       try {
         const read = db.transaction(['pins', 'state'], 'readonly'),
           pins = read.objectStore('pins').getAll(),
           kept = read.objectStore('state').get('kept');
-        read.oncomplete = () => {
-          const { docs, old } = kept.result || {};
-          done([
-            ...Object.entries(docs || {}).map(([doc, entry]) => ({ doc, build: entry.build })),
-            ...(old || []),
-            ...pins.result,
-          ]);
-        };
+        read.oncomplete = () => done({ kept: kept.result, pins: pins.result });
         read.onabort = () => done(null);
       } catch (_) {
         done(null);

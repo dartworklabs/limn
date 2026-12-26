@@ -262,12 +262,15 @@ class Browser {
   }
 
   /** Let the waiting steps go on, one at a time in the order `next` picks, until nothing is left to do but `stalled`
-   * requests. */
+   * requests. The worker itself waits four seconds at most: a request still open after eight without a step never ends. */
   async settle(stalled = 0) {
-    for (;;) {
+    for (let last = performance.now(); ;) {
       await new Promise((resolve) => setImmediate(resolve));
-      if (this.#waiting.length) this.#waiting.splice(this.next(this.#waiting.length), 1)[0]();
-      else if (this.#open <= stalled) return;
+      if (this.#waiting.length) {
+        this.#waiting.splice(this.next(this.#waiting.length), 1)[0]();
+        last = performance.now();
+      } else if (this.#open <= stalled) return;
+      else if (performance.now() - last > 8000) throw new Error(`${this.#open} of the worker's requests never end`);
     }
   }
 
@@ -494,4 +497,32 @@ test('a worker that takes over drops the older builds an earlier version left', 
   browser.held.set('/fonts/a.woff2', 'font');
   await browser.activate();
   assert.equal(browser.held.size, 2 * 3 * 3 + 1);
+});
+
+test('stepping through older changes of a document does not cost the build on screen its copies', async () => {
+  const browser = new Browser(schedule(1));
+  await rebuilds(browser, 'paper', 12);
+  for (const build of ['b9', 'b8', 'b7', 'b6'])
+    for (const path of filesOf('paper', build)) {
+      browser.file(path);
+      await browser.settle();
+    }
+  const held = Array.from(browser.held.keys());
+  for (const path of filesOf('paper', 'b12')) assert.ok(held.includes(path), path);
+  assert.equal(held.length, 3 * 3);
+});
+
+test('a record of the page that is not of its shape drops nothing, and the copies go on being written', async () => {
+  for (const kept of [
+    { key: 'kept', docs: { paper: null }, old: [] },
+    { key: 'kept', docs: {}, old: 7 },
+  ]) {
+    const browser = new Browser(schedule(1));
+    browser.store = { kept, pins: [] };
+    await rebuilds(browser, 'paper', 5);
+    assert.equal(browser.held.size, 15);
+    const reply = browser.ask({ type: 'keep', urls: ['/pdf?build=b6&v=b6&doc=paper'] });
+    await browser.settle();
+    assert.deepEqual({ ...(await reply) }, { kept: 1, failed: [] });
+  }
 });
