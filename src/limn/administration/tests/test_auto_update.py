@@ -203,6 +203,15 @@ def test_a_check_during_a_manual_update_is_no_failure(fake_account, monkeypatch,
     assert "the next check comes within an hour" in capsys.readouterr().out
 
 
+def test_a_check_without_a_limn_command_says_how_to_get_it_back(fake_account, monkeypatch):
+    """The Python the tool was made with was removed: each hour left a traceback that names no cause and no way out."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn.parent / "gone"), str(tools.uv)])
+    with pytest.raises(SystemExit, match=r"gone does not run .*uv tool install --force git\+https://github.com/"):
+        schedule.scheduled()
+
+
 def test_lock_and_unsafe_state(fake_account, tmp_path):
     state, _, _ = fake_account
     with account_lock(state), pytest.raises(RuntimeError, match="another"), account_lock(state):

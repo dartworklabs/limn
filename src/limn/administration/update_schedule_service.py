@@ -10,6 +10,7 @@ import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from .update_artifacts_parse import REPOSITORY
 from .update_artifacts_service import latest_version, verify_installed
 from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
@@ -191,7 +192,11 @@ def scheduled() -> None:
         return
     except RuntimeError as error:
         raise SystemExit(f"limn: {error}") from None
-    os.execv(binary, [str(binary), "auto-update", "_run"])
+    try:
+        os.execv(binary, [str(binary), "auto-update", "_run"])
+    except OSError as error:
+        again = f"uv tool install --force git+{REPOSITORY}"
+        raise SystemExit(f"limn: {binary} does not run ({error.strerror}); install Limn again: {again}") from None
 
 
 def _enable(state: Path, tools: Tools, version: str) -> None:
