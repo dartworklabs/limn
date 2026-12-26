@@ -27,7 +27,7 @@ from typing import Any, ClassVar, final
 from urllib.parse import urlparse
 
 from limn.platform.diagnostics import diagnostics
-from limn.platform.effects import observing_changes, reading
+from limn.platform.effects import Changes, observing_changes, reading
 from limn.platform.readiness import Readiness
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import APP_NAME, app_version
@@ -555,7 +555,7 @@ class Handler(BaseHTTPRequestHandler):
             """Answer the POST, then record a person if a successful route actually changed something - although the
             answer could not be sent."""
             with observing_changes() as changes:
-                answer = self._post(work)
+                answer = self._post(work, changes)
                 if answer is None:
                     return
                 try:
@@ -661,10 +661,11 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(415, "본문은 Content-Type: application/json 으로 보내세요.", reason="bad_content_type")
         return accepted(request_input.json_object(raw))
 
-    def _post(self, work: ExitStack) -> tuple[object, int] | None:
+    def _post(self, work: ExitStack, changes: Changes) -> tuple[object, int] | None:
         """A POST's answer, as a JSON value and its status: the guard, the role check before counting activity, the
         body/query, scoped authority, then the route (the caller answers and records real changes) - for the request's
-        document when the route acts on one."""
+        document when the route acts on one. What the route changes is noted in changes; until work ends, a stop of the
+        server waits for the answer to it (RequestActivity.answering)."""
         actor = self._guard()
         if actor is None:
             return None  # A version probe can never reach a document operation.
@@ -675,6 +676,7 @@ class Handler(BaseHTTPRequestHandler):
         if updating and u.query:
             accepted(InputRejected("쿼리 문자열이 올바르지 않습니다.", "bad_query"))
         work.enter_context(self.app.activity.request(renew=not updating, login=self.principal.update_login()))
+        work.enter_context(self.app.activity.answering(changes))
         d = self._body()
         q = accepted(request_input.query_values(u.query))
         registered = next((route for route in self.app.routes.bundle.post_documents if route.path == path), None)

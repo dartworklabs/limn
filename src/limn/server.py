@@ -692,15 +692,21 @@ def _end_tools(signum: int, _frame: object) -> None:
     os.kill(os.getpid(), signum)
 
 
-def _end_serving(runtime: RunResources) -> Callable[[int, object], None]:
+def _finish_requests(started: StartedServer) -> None:
+    """Let the pin write in progress end with its notice and start no other, then let what was written be answered."""
+    started.runtime.finish_pin_write()
+    started.app.activity.wait_answered()
+
+
+def _end_serving(started: StartedServer) -> Callable[[int, object], None]:
     """What a signal does once requests are answered: _end_tools, after the pin write in progress has ended with its
-    notice (RuntimeResources.finish_pin_write). The same signal again ends the process at once."""
+    notice and its answer (_finish_requests). The same signal again ends the process at once."""
 
     def end(signum: int, frame: object) -> None:
         """Let the write end, then end as the signal does."""
         signal.signal(signum, signal.SIG_DFL)
         end_running()
-        runtime.finish_pin_write()
+        _finish_requests(started)
         _end_tools(signum, frame)
 
     return end
@@ -710,7 +716,7 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
     watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
     close the listening socket and stop the application's watch threads, even if socket closure fails, and let the pin
-    write in progress end with its notice. A serving error
+    write in progress end with its notice and its answer. A serving error
     retains priority over cleanup errors; secondary cleanup errors are warned on stderr. Explicit fatal connection
     failures stay nonzero even if warning output fails.
     The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
@@ -722,7 +728,7 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     try:
         for name in (signal.SIGTERM, signal.SIGHUP):
             if signal.getsignal(name) is _end_tools:
-                signal.signal(name, _end_serving(started.runtime))
+                signal.signal(name, _end_serving(started))
         if started.server.readiness is not None:
             signal.signal(signal.SIGTERM, _terminate)
         listening(started.server.server_port)
@@ -739,7 +745,7 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
                 cleanup_errors.append(e)
             try:
                 started.runtime.stop()
-                started.runtime.finish_pin_write()
+                _finish_requests(started)
             except BaseException as e:
                 cleanup_errors.append(e)
             if cleanup_errors:
