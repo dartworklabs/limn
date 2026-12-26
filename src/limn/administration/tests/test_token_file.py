@@ -13,6 +13,7 @@ Pinned here:
 Run: uv run pytest -q src/limn/administration/tests/test_token_file.py
 """
 
+import errno
 import json
 import os
 import shutil
@@ -27,12 +28,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from limn.administration import token_files
 from limn.pins.listing import render as md_render
 from limn.security import access
 from limn.security.guidance import UNAUTHENTICATED, shell_path
 
 from helpers import ps, set_config
 from helpers_access import AccessBase, get, token_create, token_revoke
+from helpers_crash import Disk
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -376,6 +379,71 @@ class SaveTokenFileReview(SandboxTest):
             token_files.write_token_file(self.box.token_file, "limn_new", replace=True)
         self.assertEqual(sorted(p.name for p in self.box.cfg.iterdir()), ["paper.env", "paper.token"])
         self.assertEqual(self.box.token_file.read_text(encoding="utf-8"), "limn_old\n")
+
+
+class TokenFileOutlivesFailures(SandboxTest):
+    """The token in the file is the only copy there is: it is there whole and to stay, or the file is not there."""
+
+    def save(self, replace=False):
+        """Write a token as `limn token create --save` does."""
+        token_files.write_token_file(self.box.token_file, "limn_" + "n" * 43, replace)
+
+    def test_the_name_is_there_only_with_the_whole_token_and_lasts_when_the_command_ends(self):
+        """At every flush the file is not there or whole; after the last one no loss of power takes it."""
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                self.box.token_file.unlink(missing_ok=True)
+                disk = Disk(self.box.cfg)
+                with disk.watching():
+                    self.save(replace)
+                for told, tree in disk.states():
+                    there = tree.get("paper.token", b"")
+                    self.assertIn(
+                        there, (b"limn_" + b"n" * 43 + b"\n",) if told else (b"", b"limn_" + b"n" * 43 + b"\n")
+                    )
+                self.assertEqual(stat.S_IMODE(self.box.token_file.stat().st_mode), 0o600)
+
+    def test_a_command_that_ends_while_it_writes_leaves_no_file_that_refuses_the_next_one(self):
+        """Killed before the token was on the disk: the next --save is not told that a file exists."""
+
+        def killed(descriptor):
+            """The process ends at its first flush."""
+            raise KeyboardInterrupt
+
+        with mock.patch.object(os, "fsync", killed), self.assertRaises(KeyboardInterrupt):
+            self.save()
+        self.assertFalse(self.box.token_file.exists())
+        self.save()
+
+    def test_a_write_that_takes_half_is_finished(self):
+        """A file system without hard links gets the file written in place, whole also when the system takes less than
+        it was given."""
+        real = os.write
+        half = lambda descriptor, data: real(descriptor, bytes(data)[: max(1, len(data) // 2)])  # noqa: E731
+        refused = OSError(errno.EPERM, "Operation not permitted")
+        with mock.patch.object(os, "write", half), mock.patch.object(os, "link", side_effect=refused):
+            self.save()
+        self.assertEqual(self.box.token_file.read_text(encoding="utf-8"), "limn_" + "n" * 43 + "\n")
+
+    def test_what_a_killed_command_left_is_removed_by_the_next_and_a_running_ones_is_not(self):
+        """A temporary file holds a token, so it does not stay."""
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        left = self.box.cfg / (".paper.token.tmp%d.1" % ended.pid)
+        running = self.box.cfg / (".paper.token.tmp%d.1" % os.getpid())
+        for file in (left, running):
+            file.write_text("limn_x\n", encoding="utf-8")
+        self.save()
+        self.assertEqual((left.exists(), running.exists()), (False, True))
+
+    def test_a_name_that_the_disk_cannot_keep_leaves_no_file(self):
+        """The command withdraws the token of a file it could not save, so the file goes too."""
+        with (
+            mock.patch.object(token_files, "settle_folder", side_effect=OSError(errno.EIO, "Input/output error")),
+            self.assertRaises(OSError),
+        ):
+            self.save()
+        self.assertFalse(self.box.token_file.exists())
 
 
 class RevokeTokenFile(SandboxTest):
