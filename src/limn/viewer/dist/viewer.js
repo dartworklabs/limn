@@ -3058,9 +3058,12 @@ async function copyText(text, control) {
 
 function copyWithSelection(text) {
   const focused = focusedElement(),
+    host = focused?.closest('dialog') || findMaybe(document, 'dialog:modal', HTMLElement) || document.body,
     textarea = document.createElement('textarea');
   textarea.value = text;
-  document.body.appendChild(textarea);
+  textarea.style.position = 'fixed';
+  textarea.style.top = '0';
+  host.appendChild(textarea);
   try {
     textarea.select();
     return document.execCommand('copy');
