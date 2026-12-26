@@ -540,13 +540,15 @@ function searchEdges(
 // What a line set flush left (searchRagged) shows: how long it is at least, in font sizes, how many lines of its page
 // start where it does, and how many pairs of them stand at a pitch wider than SEARCH_PITCH.JOIN. TURN is the furthest
 // two lines of a paragraph start from each other, in font sizes, and SPACE the narrowest word space.
-const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25, FLUSH: 0.5 });
 /** Whether a line that stops short of its column's edge was broken there because the next line's first word had no more
  * room: Word, Typst and many Hangul documents set text flush left, and none of such a paragraph's lines has to reach the
  * edge. The edge is that of the page's lines of the same size that start where this one does, of which there are three
  * or more. A short line shows nothing (a title, an address, a table's cell), nor does one that ends a sentence or stands
  * before a list's mark or number: there a new paragraph as easily begins. At a pitch wider than SEARCH_PITCH.JOIN three
- * pairs of the page's lines have to stand at it. index is that of the next line in lines. Pure. */
+ * pairs of the page's lines have to stand at it, or the line ends with a Hangul or CJK letter at that very edge, where
+ * another line of the page ends too (FLUSH points): a page of paragraphs of two or three lines has no such pairs. index is
+ * that of the next line in lines. Pure. */
 function searchRagged(lines: SearchLine[], index: number): boolean {
   const line = lines[index - 1],
     next = lines[index],
@@ -571,6 +573,8 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
     );
   if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
+  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  if (edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1 && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
   let pairs = 0,
     right = -Infinity;
   for (let k = 1; k < lines.length; k++) {

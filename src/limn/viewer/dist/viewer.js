@@ -10304,7 +10304,7 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
-const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25, FLUSH: 0.5 });
 function searchRagged(lines, index) {
   const line = lines[index - 1],
     next = lines[index],
@@ -10329,6 +10329,8 @@ function searchRagged(lines, index) {
     );
   if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
+  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  if (edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1 && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
   let pairs = 0,
     right = -Infinity;
   for (let k = 1; k < lines.length; k++) {
