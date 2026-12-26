@@ -36529,7 +36529,7 @@ function takeLinkHash() {
     );
   return link;
 }
-async function openPinFromLink(doc, pin, restore) {
+async function openPinFromLink(doc, pin, restore, isRead = false) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
     const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
@@ -36539,7 +36539,7 @@ async function openPinFromLink(doc, pin, restore) {
   }
   const visit = SWITCHSEQ,
     visitDoc = DOC;
-  const now = await loadPinsNow();
+  const now = (isRead && !!findAnyPin(pin)) || (await loadPinsNow());
   if (!now || DOC !== visitDoc || visit !== SWITCHSEQ) return;
   if (restore && !isViewer() && !findAnyPin(pin) && DROPPED.some((x) => x.id === pin)) {
     await restorePin(pin);
@@ -50740,7 +50740,7 @@ async function boot() {
   if (DIGEST) pollLight().finally(() => digestSoon(DIGEST_TAIL_MS));
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
-  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore, pinsLoaded);
   dropLeftLayer();
   void offerUnsentReplies();
 }
