@@ -1813,9 +1813,11 @@ class Limits(MarkdownBase):
     def test_a_parse_past_the_time_limit_is_stopped_and_the_lines_are_shown(self):
         """A parse that never answers (the module made to hang) is stopped at MARKDOWN_LIMITS.ms: the line view says so, and the
         next draw starts a fresh worker."""
-        # The stand-in has what the worker's mdParser calls (block.ruler.before and inline.ruler.before, for its own rules) and
-        # a parse that hangs.
-        hang = b"export default function(){return {block:{ruler:{before(){}}},inline:{ruler:{before(){}}},parse(){for(;;){}}}};"
+        # The stand-in has what the worker's mdParser calls (the rulers, for its own rules) and a parse that hangs.
+        hang = (
+            b"const ruler={before(){},at(){},enableOnly(){},getRules(){return [()=>false];}};"
+            b"export default function(){return {block:{ruler},inline:{ruler},parse(){for(;;){}}}};"
+        )
         self.write("# 제목\n\n본문 한 줄\n")
         page = self.open(0)
 

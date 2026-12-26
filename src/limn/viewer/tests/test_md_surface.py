@@ -813,6 +813,32 @@ DRAWN_BLOCK = {
 }
 
 
+class FootnoteRule(unittest.TestCase):
+    """mdReference as served in the parse worker, on the vendored markdown-it."""
+
+    def setUp(self):
+        if not shutil.which("node"):
+            if os.environ.get("LIMN_TEST_REQUIRE_NODE") == "1":
+                self.fail("node required (LIMN_TEST_REQUIRE_NODE=1) but not installed")
+            self.skipTest("node not available")
+
+    def test_a_footnotes_note_is_text_whatever_it_says(self):
+        """'[^1]: note' is a paragraph where the note is one word, an address or a link too - markdown-it reads those as a
+        link reference definition, and the note was nowhere on the page - and '[^1]' in the text is no link then. A
+        definition of another name stays one."""
+        notes = ["https://example.org/a", "word", "[text](https://example.org)", "<https://example.org> 'title'"]
+        got = worker_node(
+            "out=%s.map(note=>{const ts=md.parse('a[^1] b [r] [^r]\\n\\n[^1]: '+note+'\\n\\n[r]: /u',{});"
+            "const texts=ts.filter(t=>t.type==='inline');"
+            "return [texts.map(t=>[t.map[0]+1,t.content]),texts[0].children.filter(c=>c.type==='link_open').length];});"
+            % json.dumps(notes)
+        )
+        for note, (texts, links) in zip(notes, got, strict=True):
+            with self.subTest(note):
+                self.assertEqual(texts, [[1, "a[^1] b [r] [^r]"], [3, "[^1]: " + note]])
+                self.assertEqual(links, 1)
+
+
 class DrawnMathRules(unittest.TestCase):
     """What the page may draw: hasMath, inlineTexBody and blockTexBody as served, on the parse worker's own tokens
     (docs/adr/0036-markdown-drawn-math.md D1, D2). Whether a formula is then drawn - the renderer, the element limit, a

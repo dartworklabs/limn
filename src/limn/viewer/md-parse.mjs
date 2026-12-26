@@ -12,7 +12,8 @@
 // Before any answer it says {ready:true}, once: its own code and the parser's have arrived. The page counts the time
 // limit of a parse from there, not the download.
 // Rules of Limn's own are added (mdParser, ADR-0032): YAML front matter (mdFrontMatter) and TeX math kept as written
-// (mdMathBlock, mdMathInline).
+// (mdMathBlock, mdMathInline); and one of markdown-it's is wrapped: a footnote is no link reference definition
+// (mdReference).
 import markdownit from '/vendor/markdown-it/markdown-it.esm.min.mjs?v=__MARKDOWN_IT_VERSION__';
 
 postMessage({ ready: true }); // the import above has been loaded by the time this runs
@@ -26,7 +27,22 @@ function mdParser(nesting) {
   md.block.ruler.before('table', 'front_matter', mdFrontMatter, { alt: [] });
   md.block.ruler.before('fence', 'math_block', mdMathBlock, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
   md.inline.ruler.before('escape', 'math_inline', mdMathInline);
+  md.block.ruler.at('reference', mdReference(), { alt: [] });
   return md;
+}
+// markdown-it's own rule of that name in a chain ('block', 'inline'), for a rule of Limn's that calls it.
+function mdOwnRule(chain, name) {
+  const { ruler } = markdownit()[chain];
+  ruler.enableOnly(name);
+  return ruler.getRules('')[0];
+}
+// A markdown-it block rule: a link reference definition, as markdown-it reads it, but for a footnote's. '[^1]: note' would
+// be a definition where the note is one word, an address or a link, and the note would be nowhere on the page. No reader
+// of footnotes takes it so (GitHub, Pandoc): it is left to the paragraph, as every longer note is.
+function mdReference() {
+  const rule = mdOwnRule('block', 'reference');
+  return (state, start, end, silent) =>
+    !state.src.startsWith('[^', state.bMarks[start] + state.tShift[start]) && rule(state, start, end, silent);
 }
 // TeX math is kept as written (ADR-0032, docs/superpowers/specs/2026-11-05-more-line-formats.md §수식): nothing is
 // rendered, but no emphasis, link or escape takes a character inside it. The delimiters are Pandoc's tex_math_dollars and
