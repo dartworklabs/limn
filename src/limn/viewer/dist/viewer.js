@@ -9623,6 +9623,40 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
+function searchFold(text) {
+  const plain = {
+      '\u2018': "'",
+      '\u2019': "'",
+      '\u201A': "'",
+      '\u201C': '"',
+      '\u201D': '"',
+      '\u201E': '"',
+    },
+    folded = [],
+    at = [];
+  text = String(text);
+  const cluster =
+    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
+  for (const match of text.matchAll(cluster)) {
+    const clusterText = /^\s+$/.test(match[0])
+      ? ' '
+      : match[0]
+          .normalize('NFKC')
+          .toLowerCase()
+          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .replace(/\s+/g, ' ');
+    for (let k = 0; k < clusterText.length; k++) {
+      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
+      folded.push(clusterText[k]);
+      at.push(match.index);
+    }
+  }
+  at.push(text.length);
+  return { t: folded.join(''), at };
+}
+
 function isFrac(box) {
   return (
     Array.isArray(box) &&
@@ -9848,10 +9882,22 @@ function renderOutline() {
   outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
   $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
 }
+let OUTLINE_FOLDED = { for: null, texts: [] };
+function outlineFound(entries, query) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
 function outlineList(box, filterText) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
+  const query = searchFold(filterText || '').t.trim();
   if (!OUTLINE_ENTRIES.length) {
     box.className = 'outline-empty';
     const note = outlineCutNote(false);
@@ -9862,10 +9908,7 @@ function outlineList(box, filterText) {
         : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
     return;
   }
-  const rows = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
   const note = outlineCutNote(!!query);
   if (!rows.length) {
     box.className = 'outline-empty';
@@ -10406,40 +10449,6 @@ function setOutlineEntries(value) {
 function setOutlineSelected(value) {
   OUTLINE_SELECTED = value;
   return value;
-}
-
-function searchFold(text) {
-  const plain = {
-      '\u2018': "'",
-      '\u2019': "'",
-      '\u201A': "'",
-      '\u201C': '"',
-      '\u201D': '"',
-      '\u201E': '"',
-    },
-    folded = [],
-    at = [];
-  text = String(text);
-  const cluster =
-    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
-  for (const match of text.matchAll(cluster)) {
-    const clusterText = /^\s+$/.test(match[0])
-      ? ' '
-      : match[0]
-          .normalize('NFKC')
-          .toLowerCase()
-          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
-          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
-          .replace(/[\u2010-\u2015\u2212]/g, '-')
-          .replace(/\s+/g, ' ');
-    for (let k = 0; k < clusterText.length; k++) {
-      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
-      folded.push(clusterText[k]);
-      at.push(match.index);
-    }
-  }
-  at.push(text.length);
-  return { t: folded.join(''), at };
 }
 
 

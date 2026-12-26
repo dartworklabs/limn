@@ -105,6 +105,33 @@ class OutlineLogic(unittest.TestCase):
             [["1", "1"], ["1.1", "2"], ["", "3"], ["", "iv"], ["9", "5"], ["8", "6"], ["2", "7"], ["", ""], ["3", "3"]],
         )
 
+    def test_the_finder_finds_an_entry_however_it_is_spelt(self):
+        """outlineFound(entries, query) compares as the other finds do: Hangul in jamo (a file name of macOS, a pasted
+        title), an accent of its own, full-width letters, curly quotes, a dash for a hyphen, a no-break or double space
+        and either case are the same text; a number leads to its title; letters that differ find nothing."""
+        entries = [
+            {"title": "연구 방법", "number": "2"},
+            {"title": "D\u00fcsseldorf \u2013 \u201cthe city\u201d", "number": "2.1"},
+            {"title": "Ｆｕｌｌ\u00a0width", "number": ""},
+            {"title": "\u110b\u116d\u110b\u1163\u11a8"},
+        ]
+        queries = [
+            "\u110b\u1167\u11ab\u1100\u116e  방법",
+            'du\u0308sseldorf - "THE city',
+            "full width",
+            "요약",
+            "2 연구",
+            "2.1 D",
+            "dusseldorf",
+        ]
+        got = self.run_js(
+            ["searchFold", "outlineFound"],
+            "(()=>{OUTLINE_FOLDED={for:null,texts:[]};const E=%s;"
+            "return %s.map(q=>outlineFound(E,searchFold(q).t.trim())).concat([outlineFound(E,'')]);})()"
+            % (json.dumps(entries), json.dumps(queries)),
+        )
+        self.assertEqual(got, [[0], [1], [2], [3], [0], [1], [], [0, 1, 2, 3]])
+
     def test_a_filter_names_the_group_of_an_entry_another_group_also_has(self):
         """outlineGrouped(entries): the entries under a group whose number and title another entry has under another group -
         a figure under its status and under the manuscript figure that holds it - and no others: a name said once, twice under
@@ -1540,6 +1567,16 @@ class OutlineFilter(OutlineBase):
                 g.getBoundingClientRect().bottom <= n.getBoundingClientRect().top + 1]; }"""
         )
         self.assertEqual(look, [True, "400", True, True])
+
+    def test_a_title_pasted_in_jamo_or_with_other_quotes_is_found(self):
+        """What is typed is folded as the titles are: '달력' in jamo, a full-width PL and a double space find the row."""
+        page = self.figures()
+        for query in ("\u1103\u1161\u11af\u1105\u1167\u11a8", "ＰＬ６４  ·  달력"):
+            with self.subTest(query=query):
+                page.fill("#outline-search", query)
+                self.assertEqual(
+                    [r["text"] for r in page.evaluate(ROWS_OF, "#outline-items")], ["PL64 · 달력", "PL64 · 달력"]
+                )
 
     def test_a_long_group_name_is_one_line_cut_and_never_makes_the_list_wider_or_the_row_taller(self):
         """A group named by a whole figure title (the figure document's `Fig. 3 · PL1 · … — 대안 4장`) takes the one line it has

@@ -130,7 +130,8 @@ def tex_plain(text: str, depth: int = 0) -> str:
     label."""
     if depth > 12 or len(text) > 4000:
         raise ValueError("complex title")
-    out, i = [], 0
+    out: list[str] = []
+    i = 0
     while i < len(text):
         c = text[i]
         if c == "{":
@@ -210,7 +211,8 @@ def toc_labels(source: str) -> list[dict[str, Any]]:
         marker = re.match(r"\s*(?:\\select@language\s*\{\w*\}\s*)?\\contentsline\s*", line)
         if not marker:
             continue
-        groups, pos = [], marker.end()
+        groups: list[str] = []
+        pos = marker.end()
         for _ in range(4):
             group = tex_group(line, pos)
             if not group:

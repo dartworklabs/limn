@@ -1,6 +1,7 @@
 // ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
 import { BAND, DOC, META, REDUCED_MOTION_QUERY, imeKey, isFigureKind, scrollMotion } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
+import { searchFold } from '../platform/text-fold.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
@@ -162,6 +163,23 @@ function renderOutline() {
   outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
   $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
 }
+// The indices of the entries whose number and title have the query in them (all for ''), both as the finds compare text
+// (searchFold): a title is found however its letters are composed, and whichever quotes, dashes, widths and spaces it or
+// the query has. query is folded and trimmed. The folded titles are remembered for the entries they came from.
+let OUTLINE_FOLDED: { for: object[] | null; texts: string[] } = { for: null, texts: [] };
+function outlineFound(entries: OutlineEntry[], query: string) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows: number[] = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
 /** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
  * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
  * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
@@ -172,9 +190,7 @@ function renderOutline() {
  * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
  */
 function outlineList(box: HTMLElement, filterText: string) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
+  const query = searchFold(filterText || '').t.trim();
   if (!OUTLINE_ENTRIES.length) {
     // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
     box.className = 'outline-empty';
@@ -186,10 +202,7 @@ function outlineList(box: HTMLElement, filterText: string) {
         : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
     return;
   }
-  const rows: number[] = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
   const note = outlineCutNote(!!query);
   if (!rows.length) {
     box.className = 'outline-empty';
