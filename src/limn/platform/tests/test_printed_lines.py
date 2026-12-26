@@ -406,3 +406,34 @@ def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_hold
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]
     assert _rows_told([(1, 3, "outer walls lose much heat")], source, late=True) == [[("written", (2,))] * 5]
     assert _rows_told([(1, 3, "References Smith heat in winter")], source, late=True) == [[None] * 5]
+
+
+@pytest.mark.parametrize(
+    ("space", "written", "line"),
+    [(0.0, ("여기서 $k$이", "상수는 이 크다"), 2), (3.5, ("이 $k$", "이 상수는 크다"), 3)],
+    ids=["right behind", "after a space"],
+)
+def test_a_particle_at_the_end_of_its_line_is_told_that_line_though_the_glue_before_it_names_the_next(
+    space, written, line
+):
+    """cjk-ko reads the letter after a Hangul syllable before it puts the glue before that syllable: behind a formula, the
+    glue of a particle that ends its line names the next. A glue that is a space is one between two words."""
+    source = ["\\begin{document}", *written, "\\end{document}"]
+    sheet = Node("[", 1, 4, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None)
+    row = Node("(", 1, 4, 10.0, 20.0, 300.0, 8.0, 0.0, 1, sheet)
+    sheet.kids.append(row)
+    ends = 50.0 + space
+    for kind, at, h in (("$", 2, 45.0), ("$", 2, 50.0), ("g", 3, ends), ("g", 3, ends + 14.0), ("g", 3, ends + 44.0)):
+        row.kids.append(Node(kind, 1, at, h, 20.0, 0.0, 0.0, 0.0, 2 + len(row.kids), row))
+    record = PageRecord((sheet, row, *row.kids), {1: "/copy/main.tex"})
+    words = [
+        Word(left, 12.0, right, 20.0, text, frozenset())
+        for left, right, text in (
+            (10.0, 41.0, written[0].split()[0]),
+            (45.0, 50.0, "k"),
+            (ends, ends + 10.0, "이"),
+            (ends + 14.0, ends + 40.0, "상수는"),
+        )
+    ]
+    came = printed_lines(words, record, reading_order(record.names, lambda _name: source))
+    assert [at is not None and tuple(number for _tag, number in at.at) for at in came] == [(2,), (2,), (line,), (3,)]

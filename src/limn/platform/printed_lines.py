@@ -24,7 +24,7 @@ from limn.platform.right_to_left import has_leftward, printed_rows, turned_stret
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, claimed
+from limn.platform.word_laying import LONE_WEIGHT_MAX, WHOLE_PAGE, Laying, PlacedWord, choices, claimed
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -34,6 +34,8 @@ COPIED_SHARE = (
 )
 
 LINES_APART_MAX = 200  # how many lines a word of another file may be on for them to be looked at one by one
+
+SYLLABLE_SPACE = 0.25  # the narrowest space before a Korean word, in widths of a syllable
 
 ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
 
@@ -81,6 +83,14 @@ def _labels(box: Node) -> bool:
     return inner
 
 
+def _since(word: OnPage, spot: Spot) -> int:
+    """The kid of its row that word was read after, by its number. The glue before a Hangul syllable or a Chinese letter is
+    made when TeX has read the one after it too: before a particle that ends its line, `$x$이`, it names the next line."""
+    if len(word.text) != 1 or weight_of(word.text) < LONE_WEIGHT_MAX:
+        return spot.before
+    return spot.joined(SYLLABLE_SPACE * (word.right - word.left))
+
+
 def _placed(
     words: Sequence[OnPage],
     bounds: Bounds,
@@ -103,7 +113,7 @@ def _placed(
         row, loose = spot.row, spot.before < 0 < spot.after == len(spot.row.kids)
         text = folded(word.text)
         at = (row.at, float(index)) if loose else (spot.at, spot.left)
-        if (told := bounds.window(row, spot.before, spot.after)) is not None:
+        if (told := bounds.window(row, _since(word, spot), spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
             line = _line(row)
             opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
