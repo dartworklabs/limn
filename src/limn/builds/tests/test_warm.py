@@ -890,6 +890,37 @@ class Warm(unittest.TestCase):
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(self.latexmk_runs(), ["cold", "cold"])
 
+    def test_a_manuscript_that_prints_a_picture_of_its_own_name_starts_cold(self):
+        """TeX would find the PDF of the last build in the copy before the picture, so that PDF is cleared first. A
+        picture of another name keeps the byproducts."""
+        for name, starts in (("main", ["cold", "cold"]), ("other", ["cold", "warm"])):
+            with self.subTest(name):
+                text = "\\documentclass{article}\\begin{document}\\includegraphics{%s}A\\end{document}\n" % name
+                self.D.main.write_text(text, encoding="utf-8")
+                self.assertIsInstance(self.tracked(force=True), BuildOk)
+                self.edit("A", "B")
+                self.assertIsInstance(self.tracked(), BuildOk)
+                self.assertEqual(self.latexmk_runs()[-2:], starts)
+
+    def test_an_old_recorder_file_is_not_published_with_a_new_pdf(self):
+        """A run that made a PDF and left the last run's .fls in the copy did not say what it read. Published, that .fls
+        would stand for this build, and an edit of a file it does not name would be skipped."""
+        first = self.tracked()
+        self.assertTrue((self.D.dir / first.build / "main.fls").is_file())
+
+        def without_a_recorder(cmd, cwd, timeout, **how):
+            """A latexmk that writes everything but its recorder file."""
+            for suffix in (".pdf", ".synctex.gz", ".aux", ".log"):
+                (cwd / ("main" + suffix)).write_text("new", encoding="utf-8")
+            return 0, "Run number 1 of rule 'pdflatex'\n", False
+
+        self.edit("A", "B")
+        with mock.patch.object(latex_build, "run_logged", side_effect=without_a_recorder):
+            again = self.tracked()
+        self.assertIsInstance(again, BuildOk)
+        self.assertTrue((self.D.out / "main.fls").is_file())
+        self.assertFalse((self.D.dir / again.build / "main.fls").exists())
+
     def edit(self, old: str, new: str) -> None:
         """Replace old with new in main.tex."""
         self.D.main.write_text(self.D.main.read_text().replace(old, new), encoding="utf-8")
