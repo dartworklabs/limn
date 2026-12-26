@@ -50,6 +50,13 @@ def _box(printed: bytes) -> Box | None:
     return (left, bottom, right, top) if isfinite(width) and isfinite(height) and width > 0 and height > 0 else None
 
 
+def paper_areas(report: bytes) -> dict[int, float]:
+    """The area of each page's whole paper in square points, by number: how large its image will be at the most. A page
+    whose paper pdfinfo printed as no box is not in it."""
+    boxes = {int(row[1]): _box(row[2]) for row in _MEDIA_BOX.finditer(report)}
+    return {page: (box[2] - box[0]) * (box[3] - box[1]) for page, box in boxes.items() if box is not None}
+
+
 def special_pages(report: bytes) -> dict[int, PageBoxes]:
     """The pages of a page_report that are shown turned or cropped, by number; most PDFs have none.
 

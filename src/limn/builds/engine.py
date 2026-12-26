@@ -12,11 +12,12 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import repeat
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, NamedTuple, TypeAlias, final
 
@@ -70,7 +71,7 @@ from limn.platform.files import (
     state_in_source,
 )
 from limn.platform.git import run_git
-from limn.platform.pdf import Box, page_report, special_pages
+from limn.platform.pdf import Box, page_report, paper_areas, special_pages
 from limn.platform.process import run_logged
 from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
@@ -1505,6 +1506,12 @@ def _compile(
 
 RENDER_WORKERS_MAX = 8  # pdftoppm processes one render runs at once, at most
 RENDER_TIMEOUT_S = 600  # one render's whole budget; each page gets what is left of it
+# In a PDF of more than RUN_FROM pages one pdftoppm draws RUN_PAGES neighbours. Before it draws anything it walks the
+# PDF's pages up to the one it is asked for, so in a book the start of a process costs up to twice the page itself.
+# A shorter document starts fast and keeps a process per page, which spreads its pages over the processors better.
+RUN_FROM = 100
+RUN_PAGES = 4
+RUN_BYTES = 32 << 20  # what the images of one run may take in memory; a larger page is drawn on its own
 PART_DIR_RE = re.compile(r"\.pages-.*\.part")  # a page folder being drawn: no client may ask for it (valid_build_name)
 
 
@@ -1571,7 +1578,12 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
         return "page %d: pdftoppm timed out" % page
     if r.returncode != 0:
         return "page %d: pdftoppm exit %d: %s" % (page, r.returncode, _last_line(r.stderr))
-    img = png.parse_ppm(r.stdout)
+    return _keep_page(r.stdout, page, dpi, dest)
+
+
+def _keep_page(image: bytes | memoryview, page: int, dpi: int, dest: Path) -> str | None:
+    """Write the PPM pdftoppm drew of page to dest as a PNG; None when it is written, otherwise why not."""
+    img = png.parse_ppm(image)
     if img is None:
         return "page %d: pdftoppm wrote no PPM image" % page
     try:
@@ -1579,6 +1591,41 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     except OSError as e:
         return "page %d: %s" % (page, e)
     return None
+
+
+def draw_run(pdf: Path, run: range, dpi: int, deadline: float, cropped: bool) -> list[memoryview] | None:
+    """The images of the neighbouring pages of run, drawn by one pdftoppm as draw_page has each drawn, or None when it
+    did not draw every one of them. It says no page then: draw_page asked for each tells which cannot be drawn."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    part = ["-cropbox"] if cropped else []
+    first, last = str(run[0]), str(run[-1])
+    try:
+        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", first, "-l", last, *part, str(pdf)], left)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return png.split_ppms(r.stdout, len(run)) if r.returncode == 0 else None
+
+
+def page_runs(n: int, report: bytes, cropped: AbstractSet[int], dpi: int) -> list[range]:
+    """Pages 1..n as the runs one pdftoppm draws each, in order: a page a run up to RUN_FROM pages; past that up to
+    RUN_PAGES neighbours that are all cropped or all not and whose images take RUN_BYTES together at the most. A page
+    whose size the report does not tell is a run of its own."""
+    if n <= RUN_FROM:
+        return [range(page, page + 1) for page in range(1, n + 1)]
+    areas = paper_areas(report)
+    runs: list[range] = []
+    held = 0.0
+    for page in range(1, n + 1):
+        size = areas[page] * (dpi / 72) ** 2 * 3 if page in areas else float(RUN_BYTES)
+        run = runs[-1] if runs else range(0)
+        if 0 < len(run) < RUN_PAGES and held + size <= RUN_BYTES and (page in cropped) == (run[0] in cropped):
+            runs[-1], held = range(run.start, page + 1), held + size
+        else:
+            runs.append(range(page, page + 1))
+            held = size
+    return runs
 
 
 def draw_pages(
@@ -1591,7 +1638,8 @@ def draw_pages(
 ) -> str | None:
     """Draw every page of pdf into folder as page-<n>.png, n zero-padded to the page count's digits as
     `pdftoppm -png` names them, with at most `workers` pdftoppm processes at once, page 1 first. None when every page
-    is written; otherwise the first failure's detail - the pages not yet started are not drawn.
+    is written; otherwise the first failure's detail - the pages not yet started are not drawn. A process draws one page
+    or, in a long PDF, a few neighbours (page_runs); where such a run fails its pages are drawn one at a time.
 
     on_drawn, when given, hears the count: PagesDrawn(0, n) once pdfinfo has counted n pages, then one more for each
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
@@ -1612,13 +1660,17 @@ def draw_pages(
     if on_drawn is not None:
         on_drawn(PagesDrawn(0, n))
 
-    def one(page: int) -> str | None:
-        """Draw one page unless another page already failed, and count it once written."""
+    def one(page: int, image: memoryview | None) -> str | None:
+        """Keep one page's image, drawing it when there is none, unless another page already failed, and count it once
+        written."""
         nonlocal drawn
         if stop.is_set():
             return None
         dest = folder / ("page-%0*d.png" % (width, page))
-        why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
+        if image is None:
+            why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
+        else:
+            why = _keep_page(image, page, dpi, dest)
         if why is not None:
             stop.set()
             return why
@@ -1628,8 +1680,18 @@ def draw_pages(
                 on_drawn(PagesDrawn(drawn, n))
         return None
 
+    def several(run: range) -> str | None:
+        """Draw the pages of one run; the first failure's detail when one of them cannot be drawn."""
+        together = len(run) > 1 and not stop.is_set()
+        images = draw_run(pdf, run, dpi, deadline, run[0] in cropped) if together else None
+        for page, image in zip(run, images or repeat(None), strict=False):
+            why = one(page, image)
+            if why is not None:
+                return why
+        return None
+
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(one, page) for page in range(1, n + 1)]
+        futures = [pool.submit(several, run) for run in page_runs(n, report, cropped, dpi)]
         failures = [why for why in (f.result() for f in futures) if why is not None]
     return failures[0] if failures else None
 

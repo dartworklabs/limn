@@ -30,7 +30,7 @@ class Ppm:
     pixels: memoryview
 
 
-def parse_ppm(data: bytes) -> Ppm | None:
+def parse_ppm(data: bytes | memoryview) -> Ppm | None:
     """data as a binary PPM (P6) with maxval 255 and exactly width * height * 3 pixel bytes, the image
     `pdftoppm -singlefile` writes to stdout; None for anything else (another magic or maxval, a zero size, short or
     long pixel data), so a failed or garbled page never becomes an image of the wrong size."""
@@ -41,6 +41,20 @@ def parse_ppm(data: bytes) -> Ppm | None:
     if w <= 0 or h <= 0 or maxval != 255 or len(data) - m.end() != w * h * 3:
         return None
     return Ppm(w, h, memoryview(data)[m.end() :])
+
+
+def split_ppms(data: bytes, count: int) -> list[memoryview] | None:
+    """data as `count` PPMs one behind the other, each as parse_ppm takes it: what pdftoppm writes to stdout for that
+    many pages. None when it holds fewer, more, or anything else."""
+    whole, parts, at = memoryview(data), [], 0
+    for _ in range(count):
+        m = _PPM_HEAD.match(whole, at)
+        if m is None:
+            return None
+        end = m.end() + int(m[1]) * int(m[2]) * 3
+        parts.append(whole[at:end])
+        at = end
+    return parts if at == len(data) else None
 
 
 def _chunk(kind: bytes, body: bytes) -> bytes:
