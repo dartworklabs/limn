@@ -1,0 +1,128 @@
+"""A page that cannot be drawn ends with something to read, never with bare paper (docs/handbook/viewer.md §벡터 렌더링).
+
+The server's picture of a page lies under the canvas PDF.js draws, so there is always something to fall back on; these
+tests take away the canvas's side in each way a reader has met, or the picture's, and read what the screen then shows.
+The measure is the shade of the middle of the page in a screenshot (`shade`), because the page itself reports such a
+canvas as drawn. The PDFs are search_pdf's, with a picture written into the page's operators in ASCII, or photo_pdf; the
+server's pictures are made here too, white or with a black block where the PDF has its picture.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_blank_page.py
+"""
+
+import base64
+import struct
+import zlib
+
+from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, long_pages, put_build, search_pdf
+
+from helpers_browser import booted
+
+# Where the PDFs of this file put their picture: points from the page's lower left corner, on US Letter.
+PLACE = "q 400 0 0 400 106 196 cm %s Q"
+# A black picture of 64 x 64 pixels in Group 4 fax coding, which PDF.js needs a decoder for that the viewer does not
+# ship. The first row says 'no white, then 64 black', each other row 'as the one above'; then the end of the block.
+FAX_BITS = "001" + "00110101" + "0000001111" + "0000110111" + "11" * 63 + "000000000001" * 2
+FAX = "%0*X" % (-(-len(FAX_BITS) // 8) * 2, int(FAX_BITS.ljust(-(-len(FAX_BITS) // 8) * 8, "0"), 2))
+UNDECODABLE = PLACE % (
+    "BI /W 64 /H 64 /BPC 1 /CS /G /F [/AHx /CCF] /DP [null << /K -1 /Columns 64 /Rows 64 >>] ID %s> EI" % FAX
+)
+# A JPEG of 16 x 16 dark grey pixels.
+JPEG = (
+    "ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933"
+    "383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffc0000b080010001001011100ffc400150001010000000000"
+    "0000000000000000000006ffc40014100100000000000000000000000000000000ffda0008010100003f009301ffd9"
+)
+
+
+def photo_pdf() -> bytes:
+    """One US Letter page with JPEG over the middle, as an object of its own, the way TeX puts a
+    photo on a page."""
+
+    def stream(entries, data):
+        """A stream object's body."""
+        return b"<< %s /Length %d >>\nstream\n%s\nendstream" % (entries, len(data), data)
+
+    photo = b"/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray"
+    bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>",
+        stream(b"", (PLACE % "/I Do").encode()),
+        stream(photo + b" /Filter /DCTDecode", bytes.fromhex(JPEG)),
+    ]
+    out, offsets = b"%PDF-1.4\n", b""
+    for number, body in enumerate(bodies, 1):
+        offsets += b"%010d 00000 n \n" % len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"xref\n0 6\n0000000000 65535 f \n" + offsets + b"trailer\n<< /Size 6 /Root 1 0 R >>\n"
+    return out + table + b"startxref\n%d\n%%%%EOF\n" % len(out)
+
+
+def page_png(dark: bool) -> bytes:
+    """The server's picture of a page, 1275 x 1650: white, with a black block where PLACE is if dark."""
+
+    def chunk(tag, data):
+        """One chunk of a PNG file."""
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    white = b"\x00" + b"\xff" * 1275
+    row = b"\x00" + b"\xff" * 221 + b"\x00" * 833 + b"\xff" * 221 if dark else white
+    rows = white * 408 + row * 833 + white * 409
+    head = struct.pack(">IIBBBBB", 1275, 1650, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b"")
+
+
+# The mean brightness, 0 to 255, of the middle tenth of an image given as base64 PNG.
+MIDDLE = """async source => {const image = new Image(); image.src = 'data:image/png;base64,' + source; await image.decode();
+  const canvas = document.createElement('canvas'), w = image.width / 10, h = image.height / 10;
+  canvas.width = Math.ceil(w); canvas.height = Math.ceil(h); const context = canvas.getContext('2d');
+  context.drawImage(image, -4.5 * w, -4.5 * h);
+  const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+  return data.filter((_, i) => i % 4 === 0).reduce((sum, v) => sum + v, 0) / (canvas.width * canvas.height);}"""
+DRAWN = "document.querySelector('#p1').classList.contains('drawn')"
+
+
+class BlankPage(SearchBase):
+    """Fourteen pages, the first with DRAWING over the middle, whose picture from the server has a black block there if
+    IS_PICTURE_DARK."""
+
+    DRAWING = UNDECODABLE
+    IS_PICTURE_DARK = True
+
+    def setUp(self):
+        """Put the document on screen as the manuscript's build."""
+        super().setUp()
+        pdf = search_pdf(long_pages(), references=True, drawings={1: self.DRAWING})
+        self.pages_dir = put_build(self.doc, build_dir(self.doc).name, pdf, 14)
+        (self.pages_dir / "page-1.png").write_bytes(page_png(self.IS_PICTURE_DARK))
+
+    def shade(self, page):
+        """How bright the middle of page 1 is on screen: near 0 with its picture or square shown, above 230 where it is bare."""
+        shot = page.locator("#p1").screenshot()
+        reader = page.context.new_page()
+        try:
+            return reader.evaluate(MIDDLE, base64.b64encode(shot).decode())
+        finally:
+            reader.close()
+
+
+class FirstPhotoWebKit(BlankPage):
+    """WebKit's own picture decoder gives back the first picture of a page and of a worker empty, without an error. The
+    server's picture is white here, so that only the canvas can show the photo."""
+
+    BROWSER_ENGINE = "webkit"
+    IS_PICTURE_DARK = False
+
+    def setUp(self):
+        """Put the page with the photo on screen."""
+        super().setUp()
+        put_build(self.doc, "pages-20261001100000", photo_pdf(), 1)
+
+    def test_the_first_photo_of_a_document_is_drawn(self):
+        """The canvas has the photo in it. Browsers offer their decoder on https alone, so the page is opened there."""
+        page = self.view()
+        page.goto("https://viewer.test/")
+        page.wait_for_function(booted(0), timeout=20000)
+        self.assertEqual(page.evaluate("typeof ImageDecoder"), "function")
+        page.wait_for_function(DRAWN)
+        self.assertLess(self.shade(page), 60)

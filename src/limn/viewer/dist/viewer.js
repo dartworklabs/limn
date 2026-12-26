@@ -17147,6 +17147,7 @@ async function loadOutline(doc, gen) {
 }
 
 const PDFJS_VERSION = '__PDFJS_VERSION__';
+const HAS_SOUND_DECODER = !navigator.vendor.startsWith('Apple');
 const VECTOR_CACHE_MAX = 3,
   VECTOR_CACHE_BYTES = 128 << 20;
 const PDF_BYTES = new WeakMap();
@@ -17206,7 +17207,13 @@ async function loadPdfBuild(
   const data = new Uint8Array(await response.arrayBuffer()),
     bytes = data.length;
   if (!current() || signal?.aborted) return null;
-  const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const task = library.getDocument({
+    data,
+    isEvalSupported: false,
+    useWasm: false,
+    enableXfa: false,
+    isImageDecoderSupported: HAS_SOUND_DECODER,
+  });
   const release = () => {
     void task.destroy().catch(() => {});
   };
@@ -25929,7 +25936,13 @@ async function loadRevisionPdf(id, seq, docKey) {
     const lib = VECTOR_PDF.lib || (await importPdfLibrary());
     if (!revisionCurrent(seq, docKey, id)) return;
     lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
-    const loading = lib.getDocument({ data: bytes, isEvalSupported: false, useWasm: false, enableXfa: false });
+    const loading = lib.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+      useWasm: false,
+      enableXfa: false,
+      isImageDecoderSupported: HAS_SOUND_DECODER,
+    });
     setComparisonLoading(loading);
     const pdf = await loading.promise;
     if (!revisionCurrent(seq, docKey, id)) {

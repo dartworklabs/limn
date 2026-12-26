@@ -1065,7 +1065,7 @@ class FrontendVectorLogic(unittest.TestCase):
         in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
-                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap();",
+                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true;",
                 extract_js_fn("vectorCacheKey"),
                 extract_js_fn("cacheVectorDocument"),
                 extract_js_fn("isVectorCached"),

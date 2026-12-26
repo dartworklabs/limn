@@ -32,6 +32,10 @@ import {
   trackVectorOpening,
 } from './state-vector.ts';
 const PDFJS_VERSION = '__PDFJS_VERSION__';
+// Whether PDF.js may decode pictures with the browser's ImageDecoder, which is several times faster than its own decoder.
+// Not in WebKit: in 26.6 the first picture of a page and of each worker comes back empty, without an error, and the page
+// that shows the document's first JPEG stayed white. Trying it out costs the main thread 0.4 s there.
+const HAS_SOUND_DECODER = !navigator.vendor.startsWith('Apple');
 // Multiple documents: holds up to VECTOR_CACHE_MAX recently opened PDF document objects keyed by 'document|build', so
 // switching tabs back draws immediately without re-fetching. Beyond that, the least recently used is closed first
 // (worker memory). An old build of the same document is closed when a new build opens. An open document holds its whole
@@ -101,7 +105,13 @@ async function loadPdfBuild(
   const data = new Uint8Array(await response.arrayBuffer()),
     bytes = data.length; // asked before PDF.js takes the array away to its worker
   if (!current() || signal?.aborted) return null;
-  const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const task = library.getDocument({
+    data,
+    isEvalSupported: false,
+    useWasm: false,
+    enableXfa: false,
+    isImageDecoderSupported: HAS_SOUND_DECODER,
+  });
   const release = () => {
     void task.destroy().catch(() => {});
   };
@@ -220,4 +230,12 @@ async function openVectorDocument() {
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }
-export { PDFJS_VERSION, bootVector, importPdfLibrary, isPdfLibrary, loadPdfBuild, openVectorDocument };
+export {
+  HAS_SOUND_DECODER,
+  PDFJS_VERSION,
+  bootVector,
+  importPdfLibrary,
+  isPdfLibrary,
+  loadPdfBuild,
+  openVectorDocument,
+};
