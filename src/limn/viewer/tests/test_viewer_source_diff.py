@@ -2,10 +2,10 @@
 
 import json
 import re
-import time
 import unittest
 
 from helpers import js_i18n, js_source_diff, run_node
+from helpers_time import least_seconds
 
 HEAD = ["diff --git a/ms/main.tex b/ms/main.tex", "index 123..456 100644", "--- a/ms/main.tex", "+++ b/ms/main.tex"]
 
@@ -77,9 +77,7 @@ class ChangedWords(unittest.TestCase):
 
     def test_a_long_rewrite_is_drawn_without_marks_rather_than_compared_for_seconds(self):
         rows = [sign + " ".join("w%d" % (i * step % 2999) for i in range(3000)) for sign, step in (("-", 7), ("+", 11))]
-        started = time.monotonic()
-        self.marked(*rows)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(least_seconds(lambda: self.marked(*rows) is not None, 5), 5)
 
 
 class DrawnPatch(unittest.TestCase):

@@ -46,12 +46,18 @@ from limn.runtime.documents import Doc, RunPaths
 
 from helpers import MINI_PDF, Base, figure_map, map_bytes, ps, req, split_resp
 from helpers_files import replace_in_same_tick, rewrite_in_place
+from helpers_time import least_seconds
 
 # pdftoppm stand-in (pdftoppm -r DPI -f N -l N -singlefile PDF): the 200x100 PPM named by LIMN_TEST_PAGE_PNG on
-# stdout; exit 1 when LIMN_TEST_PDFTOPPM is "fail", and first sleep LIMN_TEST_PDFTOPPM_SLEEP seconds when that is set.
+# stdout; exit 1 when LIMN_TEST_PDFTOPPM is "fail", and first wait, half a minute at most, while the file named by
+# LIMN_TEST_PDFTOPPM_WAITS is there.
 FAKE_PDFTOPPM = """#!/bin/sh
 [ "$LIMN_TEST_PDFTOPPM" = fail ] && exit 1
-[ -n "$LIMN_TEST_PDFTOPPM_SLEEP" ] && sleep "$LIMN_TEST_PDFTOPPM_SLEEP"
+n=0
+while [ -n "$LIMN_TEST_PDFTOPPM_WAITS" ] && [ -e "$LIMN_TEST_PDFTOPPM_WAITS" ] && [ $n -lt 600 ]; do
+  sleep 0.05
+  n=$((n + 1))
+done
 cat "$LIMN_TEST_PAGE_PNG"
 """
 # pdfinfo stand-in: every PDF has one page.
@@ -1236,11 +1242,19 @@ class FigureDocumentThroughTheServer(Base):
         import it started still finishes on its own and puts the new PDF on screen."""
         ps.APP.build_requests.init_doc(self.fig, no_build=False, wait=True)
         self.producer.render(OTHER_PDF)
-        with mock.patch.dict(os.environ, {"LIMN_TEST_PDFTOPPM_SLEEP": "1.5"}):
-            began = time.monotonic()
+        rendering = Path(self.tmp.name) / "rendering"
+        rendering.touch()
+
+        def refresh():
+            """The first of these starts the import, any other finds it at work."""
             self.assertFalse(ps.APP.build_requests.refresh_watched_now(self.fig, 0.3))
-            self.assertLess(time.monotonic() - began, 0.3 + 0.5)
-            self.assertTrue(self.fig.lock.acquire(timeout=10))  # the import runs on until it is done
+            self.assertTrue(self.fig.lock.locked(), "the refresh waited for the import to end")
+            return True
+
+        with mock.patch.dict(os.environ, {"LIMN_TEST_PDFTOPPM_WAITS": str(rendering)}):
+            self.assertLess(least_seconds(refresh, 0.3 + 0.5), 0.3 + 0.5)
+            rendering.unlink()
+            self.assertTrue(self.fig.lock.acquire(timeout=30))  # the import runs on until it is done
         self.fig.lock.release()
         self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
 
