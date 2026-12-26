@@ -93,8 +93,8 @@ class SlowAnswers(unittest.TestCase):
 
     def test_the_trash_is_asked_for_while_the_list_is_coming(self):
         """The list and the Trash are taken together. The Trash is asked for once the server has begun to send the list -
-        by then it has read the pins - and not a round trip after its last byte, where the page's files stood before it
-        and its loss threw the whole list away."""
+        by then it has read the pins - and not a round trip after its last byte. Its few bytes may stand behind the page's
+        files for longer than a small answer is waited for: its loss would throw the whole list away."""
         got = self.run_line(
             """
             let PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null,DOC='',DEFAULT_DOC='';
@@ -105,8 +105,9 @@ class SlowAnswers(unittest.TestCase):
             loadPins(); await pass(1000); const first=SENT.length;
             SENT[0].head(); SENT[0].piece('[{"id":1}'); await pass(1000); const then=SENT.map(one=>one.url);
             if(!SENT[1])return done({then});
-            SENT[1].head(); SENT[1].piece('{"dropped":[]}'); SENT[1].whole(); await pass(1000); const early=applied.length;
-            SENT[0].piece(',{"id":2}]'); SENT[0].whole(); await pass(0);
+            SENT[0].piece(',{"id":2}]'); SENT[0].whole(); await pass(25000); const early=applied.length;
+            if(SENT[1].ended)return done({early,ended:true});
+            SENT[1].head(); SENT[1].piece('{"dropped":[]}'); SENT[1].whole(); await pass(0);
             done({first,then,early,applied,asked:SENT.length});
             """
             % extract_js_fn("loadPins")

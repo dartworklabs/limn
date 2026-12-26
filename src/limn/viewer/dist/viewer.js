@@ -34971,6 +34971,7 @@ async function loadPins() {
     api('GET /api/pins/dropped', {
       what: '삭제한 핀',
       where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE,
       retry: () => {
         loadPins();
       },

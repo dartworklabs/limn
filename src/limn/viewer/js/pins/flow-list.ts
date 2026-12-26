@@ -58,7 +58,7 @@ import {
   selectSection,
   setSectionSeen,
 } from '../platform/prefs.ts';
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 import {
   drawBanners,
   drawChips,
@@ -259,6 +259,7 @@ async function loadPins() {
     api('GET /api/pins/dropped', {
       what: '삭제한 핀',
       where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE, // the whole list is lost with it: on a thin line it stands behind a page picture or PDF.js
       retry: () => {
         loadPins();
       },
