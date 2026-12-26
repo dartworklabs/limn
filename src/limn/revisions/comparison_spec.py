@@ -3,7 +3,6 @@ the engine the manuscript asks for."""
 
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any
 
 from limn.platform.files import NO_STATE_NAMES, StateNames
 from limn.platform.git import git
@@ -13,7 +12,7 @@ from limn.revisions.context import RevisionContext
 from limn.revisions.engine_service import AskedEngine, EngineName, engine_of_commit, no_engine_asked
 from limn.revisions.git_service import read_git
 from limn.revisions.history_access_service import folder_in_history, in_history, old_side_text
-from limn.revisions.history_parse import REVISION_ID_RE, Json
+from limn.revisions.history_parse import REVISION_ID_RE, HistoryRow
 from limn.revisions.pathspec_service import RevisionDoc, state_folders
 from limn.revisions.range_service import RangeEnds, window_range
 from limn.revisions.refusal_values import (
@@ -95,7 +94,7 @@ def revision_spec(
     base = parents[1]
     blocks: tuple[ScopeItem, ...] = ()
     meta = None
-    extra: list[Any] = []
+    extra: list[object] = []
     if pin is not None:
         sc = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx)
         if isinstance(sc, PinNotInDoc):
@@ -129,7 +128,7 @@ def asked_engine(
     source: str,
     main: Path,
     sha: str,
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     asked: AskedEngine,
     windows: WindowCache | None,
 ) -> EngineName | None:
@@ -157,7 +156,7 @@ def range_spec(
     source: str,
     main: Path,
     paths: tuple[str, ...],
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     commit: str,
     base: str,
     tree_source: str = ".",
@@ -182,7 +181,7 @@ def range_spec(
             return CommitNotRecent()
     if ends.old == commit:
         return EmptyRange()
-    first: list[str] = next((row["parents"][:1] for row in rows if row["id"] == commit), [])
+    first = next((row["parents"][:1] for row in rows if row["id"] == commit), None)
     asked = asked_engine(repo, source, main, commit, rows, engine_asked, windows)
     key = comparison_key(repo, source, main, ends.old, commit, left_out=left_out, asked=asked)
     return RevisionSpec(

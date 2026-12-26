@@ -1,9 +1,8 @@
 """Revision capability assembly."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from limn.platform.images import ASSET_POLICY, ASSET_RESOURCE_POLICY
 from limn.revisions.answer import revision_failure_text
@@ -13,7 +12,7 @@ from limn.revisions.needs import PinQuery
 from limn.revisions.service import RevisionRequests
 from limn.revisions.window_service import WindowCache
 from limn.runtime.documents import Doc
-from limn.web.routes import PathPolicy, PostDocRoute, RouteBundle
+from limn.web.routes import PathPolicy, PostDocRequest, PostDocRoute, RouteBundle
 
 
 @dataclass(frozen=True)
@@ -31,7 +30,7 @@ def assemble_revisions(
     cache: Callable[[], ScopeCache],
     jobs: Callable[[], RevisionJobs],
     history_files: Callable[[Doc], tuple[Path, ...] | None],
-    overlay: Callable[[Doc], dict[str, Any] | None],
+    overlay: Callable[[Doc], Mapping[str, object] | None],
     history_apart: Callable[[Doc], tuple[Path, ...]] = no_history_apart,
     asked_engine: AskedEngine = no_engine_asked,
 ) -> RevisionSubsystem:
@@ -60,14 +59,14 @@ def assemble_revisions(
             asked_engine,
         )
     )
+
+    def start(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """Start a comparison PDF for the guarded request."""
+        return post(request.query, request.body, request.doc, requests, request.actor)
+
     routes = RouteBundle(
         policies={"/api/revision-asset": PathPolicy(ASSET_POLICY, ASSET_RESOURCE_POLICY)},
         get=(lambda request: get(request.path, request.query, request.doc, requests),),
-        post_documents=(
-            PostDocRoute(
-                POST_PATH,
-                lambda request: post(request.query, request.body, request.doc, requests, request.actor),
-            ),
-        ),
+        post_documents=(PostDocRoute(POST_PATH, start),),
     )
     return RevisionSubsystem(requests, routes)

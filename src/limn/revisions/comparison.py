@@ -6,12 +6,13 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from limn.platform.files import NO_STATE_NAMES, StateNames
 from limn.revisions.engine_service import EngineName
 from limn.revisions.refusal_values import LuaNeeded, StepFailed
 from limn.revisions.scope import ScopeItem, ScopeMeta, ScopeRefusal
+from limn.revisions.status_parse import ComparisonEngine
 
 # v2: latexdiff marks inside the document's own text commands (issue #162). v3: a bibliography builds in the sandbox, and
 # a cached failure of a pin's comparison, which a POST does not retry, goes with it. v4: a snapshot leaves out every file
@@ -21,8 +22,6 @@ from limn.revisions.scope import ScopeItem, ScopeMeta, ScopeRefusal
 # v7: a manuscript with errors or missing \include files of its own is compared, which a pin's cached failure would hide.
 # v8: a manuscript that needs XeLaTeX is compared with it, which a pin's cached failure would hide.
 REVISION_CACHE_VERSION = "latex-pdf-v8"
-# The engines a comparison may be made with. LuaLaTeX is none: it runs the manuscript's Lua (docs/adr/0118).
-ComparisonEngine: TypeAlias = Literal["pdflatex", "xelatex"]
 REVISION_FILES_MAX = 4000
 REVISION_TREE_MAX = 256 * 1024 * 1024
 REVISION_FILE_MAX = 64 * 1024 * 1024
@@ -33,8 +32,6 @@ SCOPED_MARK = "scoped"  # empty file in a pin-scoped comparison's cache folder
 REVISION_RANGED_KEEP = 4  # comparisons of a range (issue #188), counted apart so they never evict single-commit ones
 RANGED_MARK = "ranged"  # empty file in a ranged comparison's cache folder
 REVISION_CACHE_TTL = 24 * 3600
-# per-request fields; never stored in a (shared) status. merge_base: a range whose base was on another line (#188)
-SCOPE_META = ("scope", "pin", "source", "hunks", "other", "merge_base")
 
 
 @dataclass(frozen=True)
@@ -98,7 +95,7 @@ def comparison_key(
     it is never served. A range keys the same way with its old side as base, so a range starting at head's first parent
     is the single commit's comparison. Pure."""
     engine = asked or "pdflatex"
-    identity: list[Any] = [REVISION_CACHE_VERSION, str(repo), source, main.as_posix(), base, head, engine, *extra]
+    identity: list[object] = [REVISION_CACHE_VERSION, str(repo), source, main.as_posix(), base, head, engine, *extra]
     if left_out.names:
         identity += ["without", list(left_out.names), left_out.any_case]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()

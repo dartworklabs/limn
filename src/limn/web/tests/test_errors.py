@@ -29,6 +29,7 @@ from limn.pins.location.service import PinLocationService
 from limn.platform.diagnostics import BoundedDiagnostics
 from limn.revisions import refusal_values
 from limn.revisions.answer import RANGE_REJECTIONS, REVISION_FAILURES, SCOPE_REJECTIONS, scope_http_error
+from limn.revisions.jobs import UNEXPECTED_FAILURE
 from limn.security.access import Principal
 from limn.security.application import SecurityApplication
 from limn.security.guidance import UNAUTHENTICATED
@@ -132,13 +133,14 @@ def input_rejections(tree):
 @functools.cache
 def emitted_reasons():
     """Every reason code the server can put in an error body or error status: HTTPError reason= literals, the
-    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables and error
-    dict literals."""
+    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables, a
+    comparison's UNEXPECTED_FAILURE and error dict literals."""
     codes = (
         {reason for _, _, reason in SCOPE_REJECTIONS.values()}
         | {reason for _, _, reason in RANGE_REJECTIONS.values()}
         | {reason for _, reason in REVISION_FAILURES.values()}
         | {reason for _, reason in PICK_REFUSALS.values()}
+        | {UNEXPECTED_FAILURE.reason}
     )
     for _, tree in parsed():
         codes |= {c for _, r in http_error_calls(tree) + input_rejections(tree) for c in _codes(r)}
