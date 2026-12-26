@@ -30,6 +30,7 @@ from hypothesis import given, strategies as st
 from limn.builds import document_store
 from limn.pins import store
 from limn.pins.editing.rules import PinOutsideTree
+from limn.pins.idem import keyed_pin
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import line_anchors
 from limn.pins.model import TrashedPin, parse_pin
@@ -462,6 +463,59 @@ class MaintainTest(StoreBase):
             self.assertIn(trash, [data for name, data in left.items() if name.startswith("pins.dropped.jsonl")])
             if left["pins.md"] != b"old":
                 self.assertNotEqual(left["pins.jsonl"], live)
+
+
+# What a stored key or a field near it may be: two keys, one with every class of character, and values that are none.
+KEYS = ("q-7f3a9c2e1b4d5a6c", "AZaz09_-AZaz09_-")
+KEY_LIKE = st.sampled_from([*KEYS, KEYS[0][:-1], KEYS[0] + "x", None, 7])
+
+
+def key_row(pid: int, key: object, note: str, spelled: bool) -> bytes:
+    """The stored line of pin pid with this key and note; spelled writes the key's letters as JSON escapes, as an editor
+    of the file may."""
+    line = json.dumps({"id": pid, "note": note, "idem": key}, ensure_ascii=False)
+    if spelled and isinstance(key, str):
+        line = line.replace(json.dumps(key), '"%s"' % "".join("\\u%04x" % ord(c) for c in key))
+    return line.encode()
+
+
+KEY_ROWS = st.lists(st.tuples(KEY_LIKE, st.one_of(ANY_TEXT, st.sampled_from(KEYS)), st.booleans()), max_size=6)
+
+
+class HoldingTest(StoreBase):
+    """read_holding: the look-up of an idempotency key among the stored pins without a parse of all of them."""
+
+    def counted(self) -> tuple[PinStore, list[object]]:
+        """The store with parses that note every line they are asked for, and those notes."""
+        asked: list[object] = []
+
+        def noted(parse):
+            """parse, which notes what it is given."""
+            return lambda r: (asked.append(r), parse(r))[1]
+
+        return replace(self.store, parse=noted(parse_rec), parse_trashed=noted(parse_trash)), asked
+
+    def test_only_the_lines_with_the_key_are_parsed(self):
+        """Of two hundred live pins and as many in the Trash, each with a key of its own, one of each is parsed: the
+        history of closed and removed pins grows for ever, and every new pin asks."""
+        rows = [{"id": n, "note": "n", "idem": "key-%016d" % n} for n in range(1, 401)]
+        self.store.files.pins_jsonl.write_text(dump_jsonl(rows[:200]), encoding="utf-8")
+        self.store.files.dropped.write_text(dump_jsonl(rows[200:]), encoding="utf-8")
+        counted, asked = self.counted()
+        self.assertEqual([p.core.id for p in counted.read_holding("key-%016d" % 7)[0]], [7])
+        self.assertEqual([e.pin.core.id for e in counted.read_holding("key-%016d" % 307)[1]], [307])
+        self.assertEqual(len(asked), 2)
+
+    @given(live=KEY_ROWS, dropped=KEY_ROWS)
+    def test_the_key_is_held_by_the_same_pin_as_in_a_full_read(self, live, dropped):
+        """Whatever the notes hold and however the key is spelled in the file, with damaged lines between."""
+        for path, rows, first in ((self.store.files.pins_jsonl, live, 1), (self.store.files.dropped, dropped, 50)):
+            lines = [key_row(first + n, *row) for n, row in enumerate(rows)]
+            path.write_bytes(b"\n".join([*lines, b"{", b"\xff" + KEYS[0].encode(), b""]))
+        with redirect_stderr(io.StringIO()):
+            every = self.store.read_pins()[0], self.store.read_dropped()[0]
+            for key in KEYS:
+                self.assertEqual(keyed_pin(key, *self.store.read_holding(key)), keyed_pin(key, *every))
 
 
 class LockTest(StoreBase):

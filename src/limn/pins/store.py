@@ -130,6 +130,13 @@ def line_text(line: bytes) -> tuple[str, bool]:
         return line.decode("utf-8", errors="replace"), False
 
 
+def may_hold(line: bytes, word: str) -> bool:
+    """May a string of this stored line hold word (ASCII letters, digits, '_' and '-')? Such a word stands in JSON as
+    itself; only a line written by hand can spell one of its characters as an escape, and that begins with \\u00. So
+    False is certain, and True means that the line has to be parsed."""
+    return word.encode("ascii") in line or b"\\u00" in line
+
+
 def line_value(text: str, parse: Callable[[object], Parsed | Broken]) -> tuple[Parsed | Broken, bool]:
     """(what one non-blank line of a pin file parses to, whether that is a function of the line's text alone).
 
@@ -286,6 +293,7 @@ class PinReader:
         path: Path,
         parse: Callable[[object], Parsed | Broken],
         kept: KeptLines[Parsed | Broken] | None = None,
+        word: str | None = None,
     ) -> tuple[list[Parsed], list[int]]:
         """(what each readable line of a JSONL file parses to, damaged line numbers); a missing file is ([], []). Takes
         no lock. FileNotFoundError, naming the file, when its folder is missing too: then the state folder went away
@@ -302,7 +310,10 @@ class PinReader:
         With kept, a line whose text was in the last read through it is answered with the value kept for it instead
         of being parsed (KeptLines.values), and what is kept becomes this read's lines - none for a missing file.
         The answer is the same either way; the lists are the caller's own, the values in them are shared. kept must
-        be the one that serves this parse."""
+        be the one that serves this parse.
+
+        With word, only the lines that may hold it are read at all (may_hold); every other line is neither parsed nor
+        numbered. Not together with kept, which must see the whole file."""
 
         def fresh(line: str) -> tuple[Parsed | Broken, bool]:
             """One line's value by this read's parse, and whether it may be kept (line_value)."""
@@ -316,7 +327,10 @@ class PinReader:
             if kept is not None:
                 kept.values((), fresh)
             return [], []
-        numbered = [(i, text, intact) for i, (text, intact) in enumerate(map(line_text, stored), 1) if text.strip()]
+        asked = [(i, line) for i, line in enumerate(stored, 1) if word is None or may_hold(line, word)]
+        numbered = [
+            (i, text, intact) for i, (text, intact) in ((i, line_text(line)) for i, line in asked) if text.strip()
+        ]
         texts = [text for _, text, _ in numbered]
         values = [fresh(t)[0] for t in texts] if kept is None else kept.values(texts, fresh)
         out: list[Parsed] = []
@@ -344,6 +358,16 @@ class PinReader:
         """The Trash entries, parsed, and the Trash file's broken line numbers, as read_jsonl(). Takes no lock: only a
         file that finished an atomic replace is ever read, so a reader never sees a half-written Trash."""
         return self.read_jsonl(self.files.dropped, self.parse_trashed)
+
+    def read_holding(self, word: str) -> tuple[list[Pin], list[TrashedPin]]:
+        """The live pins and the Trash entries whose stored line may hold word, ASCII letters, digits, '_' and '-' as
+        an idempotency key is, in file order: every record with word in any of its strings, and perhaps others, so the
+        caller still compares. What a lookup by such a word costs is then the reading of the two files and the parse of
+        the few lines that hold it, not of every pin that was ever closed. Takes no lock and never re-syncs."""
+        return (
+            self.read_jsonl(self.files.pins_jsonl, self.parse, word=word)[0],
+            self.read_jsonl(self.files.dropped, self.parse_trashed, word=word)[0],
+        )
 
     def snapshot(self) -> list[Pin]:
         """Return saved pins under the transaction lock; positions and revisions always describe durable records."""

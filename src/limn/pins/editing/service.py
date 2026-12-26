@@ -201,7 +201,7 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
 
     with ctx.store.lock:  # re-entrant: the key lookup and the transaction that creates the pin hold it together
         if request.idem is not None:
-            held = _key_holder(ctx, ctx.store.read_pins()[0], request.idem)
+            held = _key_holder(ctx, request.idem)
             if held is not None:
                 return PinReplayed(held)
         out = ctx.store.transact(fn)[1]
@@ -215,7 +215,7 @@ def _held_or(ctx: PinContext, key: str | None, refusal: SourceChanged) -> PinRep
     if key is None:
         return refusal
     with ctx.store.lock:
-        held = _key_holder(ctx, ctx.store.read_pins()[0], key)
+        held = _key_holder(ctx, key)
     return refusal if held is None else PinReplayed(held)
 
 
@@ -227,11 +227,12 @@ def _suggestion_refused(request: AddRequest, D: Doc, lines: Sequence[str]) -> Ad
     return None if isinstance(decided, Suggestion) else decided
 
 
-def _key_holder(ctx: PinContext, pins: Sequence[Pin], key: str) -> int | None:
+def _key_holder(ctx: PinContext, key: str) -> int | None:
     """The id of the pin that already holds idempotency key `key`: among the live pins as stored, then the Trash
     entries still restorable now (an expired entry, like a purged one, holds no key). Called under the pin lock every
-    pin and Trash write also holds, so no create, drop, restore or purge lands between this lookup and the create."""
-    trash, _ = ctx.store.read_dropped()
+    pin and Trash write also holds, so no create, drop, restore or purge lands between this lookup and the create. Only
+    the stored lines that may hold the key are parsed (PinReader.read_holding)."""
+    pins, trash = ctx.store.read_holding(key)
     return keyed_pin(key, pins, unexpired(trash, ctx.trash_days, ctx.epoch()))
 
 
@@ -507,7 +508,7 @@ class PinEditing:
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "add", document_authority_target(D))
         with ctx.store.lock:
-            return _key_holder(ctx, ctx.store.read_pins()[0], key)
+            return _key_holder(ctx, key)
 
     def edit_pin(
         self,
