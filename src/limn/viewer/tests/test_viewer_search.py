@@ -481,7 +481,8 @@ class SearchLogic(unittest.TestCase):
         back would take a word apart. Where a line holds an rtl item, a jump back is a cut only when it is wider than the
         font, as a jump ahead is. PDF.js calls the digits and the full stop in Hebrew text ltr, and a stretched word space
         comes close to the font's size: neither is a cut. A number further out in the margin than that is one, after an
-        English line that holds a Hebrew word too."""
+        English line that holds a Hebrew word too. What stands apart is read as a word of its own, so the number is not
+        run into the word before it."""
 
         def item(text, x, width, direction="ltr", eol=False):
             transform = [10, 0, 0, 10, x, 700]
@@ -504,7 +505,7 @@ class SearchLogic(unittest.TestCase):
         self.assertEqual(
             node_json(self, js),
             [
-                [reads + "12.", False, 358],
+                [reads + " 12.", False, 358],
                 ["5", False, 342.9],
                 ["the word ", False, 72],
                 [reads + " stands", False, 115],
@@ -978,6 +979,48 @@ class SearchLogic(unittest.TestCase):
             with self.subTest(name):
                 queries = [one + " " + two, two + " Limn 2.1 " + three, two + " " + one]
                 self.assertEqual([len(hits) for hits in self.read(items, queries)[1]], [1, 1, 0])
+
+    def test_right_to_left_text_set_letter_by_letter_is_found_by_its_words(self):
+        """LuaLaTeX sets each letter of Hebrew or Arabic by itself, and PDF.js tells no space between two words of it. A
+        phrase is found as it is typed, from one line into the next - the first set in from the right edge, the last short
+        of the left one - and a word's points need not be typed."""
+        first, second = "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5\u05d6", "\u05d7\u05d8\u05d9\u05da \u05db\u05dc"
+        lines = [(480, first), (500, second), (500, first), (500, second)]
+
+        def letters(number, right, text):
+            """A line of full words from its right end to x 100, but for the last one, each letter an item."""
+            out, x = [], right
+            words = text.split()
+            while x > (100 if number < 3 else 300):
+                for word in words:
+                    for letter in word:
+                        x -= 5
+                        out.append((letter, x))
+                    x -= 2.5
+            low = min(x for _, x in out)
+            pull = (low - 100) / (len(out) - 1) if number < 3 else 0
+            return [
+                {
+                    "str": letter + ("\u05b8" if letter == "\u05d3" else ""),
+                    "dir": "rtl",
+                    "transform": [10, 0, 0, 10, x - pull * at, 700 - 12 * number],
+                    "width": 5 + min(pull, 0),
+                    "hasEOL": at == len(out) - 1,
+                }
+                for at, (letter, x) in enumerate(out)
+            ]
+
+        items = [item for number, (right, text) in enumerate(lines) for item in letters(number, right, text)]
+        queries = [first, first + " " + second, second + " " + first, first.replace(" ", "")]
+        within, over, back, joined = (len(hits) for hits in self.read(items, queries)[1])
+        self.assertGreater(within, 3)
+        self.assertEqual((over, back, joined), (2, 1, 0))
+
+    def test_a_word_set_wide_is_found_where_a_kern_brings_two_of_its_letters_together(self):
+        """A pair among single letters is part of the word; where pairs are many they are words of their own."""
+        lines = [("wa l l s o f s t o n e", 72, 300, 700), ("it is a no go", 72, 300, 600)]
+        want = {"walls of stone": 1, "walls": 1, "wall sof": 1, "itis": 0, "it is a no go": 1}
+        self.assertEqual(self.counts(lines, list(want)), want)
 
     def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):
         """A mark that stands clear of its item's text - [12], 3., (b), a bullet - makes the line two pieces, as a table's

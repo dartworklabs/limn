@@ -177,3 +177,33 @@ def test_a_box_around_a_row_with_text_of_its_own_is_not_taken_for_a_turned_one()
     assert len(page.turned()) == 1  # a text turned upright,
     page.box(row, LEFT, BASE, 0.0, 0.0, 0.0, kind="$")
     assert page.turned() == {}  # but not with a formula beside it
+
+
+@pytest.mark.parametrize("engine", ["LuaTeX", "pTeX"])
+def test_text_set_down_the_page_is_found_in_the_rows_it_is_recorded_as(engine):
+    """A column 600 high and the fifth from the right, 10 points each, is the fifth row of a text 600 wide. The numbers
+    are those both engines record for a text block 450 wide that starts at (75, 90)."""
+    page = Page()
+    if engine == "LuaTeX":  # both boxes by their tops, the inner one as high above the outer as that is wide
+        outer = page.box(page.sheet, 75.0, 90.0, 450.0, 600.0, 0.0, kind="[")
+        held = page.box(outer, 75.0, 90.0 - 450.0, 600.0, 450.0, 0.0, kind="[")
+        row = held.h + 100.0, held.v + 45.0
+    else:  # the inner box by its foot, on a page turned about the point an inch from its two edges
+        outer = page.box(page.sheet, 75.0, 730.0, 450.0, 680.0, 0.0, kind="[")
+        page.box(outer, 75.0, 66.0, 450.0, 12.0, 0.0, kind="[")
+        held = page.box(outer, 90.0, 144.0 - 75.0, 600.0, 450.0, 0.0, kind="[")
+        row = held.h + 100.0, 144.0 - (75.0 + 450.0 - 45.0)
+    (turned,) = page.turned().values()
+    assert turned.held is held
+    letter = Area(475.0, 190.0, 485.0, 200.0)  # the middle of the fifth column is 45 points left of the right edge, 525
+    assert turned.holds(letter)
+    back = turned.undone(letter)
+    assert (back.left, back.right, (back.top + back.bottom) / 2) == pytest.approx((row[0], row[0] + 10, row[1]))
+
+
+def test_a_column_in_a_box_as_wide_is_not_set_down():
+    """An ordinary column in a box of its own size stands where the record has it."""
+    page = Page()
+    outer = page.box(page.sheet, LEFT, BASE, 200.0, 200.0, 0.0, kind="[")
+    page.box(outer, LEFT, BASE, 200.0, 200.0, 0.0, kind="[")
+    assert page.turned() == {}

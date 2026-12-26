@@ -133,6 +133,35 @@ def test_a_file_that_is_not_synctexs_tells_nothing(tmp_path):
         assert read_pages(path) == PagesRecord()
 
 
+def sides(tmp_path, body):
+    """The boxes recorded at their right edge (PagesRecord.from_right) of a SyncTeX file whose one page holds `body`."""
+    path = tmp_path / "main.synctex.gz"
+    path.write_bytes(gzip.compress((HEAD.replace("Output", "Unit:65781\nOutput") + sheet(1, body)).encode()))
+    return [tuple(round(number) for number in box) for box in read_pages(path).from_right.get(1, ())]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("(1,30:90,20:80,8,2\nx1,30:70,20\ng1,30:10,20\n)\n", [(22, 90, 80)]),
+        ("(1,30:10,20:80,8,2\nx1,30:30,20\ng1,30:90,20\n)\n", []),
+        ("(1,30:10,20:80,8,2\n(1,30:2,20:6,8,2\nx1,30:4,20\n)\nx1,30:30,20\n)\n", []),
+        ("(1,30:90,20:80,8,2\n(1,30:90,20:9,8,2\nx1,30:86,20\n)\nx1,30:70,20\n)\n", [(22, 90, 80), (22, 90, 9)]),
+        ("(1,30:10,20:80,8,2\nh1,30:10,20:80,8,2\n)\nx1,30:4,20\n", []),
+    ],
+    ids=["from the right", "from the left", "a list's label", "a box in a box", "nothing beside its edge"],
+)
+def test_a_box_is_recorded_at_its_right_edge_when_all_of_it_stands_left_of_there(tmp_path, body, expected):
+    """A box laid from the left has something right of its place, whatever hangs out on the left of it."""
+    assert sorted(sides(tmp_path, body), reverse=True) == expected
+
+
+def test_no_box_is_missed_where_the_file_is_read_in_blocks(tmp_path):
+    """The file is read a mebibyte at a time, and a block may end inside a box."""
+    row = "(1,30:90,20:80,8,2\ng1,30:90,20\nh1,30:90,20:9,0,0\nx1,30:70,20\n)\n"
+    assert len(sides(tmp_path, row * 40000)) == 40000
+
+
 LINES = st.sampled_from(
     ["{1", "}1", "{2", "}2", "[1,4:0,0:0,0,0", "(1,4:0,0:0,0,0", "(1,3:0,0:0,0,0", "]", ")", "x1,4:0,0"]
 )

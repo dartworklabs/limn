@@ -9811,7 +9811,8 @@ function searchFold(text) {
           .toLowerCase()
           .replace(/\u03C2/g, '\u03C3')
           .replace(/\u00DF/g, 'ss')
-          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF\uFFFD]/g, '')
+          .replace(/[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u0640\u064B-\u065F\u0670]/g, '')
           .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
           .replace(/[\u2010-\u2015\u2212]/g, '-')
           .replace(/\s+/g, ' ');
@@ -9960,6 +9961,8 @@ function searchLines(items) {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines = [];
+  const isNewWord = (box, next) =>
+    box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
   rows.forEach((written) => {
     const rowItems = searchReading(written);
     const mine = [];
@@ -10008,6 +10011,8 @@ function searchLines(items) {
                 (rightToLeft ? pieceBox.size : 0)))
         )
           end();
+        if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
+          raw += ' ';
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
@@ -10391,16 +10396,23 @@ function searchSpaced(text) {
   const letters = text.split(' ');
   if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
     return letters.join(SEARCH_BREAK.CJK);
-  return text.replace(
-    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
-    (_run, head, word) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
-  );
+  const run = /(^| )((?:\p{L}|\p{Script=Latin}{2})(?: (?:\p{L}|\p{Script=Latin}{2})){2,})(?= |$)/gu;
+  return text.replace(run, (whole, head, word) => {
+    const parts = word.split(' '),
+      pairs = parts.filter((part) => /../u.test(part)).length;
+    return pairs * 3 > parts.length || (pairs && parts.length < 4) ? whole : head + parts.join(SEARCH_BREAK.CJK);
+  });
 }
 function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    page = text.map((index) => lines[index]),
+    letters = text.map((index) => lines[index].t).join(''),
+    leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
+    page = text.map((index) => {
+      const { box } = lines[index];
+      return leftward && box ? { ...lines[index], box: { ...box, x0: -box.x1, x1: -box.x0 } } : lines[index];
+    }),
     edges = searchEdges(page),
     wide = searchWide(page),
     rows = new Array(lines.length);

@@ -797,6 +797,28 @@ def bbox_report(*words):
     return '<page width="595" height="842">\n%s</page>\n' % rows
 
 
+def test_letters_set_down_a_column_are_one_word_up_to_a_stop():
+    """Japanese set from the top of the page down: pdftotext gives each letter as a word whose box reaches over the next
+    one's, and a stop in the form it has in such a text. A letter of the next column, and one of a row below in a table, is
+    another word."""
+    column = [(500, 100 + 10 * at, 510, 114 + 10 * at, letter) for at, letter in enumerate("壁の温度︑熱は")]
+    words = source.printed_words(bbox_report(*column, (480, 100, 490, 114, "窓")))
+    assert [(word.text, word.top, word.bottom) for word in words] == [
+        ("壁の温度、", 100.0, 154.0),
+        ("熱は", 150.0, 174.0),
+        ("窓", 100.0, 114.0),
+    ]
+    cells = [(500, 100 + 16 * at, 510, 114 + 16 * at, letter) for at, letter in enumerate("壁窓")]
+    assert [word.text for word in source.printed_words(bbox_report(*cells))] == ["壁", "窓"]
+
+
+def test_the_quote_of_text_set_down_a_column_has_its_letters_side_by_side(monkeypatch, tmp_path):
+    """pdftotext prints each letter of such a text on a line of its own."""
+    monkeypatch.setattr(source, "cropped_text", lambda *_: "壁\nの\n\n温\n度\n︑\n12.5\n窓 heat\n")
+    text = source.region_text(tmp_path / "x.pdf", 1, 0.0, 0.0, 9.0, 9.0, source.PageWordsCache())
+    assert text == "壁の温度、\n12.5\n窓 heat"
+
+
 def page_words_tool(monkeypatch, answers):
     """Stand in for `pdftotext -bbox`: each start takes the next of answers - a report printed with exit status 0,
     an exception to raise, or (status, report) - and records the page it was asked for; returns that list."""

@@ -66,6 +66,13 @@ def test_a_head_that_stands_on_many_lines_is_told_none():
     assert {tuple(line for _, line in each.at) for each in fewer} == {(2, 4, 6, 8)}
 
 
+def test_what_a_command_in_a_heading_takes_for_itself_is_none_of_its_words():
+    """A heading of one word is told by that word whole, whatever colours it or names it."""
+    for heading in ("\\color[RGB]{0,0,0}冬季分析", "\\textcolor{blue}{冬季分析}", "冬季分析\\label{sec:winter}"):
+        lines = ["\\begin{document}", "\\section{%s}" % heading, "Text.", "\\end{document}"]
+        assert [each.at for each in lines_of_head(order_of(lines), words("冬季分析", 3))] == [((1, 2),)], heading
+
+
 SLIDES = [
     "\\title{Heat loss through walls}",
     "\\begin{document}",
