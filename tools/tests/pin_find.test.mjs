@@ -34,6 +34,17 @@ test('a Greek word is found whichever of its two small sigmas or its capital is 
   ];
   for (const query of ['λόγος', 'ΛΌΓΟΣ', 'λόγοσ']) assert.deepEqual(keys(query, texts), [['small', 'capital']], query);
 });
+test('a German word with a sharp s is found by the two letters its capitals have, and by its own', () => {
+  const texts = [
+    { key: 'small', text: 'die Straße' },
+    { key: 'capital', text: 'DIE STRASSE' },
+  ];
+  for (const query of ['Straße', 'STRASSE', 'strasse', 'STRAẞE'])
+    assert.deepEqual(keys(query, texts), [['small', 'capital']], query);
+  const { t, at } = searchFold('aßb');
+  assert.equal(t, 'assb');
+  assert.deepEqual(at, [0, 1, 1, 2, 3]);
+});
 test('a number finds its pin and the texts that name it, and a mark before it only whole numbers', () => {
   assert.deepEqual(keys('12'), [['id', 't:0']]);
   for (const query of ['#12', 'No. 12', 'no.12', 'No 12']) assert.deepEqual(keys(query), [['id']], query);

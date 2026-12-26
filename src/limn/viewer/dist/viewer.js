@@ -9727,6 +9727,7 @@ function searchFold(text) {
           .normalize('NFKC')
           .toLowerCase()
           .replace(/\u03C2/g, '\u03C3')
+          .replace(/\u00DF/g, 'ss')
           .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
           .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
           .replace(/[\u2010-\u2015\u2212]/g, '-')

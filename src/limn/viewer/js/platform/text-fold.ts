@@ -1,11 +1,11 @@
 /** Text as the viewer's finds compare it, with the way back to the text it came from (the page search, the pin list's
  * find, a quote looked up again on a page). */
 // The text as it is matched: Unicode NFKC (Hangul jamo composed, a letter and its combining mark joined, ligatures and
-// full-width forms unfolded), lower case (Greek's final sigma as the other one, which its capital reads as), curly
-// quotes and dashes as ' " and -, soft hyphens and zero-width marks dropped, every run of white space one space;
-// control characters dropped (the flow's break marks, searchFlow, never come from a page). Returns {t, at}: the folded
-// text and, for each of its UTF-16 units, the index in the given text where the cluster it came from starts, then its
-// length - so a match in t maps back to a run of the text. Pure.
+// full-width forms unfolded), lower case (Greek's final sigma as the other one and the German sharp s as ss, which
+// their capitals read as), curly quotes and dashes as ' " and -, soft hyphens and zero-width marks dropped, every run
+// of white space one space; control characters dropped (the flow's break marks, searchFlow, never come from a page).
+// Returns {t, at}: the folded text and, for each of its UTF-16 units, the index in the given text where the cluster it
+// came from starts, then its length - so a match in t maps back to a run of the text. Pure.
 function searchFold(text: string): { t: string; at: number[] } {
   const plain: Record<string, string> = {
       '\u2018': "'",
@@ -29,6 +29,7 @@ function searchFold(text: string): { t: string; at: number[] } {
           .normalize('NFKC')
           .toLowerCase()
           .replace(/\u03C2/g, '\u03C3')
+          .replace(/\u00DF/g, 'ss')
           .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
           .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
           .replace(/[\u2010-\u2015\u2212]/g, '-')
