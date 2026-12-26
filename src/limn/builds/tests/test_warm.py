@@ -902,6 +902,43 @@ class Warm(unittest.TestCase):
                 self.assertIsInstance(self.tracked(), BuildOk)
                 self.assertEqual(self.latexmk_runs()[-2:], starts)
 
+    def test_the_bibliography_a_run_printed_is_published_with_its_pages(self):
+        """A run that prints the .bbl of the last one starts no bibtex, so its .fls tells: listed there, the .bbl goes with
+        the pages; one that lies in the copy unread does not."""
+        self.tracked()
+        for printed, inputs in ((True, "INPUT main.bbl\\n"), (False, "")):
+            with self.subTest(printed):
+                (self.D.out / "main.bbl").write_text("\\bibitem{a}", encoding="utf-8")
+                self.edit("A" if printed else "B", "B" if printed else "C")
+                res = self.tracked(LIMN_TEST_INPUTS=inputs)
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual((self.D.dir / res.build / "main.bbl").exists(), printed)
+
+    def test_the_second_run_of_a_misled_build_makes_way_too(self):
+        """A run that failed over an old byproduct is made again from nothing. When that one stands still and the manuscript
+        is edited meanwhile, the build starts over with the new text, as it does for a first run."""
+        self.tracked()
+        self.edit("A", "B")
+        runs: list[str] = []
+
+        def latexmk(cmd, cwd, timeout, give_up, **how):
+            """Fails over main.aux, then stands still while the manuscript is edited, then ends well."""
+            runs.append((cwd / "main.tex").read_text(encoding="utf-8").count("C") * "new " + "text")
+            if len(runs) == 1:
+                (cwd / "main.log").write_text("./main.aux:1: Undefined control sequence.\nl.1 \\x\n", encoding="utf-8")
+                return 12, "failed", False
+            if len(runs) == 2:
+                self.edit("B", "C")
+                os.utime(self.D.main, (time.time() + 5, time.time() + 5))
+                return None, "stood still", give_up(latex_build.STILL_S)
+            for suffix in (".pdf", ".synctex.gz", ".aux", ".log"):
+                (cwd / ("main" + suffix)).write_text("made", encoding="utf-8")
+            return 0, "Run number 1 of rule 'pdflatex'\n", False
+
+        with mock.patch.object(latex_build, "run_logged", side_effect=latexmk):
+            self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertEqual(runs, ["text", "text", "new text"])
+
     def test_an_old_recorder_file_is_not_published_with_a_new_pdf(self):
         """A run that made a PDF and left the last run's .fls in the copy did not say what it read. Published, that .fls
         would stand for this build, and an edit of a file it does not name would be skipped."""
