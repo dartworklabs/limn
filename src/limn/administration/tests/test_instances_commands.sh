@@ -344,6 +344,24 @@ chmod +x "$T/notailscaled/tailscale"
 chk "status says that no tailnet entry leads to the instance" "'$PV' status off-t | has -F '(serve: none)'"
 chk "...but not when tailscale does not answer, or not in time" \
     "PATH='$T/notailscaled:$PATH' '$PV' status off-t 2>/dev/null | has -F '(serve: unknown, tailscale does not answer)' && STUB_TS_HANG=1 ends_in 25 '$PV' status off-t 2>/dev/null | has -F '(serve: unknown'"
+# A loss of power right after a change must not leave an empty config: its bytes are on the disk before it gets its name.
+mkdir -p "$T/syncs"
+cat > "$T/syncs/sync" << STUB
+#!/usr/bin/env bash
+[[ "\$1" != *.new.* ]] || { [[ -z "\${STUB_SYNC_FAILS:-}" ]] || exit 1; grep -h ^MANUSCRIPT "\$1" >> "$T/synced"; }
+exit 0
+STUB
+chmod +x "$T/syncs/sync"
+mkdir -p "$T/ms-sync"
+printf '# Notes\n' > "$T/ms-sync/notes.md"
+sync_add() { PATH="$T/syncs:$PATH" "$PV" add on-disk --manuscript "$T/ms-sync" --doc notes=Notes:notes.md --port 19141 --ts-port 19041 --no-start; }
+(export STUB_SYNC_FAILS=1; sync_add) > /dev/null 2>&1
+rc=$?
+chk "a config that cannot be written to the disk is refused and leaves no part of itself" \
+    "[[ $rc -ne 0 && ! -e '$T/src/on-disk.env' ]] && ! ls -A '$T/src/' | has -F '.new.'"
+sync_add > /dev/null 2>&1
+chk "a config is on the disk before it gets its name" "[[ -e '$T/src/on-disk.env' ]] && grep -q '^MANUSCRIPT' '$T/synced'"
+"$PV" remove on-disk > /dev/null 2>&1
 out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
 rc=$?
 chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \
