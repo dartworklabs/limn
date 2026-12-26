@@ -395,9 +395,9 @@ def after_rc(mode: int) -> str:
 
 
 def latexmk_args(D: BuildDoc, magic: int | None, root: Path | None = None) -> tuple[str, ...]:
-    """The switches latexmk runs D's build with - with root, those a build of that tree would have. latexmk reads its rc files (system, user, then the project's in the
-    folder it runs in) before its switches, so -pdf undoes the engine a manuscript's latexmkrc chose. Without a project
-    rc the switches are -pdf and LATEXMK_SWITCHES, as they always were - or -pdfxe or -pdflua when the main file's
+    """The switches latexmk runs D's build with - with root, those a build of that tree would have. latexmk reads its rc
+    files (system, user, then the project's in the folder it runs in) before its switches, so -pdf undoes the engine a
+    manuscript's latexmkrc chose. Without a project rc the switches are -pdf and LATEXMK_SWITCHES, as they always were - or -pdfxe or -pdflua when the main file's
     engine line (magic, as magic_mode read it) names XeLaTeX or LuaLaTeX. With one, after_rc's -e code takes -pdf's
     place, its mode for an rc that sets none from that line too, and latexmk_env has latexmk read its rc files through
     ENGINE_RC_FILE, so the machine's $pdf_mode never chooses the engine (a system rc with $pdf_mode = 4 would otherwise
@@ -886,8 +886,8 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path 
         """A style file's bytes in root - in the copy when only the copy has it: a run made it - or its stat elsewhere."""
         if not f.startswith(copy + os.sep):
             return _stat_token(f)
-        in_copy = _copy_digest(D)
-        return (in_copy(Path(f)) if root == D.build else file_digest(_in_tree(D, Path(f), root))) or in_copy(Path(f))
+        rel = f[len(copy) + 1 :]
+        return (file_digest(root / rel) if root != D.build else None) or _copy_digest(D)(D.build / rel)
 
     chosen = _rc_paths(D, root)
     rc = [("%s=%s" % (role, as_copied(f) if f else "-"), _rc_token(f) if f else None) for role, f in chosen]
@@ -1036,22 +1036,32 @@ def _sought_in_copy(D: BuildDoc, reads: warm.Reads) -> Mapping[str, frozenset[st
     return sought_files(D, reads, texts)
 
 
+def _there_in_copy(
+    D: BuildDoc, wanted: Mapping[str, frozenset[str]], until: int | None = None
+) -> dict[str, tuple[int, int]]:
+    """files_there of D's build copy, without what a run made: only files the manuscript has too. One that a link leads
+    to from there and not, or not so, from the copy is given as the manuscript has it."""
+    found: dict[str, tuple[int, int]] = {}
+    for rel, seen in files_there(D.build, wanted, until).items():
+        own = file_there(D.src / rel)
+        if own is not None:
+            found[rel] = seen if _links_as_the_manuscript(D, rel) else own
+    return found
+
+
 def _seen_unread(D: BuildDoc, made: warm.Reads, began: int) -> warm.FilesThere | None:
     """Which files the run that read `made` would have read, had it looked for nothing before them, were in the copy
     when it began at the change time `began`: the manuscript's, none that a run made. None when they are too many to
     look for."""
     wanted = _sought_in_copy(D, made)
-    if wanted is None:
-        return None
-    there = files_there(D.build, wanted, until=began)
-    return {rel: seen for rel, seen in there.items() if _links_as_the_manuscript(D, rel)}
+    return None if wanted is None else _there_in_copy(D, wanted, until=began)
 
 
 def _came_in_copy(D: BuildDoc, reads: warm.Reads, unread: warm.FilesThere | None) -> bool:
     """Does the build copy hold a file that the build of `reads` would have read, had it been there, and that it did
     not see (unread)? True also when that is not known: a build is right then, too."""
     wanted = None if unread is None else _sought_in_copy(D, reads)
-    return unread is None or wanted is None or bool(new_files(unread, files_there(D.build, wanted)))
+    return unread is None or wanted is None or bool(new_files(unread, _there_in_copy(D, wanted)))
 
 
 def text_names(f: Path) -> tex_names.Names | None:

@@ -289,6 +289,17 @@ class StandIn(Built):
         (self.ms / "local.cfg").symlink_to(far)
         self.assertIs(self.outdated(), True)
 
+    def test_a_link_that_leads_nowhere_from_the_build_copy_is_no_new_file(self):
+        """A relative link out of the manuscript is broken in the build copy, so no build reads it. It was there all the
+        same: the PDF is current, and a rebuild finds nothing changed."""
+        for name in ("local.cfg", "table.csv"):
+            (self.top / name).write_text("x\n")
+            (self.ms / name).symlink_to(Path("..") / name)
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\ourtable{table.csv}\n")
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+
     def test_a_file_the_run_made_does_not_hide_the_manuscripts_own(self):
         """A run asks for a file, finds none and writes one of that name. When the manuscript gets its own, the next
         build prints that."""
