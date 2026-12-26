@@ -12,7 +12,7 @@ import errno
 import itertools
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
@@ -155,8 +155,29 @@ class Disk:
 
     @contextmanager
     def watching(self) -> Iterator["Disk"]:
-        """Watch the calls of this process. The flushes themselves are left out: the model says what they mean."""
+        """Watch the calls of this process. The flushes themselves are left out: the model says what they mean. The
+        methods of Path are led through os here, because those of Python 3.10 kept its functions when pathlib was
+        loaded and would pass the watch by."""
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            """Path.unlink, by the os.unlink of now."""
+            with suppress(FileNotFoundError) if missing_ok else nullcontext():
+                os.unlink(path)
+
+        def moved(name: str) -> Callable[[Path, object], Path]:
+            """Path.replace or Path.rename, by the function of os of now."""
+
+            def move(path: Path, target: object) -> Path:
+                """Move path, and answer where it is."""
+                getattr(os, name)(path, target)
+                return Path(target)  # type: ignore[arg-type]
+
+            return move
+
         with (
+            mock.patch.object(Path, "unlink", unlink),
+            mock.patch.object(Path, "replace", moved("replace")),
+            mock.patch.object(Path, "rename", moved("rename")),
             mock.patch.object(os, "fsync", self._flush),
             mock.patch.object(os, "replace", self._moves(os.replace, False)),
             mock.patch.object(os, "rename", self._moves(os.rename, False)),
