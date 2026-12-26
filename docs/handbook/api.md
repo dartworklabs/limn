@@ -539,6 +539,8 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
 
+새로 쓰거나 지운 문장의 수식 안에 배열 환경이 있으면 latexdiff는 그 수식을 상자에 넣는다. `ulem`이 배열을 가를 수 없어 컴파일이 멈추기 때문이다. latexdiff가 모르는 `mathtools`·`nicematrix` 등의 환경(`psmallmatrix`·`dcases`·`pNiceMatrix`)과 원고가 `\newenvironment`로 배열을 감싸 정의한 환경을 `ARRENV` 설정으로 넘긴다(`revisions/array_parse.py`).
+
 latexdiff의 프리앰블은 `ulem`을 `normalem` 옵션으로 부른다. 원고가 이미 이 패키지를 불렀으면 다시 부르지 않게 고쳐 적는다. 옵션이 다르면 LaTeX가 멈추기 때문이다.
 
 비교 PDF는 첫 TeX 오류에서 멈춘다. 그때 새 쪽 원고만 같은 격리 안에서 한 번 조판해, 그 오류가 원고 자체에 있는지 본다. 새 쪽에 없으면 옛 쪽도 본다. 비교에는 지워진 옛 글도 찍히기 때문이다. 그래도 없으면 두 쪽을 두 번 조판해 본다. 참고문헌과 목차의 오류는 두 번째 조판에서야 나오기 때문이다. 있으면 `-halt-on-error` 없이 `-g -f`로 비교를 다시 만들고, 그 비교의 오류가 모두 원고 자신의 오류일 때만 내준다([ADR-0111](../adr/0111-comparison-past-own-errors.md)). 경고 `원고 자체에 LaTeX 오류가 있어 …` 가 오류를 최대 셋까지 적는다. 강조 때문에 생긴 오류가 하나라도 있으면 `compile_failed`다. 크기 한도 때문에 빈 자리 파일을 둔 스냅샷에서는 이렇게 하지 않는다. 조판할 때마다 쪽 번호나 참조가 달라져 latexmk가 그만둔 문서도 오류가 없으면 내주고 경고로 알린다. 이 실행들의 시간은 모두 합쳐 아래 `latexmk` 한도 안이다.

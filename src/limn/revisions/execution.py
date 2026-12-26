@@ -13,6 +13,7 @@ from pathlib import Path
 
 from limn.platform.files import atomic_write
 from limn.revisions import core
+from limn.revisions.array_parse import array_setting
 from limn.revisions.core import (
     REVISION_FILE_MAX,
     REVISION_FILES_MAX,
@@ -762,7 +763,7 @@ def _diff_and_build(
         "--flatten",
         "--math-markup=off",
         "--add-to-config",
-        "ARRENV=tabularx;tabular;tabular[*]" + verbatim_setting(listings),
+        array_setting(tex_sources(work)) + verbatim_setting(listings),
         *text_commands,
         "--label",
         spec.base[:8],

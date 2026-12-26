@@ -1165,6 +1165,26 @@ class ManuscriptRevisions(Base):
             self.assertIn(word, text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_new_or_deleted_sentence_with_an_array_in_its_formula(self):
+        """latexdiff boxes a formula with an array it knows. One sentence with any other, a package's or the document's own,
+        stopped the whole comparison."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{mathtools}\n"
+            "\\newenvironment{smat}{\\begin{smallmatrix}}{\\end{smallmatrix}}\n\\begin{document}\nThe %s environment.\n\n%s"
+            "Same end.\n\\end{document}\n"
+        )
+        sentence = "The %s map \\(x = \\begin{%s} f & 0 \\\\ 0 & g \\end{%s} : V\\) is linear.\n\n"
+        for name in ("smat", "psmallmatrix", "dcases"):
+            with self.subTest(name=name):
+                new = doc % (name, sentence % ("newword", name, name))
+                self.commit_files({"main.tex": (doc % (name, "")).encode()})
+                added = self.comparison_text(self.commit_files({"main.tex": new.encode()}))
+                deleted = self.comparison_text(self.commit_files({"main.tex": (doc % (name, "")).encode()}))
+                for text in (added, deleted):
+                    self.assertIn("newword", text)
+                    self.assertIn("linear.", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
         """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
         It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
