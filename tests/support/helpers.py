@@ -178,6 +178,13 @@ def js_const(name: str) -> str:
     return helpers_js.declaration_source(HTML, name)
 
 
+def js_request_api() -> str:
+    """The page's requestApi (js/platform/api.ts) with what it measures a standing answer with, for a harness that runs
+    api() against its own fetch."""
+    declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS")]
+    return "\n".join(declared + [extract_js_fn(name) for name in ("patience", "readBody", "requestApi")])
+
+
 # A seam (docs/handbook/viewer.md §모듈 경계) - one a lower module calls the features above it through: `let STORE: Kind |
 # null = null;`, `function setKind(x: Kind)` that stores x, and the accessor `function kind(): Kind` that returns it or
 # throws; or a list of handlers: `const STORE: Kind[] = [];`, `function onKind(x: Kind)` that adds x, and the accessor

@@ -1,0 +1,152 @@
+"""A thin or stalling line under the viewer: what is asked for, how often, and when a request is given up.
+
+The clock is the test's own: a scenario says when each piece of an answer arrives, and counts requests, never seconds of
+the machine it runs on.
+"""
+
+import json
+import unittest
+
+from helpers import extract_js_fn, js_const, js_request_api, js_seam_wired, run_node
+from helpers_notices import node_or_skip
+
+# The page around api(): its texts and notices, the kept copies answering nothing, a clock that moves only in pass(), and
+# a server whose answers the scenario hands out piece by piece: SENT[i] is the i-th request with head(), piece() and
+# whole().
+LINE = r"""
+function translate(s){return s;} function translateTemplate(s){return s;} function sourceOk(){}
+function apiFailed(){} function offReadKey(endpoint,url){return url;} function offlineMayServe(){return false;}
+function offStashed(){return Promise.resolve(null);} function offStaleSaid(){} function offlineBack(){}
+function offlineRefused(){} function offStash(){}
+let NOW=0, TIMERS=[], SENT=[], pendingWrites=0;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>NOW}});
+globalThis.setTimeout=(run,ms)=>{const t={run,at:NOW+(ms||0)}; TIMERS.push(t); return t;};
+globalThis.clearTimeout=(t)=>{TIMERS=TIMERS.filter(x=>x!==t);};
+const settled=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));};
+async function pass(ms){
+  const end=NOW+ms; await settled();
+  for(;;){
+    const next=TIMERS.filter(t=>t.at<=end).sort((a,b)=>a.at-b.at)[0]; if(!next)break;
+    TIMERS=TIMERS.filter(t=>t!==next); NOW=Math.max(NOW,next.at); next.run(); await settled();
+  }
+  NOW=end;
+}
+globalThis.fetch=(url,init)=>new Promise((answer,fail)=>{
+  const one={url,ended:false}; let out;
+  const stream=new ReadableStream({start(c){out=c;}});
+  one.head=()=>answer(new Response(stream,{status:200}));
+  one.piece=(text)=>out.enqueue(new TextEncoder().encode(text));
+  one.whole=()=>out.close();
+  if(init.signal)init.signal.addEventListener('abort',()=>{one.ended=true; const e=new DOMException('ended','AbortError'); fail(e); try{out.error(e);}catch{}});
+  SENT.push(one);
+});
+const outcome=(asked)=>{const o={got:'waiting'}; asked.then(r=>{o.got=r.data;},()=>{o.got='failed';}); return o;};
+"""
+
+
+class SlowAnswers(unittest.TestCase):
+    """api()'s waits end a request that stands still, not one whose answer is on its way (platform/api.ts patience)."""
+
+    def setUp(self):
+        """Skip without node."""
+        node_or_skip(self)
+
+    def run_line(self, scenario):
+        """What the scenario's `done(value)` was given."""
+        names = ("endpointUrl", "isExpected", "apiUnanswered", "api")
+        script = [
+            LINE,
+            js_const("API_WAIT"),
+            js_const("API_OUT"),
+            js_seam_wired("setRequestFallback"),
+            js_request_api(),
+            *(extract_js_fn(name) for name in names),
+            "const done=(v)=>console.log(JSON.stringify(v));",
+            "(async()=>{%s})();" % scenario,
+        ]
+        return json.loads(run_node("\n".join(script)))
+
+    def test_a_list_that_keeps_coming_is_asked_for_once(self):
+        """300 pins are 300 KB, half a minute on a thin line. Every three seconds brings a piece: the list is taken when
+        it is whole. Ended at eight seconds it was asked for again from its first byte, for ever."""
+        got = self.run_line(
+            """
+            const list=outcome(api('GET /api/pins',{query:'?all=1',silent:true}));
+            await pass(3000); SENT[0].head(); SENT[0].piece('[0');
+            for(let i=1;i<10;i++){await pass(3000); SENT[0].piece(','+i);}
+            SENT[0].piece(']'); SENT[0].whole(); await pass(0);
+            done({got:list.got,asked:SENT.length,out:API_OUT,timers:TIMERS.length});
+            """
+        )
+        self.assertEqual(got, {"got": list(range(10)), "asked": 1, "out": False, "timers": 0})
+
+    def test_an_answer_that_stops_half_way_is_ended(self):
+        """A connection that died without a word brings no further piece: the read fails after its wait, and not
+        before."""
+        got = self.run_line(
+            """
+            const list=outcome(api('GET /api/pins',{query:'?all=1',silent:true}));
+            await pass(5000); SENT[0].head(); SENT[0].piece('[0');
+            await pass(API_WAIT.READ-1); const before=list.got;
+            await pass(2); done({before,after:list.got,ended:SENT[0].ended,out:API_OUT});
+            """
+        )
+        self.assertEqual(got, {"before": "waiting", "after": "failed", "ended": True, "out": True})
+
+    def test_an_answer_behind_others_waits_its_turn(self):
+        """The poll's small answer stands behind the list on the same thin line. While the list keeps coming the server
+        is there: the poll is not ended at its wait, and the answer it then gets is taken."""
+        got = self.run_line(
+            """
+            const list=outcome(api('GET /api/pins',{query:'?all=1',silent:true}));
+            const poll=outcome(api('GET /api/meta',{query:'?light=1',silent:true,wait:API_WAIT.POLL}));
+            await pass(1000); SENT[0].head();
+            for(let i=0;i<8;i++){await pass(2500); SENT[0].piece(' ');}
+            const meanwhile=poll.got; SENT[1].head(); SENT[1].piece('7'); SENT[1].whole(); await pass(0);
+            done({meanwhile,poll:poll.got,ended:SENT[1].ended});
+            """
+        )
+        self.assertEqual(got, {"meanwhile": "waiting", "poll": 7, "ended": False})
+
+    def test_an_answer_that_never_comes_is_not_waited_for_behind_others_without_end(self):
+        """One request the server never answers, beside answers that keep coming: it is ended after a few waits."""
+        got = self.run_line(
+            """
+            const poll=outcome(api('GET /api/meta',{query:'?light=1',silent:true,wait:1200}));
+            api('GET /api/pins',{query:'?all=1',silent:true}).catch(()=>{}); await pass(0); SENT[1].head();
+            const seen=[];
+            for(let i=0;i<10;i++){await pass(500); SENT[1].piece(' '); seen.push(poll.got);}
+            done({first:seen[4],last:seen[9],ended:SENT[0].ended});
+            """
+        )
+        self.assertEqual(got, {"first": "waiting", "last": "failed", "ended": True})
+
+    def test_small_answers_do_not_lengthen_the_wait_of_an_unanswered_request(self):
+        """A server that answers every poll and never this request is not a thin line: each poll came in one piece. The
+        request is ended at its own wait."""
+        got = self.run_line(
+            """
+            const pin=outcome(api('GET /api/pins/{id}',{id:1,silent:true,wait:5000}));
+            for(let i=1;i<4;i++){
+              await pass(1500);
+              api('GET /api/meta',{query:'?light=1',silent:true}).catch(()=>{});
+              await pass(0); SENT[i].head(); SENT[i].piece('7'); SENT[i].whole(); await pass(0);
+            }
+            const before=pin.got; await pass(600); done({before,after:pin.got});
+            """
+        )
+        self.assertEqual(got, {"before": "waiting", "after": "failed"})
+
+    def test_a_request_with_a_budget_is_ended_though_its_answer_keeps_coming(self):
+        """A caller that goes on without the answer (a card's history, a figure's place) gives a time for the whole of
+        it: pieces do not lengthen that."""
+        got = self.run_line(
+            """
+            const near=outcome(api('GET /api/revisions',{query:'?limit=50',silent:true,within:2500}));
+            await pass(500); SENT[0].head();
+            for(let i=0;i<3;i++){await pass(500); SENT[0].piece(' ');}
+            await pass(600);
+            done({got:near.got,ended:SENT[0].ended,timers:TIMERS.length});
+            """
+        )
+        self.assertEqual(got, {"got": "failed", "ended": True, "timers": 0})

@@ -2900,6 +2900,41 @@ function requestFallback() {
 }
 const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
 let API_OUT = false;
+let heardAt = -Infinity;
+const WAITS_BEHIND_OTHERS = 4;
+function patience(wait, end) {
+  let pieceAt = performance.now(),
+    timer = undefined;
+  const look = () => {
+    const until = Math.min(Math.max(pieceAt, heardAt), pieceAt + wait * (WAITS_BEHIND_OTHERS - 1)) + wait,
+      left = until - performance.now();
+    if (left > 0) timer = setTimeout(look, left);
+    else end();
+  };
+  timer = setTimeout(look, wait);
+  return {
+    came(further = false) {
+      pieceAt = performance.now();
+      if (further) heardAt = pieceAt;
+    },
+    over() {
+      clearTimeout(timer);
+    },
+  };
+}
+async function readBody(
+  body,
+  came,
+) {
+  const reader = body.getReader(),
+    pieces = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(pieces);
+    came(pieces.length > 0);
+    pieces.push(value);
+  }
+}
 function endpointUrl(endpoint, id, query) {
   return (
     endpoint
@@ -2964,11 +2999,15 @@ async function requestApi(
   }
   const pinWrite = endpoint.startsWith('POST /api/pin');
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
-  let timer = undefined;
-  const controller = wait ? new AbortController() : null;
+  const controller = wait || options.within ? new AbortController() : null,
+    end = () => controller?.abort(),
+    standing = wait ? patience(wait, end) : null,
+    budget = options.within ? setTimeout(end, options.within) : undefined;
+  const over = () => {
+    standing?.over();
+    clearTimeout(budget);
+  };
   if (controller) {
-    const end = () => controller.abort();
-    timer = setTimeout(end, wait);
     init.signal = controller.signal;
     if (options.signal) {
       if (options.signal.aborted) end();
@@ -2978,20 +3017,24 @@ async function requestApi(
   let response;
   try {
     response = await fetch(url, init);
+    standing?.came();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     return apiUnanswered(endpoint, url, options, error);
   }
   let body = null;
   try {
-    body = await response.json();
+    body =
+      standing && response.body
+        ? JSON.parse(await (await readBody(response.body, standing.came)).text())
+        : await response.json();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
       return apiUnanswered(endpoint, url, options, error);
   }
-  clearTimeout(timer);
+  over();
   API_OUT = false;
   const status = response.status;
   if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
@@ -31859,7 +31902,7 @@ async function followRewrites(pin, rows, base, current) {
     const { data } = await api('GET /api/revision-diff', {
       query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
       silent: true,
-      wait: remaining,
+      within: remaining,
     });
     if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
       return null;
@@ -31871,7 +31914,11 @@ async function followRewrites(pin, rows, base, current) {
 async function readHistory(pin, current) {
   const doc = pdoc(pin);
   if (API_OUT || !pin.file || !pin.lo || !pin.hi || !pinHasComparison(pin) || doc !== DOC || !current()) return null;
-  const { data } = await api('GET /api/revisions', { query: withDocQuery('?limit=50', doc), silent: true, wait: 2500 });
+  const { data } = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    within: 2500,
+  });
   if (!current()) return null;
   const rows = data.revisions || [];
   const head = rows[0],
@@ -31884,7 +31931,7 @@ async function readHistory(pin, current) {
       doc,
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
   });
   if (
     !current() ||
@@ -31920,7 +31967,7 @@ async function readHistory(pin, current) {
       const { data: close } = await api('GET /api/revision-diff', {
         query: withDocQuery('?commit=' + encodeURIComponent(base.id), doc),
         silent: true,
-        wait: 1800,
+        within: 1800,
       });
       if (!current()) return null;
       if (close.id === base.id && !close.base && close.truncated === false) {
@@ -32030,7 +32077,7 @@ async function snippet(file, firstLine, lastLine, boxes = false) {
         (boxes ? '&levels=1&boxes=1' : ''),
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
     expect: [400],
   });
   if (status !== 200 || isRefusal(data) || data.lo !== firstLine || data.hi !== lastLine) return null;
@@ -32053,7 +32100,7 @@ async function previousFrame(pin) {
       y1: (y + height) * info.pt_h,
     },
     silent: true,
-    wait: 2000,
+    within: 2000,
   });
   if (isRefusal(data) || data.pdf_build !== pin.pdf_build || data.page !== pin.page || data.file !== pin.file)
     return null;
@@ -32312,7 +32359,7 @@ async function readFigureElement(pin, current) {
           y1: (y + height) * heightPoints,
         },
         silent: true,
-        wait: 2000,
+        within: 2000,
       });
       if (!valid()) return null;
       if (!isRefusal(data) && data.pdf_build === build && data.page === page && (!data.doc || data.doc === DOC)) {

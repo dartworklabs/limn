@@ -81,7 +81,7 @@ async function readFigureElement(pin: Pin, current: () => boolean): Promise<Figu
           y1: (y + height) * heightPoints,
         },
         silent: true,
-        wait: 2000,
+        within: 2000,
       });
       if (!valid()) return null;
       if (!isRefusal(data) && data.pdf_build === build && data.page === page && (!data.doc || data.doc === DOC)) {
