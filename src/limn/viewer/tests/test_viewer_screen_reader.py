@@ -252,5 +252,37 @@ class SaidWhenAKeyDoesIt(FiveDocsBase):
         self.assertRegex(self.heard(page, "Control+Minus"), r"^PDF zoom \d+%$")
 
 
+class PeopleToCall(SearchBase):
+    """The list of people an '@' opens: the focus stays in the note, so the note has to say which row is chosen."""
+
+    def test_the_note_points_at_the_person_the_arrow_keys_chose(self):
+        """The note names the open list and its chosen row, follows ArrowDown, and forgets both when the list closes."""
+        where = {"file": str(self.main), "page": 1, "lo": 5, "hi": 7, "note": "Shorten"}
+        for name in ("Bob Park", "Bora Lee"):
+            login = name.split()[0].lower() + "@example.com"
+            add_pin(where, {"login": login, "name": name})
+        page = self.view()
+        until(page, "() => PEOPLE.length > 1")
+        page.evaluate("document.querySelector('#list .b-edit').click()")
+        note = page.locator("#list .edit textarea").first
+        note.focus()
+        note.press_sequentially(" @bo")
+        page.wait_for_selector("#mention-pop:not([hidden])")
+        pointed = (
+            "() => {const field=document.activeElement, row=document.getElementById(field.getAttribute('aria-activedescendant'));"
+            " return [field.getAttribute('aria-controls'), row && row.getAttribute('aria-selected'), row && row.innerText];}"
+        )
+        first = page.evaluate(pointed)
+        self.assertEqual(first[:2], ["mention-pop", "true"])
+        page.keyboard.press("ArrowDown")
+        second = page.evaluate(pointed)
+        self.assertEqual(second[:2], ["mention-pop", "true"])
+        self.assertEqual(
+            {name for name in ("Bob", "Bora") for row in (first, second) if name in row[2]}, {"Bob", "Bora"}
+        )
+        page.keyboard.press("Escape")
+        self.assertEqual(page.evaluate(pointed), [None, None, None])
+
+
 if __name__ == "__main__":
     unittest.main()

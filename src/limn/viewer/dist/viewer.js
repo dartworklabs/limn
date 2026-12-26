@@ -27279,8 +27279,20 @@ function mentionBadSettled(bad, text, typing) {
   return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
+  if (MENTION.ta) mentionPoint(MENTION.ta, null);
   MENTION.ta = null;
   $('#mention-pop').hidden = true;
+}
+function mentionPoint(field, chosen) {
+  const open = chosen !== null;
+  for (const [name, value] of [
+    ['aria-autocomplete', open && 'list'],
+    ['aria-controls', open && 'mention-pop'],
+    ['aria-activedescendant', open && chosen >= 0 && 'mention-' + chosen],
+  ]) {
+    if (value) field.setAttribute(name, value);
+    else field.removeAttribute(name);
+  }
 }
 function mentionScan(text, hints) {
   return mentionResolve(text, hints || [], PEOPLE, false);
@@ -27508,6 +27520,7 @@ function mentionUpdate(field) {
     return;
   }
   const me = META && META.me && META.me.login;
+  if (MENTION.ta && MENTION.ta !== field) mentionPoint(MENTION.ta, null);
   MENTION.ta = field;
   MENTION.start = query.start;
   MENTION.q = query.q;
@@ -27527,12 +27540,13 @@ function mentionUpdate(field) {
           (
             person,
             index,
-          ) => html`<button type="button" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
+          ) => html`<button type="button" id="mention-${index}" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
 ${avatar(person)}<span>${person.name}</span><span class="ml">${person.login}</span></button>`,
         )}`
       : html`<div class="dim">${none}</div>`,
   );
   pop.hidden = false;
+  mentionPoint(field, MENTION.items.length ? MENTION.sel : -1);
   mentionPlace();
 }
 function mentionPlace() {
