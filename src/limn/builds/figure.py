@@ -62,7 +62,7 @@ PDF_MAX_BYTES = 64 * 1024 * 1024
 # The build state's phase while a figure document's build command runs (GET /api/build `phase`); the import after it is
 # the render's phase, as for every page render.
 COMMAND_PHASE = "figure_build"
-# What a build command's output keeps in the build history: its last lines, cut like latexmk's (latex_build._compile).
+# What a build command's output keeps in the build history: its last lines, cut like latexmk's (latex_build._last_lines).
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 # The last finished run of the document's build command: the commit the manuscript had checked out when it started,
