@@ -1,6 +1,7 @@
 """Trash service and HTTP behavior over real pin storage and explicit collaborators."""
 
 import io
+import json
 from contextlib import redirect_stderr
 
 from limn.pins import retention as trash_rules
@@ -65,6 +66,25 @@ class Trash(ServiceBase):
             NotInTrash(pid),
         )
         self.assertEqual(self.store.files.dropped.read_bytes(), trash_before)
+
+    def test_a_restored_pin_stands_in_the_order_of_the_numbers_again(self):
+        """The list and pins.md go by the file's order, so the pin comes back between its neighbours."""
+        pids = [self.add() for _ in range(3)]
+        trash = PinTrash(lambda: self.ctx)
+        trash.drop_pin(pids[0], post_authority(self.store, ALICE_ACTOR, "drop", pids[0]))
+        trash.restore_pin(pids[0], post_authority(self.store, ALICE_ACTOR, "restore", pids[0]))
+        self.assertEqual([pin.core.id for pin in self.store.read_pins()[0]], pids)
+
+    def test_a_pin_without_an_author_goes_to_the_trash_and_tells_nobody(self):
+        """A pin written before pins had an author."""
+        pid = self.add()
+        pins = self.store.files.pins_jsonl
+        record = json.loads(pins.read_text(encoding="utf-8"))
+        del record["author"]
+        pins.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        dropped = PinTrash(lambda: self.ctx).drop_pin(pid, post_authority(self.store, BOB_ACTOR, "drop", pid))
+        self.assertIsInstance(dropped, TrashedPin)
+        self.assertEqual([event for event in self.rec.emitted[-1] if event is not None], [])
 
     def test_drop_restore_and_purge_keep_the_expired_entries_of_other_pins(self):
         """An operation that rewrites the Trash deletes no entry for its age, whatever the clock says at that moment:

@@ -393,8 +393,11 @@ class AccessHttp(AccessBase):
         self.assertFalse(ps.APP.C.access_file.exists())
 
     def test_transition_body_must_have_its_shape(self):
-        """managed is a boolean, members a list of {login, role}; anything else is bad_access_request."""
+        """managed is a boolean, members a list of {login, role}; anything else is bad_access_request. Switching on
+        needs the list: it is what the owner approved."""
         for body in (
+            dict(CONFIRM, managed=True),
+            dict(CONFIRM, managed=True, members=None),
             dict(CONFIRM, managed="yes", members=[]),
             dict(CONFIRM, managed=True, members={}),
             dict(CONFIRM, managed=True, members=["bob@example.com"]),
@@ -406,6 +409,13 @@ class AccessHttp(AccessBase):
                 code, d = self.call("POST", "/api/access/managed", body, ALICE)
                 self.assertEqual((code, d["reason"]), (400, "bad_access_request"), d)
         self.assertFalse(ps.APP.C.access_file.exists())
+
+    def test_switching_off_with_a_list_makes_the_list_the_members(self):
+        """A list sent with the switch counts in that direction too; without one the rows stay as they are."""
+        self.manage()
+        code, d = self.call("POST", "/api/access/managed", dict(CONFIRM, managed=False, members=[]), ALICE)
+        self.assertEqual((code, d["managed"], d["removed"]), (200, False, ["bob@example.com"]), d)
+        self.assertEqual(self.people_file(), [OWNER_ROW])
 
     def test_transition_with_a_login_no_person_could_have_is_400(self):
         """bad_login for the whole list, and the instance stays as it was."""

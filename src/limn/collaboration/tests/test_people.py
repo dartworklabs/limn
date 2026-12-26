@@ -230,6 +230,18 @@ class Write(unittest.TestCase):
             )
         )
 
+    def test_a_new_name_or_a_new_picture_alone_is_written_at_once(self):
+        """Either one is enough: the people list and the '@' menu show both."""
+        for at, actor in enumerate(
+            (
+                {"login": "a@example.com", "name": "A", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "q"},
+            )
+        ):
+            self.assertTrue(record(self.book, actor, 100.0 + at, None, "editor"), actor)
+            self.assertEqual((self.rows()[0]["name"], self.rows()[0]["pic"]), (actor["name"], actor["pic"]))
+
     def test_a_member_role_set_meanwhile_is_kept(self):
         """The file is re-read under the lock, so a role `limn member` wrote survives the visit."""
         self.book.path.write_text(
