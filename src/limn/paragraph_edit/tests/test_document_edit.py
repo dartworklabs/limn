@@ -33,6 +33,7 @@ from limn.platform.ole import Ole
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.paragraphs import read_paragraphs
 
+from helpers_cpu import cpu_budget
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph, ole, record
 
 KINDS = {".hwp": hwp, ".hwpx": hwpx, ".docx": lambda body: docx(*body)}
@@ -999,7 +1000,7 @@ def test_a_comment_of_unfinished_tags_in_a_word_paragraph_is_read_in_one_pass():
     raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
     raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
     assert texts("a.docx", raw) == ["", "새 글"]
-    assert time.process_time() - began < 3
+    assert time.process_time() - began < cpu_budget(3)
 
 
 @pytest.mark.parametrize(("value", "copies"), [("0", 2), ("false", 2), ("off", 2), ("1", 1), ("true", 1), ("on", 1)])
