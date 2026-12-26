@@ -136,7 +136,7 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
       drop = (point.y - box.y) / box.size;
     return drop >= 0.6 && drop <= lowest && inset >= -0.3 && inset <= LABELLED_INSET;
   };
-  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH;
+  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH + 0.2;
   const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
@@ -147,7 +147,8 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
     }
     if (!stands(box, reach)) return false;
     if (label || authorLabel.test(text)) return inset <= LABELLED_INSET;
-    if (inset <= 0.3 && numberedStart.test(text)) return true;
+    // The numbers of a list end at one edge: 9. starts further right than 10. does.
+    if (inset <= 0.8 && numberedStart.test(text)) return true;
     // An author-year entry has no label, and its year may stand on any of its lines: many styles end the entry with it.
     return (
       inset <= UNLABELLED_INSET &&

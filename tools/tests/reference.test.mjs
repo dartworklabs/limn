@@ -137,6 +137,10 @@ test('a named citation finds its entry in each style of label', () => {
       ],
       [line('associacao. resumo', 72, 542), line('apresentacao. 2003.', 72, 530)],
     ],
+    'a number set to the right edge of the list, 8. over 10.': [
+      [line('8. rossi, r. on the tests of coils. a', 77, 590), line('title that wraps, 18(3), 2008', 91, 578)],
+      [line('10. novak, n. on the drift', 72, 566)],
+    ],
     'the last entry of a list set flush': [
       [
         line('lyu, j. tabulars and arrays with', 72, 588),
@@ -184,6 +188,15 @@ test('entries of one line each, set flush, are not taken for the lines of one en
     line('clark', 72, 532),
   ];
   assert.deepEqual(citationLines(apart, { x: 72, y: 600 }, 'cite.key')?.boxes, [apart[0].box]);
+});
+
+test('the label of a double-spaced list may stand a little lower than two lines under its link', () => {
+  const entry = [line('[6] weber, w. on the noise of', 77, 578), line('fans. journal, 16(3), 2006.', 92, 554)];
+  const lines = [line('2005.', 92, 606), ...entry, line('[7] tanaka, t.', 77, 530)];
+  assert.deepEqual(
+    citationLines(lines, { x: 72, y: 602.4 }, 'cite.key')?.boxes,
+    entry.map((item) => item.box),
+  );
 });
 
 test('a line that the search splits at a wide word space is one line of its entry', () => {

@@ -12788,7 +12788,7 @@ function citationLines(lines, point, name) {
       drop = (point.y - box.y) / box.size;
     return drop >= 0.6 && drop <= lowest && inset >= -0.3 && inset <= LABELLED_INSET;
   };
-  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH;
+  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH + 0.2;
   const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
@@ -12797,7 +12797,7 @@ function citationLines(lines, point, name) {
     }
     if (!stands(box, reach)) return false;
     if (label || authorLabel.test(text)) return inset <= LABELLED_INSET;
-    if (inset <= 0.3 && numberedStart.test(text)) return true;
+    if (inset <= 0.8 && numberedStart.test(text)) return true;
     return (
       inset <= UNLABELLED_INSET &&
       /^[\p{L}—–]/u.test(text) &&
