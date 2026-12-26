@@ -94,7 +94,7 @@ def undo_merge(git: RunGit, root: str, before: Before) -> None:
     _check_out(git, root, back)
     for path in back:
         with contextlib.suppress(OSError, NotImplementedError):
-            os.utime(base / path, ns=(before.replaced[path],) * 2, follow_symlinks=False)
+            os.utime(base / path, ns=(before.replaced[path], before.replaced[path]), follow_symlinks=False)
 
 
 def _written_at(path: Path) -> int | None:

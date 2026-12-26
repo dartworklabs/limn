@@ -14,6 +14,7 @@ timeout per call), the clock and the build starter on every call, and owns the o
 """
 
 import contextlib
+import re
 import sys
 import threading
 import time
@@ -29,17 +30,19 @@ from limn.sync.rules import (
     Building,
     Built,
     DocProgress,
+    GitWords,
     Json,
+    Pulled,
     PullFailed,
     PullOutcome,
     PullRefusal,
     PullSkipped,
+    UpToDate,
     after_pull,
     concerns_builds,
     deferred,
     disabled,
     fetch_failure,
-    git_words,
     head_of,
     initial_status,
     is_dirty,
@@ -142,6 +145,16 @@ def local_stamp() -> str:
 # ---------------------------------------------------------------- the pull
 
 
+GIT_WORDS_MAX = 500
+
+
+def git_words(err: str) -> GitWords:
+    """git's stderr as one line for the server's log, at most GIT_WORDS_MAX characters: a remote writes into it too, so
+    what is not printable becomes a space, and the account a URL may carry is left out."""
+    lines = (" ".join("".join(c if c.isprintable() else " " for c in line).split()) for line in err.splitlines())
+    return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
+
+
 def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
@@ -167,7 +180,7 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     head = head_of(rc, out)
     drop_given_up_packs(git, root)
     rc, _, err = git(["-C", root, *NO_TIDYING, "fetch", "--quiet", "--no-recurse-submodules"], root)
-    failed = fetch_failure(rc, head, err)
+    failed = fetch_failure(rc, head, git_words(err))
     if failed is not None:
         return failed
     rc, _, err = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
@@ -262,7 +275,7 @@ def ref_locked(git: Git, root: str, branch: str) -> bool:
     return rc != 0 or (ours == "0" and theirs != "0")
 
 
-def refused_merge(git: Git, root: str, rc: int | None, head: str | None, said: str) -> PullRefusal:
+def refused_merge(git: Git, root: str, rc: int | None, head: str | None, said: GitWords) -> PullRefusal:
     """Why the fast-forward of the repository at root merged nothing (rc: the merge's status, None when it ran out of
     time or could not start). A merge that ran out of time is error:merge_timeout and asks git nothing more. After one
     that finished, `git merge-base --is-ancestor HEAD @{u}` says whether the histories parted: exit 1 (HEAD is not an
@@ -499,11 +512,13 @@ class SyncWatch:
     def _log(self, outcome: PullOutcome) -> None:
         """Say on stderr why main cannot be pulled, in git's words, when the reason is another than the last round's.
         The page has only the reason: many causes share one, and what mends each stands in what git said."""
-        refused = isinstance(outcome, PullSkipped | PullFailed)
-        reason = outcome.reason if refused else None
-        if refused and reason != self._logged:
-            print("main sync: %s%s" % (reason, ": " + outcome.said if outcome.said else ""), file=sys.stderr)
-        self._logged = reason
+        match outcome:
+            case PullSkipped(reason=reason, said=said) | PullFailed(reason=reason, said=said):
+                if reason != self._logged:
+                    print("main sync: " + ": ".join(part for part in (reason, said) if part), file=sys.stderr)
+                self._logged = reason
+            case Pulled() | UpToDate():
+                self._logged = None
 
     def once(
         self,

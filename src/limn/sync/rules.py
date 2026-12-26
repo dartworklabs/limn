@@ -11,12 +11,13 @@ documents it rebuilds and when an "updating" status settles are decided here too
 threads are limn.sync.run's.
 """
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, NewType, TypeAlias
 
 Json: TypeAlias = dict[str, Any]
+GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
+NO_WORDS = GitWords("")
 
 SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
 FailReason: TypeAlias = Literal[
@@ -51,7 +52,7 @@ class PullSkipped:
 
     reason: SkipReason
     head: str | None
-    said: str = field(default="", compare=False)
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class PullFailed:
 
     reason: FailReason
     head: str | None
-    said: str = field(default="", compare=False)
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 PullRefusal: TypeAlias = PullSkipped | PullFailed
@@ -98,22 +99,12 @@ def head_of(rc: int | None, out: str) -> str | None:
     return head if rc == 0 and head else None
 
 
-def fetch_failure(rc: int | None, head: str | None, err: str = "") -> PullFailed | None:
+def fetch_failure(rc: int | None, head: str | None, said: GitWords = NO_WORDS) -> PullFailed | None:
     """None when `git fetch` succeeded; otherwise the failure - fetch_timeout when git did not finish or could not start
-    (rc None), fetch_failed when it exited with an error, which err tells."""
+    (rc None), fetch_failed when it exited with an error, which said tells."""
     if rc == 0:
         return None
-    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head, git_words(err))
-
-
-GIT_WORDS_MAX = 500
-
-
-def git_words(err: str) -> str:
-    """git's stderr as one line for the server's log, at most GIT_WORDS_MAX characters: a remote writes into it too, so
-    what is not printable becomes a space, and the account a URL may carry is left out."""
-    lines = (" ".join("".join(c if c.isprintable() else " " for c in line).split()) for line in err.splitlines())
-    return re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX]
+    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head, said)
 
 
 # What tracks_main reads about branch main: `*` when it is checked out, its upstream's remote (`.` for a local branch) and
