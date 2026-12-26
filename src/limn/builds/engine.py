@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -58,7 +58,7 @@ from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, 
 from limn.builds.engine_ask_parse import EngineName, magic_pdf_mode
 from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
-from limn.platform import synctex, synctex_pieces
+from limn.platform import synctex, synctex_pieces, tex_names
 from limn.platform.files import (
     atomic_write,
     folder_below,
@@ -522,7 +522,7 @@ def compile_tex(
             case BuildOk() | BuildUnchanged():
                 pass
             case BuildFailed():
-                read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").outside)
+                read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").reads.outside)
                 clear_byproducts(D)
             case BuildOkWithErrors() | CopyFailed() | BuildAborted():
                 clear_byproducts(D)
@@ -622,7 +622,7 @@ def keep_head(D: BuildDoc, head: str | None = None) -> str:
     return short
 
 
-def _file_digest(f: Path) -> bytes | None:
+def file_digest(f: Path) -> bytes | None:
     """The SHA-256 of f's bytes when it is (or links to) a plain file, or None when it is missing, cannot be read, or is
     anything else - a folder, a FIFO, a device such as /dev/zero, which is never read."""
     h = hashlib.sha256()
@@ -652,12 +652,18 @@ def _stat_token(f: str) -> bytes | None:
     return b"%d:%d" % (st.st_mtime_ns, st.st_size)
 
 
-def _reads_digest(D: BuildDoc, reads: warm.Reads) -> str:
-    """warm.reads_digest of what reads names, as the build copy and the machine hold it now: each file inside the copy by
-    its bytes, each file outside it by its mtime_ns and size - a TeX Live update or a .sty on TEXINPUTS changes them,
-    and a stat costs far less than a read. Only the copy's files are opened."""
-    inside = [(r, _file_digest(D.build / r)) for r in sorted(reads.inside)]
-    outside = [(f, _stat_token(f)) for f in sorted(reads.outside)]
+def reads_digest(
+    root: Path,
+    reads: warm.Reads,
+    late: Collection[str] = (),
+    digest: Callable[[Path], bytes | None] = file_digest,
+) -> str:
+    """warm.reads_digest of what reads names, as root - the build copy, or the manuscript itself - and the machine hold
+    it now: each file inside root by its bytes (digest), each file outside it by its mtime_ns and size - a TeX Live
+    update or a .sty on TEXINPUTS changes them, and a stat costs far less than a read. The files of late stand for no
+    content at all, so nothing the manuscript may hold later has this digest."""
+    inside = [(r, b"late" if r in late else digest(root / r)) for r in sorted(reads.inside)]
+    outside = [(f, b"late" if f in late else _stat_token(f)) for f in sorted(reads.outside)]
     return warm.reads_digest(inside, outside)
 
 
@@ -729,7 +735,12 @@ def _perl_true(value: str) -> bool:
     return value not in ("", "0")
 
 
-def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
+def _in_tree(D: BuildDoc, f: Path, root: Path) -> Path:
+    """f, a file or folder of the build copy, as it lies in root, a tree laid out like the copy; f itself elsewhere."""
+    return root / f.relative_to(D.build) if f.is_relative_to(D.build) else f
+
+
+def _rc_paths(D: BuildDoc, root: Path | None = None) -> list[tuple[str, Path | None]]:
     """The latexmkrc files latexmk 4.87 reads for D, in its reading order, as (role, file or None when it reads none):
     the system one ($LATEXMKRCSYS when set, else the first of SYSTEM_RC_FILES that exists), the user's (the first of
     $XDG_CONFIG_HOME/latexmk/latexmkrc and ~/.latexmkrc), and the project's in the folder it runs in (the first of
@@ -737,22 +748,25 @@ def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
     come from the environment as latexmk takes them: $HOME (else $USERPROFILE; with neither, no user rc at all),
     $XDG_CONFIG_HOME as given even when empty (unset, ~/.config when that folder exists), each candidate only when
     Perl takes its folder for true (not empty, not "0"), and a relative name from the folder latexmk runs in. Which
-    file is chosen is part of the digest: a file appearing ahead of the one read changes it."""
+    file is chosen is part of the digest: a file appearing ahead of the one read changes it. root is the tree the
+    project's files are looked for in: the build copy, or the manuscript, whose next build would copy them."""
     env = os.environ
+    root = D.build if root is None else root
+    run = _in_tree(D, D.out, root)
     sysrc = env.get("LATEXMKRCSYS")
-    system = _first_existing([os.path.join(D.out, sysrc)] if sysrc is not None else list(SYSTEM_RC_FILES))
+    system = _first_existing([os.path.join(run, sysrc)] if sysrc is not None else list(SYSTEM_RC_FILES))
     home = env.get("HOME", env.get("USERPROFILE", ""))
     if "XDG_CONFIG_HOME" in env:
         xdg = env["XDG_CONFIG_HOME"]
     else:
-        xdg = home + "/.config" if home and os.path.isdir(os.path.join(D.out, home + "/.config")) else ""
+        xdg = home + "/.config" if home and os.path.isdir(os.path.join(run, home + "/.config")) else ""
     user_rc = [
         f for f, folder in ((xdg + "/latexmk/latexmkrc", xdg), (home + "/.latexmkrc", home)) if _perl_true(folder)
     ]
-    user = _first_existing([os.path.join(D.out, f) for f in user_rc]) if home else None
+    user = _first_existing([os.path.join(run, f) for f in user_rc]) if home else None
     chosen: list[tuple[str, str | None]] = [("system", system), ("user", user)]
-    for role, folder in (("project", D.out), ("root", D.build)):
-        if role == "root" and folder == D.out:
+    for role, folder in (("project", run), ("root", root)):
+        if role == "root" and folder == run:
             continue
         chosen.append((role, _first_existing([str(folder / ".latexmkrc"), str(folder / "latexmkrc")])))
     return [(role, Path(f) if f else None) for role, f in chosen]
@@ -836,14 +850,27 @@ class _ColdDigests(NamedTuple):
     """Before 0.4.84: no registration."""
 
 
-def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None) -> _ColdDigests:
+def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path | None = None) -> _ColdDigests:
     """warm.cold_digest of every latexmkrc latexmk may read (_rc_paths) by its bytes,
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
     styles - side tools' style files - by their bytes inside the copy, their stat outside it. latexmk itself sees only
     the copy under the document key, so the registered root and main are bound to the digest (build.registration).
-    Only startup reads the two older forms."""
-    chosen = _rc_paths(D)
-    rc = [("%s=%s" % (role, f or "-"), _rc_token(f) if f else None) for role, f in chosen]
+    Only startup reads the two older forms. With root, the manuscript's own folder, its rc files and styles are read
+    there and named as their copies are: what the digest of a build started now would be."""
+    root = D.build if root is None else root
+
+    def as_copied(f: Path) -> Path:
+        """The name f has in the build copy."""
+        return D.build / f.relative_to(root) if f.is_relative_to(root) else f
+
+    def style_token(f: str) -> bytes | None:
+        """A style file's bytes in root - in the copy when only the copy has it: a run made it - or its stat elsewhere."""
+        if not f.startswith(copy + os.sep):
+            return _stat_token(f)
+        return file_digest(_in_tree(D, Path(f), root)) or file_digest(Path(f))
+
+    chosen = _rc_paths(D, root)
+    rc = [("%s=%s" % (role, as_copied(f) if f else "-"), _rc_token(f) if f else None) for role, f in chosen]
     paths: list[tuple[str, bytes | None]] = [(f"root={D.src}", None), (f"main={D.main}", None)]
     run: list[tuple[str, bytes | None]] = []
     if dict(chosen).get("project") is not None:
@@ -864,7 +891,7 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None) -> _ColdDig
         real = os.path.realpath(found) if found else None
         tools.append(("%s=%s" % (var, real or "-"), _stat_token(real) if real else None))
     copy = os.path.normpath(D.build)
-    style_tokens = [(f, _file_digest(Path(f)) if f.startswith(copy + os.sep) else _stat_token(f)) for f in styles]
+    style_tokens = [(f, style_token(f)) for f in styles]
     pathless = warm.cold_digest([*rc, *run], tools, style_tokens)
     return _ColdDigests(
         source_parse.bind_registration(build.registration(D), pathless),
@@ -878,18 +905,142 @@ def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
     return _cold_digests(D, styles, magic).bound
 
 
-def _build_reads(D: BuildDoc, fls_text: str) -> warm.Reads:
+class _RunReads(NamedTuple):
+    """The files a run read, and those of them saved while it ran: which of their contents it read is not known."""
+
+    reads: warm.Reads
+    late: frozenset[str]
+
+
+def _build_reads(D: BuildDoc, fls_text: str, began: int | None = None) -> _RunReads:
     """What a build read, from its recorder file's text and the copy's .fdb_latexmk (bibtex's, biber's and makeindex's
-    sources, which the .fls never lists): inside the copy, only the files the manuscript itself has - a file latexmk or a
-    tool made in the copy (an epstopdf conversion) is not part of it and every build makes it anew."""
+    sources, which the .fls never lists). began is the change time every file of the copy had passed when latexmk
+    started (_run_mark). Inside the copy only the manuscript's own files count, whether or not it still has them: a file
+    the run wrote (an epstopdf conversion, the .aux of a chapter) is made anew by every build, also when the manuscript
+    holds an old one of that name. A file the run reached outside the copy, through a link or a search path, and
+    that was saved after began is late; TeX's own caches (texmf-var) are not, as the run itself fills them."""
     roots = (str(D.build), str(D.build.resolve()))
     fdb = build.read_recorder(D.out / (D.main.stem + ".fdb_latexmk"))
     found = warm.union(
         warm.fls_reads(fls_text, str(D.out), roots),
         warm.fdb_sources(fdb, str(D.out), roots) if fdb is not None else warm.NO_READS,
     )
-    # os.path.isfile, not Path.is_file: before Python 3.14 the latter raises for a name longer than the file system takes
-    return warm.Reads(frozenset(r for r in found.inside if os.path.isfile(D.src / r)), found.outside)
+    copy = D.build.resolve()
+    made = {_below(D, name) for name in warm.byproduct_names(D.main.stem)}
+    inside: set[str] = set()
+    late: set[str] = set()
+    for rel in found.inside:
+        # os.path.isfile, not Path.is_file: before Python 3.14 the latter raises for a name longer than the file system
+        # takes
+        file = str(D.build / rel)
+        if not os.path.isfile(file) or (rel in made and not os.path.isfile(D.src / rel)):
+            continue
+        if began is not None and _changed_after(file, began):
+            if Path(os.path.realpath(file)).is_relative_to(copy):
+                continue
+            late.add(rel)
+        inside.add(rel)
+    if began is not None:
+        late |= {f for f in found.outside if "texmf-var" not in Path(f).parts and _changed_after(f, began)}
+    return _RunReads(warm.Reads(frozenset(inside), found.outside), frozenset(late))
+
+
+def _changed_after(file: str, when: int) -> bool:
+    """Was file written, or put where it is, after the change time `when`? False when it is gone."""
+    try:
+        return os.stat(file).st_ctime_ns > when
+    except OSError:
+        return False
+
+
+RUN_MARK = ".run-mark"
+CLOCK_TICK_S = 2.5  # longer than the coarsest file system clock takes to move
+
+
+def _run_mark(D: BuildDoc) -> int:
+    """A change time that every file written so far has reached and every file written from now on passes. It is the
+    file system's own: its clock moves in steps of some milliseconds, and the wall clock may differ from it."""
+    mark = D.dir / RUN_MARK
+    try:
+        mark.write_bytes(b"")
+        first = mark.stat().st_ctime_ns
+        until = time.monotonic() + CLOCK_TICK_S
+        while mark.stat().st_ctime_ns == first and time.monotonic() < until:
+            time.sleep(0.001)
+            mark.write_bytes(b"x")
+        return first
+    finally:
+        mark.unlink(missing_ok=True)
+
+
+FilesThere: TypeAlias = Mapping[str, tuple[int, int]]
+"""Files by path below a root, each with its size and its mtime in whole seconds, which every copy tool keeps."""
+
+
+def sought_files(
+    D: BuildDoc,
+    root: Path,
+    reads: warm.Reads,
+    names_of: Callable[[Path], tex_names.Names | None] | None = None,
+) -> Mapping[str, frozenset[str]]:
+    """Which files a build that read `reads` would have read instead, were they there (tex_names.sought), from the
+    texts as root - the build copy or the manuscript - holds them."""
+    read_names = text_names if names_of is None else names_of
+    texts = [read_names(root / rel) for rel in reads.inside if rel.lower().endswith(tex_names.TEXT_SUFFIXES)]
+    run_folder = D.out.relative_to(D.build).as_posix()
+    wanted = tex_names.sought(
+        (names for names in texts if names is not None),
+        "" if run_folder == "." else run_folder,
+        reads.inside,
+        reads.outside,
+    )
+    own = {D.pdf_name, *warm.byproduct_names(D.main.stem)}  # what the copy keeps of the last run is no such file
+    return {folder: names - own for folder, names in wanted.items()}
+
+
+def text_names(f: Path) -> tex_names.Names | None:
+    """The names of files the text at f asks for, or None when it is no small text file."""
+    text = _head_text(f, TEXT_CAP)
+    return None if text is None else tex_names.names_in(text)
+
+
+def files_there(root: Path, wanted: Mapping[str, frozenset[str]]) -> FilesThere:
+    """Those of the wanted files (sought_files) that lie below root. One listing for each folder asks for them, however
+    many names there are."""
+    found: dict[str, tuple[int, int]] = {}
+    for folder, names in wanted.items():
+        if any(part in BUILD_EXCLUDE_DIRS or part == ".git" for part in folder.split("/")):
+            continue
+        try:
+            here = names.intersection(os.listdir(root / folder))
+        except (OSError, ValueError):
+            continue
+        for name in here:
+            rel = "%s/%s" % (folder, name) if folder else name
+            seen = file_there(root / rel)
+            if seen is not None:
+                found[rel] = seen
+    return found
+
+
+def file_there(f: Path) -> tuple[int, int] | None:
+    """The size and the mtime in whole seconds of the file at f, or of a link there that leads to none; else None."""
+    try:
+        st = os.stat(f) if os.path.exists(f) else os.lstat(f)
+    except OSError:
+        return None
+    return None if stat.S_ISDIR(st.st_mode) else (st.st_size, int(st.st_mtime))
+
+
+def new_files(before: FilesThere, now: FilesThere) -> frozenset[str]:
+    """The files of now that a build which left them unread had not seen: those that were not there, and the changed
+    ones that TeX does not read itself, since a program the manuscript starts may have (tex_names.TEX_READS)."""
+    return frozenset(
+        rel
+        for rel, seen in now.items()
+        if rel not in before
+        or (before[rel] != seen and os.path.splitext(rel)[1].lower() not in (*tex_names.TEX_READS, ""))
+    )
 
 
 def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: warm.Reads | None) -> list[str]:
@@ -957,7 +1108,7 @@ def _errors_of_run(D: BuildDoc, scan: Mapping[str, build.ScannedSource], said: _
         bibliography += tex_log_parse.missing_databases(said.printed)
     if not tex and not bibliography:
         return []
-    made = _build_reads(D, said.recorder) if said.recorder is not None else None
+    made = _build_reads(D, said.recorder).reads if said.recorder is not None else None
     named = {rel for error in tex if error.file is not None for rel in [_below(D, error.file)] if rel in scan}
     named |= {rel for rel in scan if rel.lower().endswith(".bib")} | {D.main_rel.as_posix()}
     sources = {*_sources_read(D, scan, made), *named}
@@ -1017,7 +1168,7 @@ def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[
     return named
 
 
-def _stored_recipe(folder: Path) -> object:
+def stored_recipe(folder: Path) -> object:
     """The recipe a page folder holds (warm.RECIPE_NAME) as parsed JSON, or None when it has none, it is not a small plain
     file, or it is not JSON."""
     data = _small_regular(folder / warm.RECIPE_NAME)
@@ -1070,8 +1221,8 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
         # Equal bytes are the same document wherever they lie, and all that a digest without a registration can prove.
         if source_parse.published_for(history, pages.name, registered):
             return RegisteredPages()
-        digest = _file_digest(doc.main)
-        if digest is None or digest != _file_digest(pages / doc.pdf_name):
+        digest = file_digest(doc.main)
+        if digest is None or digest != file_digest(pages / doc.pdf_name):
             return UnattributedPages()
         return RegisteredPages(source_parse.bind_registration(registered, digest.hex()[:32]))
     main = doc.main_rel.as_posix()
@@ -1088,7 +1239,7 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
         if mixed is not None and source_parse.publication_matches(history, pages.name, mixed):
             return RegisteredPages(bound)
         return OutdatedPages() if source_parse.published_for(history, pages.name, registered) else UnattributedPages()
-    stored = _stored_recipe(pages)
+    stored = stored_recipe(pages)
     if not source_parse.is_object(stored) or stored.get("main") != main:
         return UnattributedPages()
     cold = warm.stored_cold(stored)
@@ -1125,7 +1276,7 @@ def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
 
 def _restate_recipe(pages: Path, field: str, value: str | None) -> None:
     """Write value in one field of the recipe page folder pages holds; without a recipe there is nothing to write."""
-    stored = _stored_recipe(pages)
+    stored = stored_recipe(pages)
     if source_parse.is_object(stored):
         atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, field: value}, ensure_ascii=False))
 
@@ -1275,6 +1426,11 @@ def _compile(
         waiting = _Waiting(D, cfg.state, compiled_at, patience_s)
 
         keep = _kept(D)
+        cur = build.cur_pages(D)
+        stored = stored_recipe(cur)
+        stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
+        wanted = sought_files(D, D.src, stored_reads if stored_reads is not None else warm.NO_READS)
+        had = files_there(D.build, wanted)
         attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
         try:
             copy_manuscript(D.src, D.build, cfg.state, keep)
@@ -1292,28 +1448,27 @@ def _compile(
         compiled_at = build.newest_copied(D, scan, cfg.state, compiled_at)
     main_rel = PurePosixPath(D.main_rel.as_posix())
 
-    # The no-change skip: the copy, read as the build on screen read its manuscript (that build's .fls), has that build's
-    # fingerprint, and that build's recipe (its page folder's recipe.json: dpi, main file, switches, and the files it
-    # read with their digest) still holds over the copy and the machine now, after an ok last build - so its pages are
-    # what this build would make. The published PDF and SyncTeX must also be plain files. A build on screen without
-    # a .fls or a recipe (recorder off, an older Limn) is rebuilt.
-    cur = build.cur_pages(D)
-    stored = _stored_recipe(cur)
-    stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
-    digest_now = _reads_digest(D, stored_reads) if stored_reads is not None else None
+    # The no-change skip: the recipe of the build on screen (its page folder's recipe.json: dpi, main file, switches, and
+    # the files it read with their digest) still holds over the copy and the machine now, and no file came that it
+    # would have read instead, after an ok last build - so its pages are what this build would make, whatever else
+    # changed in the folder. The published PDF and SyncTeX must also be plain files. A build on screen without a .fls or
+    # a recipe (recorder off, an older Limn) is rebuilt.
+    digest_now = reads_digest(D.build, stored_reads) if stored_reads is not None else None
+    # latexmk knows no file that a run looked for in vain, so a warm copy with a new one would be up to date to it.
+    came = bool(new_files(had, files_there(D.build, wanted)))
     magic = magic_mode(D)
     cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
     args = latexmk_args(D, magic)
     pages = len(list(cur.glob("page-*.png")))
     holds = digest_now is not None and warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
-    if not force and scan is not None and holds:
+    if not force and scan is not None and holds and not came:
         cur_reads = build.read_in_scan(scan, build.build_inputs(D, cur.name))
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
         if (
             pages
             and _signature(cur / D.pdf_name) is not None
             and _signature(cur / (D.main.stem + ".synctex.gz")) is not None
-            and warm.keeps_pages(build.load_builds(D), cur.name, seen)
+            and warm.made_last(build.load_builds(D), cur.name)
         ):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
             head = keep_head(D, built_head)
@@ -1340,7 +1495,9 @@ def _compile(
     # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
     # so a missing SyncTeX also forces rules.
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
-    rerun = ["-g"] if digest_now is None or changed_reads or before[D.main.stem + ".synctex.gz"] is None else []
+    lost_synctex = before[D.main.stem + ".synctex.gz"] is None
+    rerun = ["-g"] if digest_now is None or changed_reads or came or lost_synctex else []
+    began = _run_mark(D)
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
     rc, out, timed_out = run_logged(
@@ -1434,31 +1591,15 @@ def _compile(
         return failed("timeout" if timed_out else "no_pdf")
     if not current(syn):
         return failed("no_synctex")
-    # The other no-change end: a file of the folder changed, so the fingerprint did too, but none this document reads
-    # (another language's section beside it). Its recipe still held over the copy, latexmk found everything up to date,
-    # and what it kept is what is on screen, byte for byte: new pages would be the same pages, told to everyone as a
-    # change.
-    if (
-        not force
-        and holds
-        and pages
-        and settled
-        and not errors
-        and src_hash is not None
-        and warm.made_last(build.load_builds(D), cur.name)
-        and all(as_on_screen(f) for f in (pdf, syn, fls))
-    ):
-        head = keep_head(D, built_head)
-        return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, src_hash, head, cur.name, pages)
-
     extra = [syn]
     if current(aux):
         extra.append(aux)
     fls_text = build.read_recorder(recorder) if recorder is not None else None
     made: warm.Reads | None = None
+    late: frozenset[str] = frozenset()
     if recorder is not None and fls_text is not None:
         extra.append(recorder)  # what this build read, kept with its pages (build.build_inputs reads it back)
-        made = _build_reads(D, fls_text)
+        made, late = _build_reads(D, fls_text, began)
         # The bibliography this build printed, for a drag on an entry (built_source.references_of). Asked of the .fls and not
         # of `written`: a run that prints the last run's .bbl again starts no bibtex.
         if warm.fls_lists(fls_text, D.out, bbl.name) and bbl.name in outputs.signatures:
@@ -1472,7 +1613,7 @@ def _compile(
         main_rel,
         args,
         made,
-        _reads_digest(D, made) if made is not None else None,
+        reads_digest(D.build, made, late) if made is not None else None,
         styles,
         _cold_digest(D, styles, magic),
     )
