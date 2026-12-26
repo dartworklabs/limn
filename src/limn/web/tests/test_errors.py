@@ -541,8 +541,9 @@ class ErrorPage(AccessBase):
             self.assertIn(want, text)
             self.assertIn("carol@example.com", text)
             self.assertNotIn('{"error"', text)
-        code, hdrs, _ = split_resp(talk_to(ps, req("GET", "/api/pins", b"", CAROL)))
-        self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"))  # the API stays JSON
+        for path, headers in (("/api/pins", dict(CAROL, Accept="text/html")), ("/", CAROL)):  # the rest stays JSON
+            code, hdrs, _ = split_resp(talk_to(ps, req("GET", path, b"", headers)))
+            self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"), path)
 
     def test_the_instance_default_language_beats_the_browser_language(self):
         """--ui-lang ko: an English browser refused at GET / reads the Korean page (the viewer's own order)."""

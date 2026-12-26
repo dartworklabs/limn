@@ -162,6 +162,18 @@ class RequestBoundary(Base):
         crowded = "GET http://[/ HTTP/1.1\r\n%s\r\n" % ("X-N: a\r\n" * 200)
         self.assertEqual(split_resp(self.talk(crowded.encode()))[0], 431)
 
+    def test_a_path_and_a_body_are_taken_up_to_their_limit(self):
+        """A target of 4,096 characters is answered and one more is 414; a body of 1 MiB is read, and one byte more 413."""
+        for length, status in ((4096, 200), (4097, 414)):
+            with self.subTest(target=length):
+                target = "/api/version?x=".ljust(length, "a")
+                self.assertEqual(split_resp(self.talk(req("GET", target)))[0], status)
+        for length, refusal in ((1 << 20, (400, "bad_file")), ((1 << 20) + 1, (413, "body_too_large"))):
+            with self.subTest(body=length):
+                body = b'{"file": 3}'.ljust(length)
+                answer = split_resp(self.talk(req("POST", "/api/pin", body, {"Content-Type": "application/json"})))
+                self.assertEqual((answer[0], json.loads(answer[2])["reason"]), refusal)
+
     def test_a_request_the_parser_refuses_gets_that_one_answer(self):
         """A request line of the wrong shape, a version nobody speaks and too many headers get the parser's own page and
         nothing after it: a second answer would be read as the next request's."""
