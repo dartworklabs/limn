@@ -141,11 +141,6 @@ function apiError(status: number, data: unknown): ApiError {
 function isApiError(error: unknown): error is ApiError {
   return error instanceof Error && 'status' in error && typeof error.status === 'number';
 }
-// Whether a write that ended with this error may have been done all the same: it got no answer, or a server failure
-// (5xx), which a proxy also gives when its server went down after the write. Only a 4xx says that it was not. Pure.
-function leavesUnsure(error: unknown): boolean {
-  return !isApiError(error) || error.status >= 500;
-}
 // Whether status is one of the statuses a caller expects (options.expect).
 function isExpected(status: number, expect: readonly number[]) {
   return expect.includes(status);
@@ -361,7 +356,6 @@ export {
   apiFailed,
   copyText,
   isApiError,
-  leavesUnsure,
   isRefusal,
   setApiOut,
   setRequestFallback,

@@ -2861,9 +2861,6 @@ function apiError(status, data) {
 function isApiError(error) {
   return error instanceof Error && 'status' in error && typeof error.status === 'number';
 }
-function leavesUnsure(error) {
-  return !isApiError(error) || error.status >= 500;
-}
 function isExpected(status, expect) {
   return expect.includes(status);
 }
@@ -6796,16 +6793,16 @@ function updateStaleBadge(meta) {
   rebuildButton.classList.add('btn-default');
 }
 const SYNC_REASON = {
-  not_git: 'Git이 원고 폴더를 저장소로 읽지 못합니다',
-  no_upstream: '따라갈 원격 브랜치가 없습니다',
-  not_main: '원격 main을 따르는 main 브랜치가 아닙니다',
+  not_git: 'Git 저장소가 아닙니다',
+  no_upstream: 'main 업스트림이 없습니다',
+  not_main: '현재 체크아웃이 main이 아닙니다',
   dirty: '로컬에 커밋되지 않은 수정이 있습니다',
   diverged: '로컬 main과 원격 main이 갈라졌습니다',
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
   merge_timeout: '받은 main을 합치는 시간이 초과됐습니다',
-  locked: 'Git 저장소가 잠겨 있습니다(.lock 파일)',
+  locked: 'Git 저장소가 잠겨 있습니다(index.lock)',
   merge_failed: '받은 main을 원고 폴더에 합치지 못했습니다',
   unexpected: '동기화 중 오류가 났습니다',
   building: '다른 PDF 빌드가 진행 중입니다',
@@ -31686,7 +31683,7 @@ async function reloadAfterWrite(
   reload,
   shown,
 ) {
-  const lost = !!error && leavesUnsure(error);
+  const lost = !!error && !isApiError(error);
   if (lost) markMine(id);
   await reload();
   if (!lost || !shown()) return false;
@@ -34638,7 +34635,7 @@ async function dropPin(
     ok = true;
     if (id !== null) DELETING.set(id, null);
   } catch (error) {
-    lost = leavesUnsure(error);
+    lost = !isApiError(error);
     const latest = id !== null && DELETING.get(id);
     if (id !== null) DELETING.delete(id);
     if (record && latest && pinState(latest) === PIN_STATE.OPEN) {
