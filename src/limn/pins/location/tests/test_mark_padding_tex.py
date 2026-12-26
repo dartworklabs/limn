@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from limn.pins.location import mapping, source
+from limn.pins.location import mark_boxes, source
 
 from helpers import needs_tex
 
@@ -49,7 +49,7 @@ class MarkPaddingTex(unittest.TestCase):
                         number,
                         number,
                         [(612.0, 792.0)],
-                        mapping.BOX_LIMIT,
+                        mark_boxes.BOX_LIMIT,
                     )
                     self.assertEqual(len(pieces), 1, line)
                     _, (_, top, _, high) = pieces[0]

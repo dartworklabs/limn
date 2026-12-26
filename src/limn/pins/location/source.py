@@ -15,31 +15,25 @@ from math import isfinite
 from pathlib import Path
 from typing import TypeAlias, TypeVar
 
-from limn.pins.location.mapping import (
+from limn.pins.location.mark_boxes import (
     ENV_BOX_LIMIT,
-    ENV_TOK_RE,
     FORWARD_LINES_MAX,
-    LINE_GAP,
-    TOKEN_RE,
     Box,
     BuiltRange,
-    MarkPiece,
-    TokenWeights,
     built_range,
-    drawing_lines,
     line_boxes,
     merge_boxes,
     page_pad,
     range_pad,
-    sets_no_ink,
-    sets_nothing,
-    strip_comment,
-    synctex_range,
     text_above_item,
-    text_candidate_lines,
     without_text_above,
 )
+from limn.pins.location.other_files import drawing_lines, sets_no_ink, sets_nothing
+from limn.pins.location.pick_values import MarkPiece
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
+from limn.pins.location.synctex_lines import LINE_GAP, synctex_range
+from limn.pins.location.tex_lines import ENV_TOK_RE, strip_comment
+from limn.pins.location.tex_words import TOKEN_RE, TokenWeights, text_candidate_lines
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report, special_pages
 from limn.platform.synctex import PageShipped, PagesRecord, read_pages
@@ -289,7 +283,7 @@ def by_synctex(
 ) -> tuple[str, int, int] | None:
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
-    Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
+    Samples a grid over the box (2-5 columns, 2-6 rows by its size); synctex_lines.synctex_range chooses
     the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
     box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
     SyncTeX once for that place, and each sample still counts its answer in the choice. answers, when given, is filled
@@ -577,7 +571,7 @@ def boxes_for_range(
     name SyncTeX selects the file by (build_copy_name), `pages` every page of that build as (width, height) in points
     with page 1 first, `limit` the most pieces a mark may have, `view` an already-read answer for a line (LineBoxes;
     synctex_view itself when None), and `into_build` the reading of a range back into `built` with that file's line
-    diff already read (mapping.built_ranges of these same two line lists; mapping.built_range, which reads the diff
+    diff already read (mark_boxes.built_ranges of these same two line lists; mark_boxes.built_range, which reads the diff
     for each range asked, when None).
 
     Each page is measured by its own size: the body-box filter against that page's height, the joining and the clip
@@ -589,12 +583,12 @@ def boxes_for_range(
     origins never become line spacing. That padding joins the range's lines; a piece grows by no more than half the blank
     between the lines of its own page (page_pad). The piece count is the whole answer's, checked
     after the pages are joined, so a range that crosses a page cannot answer twice the limit; the pieces come page by
-    page in ascending order, so the (page, y, x) order mapping.merge_boxes gives inside a page is the order of the
+    page in ascending order, so the (page, y, x) order mark_boxes.merge_boxes gives inside a page is the order of the
     answer, and the first piece is still the topmost piece of the earliest page.
 
     The range is one the agent receives - a pick's default level, a rung of the ladder - not SyncTeX's own narrower
     range, and the text path has none at all. So it is read back into the lines that build read
-    (mapping.built_range) before SyncTeX is asked, and a range that no longer stands whole in those lines gets no
+    (mark_boxes.built_range) before SyncTeX is asked, and a range that no longer stands whole in those lines gets no
     mark: half a range's boxes passed off as the range's would place the mark on text the pin does not hold. A build
     that kept no record (made by an older Limn) leaves the numbers as they are, which is what SyncTeX's own answer
     already stands for.

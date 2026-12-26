@@ -32,7 +32,7 @@ const RANGE_REL = Object.freeze({ EQUAL: 'equal', INSIDE: 'inside', CONTAINS: 'c
 const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a pin's `kind_req` (pins.model.KindReq)
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
-// how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
+// how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.range_choice.Via)
 const VIA = Object.freeze({
   SYNCTEX: 'synctex',
   TEXT: 'text',

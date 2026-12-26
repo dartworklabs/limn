@@ -36,8 +36,8 @@ from limn.pins.editing.rules import (
 )
 from limn.pins.editing.values import ASSIGNEE_AGENT, NOTE_MAX
 from limn.pins.idem import keyed_pin
+from limn.pins.location.line_anchors import anchor_of, comment_marker
 from limn.pins.location.lookup import PinLocation, followed_from
-from limn.pins.location.mapping import anchor_of, comment_marker
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinNotFound, Record, Region, ReviewPin
 from limn.pins.retention import unexpired
 from limn.pins.store import pin_index

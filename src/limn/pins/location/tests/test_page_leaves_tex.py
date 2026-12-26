@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from limn.pins.location import mapping, source
+from limn.pins.location import mark_boxes, source
 
 from helpers import needs_tex
 
@@ -68,7 +68,7 @@ class PageLeavesTex(unittest.TestCase):
                 hi = next(n for n, line in enumerate(lines, 1) if line.endswith("Stop%d" % k))
                 own = {"Start%d" % k, "Stop%d" % k}
                 with self.subTest(engine=engine, options=options, paragraph=k):
-                    pieces = source.boxes_for_range(pdf, str(tex), lines, lines, lo, hi, sizes, mapping.BOX_LIMIT)
+                    pieces = source.boxes_for_range(pdf, str(tex), lines, lines, lo, hi, sizes, mark_boxes.BOX_LIMIT)
                     self.assertEqual({page for page, _ in pieces}, {told[word][0] for word in own}, pieces)
                     held = {
                         word

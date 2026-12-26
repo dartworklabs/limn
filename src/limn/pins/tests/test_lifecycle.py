@@ -58,8 +58,19 @@ PURE_IMPORTS = {
     "unicodedata",  # mentions.py composes the letters of a text; a table in memory
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
     "limn.security.guidance",
-    "limn.pins.location.mapping",
-}  # the last two: pure text modules render.py uses (checked below)
+    "limn.pins.location.tex_lines",
+    "limn.pins.location.tex_math",
+    "limn.pins.location.tex_words",
+    "limn.pins.location.tex_blocks",
+    "limn.pins.location.drag_edges",
+    "limn.pins.location.tex_macros",
+    "limn.pins.location.range_choice",
+    "limn.pins.location.other_files",
+    "limn.pins.location.synctex_lines",
+    "limn.pins.location.mark_boxes",
+    "limn.pins.location.line_anchors",
+    "limn.pins.location.pick_values",
+}  # the last ones: pure text modules render.py uses (checked below)
 
 
 PURE_TEXT_IMPORTS = {
@@ -70,13 +81,15 @@ PURE_TEXT_IMPORTS = {
     "typing",
     "re",
     "shlex",
-    "difflib",  # compares two line lists in memory (mapping.carry_range); it opens nothing
+    "difflib",  # compares two line lists in memory (synctex_lines.carry_range); it opens nothing
     "pathlib",
     "limn.platform.values",
     "limn.platform.text",
     "limn.platform.paragraph_parts",
     "limn.security.values",
 }
+# The pure modules of limn.pins.location may use one another.
+PURE_TEXT_IMPORTS |= {name for name in PURE_IMPORTS if name.startswith("limn.pins.location.")}
 
 # What limn.pins.needs may import - declarations only: no feature, no effect.
 NEEDS_IMPORTS = {
@@ -137,11 +150,22 @@ class Purity(unittest.TestCase):
             self.assertLessEqual(imported, PURE_IMPORTS, path.name)
 
     def test_text_modules_the_package_imports_are_pure_too(self):
-        """limn.security.guidance, limn.pins.location.mapping (imported by render.py) and the paragraph_parts that mapping
-        imports do string work only; from pathlib only PurePath."""
+        """limn.security.guidance, the pure modules of limn.pins.location (render.py imports from them) and the paragraph_parts that they
+        import do string work only; from pathlib only PurePath."""
         for path in (
             PINS_DIR.parent / "security/guidance.py",
-            PINS_DIR.parent / "pins/location/mapping.py",
+            PINS_DIR.parent / "pins/location/tex_lines.py",
+            PINS_DIR.parent / "pins/location/tex_math.py",
+            PINS_DIR.parent / "pins/location/tex_words.py",
+            PINS_DIR.parent / "pins/location/tex_blocks.py",
+            PINS_DIR.parent / "pins/location/drag_edges.py",
+            PINS_DIR.parent / "pins/location/tex_macros.py",
+            PINS_DIR.parent / "pins/location/range_choice.py",
+            PINS_DIR.parent / "pins/location/other_files.py",
+            PINS_DIR.parent / "pins/location/synctex_lines.py",
+            PINS_DIR.parent / "pins/location/mark_boxes.py",
+            PINS_DIR.parent / "pins/location/line_anchors.py",
+            PINS_DIR.parent / "pins/location/pick_values.py",
             PINS_DIR.parent / "platform/paragraph_parts.py",
         ):
             tree = ast.parse(path.read_text(encoding="utf-8"))

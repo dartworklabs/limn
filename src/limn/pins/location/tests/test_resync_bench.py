@@ -20,9 +20,9 @@ from collections.abc import Mapping
 
 import pytest
 
-from limn.pins.location.mapping import norm
 from limn.pins.location.position import Previous, resync
 from limn.pins.location.source import TokenCache
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import parse_pin
 
 import helpers_resync

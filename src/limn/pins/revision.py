@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, TypeAlias, TypedDict, TypeGuard
 
-from limn.pins.location.mapping import anchor_offset
+from limn.pins.location.line_anchors import anchor_offset
 from limn.platform.values import is_int
 
 Record: TypeAlias = Mapping[str, Any]

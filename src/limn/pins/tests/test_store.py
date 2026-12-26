@@ -31,7 +31,7 @@ from limn.builds import artifacts as limn_build
 from limn.pins import store
 from limn.pins.editing.rules import PinOutsideTree
 from limn.pins.lifecycle.rules import CloseRequest
-from limn.pins.location import mapping
+from limn.pins.location import line_anchors
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
 from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
@@ -1105,7 +1105,7 @@ class LegacyPinsNotRewritten(Base):
             "done": True,
             "done_at": "2026-09-21 21:00:00",
             "close_reply": "고침",
-            "anchor": mapping.anchor_of(
+            "anchor": line_anchors.anchor_of(
                 files.tex_lines(files.file_in_tree(str(self.main), self.main.parent, self.main.parent / "state")), 4, 5
             ),
             "synced_at": self.main.stat().st_mtime + 10,

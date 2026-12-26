@@ -1,28 +1,25 @@
 """The pure box math behind a pin's mark: the PDF boxes SyncTeX gives for a range's lines, filtered, padded, merged
-(mapping.line_boxes, range_pad, merge_boxes), and a range of today's file read back in the file a build read
-(mapping.built_range, and built_ranges for many ranges of one file), and whether a stored range is still its pin's
-text at all (mapping.anchor_stands) - the gate a stored pin's mark passes before any box is asked for.
+(mark_boxes.line_boxes, range_pad, merge_boxes), and a range of today's file read back in the file a build read
+(mark_boxes.built_range, and built_ranges for many ranges of one file), and whether a stored range is still its pin's
+text at all (line_anchors.anchor_stands) - the gate a stored pin's mark passes before any box is asked for.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_mapping.py
 """
 
-from limn.pins.location.mapping import (
+from limn.pins.location.drag_edges import said_once, whole_blocks
+from limn.pins.location.line_anchors import anchor_stands
+from limn.pins.location.mark_boxes import (
     BOX_LIMIT,
-    anchor_stands,
     built_range,
     built_ranges,
-    expand_block,
-    known_range,
     line_boxes,
     merge_boxes,
     page_pad,
     range_pad,
-    rung_ladder,
-    said_once,
-    strip_comment,
-    trace_range,
-    whole_blocks,
 )
+from limn.pins.location.range_choice import known_range, trace_range
+from limn.pins.location.tex_blocks import expand_block, rung_ladder
+from limn.pins.location.tex_lines import strip_comment
 
 PAGE_W, PAGE_H = 595.28, 841.89
 
@@ -303,7 +300,7 @@ def test_anchor_does_not_stand_on_lines_outside_the_file():
 
 def test_line_map_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
     """A long left paragraph and the top of the right column appear as two blocks, the higher one first."""
-    from limn.pins.location.mapping import line_map_mark
+    from limn.pins.location.mark_boxes import line_map_mark
 
     rows = [(1, (0.1, 0.2 + i * 0.03, 0.3, 0.02)) for i in range(12)]
     rows.append((1, (0.6, 0.1, 0.3, 0.02)))

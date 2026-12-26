@@ -26,7 +26,7 @@ from limn.builds import document_build_queries, engine as build_engine
 from limn.documents import reads as limn_meta
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.store import find_pin
 from limn.revisions import (
     core as revisions,

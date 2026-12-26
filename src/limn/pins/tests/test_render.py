@@ -25,7 +25,6 @@ from limn.pins.claims import input as claims_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.listing import render, render as md_render
 from limn.pins.listing.render import DocHeading, PinFacts, PinsMdInput, Requester, pins_md_text, requester_of
-from limn.pins.location import mapping
 from limn.pins.model import ThreadEntry
 from limn.pins.pairing.model import (
     CommitId,
@@ -42,6 +41,7 @@ from limn.pins.pairing.model import (
     Since,
     Span,
 )
+from limn.platform.text import flat, truncate_quote
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import (
@@ -827,9 +827,9 @@ class RenderHelpers(unittest.TestCase):
 
     def test_flat_collapses_whitespace_and_truncates(self):
         """Runs of whitespace become one space; over n characters ends with an ellipsis within n."""
-        self.assertEqual(mapping.flat(" a\n\tb  c ", 10), "a b c")
-        self.assertEqual(mapping.flat("abcdefghij", 5), "abcd…")
-        self.assertEqual(mapping.flat(None, 5), "")
+        self.assertEqual(flat(" a\n\tb  c ", 10), "a b c")
+        self.assertEqual(flat("abcdefghij", 5), "abcd…")
+        self.assertEqual(flat(None, 5), "")
 
     def test_region_text_tolerates_a_malformed_frac(self):
         """A frac that is not four numbers reads as zeros instead of failing the whole sheet."""
@@ -1494,14 +1494,14 @@ class PinsMdV2(Base):
         self.assertNotIn("«안 보여야 함»", md2)
 
     def test_truncate_quote_appends_ellipsis_only_when_cut(self):
-        self.assertEqual(mapping.truncate_quote("짧음", 60), "짧음")
-        self.assertNotIn("…", mapping.truncate_quote("짧음", 60))
+        self.assertEqual(truncate_quote("짧음", 60), "짧음")
+        self.assertNotIn("…", truncate_quote("짧음", 60))
         long = "x" * 90
-        cut = mapping.truncate_quote(long, 60)
+        cut = truncate_quote(long, 60)
         self.assertEqual(cut, "x" * 59 + "…")
         # bug: it used to come out to 61 chars (60 + …) — the design calls for <=60 chars
         self.assertEqual(len(cut), 60)
-        self.assertEqual(mapping.truncate_quote("x" * 60, 60), "x" * 60)  # exactly at the boundary, nothing is appended
+        self.assertEqual(truncate_quote("x" * 60, 60), "x" * 60)  # exactly at the boundary, nothing is appended
 
     def test_quote_truncated_with_ellipsis_in_pins_md(self):
         """A line pin keeps its quote up to 160 characters for the viewer (issue #185), while pins.md still quotes 60

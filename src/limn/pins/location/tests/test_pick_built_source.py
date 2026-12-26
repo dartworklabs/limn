@@ -395,7 +395,7 @@ class PickAfterAnEdit(Base):
     def test_a_build_without_the_record_is_answered_with_synctex_s_numbers_and_the_stale_sentence(self):
         """A build made before builds kept their source: the answer is SyncTeX's lines as they are, and the stale
         sentence says they may be off. Lines 9-10 are both text in today's file, so no end of the range is a line that
-        closed a paragraph (mapping.drop_closing_lines) and the numbers come back untouched."""
+        closed a paragraph (drag_edges.drop_closing_lines) and the numbers come back untouched."""
         self.edit("\\section{Intro}\n", ADDED)
         got = self.pick(9, 10)
         self.assertIsInstance(got, pick_resolve.Picked)

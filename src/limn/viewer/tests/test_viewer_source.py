@@ -25,7 +25,7 @@ from limn.collaboration import events
 from limn.pins import model, suggestion
 from limn.pins.editing import values as edit
 from limn.pins.listing.projection import pin_state
-from limn.pins.location import mapping, position
+from limn.pins.location import position, range_choice
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.place_answer import place_answer
 from limn.revisions import scope
@@ -394,7 +394,7 @@ SERVER_SETS = {
     "REQUEST_KIND": lambda: set(get_args(model.KindReq)),
     "ROLE": lambda: set(access.ROLES),
     "EVENT_TYPE": lambda: set(get_args(events.EventType)),
-    "VIA": lambda: set(get_args(mapping.Via)),
+    "VIA": lambda: set(get_args(range_choice.Via)),
     "DOC_KIND": lambda: set(get_args(documents.DocKind)),
     "ELEMENT_SYNC": lambda: set(get_args(figure_map.ElSync)),
     "SUGGEST_STATE": lambda: set(get_args(suggestion.SuggestState)),

@@ -13,7 +13,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import TokenWeights, pin_rel_path
+from limn.pins.location.line_anchors import pin_rel_path
 from limn.pins.location.position import (
     EarlierCount,
     EstContext,
@@ -25,6 +25,7 @@ from limn.pins.location.position import (
     resync,
 )
 from limn.pins.location.source import TokenCache
+from limn.pins.location.tex_words import TokenWeights
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
 from limn.pins.pages import keep_pages
@@ -316,7 +317,7 @@ def locate_file(file: object, file_rel: object, root: Path, state: Path, doc: Bu
 def recorded_root(file: object, file_rel: object) -> Path | None:
     """The manuscript root a pin record was written under, as the record itself says: its absolute `file` with its
     file_rel taken off the end - when file_rel is a non-empty relative path without '..' parts that `file` ends with
-    and is shorter than, the check of rule 2 of ADR-0006 (limn.pins.location.mapping.pin_rel_path) - else None (a
+    and is shorter than, the check of rule 2 of ADR-0006 (limn.pins.location.line_anchors.pin_rel_path) - else None (a
     record written before 0.3.2 has no file_rel, and 0.3.1 relocating a pin left a stale one). Lexical ('..' parts of
     `file` folded): asks the filesystem nothing. Pure."""
     if not isinstance(file, str) or not isinstance(file_rel, str) or "\x00" in file or not os.path.isabs(file):

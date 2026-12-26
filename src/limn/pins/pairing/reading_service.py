@@ -2,7 +2,7 @@
 
 The main file is read first; a file it reads with \\input or \\include is read where that line stands and its blocks
 are spliced there, recursively, as TeX reads them. What follows an input is the existing LaTeX parser's judgment
-(limn.pins.location.mapping.input_names_by_line, bound in limn.pins.application): an input in a comment, in an \\iffalse
+(limn.pins.location.other_files.input_names_by_line, bound in limn.pins.application): an input in a comment, in an \\iffalse
 branch, written with \\string, or named by a macro is not followed. Only inputs of the body are followed, and not one
 inside an environment block, which owns its lines: a preamble input defines, a figure's input draws.
 
@@ -53,8 +53,8 @@ TEXT_MAX = 4 * 1024 * 1024  # bytes one document reads in all; past it the docum
 
 @dataclass(frozen=True)
 class LatexParser:
-    """The existing LaTeX parser's functions (limn.pins.location.mapping), bound in limn.pins.application; raw types,
-    as mapping has them."""
+    """The existing LaTeX parser's functions (limn.pins.location), bound in limn.pins.application; raw types,
+    as it has them."""
 
     env_spans: Callable[[Sequence[str]], list[tuple[int, int, str]]]
     document_body: Callable[[Sequence[str], Sequence[tuple[int, int, str]]], tuple[int, int] | None]

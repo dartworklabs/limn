@@ -94,7 +94,7 @@ from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile,
 from limn.runtime.documents import Doc, PairDecl
 
 # Whether a stored line pin's anchor stands on its stored lines in lines (a file's lines as the alignment read
-# them): bound by the pins assembly to limn.pins.location.mapping.anchor_stands on the pin's anchor, lo and hi.
+# them): bound by the pins assembly to limn.pins.location.line_anchors.anchor_stands on the pin's anchor, lo and hi.
 AnchorStands = Callable[[Pin, Sequence[SourceLine]], bool]
 
 FAILED_FOR = 15.0  # seconds a pair that could not be aligned is answered from memory while its main files stay

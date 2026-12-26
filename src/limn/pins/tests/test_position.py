@@ -20,9 +20,10 @@ from hypothesis import given, settings, strategies as st
 
 from limn.builds.queries import position_basis
 from limn.pins.location import position
-from limn.pins.location.mapping import anchor_of, norm
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.location.position import Found
 from limn.pins.location.source import TokenCache
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
 from helpers_cpu import cpu_budget
@@ -38,7 +39,18 @@ PURE_IMPORTS = {
     "re",
     "itertools",
     "typing",
-    "limn.pins.location.mapping",
+    "limn.pins.location.tex_lines",
+    "limn.pins.location.tex_math",
+    "limn.pins.location.tex_words",
+    "limn.pins.location.tex_blocks",
+    "limn.pins.location.drag_edges",
+    "limn.pins.location.tex_macros",
+    "limn.pins.location.range_choice",
+    "limn.pins.location.other_files",
+    "limn.pins.location.synctex_lines",
+    "limn.pins.location.mark_boxes",
+    "limn.pins.location.line_anchors",
+    "limn.pins.location.pick_values",
     "limn.pins.thread",
     "limn.pins.model",
     "limn.pins.suggestion",
@@ -81,7 +93,7 @@ class Purity(unittest.TestCase):
     """The module must not reach files, processes, the clock or the network (architecture.md stop signal)."""
 
     def test_imports_only_pure_modules(self):
-        """Only pure standard modules and the pure limn modules (mapping, the pin lifecycle, model and shapes) are imported."""
+        """Only pure standard modules and the pure limn modules (the readers of LaTeX, the pin lifecycle, model and shapes) are imported."""
         tree = ast.parse(POSITION_PY.read_text(encoding="utf-8"))
         imported = set()
         for node in ast.walk(tree):

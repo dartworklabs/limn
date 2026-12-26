@@ -635,7 +635,7 @@ class LineBoxPayload(unittest.TestCase):
 
 class LineBoxesWhereTheAnchorStands(unittest.TestCase):
     """A stored pin's mark is measured only where its anchor still stands on its stored lines (head at lo, tail at hi,
-    mapping.anchor_stands): line matching follows open pins alone and a lost anchor keeps its old numbers, so a closed
+    line_anchors.anchor_stands): line matching follows open pins alone and a lost anchor keeps its old numbers, so a closed
     or lost pin's lo..hi can name text it never held, and the mark of those numbers would cover that text. Every state
     follows the one rule. The asker runs each pin's check on the file's lines it measures; a pin that does not pass
     gets no `boxes` and its range is never measured."""

@@ -90,6 +90,9 @@
   "pins/listing/service.py": {
     "role-imports": 3
   },
+  "pins/location/drag_edges.py": {
+    "role-unknown": 1
+  },
   "pins/location/figure.py": {
     "role-unknown": 1,
     "isinstance": 2
@@ -102,19 +105,28 @@
     "role-imports": 1,
     "io": 1
   },
+  "pins/location/line_anchors.py": {
+    "role-unknown": 1,
+    "isinstance": 2
+  },
   "pins/location/lookup.py": {
     "role-unknown": 1,
     "isinstance": 7
   },
-  "pins/location/mapping.py": {
-    "role-unknown": 1,
-    "isinstance": 2
+  "pins/location/mark_boxes.py": {
+    "role-unknown": 1
+  },
+  "pins/location/other_files.py": {
+    "role-unknown": 1
   },
   "pins/location/position.py": {
     "role-unknown": 1,
     "isinstance": 7
   },
   "pins/location/range.py": {
+    "role-unknown": 1
+  },
+  "pins/location/range_choice.py": {
     "role-unknown": 1
   },
   "pins/location/resolve.py": {
@@ -125,6 +137,24 @@
     "role-imports": 4
   },
   "pins/location/source.py": {
+    "role-unknown": 1
+  },
+  "pins/location/synctex_lines.py": {
+    "role-unknown": 1
+  },
+  "pins/location/tex_blocks.py": {
+    "role-unknown": 1
+  },
+  "pins/location/tex_lines.py": {
+    "role-unknown": 1
+  },
+  "pins/location/tex_macros.py": {
+    "role-unknown": 1
+  },
+  "pins/location/tex_math.py": {
+    "role-unknown": 1
+  },
+  "pins/location/tex_words.py": {
     "role-unknown": 1
   },
   "pins/maintenance.py": {

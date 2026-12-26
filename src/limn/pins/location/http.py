@@ -5,7 +5,8 @@ from typing import Any, Protocol, TypeAlias
 
 from limn.pins.location import input as pick_input
 from limn.pins.location.figure import PickedElement, Rung
-from limn.pins.location.mapping import WEAK_SCORE, Level, MarkPiece, mark_wire
+from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.pick_values import WEAK_SCORE, Level, MarkPiece
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -196,7 +197,7 @@ def _levels_with_boxes(levels: list[Level], default: str, boxes: Sequence[MarkPi
     [{"page", "frac"}, ...].
 
     Only that rung gets them. A pick runs the forward pass for its default range alone, because each call costs a
-    process (limn.pins.location.mapping.FORWARD_LINES_MAX); the other rungs' pieces come from
+    process (limn.pins.location.mark_boxes.FORWARD_LINES_MAX); the other rungs' pieces come from
     GET /api/snippet?levels=1&boxes=1, which the composer sends for each range it settles on
     (limn.pins.location.range.snippet_api, snippet above). The rung
     is copied rather than written into: the list belongs to the resolver's Traced, and turning a body is not permission

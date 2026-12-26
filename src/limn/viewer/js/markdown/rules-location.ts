@@ -135,7 +135,7 @@ function linesWhere(source: string[], want: { lo: number; text: string }): { lo:
   return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
 }
 
-/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.tex_blocks.snippet) holds, by number. */
 function snippetLines(snippet: string | undefined): Map<number, string> {
   const lines = new Map<number, string>();
   for (const row of String(snippet || '').split('\n')) {

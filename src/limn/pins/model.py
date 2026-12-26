@@ -64,7 +64,7 @@ def _is_signature(value: object) -> bool:
 
 
 def _is_object(value: object) -> bool:
-    """A JSON object of any fields - how a line pin's anchor is stored (its shape is limn.pins.location.mapping's)."""
+    """A JSON object of any fields - how a line pin's anchor is stored (its shape is limn.pins.location.line_anchors')."""
     return isinstance(value, Mapping)
 
 
@@ -356,7 +356,7 @@ class PinCore:
     id; doc, the document key (a pin from before several documents has none); place; note; at and author, when and
     by whom it was made; rev (a missing rev counts as 0 wherever a rev is compared or bumped); kind_req (none is a
     fix); assignee; mentions, the note's @-tags; thread; the line-matching state - anchor (the head/tail text a line
-    pin follows, kept as stored for limn.pins.location.mapping), synced_at (epoch seconds), stale and sync; how the pin was placed -
+    pin follows, kept as stored for limn.pins.location.line_anchors), synced_at (epoch seconds), stale and sync; how the pin was placed -
     name (the file's name, or the PDF's), kind and scope (the rung of the range ladder), via and score (the path and
     score of the pick), fill and rival (a figure map pick's: how much of the element the drag covers, and whether
     another element rivals the choice), raw_lo/raw_hi (the dragged lines before the ladder), a line pin's PDF mark (page and frac,

@@ -311,13 +311,13 @@ class FollowedElement(Protocol):
 FollowElement: TypeAlias = Callable[[str, int, ElementFrac], FollowedElement]
 
 # A pin's mark: the pieces its line range draws, each the page (1-based) and that piece's box as fractions of that
-# page, (x, y, w, h) from its top left. This is limn.pins.location.mapping.MarkPiece spelled out, because a
+# page, (x, y, w, h) from its top left. This is limn.pins.location.mark_boxes.MarkPiece spelled out, because a
 # declaration module of this slice imports no other module of it; the supplier declares the same shape on its side.
 MarkPieces: TypeAlias = tuple[tuple[int, tuple[float, float, float, float]], ...]
 
 # A check on one manuscript file's lines - the whole file as the supplier read it for this answer, today's text - that
 # says whether a range may be measured at all. A listing passes the check that a stored pin's anchor still stands on its
-# lines (limn.pins.location.mapping.anchor_stands), so the check and the measurement read one snapshot of the file.
+# lines (limn.pins.location.line_anchors.anchor_stands), so the check and the measurement read one snapshot of the file.
 LinesHold: TypeAlias = Callable[[Sequence[str]], bool]
 
 # Where lines lo..hi (1-based, inclusive) of one manuscript file print on the pages of the build a document has on

@@ -76,7 +76,7 @@ HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" �
 | `REQUEST_KIND` | fix · question | `pins.model.KindReq` |
 | `ROLE` | owner · editor · viewer · agent | `access.ROLES` |
 | `EVENT_TYPE` | mention · review_requested · replied · reopened · assigned · dropped | `events.EventType` |
-| `VIA` | synctex · text · map · bib | pick과 핀의 `via`(`pins.location.mapping.Via`) |
+| `VIA` | synctex · text · map · bib | pick과 핀의 `via`(`pins.location.range_choice.Via`) |
 | `DOC_KIND` | tex · pdf · figure · markdown | 문서의 `kind`(`/api/docs`·`/api/meta`, `runtime.documents.DocKind`) |
 | `ELEMENT_SYNC` | ok · moved · lost | 그림 핀의 `el_sync`(`builds.figure_map.ElSync`) |
 | `SUGGEST_STATE` | ready · changed · unknown | 제안 수정이 있는 핀의 `suggest_state`(`pins.suggestion.SuggestState`) |

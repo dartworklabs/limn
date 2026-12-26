@@ -4,7 +4,7 @@ A LuaLaTeX build names the space at the end of a paragraph's last printed line, 
 ended the paragraph - the blank line after it, the next \\item, the \\end of its list, the \\begin of a list that follows.
 A drag across that last line came back with that line too, and the paragraph rung widened from it ran on into the next
 block: a heading, a figure, the next item, or a list above a heading the drag was on
-(docs/handbook/domain.md §범위 사다리). These tests pin the pure rules in limn.pins.location.mapping; the real build
+(docs/handbook/domain.md §범위 사다리). These tests pin the pure rules in limn.pins.location.drag_edges and tex_blocks; the real build
 is RealLuaLatex at the end.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_paragraph_ends.py
@@ -21,7 +21,18 @@ from pathlib import Path
 import pytest
 from hypothesis import example, given, settings, strategies as st
 
-from limn.pins.location import mapping, source
+from limn.pins.location import (
+    drag_edges,
+    mark_boxes,
+    other_files,
+    range_choice,
+    source,
+    synctex_lines,
+    tex_blocks,
+    tex_lines,
+    tex_math,
+    tex_words,
+)
 
 from helpers import needs_tex
 from helpers_cpu import cpu_budget
@@ -56,14 +67,14 @@ def weights(*tokens: str) -> list[tuple[str, float]]:
     return [(t, 0.5) for t in tokens]
 
 
-def traced(tokens: tuple[str, ...], synctex: tuple[int, int]) -> mapping.Traced:
+def traced(tokens: tuple[str, ...], synctex: tuple[int, int]) -> range_choice.Traced:
     """trace_range of a drag whose words are tokens and whose SyncTeX answer is synctex, on PROPOSAL."""
-    found = mapping.trace_range(weights(*tokens), PROPOSAL, synctex, ENVS)
+    found = range_choice.trace_range(weights(*tokens), PROPOSAL, synctex, ENVS)
     assert found is not None
     return found
 
 
-def rungs(t: mapping.Traced) -> dict[str, tuple[int, int]]:
+def rungs(t: range_choice.Traced) -> dict[str, tuple[int, int]]:
     """Every rung of a traced ladder as name -> (lo, hi)."""
     return {lv["level"]: (lv["lo"], lv["hi"]) for lv in t.levels}
 
@@ -112,7 +123,7 @@ def test_end_lines_that_hold_the_drag_stay():
 
 def test_lines_without_text_go_even_with_no_words_to_weigh():
     """With nothing weighed (a picture, words on too many lines) the blank line and the \\end line still go."""
-    t = mapping.trace_range([], PROPOSAL, (12, 14), ENVS)
+    t = range_choice.trace_range([], PROPOSAL, (12, 14), ENVS)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (12, 12)
 
@@ -121,7 +132,7 @@ def test_a_line_holding_none_of_the_words_stays_when_no_line_holds_them():
     """The words are on another line of the file: the range has no line that holds them, so none is taken for the drag
     and SyncTeX's range is weighed as it came (the text path may still win)."""
     lines = ("\\begin{figure}", "\\includegraphics{a.pdf}", "\\caption{x}", "\\end{figure}", "", "rareone raretwo")
-    t = mapping.trace_range([("rareone", 1.0), ("raretwo", 1.0)], lines, (2, 3), ENVS)
+    t = range_choice.trace_range([("rareone", 1.0), ("raretwo", 1.0)], lines, (2, 3), ENVS)
     assert t is not None
     assert (t.via, t.raw_lo) == ("text", 6)
 
@@ -131,7 +142,7 @@ def test_a_line_of_common_words_the_drag_printed_stays():
     only the next paragraph's line, whose words the drag never printed, goes."""
     lines = ("Rareword opens here.", "First paragraph line two.", "", "Body other words.")
     printed = Counter(("Rareword", "opens", "here", "First", "paragraph", "line"))
-    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 4), ENVS, printed)
+    t = range_choice.trace_range([("Rareword", 0.5)], lines, (1, 4), ENVS, printed)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -140,7 +151,7 @@ def test_the_next_item_goes_with_no_words_weighed():
     """A file too small to weigh any word: the next item still goes, since the drag printed none of its words and the
     first item's words are all printed."""
     printed = Counter(("Itemone", "holds", "sentence"))
-    t = mapping.trace_range([], PROPOSAL, (11, 12), ENVS, printed)
+    t = range_choice.trace_range([], PROPOSAL, (11, 12), ENVS, printed)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (11, 11)
 
@@ -149,7 +160,7 @@ def test_a_line_whose_printed_word_the_rest_cannot_account_for_stays():
     """A drag over 'Alpha.' and the first word of the next paragraph printed Alpha twice; the first line holds it once,
     so the next paragraph's line is the drag's too, though most of its words were not printed (review round 1)."""
     lines = ("\\noindent Alpha.", "", "\\noindent Alpha finishes the result.")
-    t = mapping.trace_range([], lines, (1, 3), ENVS, Counter(("Alpha", "Alpha")))
+    t = range_choice.trace_range([], lines, (1, 3), ENVS, Counter(("Alpha", "Alpha")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 3)
 
@@ -158,7 +169,7 @@ def test_a_line_drawing_a_picture_stays():
     """A drag over a picture and the text under it printed only the text; the picture's file name is no printed word,
     and the picture is the drag's (review round 1)."""
     lines = ("\\noindent\\includegraphics{diagram.pdf}", "", "\\noindent Captionword.")
-    t = mapping.trace_range([("Captionword", 1.0)], lines, (1, 3), ENVS, Counter(("Captionword",)))
+    t = range_choice.trace_range([("Captionword", 1.0)], lines, (1, 3), ENVS, Counter(("Captionword",)))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 3)
 
@@ -167,7 +178,7 @@ def test_a_key_argument_is_no_printed_word():
     """A reference's key (fig:concept) prints as a number, not as the word concept: the line of common words the drag
     printed is still the drag's, and the next item that it did not print goes."""
     lines = ("\\begin{itemize}", "  \\item See \\ref{fig:concept} here.", "  \\item Another thing.", "\\end{itemize}")
-    t = mapping.trace_range([], lines, (2, 3), ENVS, Counter(("here",)))
+    t = range_choice.trace_range([], lines, (2, 3), ENVS, Counter(("here",)))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (2, 2)
 
@@ -175,7 +186,7 @@ def test_a_key_argument_is_no_printed_word():
 def test_a_begin_line_that_prints_the_drags_words_stays():
     """An environment whose opening line prints a title the drag covered: that line is the drag's (review round 1)."""
     lines = ("\\begin{tcolorbox}[title=Resultheading]", "Bodyword.", "\\end{tcolorbox}")
-    t = mapping.trace_range([], lines, (1, 2), ENVS, Counter(("Resultheading", "Bodyword")))
+    t = range_choice.trace_range([], lines, (1, 2), ENVS, Counter(("Resultheading", "Bodyword")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -184,7 +195,7 @@ def test_a_bare_item_line_goes():
     """An \\item on a line of its own prints only a bullet; as the range's end after the item the drag was on, it goes
     like an \\end line (review round 1)."""
     lines = ("\\begin{itemize}", "\\item Resultword.", "\\item", "Other item text.", "\\end{itemize}")
-    t = mapping.trace_range([("Resultword", 1.0)], lines, (2, 3), ENVS, Counter(("Resultword",)))
+    t = range_choice.trace_range([("Resultword", 1.0)], lines, (2, 3), ENVS, Counter(("Resultword",)))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (2, 2)
 
@@ -193,7 +204,7 @@ def test_a_begin_line_with_options_goes():
     """A figure opened right after the paragraph (no blank line) ends it; its \\begin line with a placement option
     prints nothing, so as the range's end it goes."""
     lines = ("Rareword sentence here.", "\\begin{figure}[t]", "\\includegraphics{a.pdf}", "\\end{figure}")
-    t = mapping.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "sentence", "here")))
+    t = range_choice.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "sentence", "here")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 1)
 
@@ -202,7 +213,7 @@ def test_a_line_holding_a_weighed_word_stays_though_another_line_holds_it_too():
     """Both lines hold the drag's rare word and the drag printed it once: which one it was on cannot be told, so neither
     goes - losing the line the drag was on is worse than keeping one it was not."""
     lines = ("Rareone opens here.", "Rareone again with other words.")
-    t = mapping.trace_range([("Rareone", 1.0)], lines, (1, 2), ENVS, Counter(("Rareone", "opens", "here")))
+    t = range_choice.trace_range([("Rareone", 1.0)], lines, (1, 2), ENVS, Counter(("Rareone", "opens", "here")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -210,7 +221,7 @@ def test_a_line_holding_a_weighed_word_stays_though_another_line_holds_it_too():
 def test_a_line_of_math_stays():
     """A displayed equation prints no word token but prints: it is never taken for a line without text."""
     lines = ("Rareword before the equation:", "\\[ E = mc^2 \\]", "", "Body other words.")
-    t = mapping.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "before", "equation")))
+    t = range_choice.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "before", "equation")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -238,15 +249,15 @@ def test_a_line_of_math_commands_at_the_ranges_last_line_stays():
         assert trace(closed, (1, 5), [("Rareword", 0.5)], {"Rareword": 1, "before": 1}) == (1, last, "para", 1, 5)
     for link in ("\\href[pdfnewwindow]{https://a.org/%20}", "\\href[page=\\%]{https://a.org/%20}"):
         linked = [f"Rareword at {link}{{site}} where $x =", "  \\alpha", "+ y$ holds."]
-        assert mapping.drop_closing_lines([], {"Rareword": 1}, linked, 1, 2) == (1, 2), link
+        assert drag_edges.drop_closing_lines([], {"Rareword": 1}, linked, 1, 2) == (1, 2), link
     printing = ["\\def\\myref#1{#1}", "Rareword before \\myref{$x", "  \\alpha", "+ y$} here."]
-    assert mapping.drop_closing_lines([], {"Rareword": 1}, printing, 2, 3) == (2, 3)
+    assert drag_edges.drop_closing_lines([], {"Rareword": 1}, printing, 2, 3) == (2, 3)
     for key, rest in (("eq:$x", "y}"), ("eq:$x", "$y}"), ("eq:x", "$y}")):
         labeled = [f"See \\label{{{key}%", f"{rest}, the result holds and $z +", "  \\alpha", "+ w$ here."]
-        assert mapping.drop_closing_lines([], {"result": 1}, labeled, 2, 3) == (2, 3), labeled
+        assert drag_edges.drop_closing_lines([], {"result": 1}, labeled, 2, 3) == (2, 3), labeled
     for rest in ("y}", "$y}"):
         above = ["See \\label{eq:$x%", rest, "the result holds and $z +", "  \\alpha", "+ w$ here."]
-        assert mapping.drop_closing_lines([], {"result": 1}, above, 3, 4) == (3, 4), above
+        assert drag_edges.drop_closing_lines([], {"result": 1}, above, 3, 4) == (3, 4), above
 
 
 def test_a_key_left_open_holds_the_lines_below_up_to_its_brace():
@@ -255,16 +266,16 @@ def test_a_key_left_open_holds_the_lines_below_up_to_its_brace():
     key's reading so the line reads as holding no key, and the key's text is read in the math open around it
     (stop-time review: the $ on a \\label key's second line opened math, and the \\alpha below lost the math it sat
     in)."""
-    key = mapping.KEY_OPEN
-    assert mapping.math_spans("See \\label{eq:$x% note", "") == (key, False)
-    assert mapping.math_spans("a = \\label{eq:x", "$") == (key + "$", True)
-    assert mapping.math_spans("$y% note", key) == (key, False)
-    assert mapping.math_spans("% note", key + "$") == (key + "$", False)
-    assert mapping.math_spans("  eq:b%", key + "\\end") == (key + "\\end", True)
-    assert mapping.math_spans("$y\\}\\%$z}, then $w", key) == ("$", True)
-    assert mapping.math_spans("y}, then", key + "$") == ("$", True)
-    assert mapping.math_spans("a{b}c}, then $w", key) == ("$", True)
-    assert mapping.math_spans("", key + "$") == ("", False)
+    key = tex_lines.KEY_OPEN
+    assert tex_math.math_spans("See \\label{eq:$x% note", "") == (key, False)
+    assert tex_math.math_spans("a = \\label{eq:x", "$") == (key + "$", True)
+    assert tex_math.math_spans("$y% note", key) == (key, False)
+    assert tex_math.math_spans("% note", key + "$") == (key + "$", False)
+    assert tex_math.math_spans("  eq:b%", key + "\\end") == (key + "\\end", True)
+    assert tex_math.math_spans("$y\\}\\%$z}, then $w", key) == ("$", True)
+    assert tex_math.math_spans("y}, then", key + "$") == ("$", True)
+    assert tex_math.math_spans("a{b}c}, then $w", key) == ("$", True)
+    assert tex_math.math_spans("", key + "$") == ("", False)
 
 
 def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
@@ -292,12 +303,12 @@ def boxed(
     named: tuple[int, ...],
     printed: str = "",
     *,
-    tw: mapping.TokenWeights = (),
-) -> mapping.Traced:
+    tw: tex_words.TokenWeights = (),
+) -> range_choice.Traced:
     """trace_range for a box that printed printed, whose points SyncTeX puts on the lines of the range synctex and what
     it prints on the lines named."""
     envs = (*ENVS, "gather", "tabular", "tabularx")
-    t = mapping.trace_range(tw, lines, synctex, envs, mapping.printed_words(printed), named=named)
+    t = range_choice.trace_range(tw, lines, synctex, envs, tex_words.printed_words(printed), named=named)
     assert t is not None
     return t
 
@@ -570,17 +581,17 @@ def test_the_lines_that_draw_a_picture_are_those_of_its_command_or_its_environme
     )
     numbered = dict(enumerate(lines, start=1))
     for lo, hi, drawn in ((1, 12, {2, 5, 6, 7, 8, 9, 11}), (8, 10, {8, 9}), (1, 8, {2, 5, 6, 7, 8}), (3, 4, set())):
-        assert mapping.drawing_lines({k: numbered[k] for k in range(lo, hi + 1)}) == drawn, (lo, hi)
-    assert mapping.drawing_lines({}) == set()
+        assert other_files.drawing_lines({k: numbered[k] for k in range(lo, hi + 1)}) == drawn, (lo, hi)
+    assert other_files.drawing_lines({}) == set()
 
 
 def test_a_blank_line_and_one_that_opens_an_environment_set_nothing():
     """sets_nothing is so of a blank line, a comment and a line that starts with an environment's \\begin, whatever
     follows it, not of one that ends one, a table's row or a line of text."""
     for line in ("", "   ", "  % a comment", "\\begin{equation}", " \\begin{tabular}{ll} \\toprule"):
-        assert mapping.sets_nothing(line), line
+        assert other_files.sets_nothing(line), line
     for line in ("\\end{equation}", "$\\alpha$ & 1 \\\\", "Text.", "It is \\begin{math}x\\end{math}."):
-        assert not mapping.sets_nothing(line), line
+        assert not other_files.sets_nothing(line), line
 
 
 def test_a_line_of_the_body_stands_for_it_before_its_end_line_does():
@@ -681,10 +692,10 @@ def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
         ("See \\subref{eq: % } $", "energy}, the result holds."),
         ("See \\subref{eq:$x\\}%", "}, the result holds."),
     ):
-        assert mapping.drop_closing_lines([], {"result": 1}, [first, second, "\\medskip"], 2, 3) == (2, 2), first
+        assert drag_edges.drop_closing_lines([], {"result": 1}, [first, second, "\\medskip"], 2, 3) == (2, 2), first
     for brk in ("\\\\[2pt]", "\\\\*[3pt]", "\\\\ [2pt]", "\\displaybreak[1]"):
         aligned = ["\\begin{align*}", "\\alpha", brk, "\\beta", "\\end{align*}"]
-        assert mapping.drop_closing_lines([], {}, aligned, 2, 3) == (2, 2), brk
+        assert drag_edges.drop_closing_lines([], {}, aligned, 2, 3) == (2, 2), brk
     stray = ("Rareword costs $5.", "", "\\medskip", "Other words here.")
     assert trace(stray, (1, 3), [("Rareword", 0.5)], {"Rareword": 1, "costs": 1})[:2] == (1, 1)
 
@@ -732,10 +743,10 @@ def test_a_line_holding_nothing_read_all_in_math_holds_nothing_in_math_under_any
     \\alpha, though under an inline $ it closes nothing, and the $ of \\label{eq:$x} opened math under no closer and
     none under UNCLOSED), a key left open above it (KEY_OPEN) included."""
     line = "".join(parts)
-    if not mapping.math_spans(line, mapping.UNCLOSED)[1]:
+    if not tex_math.math_spans(line, tex_lines.UNCLOSED)[1]:
         for math in ("", "$", "$$", "\\]", "\\)", "\\end"):
-            for closer in (math, mapping.KEY_OPEN + math):
-                assert not mapping.math_spans(line, closer)[1], (line, closer)
+            for closer in (math, tex_lines.KEY_OPEN + math):
+                assert not tex_math.math_spans(line, closer)[1], (line, closer)
 
 
 def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that_cannot_print_in_it():
@@ -748,11 +759,11 @@ def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that
     round 19: reading the paragraph to its first line took 1.9 s, reading math there as possibly open kept a closing
     \\medskip, and reading it for a list's \\begin took 0.7 ms a pick; round 20: reading the lines within the reach
     as if math were closed above them took a closing $$ for an opening one and kept a \\medskip below it)."""
-    body = ["  a + b"] * (mapping.MATH_REACH + 500)
+    body = ["  a + b"] * (tex_lines.MATH_REACH + 500)
     lines = ["Rareword:", "\\[", *body, "  c + d", "  \\alpha", "\\]"]
     k = len(lines) - 1
-    assert mapping.drop_closing_lines([], {}, lines, k - 1, k) == (k - 1, k - 1)
-    relaxed = ("\\relax",) * (mapping.MATH_REACH + 1)
+    assert drag_edges.drop_closing_lines([], {}, lines, k - 1, k) == (k - 1, k - 1)
+    relaxed = ("\\relax",) * (tex_lines.MATH_REACH + 1)
     lines = (*relaxed, "\\section{Results}", "Rareword ends here.", "\\medskip", "", "Other words.")
     n = len(relaxed) + 2
     printed = {"Rareword": 1, "ends": 1, "here": 1}
@@ -762,24 +773,24 @@ def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that
     n = len(relaxed) + 4
     assert trace(lines, (n, n + 2), [("Rareword", 0.5)], printed)[:2] == (n, n)
     for extra, kept in ((0, 1), (1, 0)):
-        filler = ("\\relax",) * (mapping.MATH_REACH - 1 + extra)
+        filler = ("\\relax",) * (tex_lines.MATH_REACH - 1 + extra)
         lines = ("Intro.", "", "\\[", *filler, "\\text{Rareword} + \\alpha", "\\beta", "\\]")
         n = len(lines) - 2
         assert trace(lines, (n, n + 1), [("Rareword", 0.5)], {"Rareword": 1})[:2] == (n, n + kept), extra
     n = 4_000_000
     lines = ["\\relax"] * n + ["Body text.", "\\medskip"]
     start = time.process_time()
-    assert mapping.drop_closing_lines([], {"Body": 1, "text": 1}, lines, n + 1, n + 2) == (n + 1, n + 1)
+    assert drag_edges.drop_closing_lines([], {"Body": 1, "text": 1}, lines, n + 1, n + 2) == (n + 1, n + 1)
     assert time.process_time() - start < cpu_budget(0.5)
-    lines = ["\\relax $x$"] * (mapping.MATH_REACH - 1) + [
+    lines = ["\\relax $x$"] * (tex_lines.MATH_REACH - 1) + [
         "Rareword ends here.",
         "\\begin{itemize}",
         "\\item Other text.",
     ]
-    n = mapping.MATH_REACH
+    n = tex_lines.MATH_REACH
     start = time.process_time()
     for _ in range(4_000):
-        assert mapping.drop_closing_lines([], {"Rareword": 1, "ends": 1, "here": 1}, lines, n, n + 1) == (n, n)
+        assert drag_edges.drop_closing_lines([], {"Rareword": 1, "ends": 1, "here": 1}, lines, n, n + 1) == (n, n)
     assert time.process_time() - start < cpu_budget(0.5)
 
 
@@ -790,7 +801,7 @@ def test_a_long_last_line_kept_in_math_is_read_once_while_the_lines_above_it_go(
     reading again only whether it is blank or draws a picture took 2.3 s here)."""
     lines = ["\\begin{equation*}"] + ["\\relax"] * 4_000 + [" ".join(["\\alpha"] * 16_000), "\\end{equation*}"]
     start = time.process_time()
-    assert mapping.drop_closing_lines([], {}, lines, 1, 4_002) == (4_002, 4_002)
+    assert drag_edges.drop_closing_lines([], {}, lines, 1, 4_002) == (4_002, 4_002)
     assert time.process_time() - start < cpu_budget(1.0)
 
 
@@ -798,7 +809,7 @@ def test_a_one_word_caption_ending_in_a_period_is_printed_text():
     """\\caption{Overview.} prints Overview: a full stop is no file extension, so the caption is no path and its line
     holds the drag's word (review round 2)."""
     lines = ("\\begin{figure}", "\\includegraphics{a.pdf}", "\\caption{Overview.}", "\\end{figure}")
-    t = mapping.trace_range([("Overview", 0.5)], lines, (2, 3), ENVS, Counter(("Overview",)))
+    t = range_choice.trace_range([("Overview", 0.5)], lines, (2, 3), ENVS, Counter(("Overview",)))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (2, 3)
 
@@ -807,7 +818,7 @@ def test_an_options_word_does_not_account_for_a_printed_one():
     """[colback=white] may print nothing: it keeps its own line when the drag printed white, but it does not explain
     the white the drag printed on the next paragraph's first word, so that line stays and the opener goes (round 2)."""
     lines = ("\\begin{tcolorbox}[colback=white]", "Rareword here.", "white finishes the result.", "\\end{tcolorbox}")
-    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 3), ENVS, Counter(("Rareword", "here", "white")))
+    t = range_choice.trace_range([("Rareword", 0.5)], lines, (1, 3), ENVS, Counter(("Rareword", "here", "white")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (2, 3)
 
@@ -816,7 +827,7 @@ def test_a_word_twice_on_one_line_accounts_for_one_printed_occurrence():
     """The drag printed Alpha twice; the first line holds it twice but may have printed only one of them, so it
     explains one, and the second line, which holds the other, stays (review round 2)."""
     lines = ("\\noindent Rareword Alpha\\hspace{10em}Alpha\\par", "\\noindent Alpha\\hspace{10em}finishes.\\par")
-    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword", "Alpha", "Alpha")))
+    t = range_choice.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword", "Alpha", "Alpha")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -825,7 +836,7 @@ def test_every_form_of_a_picture_line_stays():
     """\\includegraphics* and \\includegraphics with a space before its argument draw a picture too (review round 2)."""
     for picture in ("\\includegraphics*{a.pdf}", "\\includegraphics {a.pdf}"):
         lines = ("Captionword.", picture)
-        t = mapping.trace_range([("Captionword", 0.5)], lines, (1, 2), ENVS, Counter(("Captionword",)))
+        t = range_choice.trace_range([("Captionword", 0.5)], lines, (1, 2), ENVS, Counter(("Captionword",)))
         assert t is not None
         assert (t.raw_lo, t.raw_hi) == (1, 2), picture
 
@@ -833,7 +844,7 @@ def test_every_form_of_a_picture_line_stays():
 def test_a_line_of_symbol_math_stays():
     """\\[\\infty\\] prints a symbol and no word: it is math, not a line without text (review round 2)."""
     lines = ("Rareword.", "\\[\\infty\\]")
-    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword",)))
+    t = range_choice.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword",)))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
@@ -841,20 +852,20 @@ def test_a_line_of_symbol_math_stays():
 def test_a_comment_line_after_the_paragraph_goes():
     """A whole-line comment prints nothing, so as the range's last line it goes like a blank one."""
     lines = ("Rareword opens here.", "% a note to self", "", "Body other words.")
-    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS)
+    t = range_choice.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 1)
 
 
 def test_a_lone_line_without_text_stays():
     """One line is all SyncTeX said; it is weighed as it is, as \\end{frontmatter} naming a title is."""
-    assert mapping.drop_closing_lines([], Counter(), PROPOSAL, 13, 13) == (13, 13)
+    assert drag_edges.drop_closing_lines([], Counter(), PROPOSAL, 13, 13) == (13, 13)
 
 
 def test_a_first_line_that_ended_the_paragraph_above_goes():
     """SyncTeX answered 6-9 for a drag on line 9: the blank line 6 that ended the paragraph above goes, with the
     heading and the blank line below it."""
-    t = mapping.trace_range([], PROPOSAL, (6, 9), ENVS, Counter(("Budgetsentence", "stands", "alone")))
+    t = range_choice.trace_range([], PROPOSAL, (6, 9), ENVS, Counter(("Budgetsentence", "stands", "alone")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (9, 9)
 
@@ -880,7 +891,7 @@ def test_a_picture_drag_scattered_onto_the_text_below_defaults_to_its_figure():
     to \\end{document}, the paragraph between holding the picture's own words. That paragraph cannot be told from the
     drag and stays, but the default is still the figure the range starts in - not a paragraph from the figure to the
     end of the file."""
-    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), FIGURE_THEN_PROSE, (3, 10), ENVS, Counter(PICTURE_WORDS))
+    t = range_choice.trace_range(weights(*PICTURE_WORDS[:3]), FIGURE_THEN_PROSE, (3, 10), ENVS, Counter(PICTURE_WORDS))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 3, 8)
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 6)
@@ -897,7 +908,7 @@ def test_a_picture_line_and_the_end_line_named_with_it_are_a_picture():
         "",  # 5
         "Later the encoder and decoder share attention weights.",  # 6
     )
-    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), lines, (3, 4), ENVS, Counter(PICTURE_WORDS))
+    t = range_choice.trace_range(weights(*PICTURE_WORDS[:3]), lines, (3, 4), ENVS, Counter(PICTURE_WORDS))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi, t.score) == ("synctex", 3, 3, None)
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 4)
@@ -920,7 +931,7 @@ def test_dropping_closing_lines_never_hands_the_pick_to_the_text_path():
         "\\end{figure}",  # 10
         "",  # 11
     )
-    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), lines, (7, 10), ENVS, Counter(PICTURE_WORDS[:3]))
+    t = range_choice.trace_range(weights(*PICTURE_WORDS[:3]), lines, (7, 10), ENVS, Counter(PICTURE_WORDS[:3]))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 7, 7)
     assert (t.default_level, t.lo, t.hi) == ("env", 3, 10)
@@ -938,7 +949,7 @@ def test_a_picture_word_in_the_paragraph_above_does_not_take_that_paragraph_in()
         "\\end{figure}",  # 6
         "",  # 7
     )
-    t = mapping.trace_range([("encoder", 0.5)], lines, (3, 5), ENVS, Counter(("encoder",)))
+    t = range_choice.trace_range([("encoder", 0.5)], lines, (3, 5), ENVS, Counter(("encoder",)))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5)
     assert (t.default_level, t.lo, t.hi) == ("env", 3, 6)
@@ -959,7 +970,7 @@ def test_a_picture_named_like_the_drag_does_not_beat_the_text_the_drag_is_on():
         "\\end{minipage}",  # 9
     )
     tw = [("architecture", 1 / 3), ("balances", 0.5), ("throughput", 0.5)]
-    t = mapping.trace_range(tw, lines, (4, 5), ENVS, Counter(("architecture", "balances", "throughput")))
+    t = range_choice.trace_range(tw, lines, (4, 5), ENVS, Counter(("architecture", "balances", "throughput")))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("text", 8, 8)
 
@@ -985,7 +996,7 @@ def test_an_argument_its_command_prints_is_the_lines_printed_text():
         ),
     )
     for lines, printed, kept in cases:
-        t = mapping.trace_range([], lines, (kept[0], len(lines)), ENVS, Counter(printed))
+        t = range_choice.trace_range([], lines, (kept[0], len(lines)), ENVS, Counter(printed))
         assert t is not None
         assert (t.raw_lo, t.raw_hi) == kept, lines
 
@@ -1002,7 +1013,7 @@ def test_a_label_named_like_the_printed_words_goes():
         "",  # 6
     )
     for tw in (weights("training"), []):
-        assert mapping.drop_closing_lines(tw, Counter(("training", "pipeline")), lines, 3, 6) == (3, 3), tw
+        assert drag_edges.drop_closing_lines(tw, Counter(("training", "pipeline")), lines, 3, 6) == (3, 3), tw
 
 
 # A figure with a two-line caption, a paragraph right after it, and the next figure.
@@ -1030,7 +1041,7 @@ def test_a_line_closing_an_argument_stands_for_the_lines_it_opened_on():
     the next figure (observed with LuaLaTeX)."""
     printed = Counter(("tages", "training", "repeats", "encod"))
     for tw in (weights("training", "repeats"), []):
-        t = mapping.trace_range(tw, TWO_LINE_CAPTION, (5, 12), ENVS, printed)
+        t = range_choice.trace_range(tw, TWO_LINE_CAPTION, (5, 12), ENVS, printed)
         assert t is not None
         assert (t.via, t.raw_lo) == ("synctex", 5), tw
         assert (t.default_level, t.lo, t.hi) == ("env", 1, 7), tw
@@ -1040,29 +1051,30 @@ def test_a_line_closing_an_argument_that_draws_a_picture_stays():
     """SyncTeX named the line closing a boxed picture's argument, and the paragraph below: that line is the picture, so
     the drag on it is not handed to the paragraph it never printed."""
     lines = ("\\fbox{%", "  \\includegraphics{pic.pdf}", "}", "", "Next words come here.")
-    assert mapping.drop_closing_lines([], Counter(), lines, 3, 5)[0] == 3
+    assert drag_edges.drop_closing_lines([], Counter(), lines, 3, 5)[0] == 3
 
 
 def test_the_source_of_a_line_runs_back_to_where_the_groups_it_closes_opened():
     """A line closing an argument stands for the argument's lines; escaped braces, a brace after a line break (\\\\) and
     braces in a comment open or close nothing."""
     caption = ("\\begin{figure}", "\\caption{Stages of the", "pipeline in detail.}")
-    assert mapping.source_of(caption, 3) == "\\caption{Stages of the\npipeline in detail.}"
-    assert mapping.source_of(caption, 2) == "\\caption{Stages of the"
-    assert mapping.source_of(("\\fbox{\\parbox{4cm}{Some", "words}}"), 2) == "\\fbox{\\parbox{4cm}{Some\nwords}}"
-    assert mapping.source_of(("The set \\{a,", "b\\} holds."), 2) == "b\\} holds."
+    assert tex_lines.source_of(caption, 3) == "\\caption{Stages of the\npipeline in detail.}"
+    assert tex_lines.source_of(caption, 2) == "\\caption{Stages of the"
+    assert tex_lines.source_of(("\\fbox{\\parbox{4cm}{Some", "words}}"), 2) == "\\fbox{\\parbox{4cm}{Some\nwords}}"
+    assert tex_lines.source_of(("The set \\{a,", "b\\} holds."), 2) == "b\\} holds."
     assert (
-        mapping.source_of(("Before {", "\\textbf{Row one", "\\\\{\\it two}}"), 3) == "\\textbf{Row one\n\\\\{\\it two}}"
+        tex_lines.source_of(("Before {", "\\textbf{Row one", "\\\\{\\it two}}"), 3)
+        == "\\textbf{Row one\n\\\\{\\it two}}"
     )
-    assert mapping.source_of(("Words {", "inner % {", "close}"), 3) == "Words {\ninner % {\nclose}"
-    assert mapping.source_of(("Words {", "more. % }"), 2) == "more. % }"
+    assert tex_lines.source_of(("Words {", "inner % {", "close}"), 3) == "Words {\ninner % {\nclose}"
+    assert tex_lines.source_of(("Words {", "more. % }"), 2) == "more. % }"
     note = (
         "\\caption{Calibration of the sensors",
         "under nominal conditions.}\\parbox{\\linewidth}{%",
         "Solid lines.}",
     )
     assert (
-        mapping.source_of(note, 2)
+        tex_lines.source_of(note, 2)
         == "\\caption{Calibration of the sensors\nunder nominal conditions.}\\parbox{\\linewidth}{%"
     )
 
@@ -1083,7 +1095,9 @@ def test_a_caption_closed_where_a_note_opens_is_the_captions_line():
         "",  # 10
     )
     tw = weights("Calibration", "reference", "response", "stabilizes")
-    t = mapping.trace_range(tw, lines, (5, 10), ENVS, Counter(("Calibration", "reference", "response", "stabilizes")))
+    t = range_choice.trace_range(
+        tw, lines, (5, 10), ENVS, Counter(("Calibration", "reference", "response", "stabilizes"))
+    )
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 9)
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 7)
@@ -1106,7 +1120,7 @@ def test_a_caption_whose_words_the_paragraph_below_repeats_stays():
     )
     for first in (4, 5):
         tw = [("model", 1 / 3), ("performance", 1 / 3), ("measured", 0.5)]
-        t = mapping.trace_range(tw, lines, (first, 9), ENVS, Counter(("model", "performance", "measured")))
+        t = range_choice.trace_range(tw, lines, (first, 9), ENVS, Counter(("model", "performance", "measured")))
         assert t is not None
         assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", first, 8), first
         assert (t.default_level, t.lo, t.hi) == ("env", 1, 6), first
@@ -1126,11 +1140,11 @@ def test_a_blank_line_that_ended_the_paragraph_above_stays_for_its_last_word():
         "\\includegraphics[width=.4\\linewidth]{pic.pdf}",  # 6
         "\\end{figure}",  # 7
     )
-    t = mapping.trace_range([], lines, (3, 6), ENVS, Counter(("more",)))
+    t = range_choice.trace_range([], lines, (3, 6), ENVS, Counter(("more",)))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 2, 6)
     assert (t.default_level, t.lo, t.hi) == ("para", 2, 7)
-    assert mapping.drop_closing_lines([], Counter(("encoder",)), lines, 3, 6) == (6, 6)
+    assert drag_edges.drop_closing_lines([], Counter(("encoder",)), lines, 3, 6) == (6, 6)
 
 
 def test_an_end_line_that_ended_the_last_item_stays_for_its_last_word():
@@ -1146,7 +1160,7 @@ def test_an_end_line_that_ended_the_last_item_stays_for_its_last_word():
         "\\includegraphics{pic.pdf}",  # 7
         "\\end{figure}",  # 8
     )
-    t = mapping.trace_range([], lines, (4, 7), ENVS, Counter(("more",)))
+    t = range_choice.trace_range([], lines, (4, 7), ENVS, Counter(("more",)))
     assert t is not None
     assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 4, 7)
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 4)
@@ -1178,7 +1192,7 @@ def test_an_option_or_a_single_occurrence_does_not_explain_the_paragraphs_last_w
         (spaced, (3, 6), single),
         (caption, (3, 8), Counter(scale=2)),
     ):
-        t = mapping.trace_range([], lines, synctex, ENVS, printed)
+        t = range_choice.trace_range([], lines, synctex, ENVS, printed)
         assert t is not None
         assert (t.via, t.raw_lo) == ("synctex", 2), lines
         assert (t.default_level, t.lo) == ("para", 2), lines
@@ -1190,9 +1204,9 @@ def test_a_line_printing_nothing_but_options_or_a_line_break_goes():
     prose = "Calibration converged slowly."
     printed = Counter(("Calibration", "converged"))
     begin = ("\\begin{minipage}[t][2.5cm]{0.4\\linewidth}", prose)
-    assert mapping.drop_closing_lines([], printed, begin, 1, 2) == (2, 2)
+    assert drag_edges.drop_closing_lines([], printed, begin, 1, 2) == (2, 2)
     spacing = (prose + "\\\\", "\\\\[2.5pt]")
-    assert mapping.drop_closing_lines([], printed, spacing, 1, 2) == (1, 1)
+    assert drag_edges.drop_closing_lines([], printed, spacing, 1, 2) == (1, 1)
 
 
 def test_a_word_the_drag_printed_twice_on_one_line_does_not_keep_the_line_above_it():
@@ -1201,7 +1215,7 @@ def test_a_word_the_drag_printed_twice_on_one_line_does_not_keep_the_line_above_
     and the range stays off that paragraph (a fuzzed case that counting lines got wrong)."""
     lines = ("Calibration converged with the sensor.", "", "Results with results with the encoder.")
     printed = Counter(("Results", "with", "results", "with", "encoder"))
-    assert mapping.drop_closing_lines([], printed, lines, 2, 3) == (3, 3)
+    assert drag_edges.drop_closing_lines([], printed, lines, 2, 3) == (3, 3)
 
 
 def test_the_rest_of_the_range_prints_the_argument_its_first_line_closes():
@@ -1217,7 +1231,7 @@ def test_the_rest_of_the_range_prints_the_argument_its_first_line_closes():
         "\\end{document}",
     )
     printed = Counter(["Stages", "training", "pipeline", "detail", "Final", "prose", "about", "training", "pipeline"])
-    assert mapping.drop_closing_lines([], printed, lines, 3, 6) == (3, 5)
+    assert drag_edges.drop_closing_lines([], printed, lines, 3, 6) == (3, 5)
 
 
 def test_an_items_label_or_a_citations_note_in_brackets_is_printed_text():
@@ -1230,7 +1244,7 @@ def test_an_items_label_or_a_citations_note_in_brackets_is_printed_text():
         "Pure tone \\parencite[white]{doe} at the reference level.",
     ):
         below = (first, "Calibration converged under white light.")
-        assert mapping.drop_closing_lines([("Calibration", 0.5)], printed, below, 1, 2) == (1, 2), first
+        assert drag_edges.drop_closing_lines([("Calibration", 0.5)], printed, below, 1, 2) == (1, 2), first
     above = (
         "We measured the tone in white.",
         "",
@@ -1238,12 +1252,12 @@ def test_an_items_label_or_a_citations_note_in_brackets_is_printed_text():
         "  \\item[white] Pure tone at the reference level.",
     )
     printed = Counter(("white", "Pure", "tone", "reference", "level"))
-    assert mapping.drop_closing_lines([], printed, above, 2, 4) == (4, 4)
+    assert drag_edges.drop_closing_lines([], printed, above, 2, 4) == (4, 4)
 
 
 def trace(lines, synctex, tw, printed):
     """trace_range over lines with SyncTeX's range synctex, as (raw_lo, raw_hi, default_level, lo, hi)."""
-    t = mapping.trace_range(tw, lines, synctex, ENVS, Counter(printed))
+    t = range_choice.trace_range(tw, lines, synctex, ENVS, Counter(printed))
     assert t is not None
     return t.raw_lo, t.raw_hi, t.default_level, t.lo, t.hi
 
@@ -1278,7 +1292,7 @@ def test_the_body_of_a_run_in_heading_ended_its_paragraph():
 def test_a_run_in_heading_pick_includes_the_heading_when_synctex_names_the_body(command):
     """TeX prints the title with the body below it, but the title's words come from its own source line."""
     lines = (r"\begin{document}", f"{command}{{Velvet Ibex}}", "Cinnamon otter whiskers.", r"\end{document}")
-    picked = mapping.trace_range(weights("Velvet", "Ibex"), lines, (3, 3), ENVS, Counter(("Velvet", "Ibex")))
+    picked = range_choice.trace_range(weights("Velvet", "Ibex"), lines, (3, 3), ENVS, Counter(("Velvet", "Ibex")))
     assert picked is not None
     assert (picked.raw_lo, picked.raw_hi) == (2, 2)
     assert picked.lo <= 2 <= picked.hi
@@ -1288,7 +1302,7 @@ def test_a_run_in_heading_pick_includes_the_heading_when_synctex_names_the_body(
 def test_a_pick_on_the_body_immediately_below_a_run_in_heading_stays_on_the_body():
     """The heading's presence should not move a drag on body words off the line that prints them."""
     lines = (r"\begin{document}", r"\paragraph{Velvet Ibex}", "Cinnamon otter whiskers.", r"\end{document}")
-    picked = mapping.trace_range(weights("Cinnamon", "otter"), lines, (3, 3), ENVS, Counter(("Cinnamon", "otter")))
+    picked = range_choice.trace_range(weights("Cinnamon", "otter"), lines, (3, 3), ENVS, Counter(("Cinnamon", "otter")))
     assert picked is not None
     assert (picked.via, picked.lo, picked.hi) == ("synctex", 3, 3)
 
@@ -1296,7 +1310,7 @@ def test_a_pick_on_the_body_immediately_below_a_run_in_heading_stays_on_the_body
 def test_a_tied_display_pick_keeps_the_synctex_range():
     """SyncTeX can name a display by its closing line, and that line selects the full environment."""
     lines = (r"\begin{align}", r"d &= \text{cobalt wren}", r"\end{align}")
-    picked = mapping.trace_range(weights("cobalt", "wren"), lines, (3, 3), ENVS, Counter(("cobalt", "wren")))
+    picked = range_choice.trace_range(weights("cobalt", "wren"), lines, (3, 3), ENVS, Counter(("cobalt", "wren")))
     assert picked is not None
     assert (picked.via, picked.raw_lo, picked.raw_hi, picked.default_level) == ("synctex", 3, 3, "env")
 
@@ -1316,10 +1330,10 @@ def test_a_bracket_after_a_command_that_takes_no_option_is_printed_text():
 def test_an_option_reaches_across_one_line_end_but_not_a_blank_line():
     """TeX skips spaces and one line end before a command's option, so an option on the next line and a citation key
     after a spaced note print nothing; a blank line ends the paragraph, so a bracket after one is printed text."""
-    assert "scale" not in mapping.own_words(mapping.strip_options("\\includegraphics\n  [scale=.7]{pic.pdf}"))
-    assert "smith" not in mapping.own_words(mapping.strip_options("as in \\cite [p.~3]{smith2020}"))
-    after_blank = mapping.strip_options("The last row ends here.\\\\\n\n[scale] is the field name.")
-    assert mapping.own_words(after_blank).get("scale") == 1
+    assert "scale" not in tex_words.own_words(tex_lines.strip_options("\\includegraphics\n  [scale=.7]{pic.pdf}"))
+    assert "smith" not in tex_words.own_words(tex_lines.strip_options("as in \\cite [p.~3]{smith2020}"))
+    after_blank = tex_lines.strip_options("The last row ends here.\\\\\n\n[scale] is the field name.")
+    assert tex_words.own_words(after_blank).get("scale") == 1
 
 
 FIGURE_HEAD = ("\\begin{figure}[ht]", "\\centering", "\\includegraphics{response.pdf}")
@@ -1399,8 +1413,8 @@ def test_a_text_command_glued_to_a_word_prints_one_word():
             "\\section{Discussion}",
         )
         assert trace(lines, (4, 8), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (4, 7, "env", 1, 5), caption
-    assert mapping.own_words("\\centering\\texttt{pipeline}").get("pipeline") == 1
-    assert mapping.own_words("\\emph{see \\S}tests").get("tests") == 1
+    assert tex_words.own_words("\\centering\\texttt{pipeline}").get("pipeline") == 1
+    assert tex_words.own_words("\\emph{see \\S}tests").get("tests") == 1
 
 
 def test_what_citetext_prints_is_text():
@@ -1432,7 +1446,7 @@ def test_what_citetext_prints_is_text():
     printed = {"OpenFOAM": 2, "Weller": 1, "agrees": 1}
     assert trace(lines, (1, 4), [("agrees", 1.0)], printed) == (1, 3, "para", 1, 3)
     note = ("\\citetext{personal communication}", "Other remarks follow here.")
-    assert mapping.drop_closing_lines([], Counter(("personal", "communication")), note, 1, 2) == (1, 1)
+    assert drag_edges.drop_closing_lines([], Counter(("personal", "communication")), note, 1, 2) == (1, 1)
 
 
 def test_a_bibliography_entrys_label_and_key_explain_no_word():
@@ -1464,7 +1478,7 @@ def test_a_bibliography_label_keeps_the_entry_it_heads():
     )
     assert trace(lines, (2, 5), [("Published", 1.0)], {"ASHRAE": 1, "Published": 1}) == (2, 4, "para", 2, 4)
     note = ("\\bibitem[ASHRAE]{ashrae} Handbook of Fundamentals.", "Reprinted by ASHRAE.")
-    assert mapping.drop_closing_lines([], Counter(("ASHRAE", "Handbook", "Fundamentals")), note, 1, 2) == (1, 2)
+    assert drag_edges.drop_closing_lines([], Counter(("ASHRAE", "Handbook", "Fundamentals")), note, 1, 2) == (1, 2)
 
 
 def test_a_label_or_a_bracket_starting_a_line_may_print_and_accounts_for_no_word():
@@ -1472,8 +1486,8 @@ def test_a_label_or_a_bracket_starting_a_line_may_print_and_accounts_for_no_word
     the line above (\\includegraphics / [scale=.7]{a.pdf}) - is no word another line can be explained by, while the line
     holding it may print it."""
     for text, word in (("\\bibitem[ASHRAE]{ashrae} Handbook.", "ASHRAE"), ("  [scale=.7]{response.pdf}", "scale")):
-        assert word not in mapping.sure_words(text), text
-        assert word in mapping.own_words(mapping.strip_options(text)), text
+        assert word not in drag_edges.sure_words(text), text
+        assert word in tex_words.own_words(tex_lines.strip_options(text)), text
 
 
 def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
@@ -1510,9 +1524,9 @@ def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
         ("  scale]{Distribution of normalized measurements.}", "\\caption[Logarithmic", "scale"),
         ("\\bibitem[International Standards Organization", "", "Standards"),
     ):
-        assert word not in mapping.sure_words(text, above), text
-        assert word in mapping.own_words(mapping.strip_options(text)), text
-    sure = mapping.sure_words("  scale]{Distribution of normalized measurements.}", "\\caption[Logarithmic")
+        assert word not in drag_edges.sure_words(text, above), text
+        assert word in tex_words.own_words(tex_lines.strip_options(text)), text
+    sure = drag_edges.sure_words("  scale]{Distribution of normalized measurements.}", "\\caption[Logarithmic")
     assert sure.get("Distribution") == 1
 
 
@@ -1542,7 +1556,7 @@ def test_the_line_above_a_kept_blank_line_keeps_the_default_on_the_drag():
     )
     printed = {"repeatability": 1, "Calibration": 1, "follows": 1, "manufacturer": 1, "protocol": 1}
     assert trace(lines, (5, 7), [("Calibration", 1.0)], printed) == (4, 6, "para", 1, 6)
-    found = mapping.trace_range([("Calibration", 1.0)], lines, (5, 7), ENVS, Counter(printed))
+    found = range_choice.trace_range([("Calibration", 1.0)], lines, (5, 7), ENVS, Counter(printed))
     assert found is not None and found.kind == "paragraph"
 
 
@@ -1619,15 +1633,15 @@ def test_a_bracket_at_a_lines_start_closes_one_only_where_the_line_above_left_on
     printed text, after math (\\(x\\) lie in (0,1].) or in it ($x\\in(0,\\$1]$), so that line's words account for the
     drag's and neither the paragraph above the blank line nor the heading below comes in (review round 13)."""
     for close in ("Calibration $x$]{Overview}", "Calibration \\(x\\)]{Overview}"):
-        assert "Calibration" not in mapping.sure_words(close, "\\section[Short"), close
-        assert "Calibration" in mapping.sure_words(close), close
+        assert "Calibration" not in drag_edges.sure_words(close, "\\section[Short"), close
+        assert "Calibration" in drag_edges.sure_words(close), close
         lines = ("\\section[Short", close, "", "\\noindent Calibration remains stable.")
         raw_lo, raw_hi, _level, lo, hi = trace(lines, (2, 4), [], {"Overview": 1, "Calibration": 1})
         assert (raw_lo, raw_hi) == (2, 4) and lo <= 2 and hi >= 4, close
-    assert "cost" not in mapping.sure_words("cost $\\$5$]{Overview}", "\\caption[Total")
-    assert "cases" not in mapping.sure_words("$(0,1]$ cases]{Overview}", "\\caption[Interval")
+    assert "cost" not in drag_edges.sure_words("cost $\\$5$]{Overview}", "\\caption[Total")
+    assert "cases" not in drag_edges.sure_words("$(0,1]$ cases]{Overview}", "\\caption[Interval")
     # In a text of several lines, each line is read below the one before it.
-    assert "cases" not in mapping.sure_words("\\caption[Interval\n$(0,1]$ cases]{Overview}")
+    assert "cases" not in drag_edges.sure_words("\\caption[Interval\n$(0,1]$ cases]{Overview}")
     # The lines a blank line's paragraph is counted against are read below the line above them: the entry's label may
     # not print 'Organization', so the blank line after it stays for it.
     lines = (
@@ -1655,7 +1669,7 @@ def test_a_bracket_in_braces_or_a_comment_line_between_leaves_a_broken_option_op
     assert trace(lines, (1, 4), [], printed) == (2, 4, "para", 2, 4)
     lines = ("\\section[Brief", "% continuation", "Calibration]{Title}", "", "\\noindent Calibration continues.")
     assert trace(lines, (3, 5), [], printed) == (3, 5, "para", 3, 5)
-    assert "Calibration" not in mapping.sure_words("\\section[Brief\n  % continuation\nCalibration]{Title}")
+    assert "Calibration" not in drag_edges.sure_words("\\section[Brief\n  % continuation\nCalibration]{Title}")
     lines = ("Calibration.", "", "\\section[Short", "{X] Calibration}]{Title}")
     assert trace(lines, (2, 4), [], printed) == (1, 4, "para", 1, 4)
     lines = (
@@ -1667,16 +1681,16 @@ def test_a_bracket_in_braces_or_a_comment_line_between_leaves_a_broken_option_op
     )
     assert trace(lines, (1, 5), [], {"Introduction": 1, "Overview": 1, "Calibration": 1}) == (1, 5, "para", 1, 5)
     for above in ("\\section[Short \\]", "\\section[a {b \\} c] d}"):
-        assert "Calibration" not in mapping.sure_words("Calibration]{Title}", above), above
-    assert "Calibration" not in mapping.sure_words("{b \\} c] Calibration}]{Title}", "\\section[Short")
+        assert "Calibration" not in drag_edges.sure_words("Calibration]{Title}", above), above
+    assert "Calibration" not in drag_edges.sure_words("{b \\} c] Calibration}]{Title}", "\\section[Short")
     # A bracket in the comment of the line above opens nothing.
-    assert "Calibration" in mapping.sure_words("Calibration]{Title}", "Overview. % \\section[Short")
+    assert "Calibration" in drag_edges.sure_words("Calibration]{Title}", "Overview. % \\section[Short")
     # A brace escaped inside a group leaves the group's own } to close it, so the ] after that closes the option.
-    assert "Calibration" in mapping.sure_words("Calibration]{Title}", "\\section[a {b \\{ c} d] e")
+    assert "Calibration" in drag_edges.sure_words("Calibration]{Title}", "\\section[a {b \\{ c} d] e")
     # The first bracket left open starts the half, though another opens after it.
-    assert "Calibration" not in mapping.sure_words("\\cite[see Calibration \\emph[x")
+    assert "Calibration" not in drag_edges.sure_words("\\cite[see Calibration \\emph[x")
     # A blank line, unlike a comment, ends what a bracket at a line's start left open: the line below prints.
-    assert "Results" in mapping.sure_words("[Note: as before\n\nResults lie in (0,1].")
+    assert "Results" in drag_edges.sure_words("[Note: as before\n\nResults lie in (0,1].")
 
 
 def test_a_bracket_after_a_command_that_takes_no_option_or_an_escaped_one_is_printed_text():
@@ -1687,7 +1701,7 @@ def test_a_bracket_after_a_command_that_takes_no_option_or_an_escaped_one_is_pri
     assert trace(lines, (2, 3), [], {"Calibration": 1}) == (2, 2, "para", 1, 2)
     lines = ("\\noindent\\enspace[{{{{Calibration}}}}].", "\\section{Calibration appendix}")
     assert trace(lines, (1, 2), [], {"Calibration": 1}) == (1, 1, "para", 1, 1)
-    assert "Calibration" in mapping.sure_words("Calibration] \\]", "Here\\\\\\[ x \\in (0,")
+    assert "Calibration" in drag_edges.sure_words("Calibration] \\]", "Here\\\\\\[ x \\in (0,")
 
 
 def test_a_long_line_of_brackets_and_braces_is_read_in_linear_time():
@@ -1701,7 +1715,7 @@ def test_a_long_line_of_brackets_and_braces_is_read_in_linear_time():
         "\\section[" + "{]}" * 20_000,
     ):
         start = time.process_time()  # the CPU it took: a backtracking search has no count to read
-        assert mapping.sure_words("Body.", above) == {"Body": 1}
+        assert drag_edges.sure_words("Body.", above) == {"Body": 1}
         assert time.process_time() - start < cpu_budget(0.5)
 
 
@@ -1712,10 +1726,10 @@ def test_a_block_of_comment_lines_is_read_once_for_the_lines_below_it():
     review round 22: a lighter walk back took 0.5 s for 5,000 lines, the budget, and takes 7.6 s for 20,000)."""
     lines = ["\\section[Short", *["% note"] * 20_000, "Body."]
     start = time.process_time()
-    found = mapping.lines_above(lines, 1, len(lines))
+    found = tex_lines.lines_above(lines, 1, len(lines))
     assert time.process_time() - start < cpu_budget(0.5)
     assert found == [0, *[1] * (len(lines) - 1)]
-    assert mapping.lines_above(("A.", "% c", "B.", "C."), 2, 4) == [1, 1, 3]
+    assert tex_lines.lines_above(("A.", "% c", "B.", "C."), 2, 4) == [1, 1, 3]
     lines = ["\\section[" + "\\a [" * 12_500 + "]", *["% note"] * 200, "Body text here."]
     start = time.process_time()
     assert trace(lines, (2, 202), [], {"Body": 1}) == (202, 202, "para", 202, 202)
@@ -1729,11 +1743,11 @@ def test_a_long_line_above_with_no_bracket_is_searched_for_one_and_not_read_furt
     run of backslashes before a character."""
     for above in (" " * 10_000_000, "{a}" * 3_000_000, "errors [range] " * 700_000):
         start = time.process_time()
-        assert mapping.sure_words("Body.", above) == {"Body": 1}
+        assert drag_edges.sure_words("Body.", above) == {"Body": 1}
         assert time.process_time() - start < cpu_budget(0.5)
-    assert mapping.escaped("a\\]", 2)
-    assert not mapping.escaped("a\\\\]", 3)
-    assert not mapping.escaped("]", 0)
+    assert tex_lines.escaped("a\\]", 2)
+    assert not tex_lines.escaped("a\\\\]", 3)
+    assert not tex_lines.escaped("]", 0)
 
 
 def test_a_files_first_line_is_read_below_no_line():
@@ -1751,11 +1765,11 @@ def test_a_pick_reads_no_line_above_the_range_it_does_not_need_and_no_opener_pas
     n = 4_000_000
     lines = ["% note"] * n + ["\\textbf{", "Body text.}"]
     start = time.process_time()
-    assert mapping.drop_closing_lines([], {"Body": 1}, lines, n + 2, n + 2) == (n + 2, n + 2)
+    assert drag_edges.drop_closing_lines([], {"Body": 1}, lines, n + 2, n + 2) == (n + 2, n + 2)
     assert time.process_time() - start < cpu_budget(0.5)
     line = "\\section[{\\detokenize{" + ("\\" * 1001 + "[") * 5_000 + "}}"
     start = time.process_time()
-    assert mapping.open_half(line) == 0
+    assert tex_math.open_half(line) == 0
     assert time.process_time() - start < cpu_budget(0.5)
 
 
@@ -1793,7 +1807,7 @@ def slow_open_half(line: str) -> int:
             i += 1
         return -1
 
-    for opener in mapping.OPENER_RE.finditer(line):
+    for opener in tex_lines.OPENER_RE.finditer(line):
         bracket = opener.end() - 1
         if escaped(bracket):
             continue
@@ -1819,7 +1833,7 @@ def slow_open_half(line: str) -> int:
 @example("\\\\\\[a")
 def test_open_half_finds_the_first_bracket_no_later_bracket_closes(line):
     """open_half equals slow_open_half on any line of commands, backslashes, braces, brackets and text."""
-    assert mapping.open_half(line) == slow_open_half(line)
+    assert tex_math.open_half(line) == slow_open_half(line)
 
 
 # How the second half of a broken option was read before braces protected a ] in it.
@@ -1840,7 +1854,7 @@ def test_close_half_reads_a_line_without_braces_as_the_bracket_pattern_did(line)
     """On a line with no braces, close_half ends where BRACE_FREE_CLOSE_RE's match does: math closed on the line and
     escapes skipped, a bracket, displayed math or math left open before any ] meaning none."""
     match = BRACE_FREE_CLOSE_RE.match(line)
-    assert mapping.close_half(line) == (match.end() - 1 if match else -1)
+    assert tex_math.close_half(line) == (match.end() - 1 if match else -1)
 
 
 def test_a_citation_key_behind_a_note_nested_deeper_than_an_option_is_read_prints_nothing():
@@ -1928,7 +1942,7 @@ def test_a_citation_key_after_its_note_prints_nothing():
     """\\cite[p.~3]{smith} prints its note but not its key, so a line of the drag's words with such a citation is the
     drag's and the line above it that the drag never printed goes."""
     lines = ("Other words come first.", "Results agree \\cite[p.~3]{smith}.")
-    assert mapping.drop_closing_lines([], Counter(("Results", "agree")), lines, 1, 2) == (2, 2)
+    assert drag_edges.drop_closing_lines([], Counter(("Results", "agree")), lines, 1, 2) == (2, 2)
 
 
 def test_a_caption_with_a_run_in_label_or_brackets_keeps_its_line():
@@ -1958,7 +1972,7 @@ def test_a_caption_with_a_run_in_label_or_brackets_keeps_its_line():
             "",
             "\\section{Discussion}",
         )
-        t = mapping.trace_range([], lines, (4, 8), ENVS, Counter(printed))
+        t = range_choice.trace_range([], lines, (4, 8), ENVS, Counter(printed))
         assert t is not None
         assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 4, 7), caption
         assert (t.default_level, t.lo, t.hi) == ("env", 1, 5), caption
@@ -1977,7 +1991,7 @@ def test_a_blank_line_below_a_heading_ended_no_paragraph():
             "\\includegraphics[scale=.7]{pic.pdf}",
             "\\end{figure}",
         )
-        t = mapping.trace_range([], lines, (2, 5), ENVS, Counter(("Calibration",)))
+        t = range_choice.trace_range([], lines, (2, 5), ENVS, Counter(("Calibration",)))
         assert t is not None
         assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5), heading
         assert (t.default_level, t.lo, t.hi) == ("env", 3, 6), heading
@@ -1989,13 +2003,13 @@ def test_a_file_name_is_no_word_and_a_picture_line_with_words_takes_the_range():
     paragraph like any line, so a blank first line below it that is kept hands the range to it (review round 7)."""
     for graphic in ("\\includegraphics{architecture}", "\\includegraphics[width=.5\\linewidth]{architecture}"):
         picture = (graphic, "", "Next words come here.")
-        assert mapping.drop_closing_lines([], Counter(("architecture",)), picture, 2, 3) == (3, 3), graphic
+        assert drag_edges.drop_closing_lines([], Counter(("architecture",)), picture, 2, 3) == (3, 3), graphic
     icon = (
         "The \\raisebox{-2pt}{\\includegraphics{icon.pdf}} encoder has its own architecture.",
         "",
         "Next words come here.",
     )
-    assert mapping.drop_closing_lines([], Counter(("architecture",)), icon, 2, 3) == (1, 3)
+    assert drag_edges.drop_closing_lines([], Counter(("architecture",)), icon, 2, 3) == (1, 3)
 
 
 LINE_SHAPES = st.sampled_from(
@@ -2021,11 +2035,11 @@ def test_the_range_only_narrows_and_keeps_a_line(lines, data):
     hi = data.draw(st.integers(lo, len(lines)))
     tw = data.draw(st.sampled_from(([], [("Rareword", 0.5)])))
     printed = Counter(data.draw(st.lists(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other")))))
-    a, b = mapping.drop_closing_lines(tw, printed, lines, lo, hi)
+    a, b = drag_edges.drop_closing_lines(tw, printed, lines, lo, hi)
     assert lo - 1 <= a <= b <= hi
     if a < lo:
         assert not lines[lo - 1].strip()
-        assert any(w in mapping.own_words(lines[a - 1]) for w in printed)
+        assert any(w in tex_words.own_words(lines[a - 1]) for w in printed)
 
 
 # ---------------------------------------------------------------- The rungs widened from a range
@@ -2033,14 +2047,14 @@ def test_the_range_only_narrows_and_keeps_a_line(lines, data):
 
 def test_a_blank_line_at_the_end_of_a_range_is_where_its_paragraph_stops():
     """A range that ends on a blank line (lines the person chose) does not run on past it into the heading."""
-    para = mapping.find_level(mapping.compute_levels(PROPOSAL, 3, 6, ENVS)["levels"], "para")
+    para = tex_blocks.find_level(tex_blocks.compute_levels(PROPOSAL, 3, 6, ENVS)["levels"], "para")
     assert para is not None
     assert (para["lo"], para["hi"]) == (3, 6)
 
 
 def test_a_lone_blank_line_is_not_widened_into_the_paragraphs_on_both_sides():
     """A blank line between a paragraph and a heading is its own boundary in both directions."""
-    para = mapping.find_level(mapping.compute_levels(PROPOSAL, 6, 6, ENVS)["levels"], "para")
+    para = tex_blocks.find_level(tex_blocks.compute_levels(PROPOSAL, 6, 6, ENVS)["levels"], "para")
     assert para is not None
     assert (para["lo"], para["hi"]) == (6, 6)
 
@@ -2058,7 +2072,7 @@ def test_explicit_break_limits_expansion_but_keeps_a_drag_across_it(separator, l
         (left + 2, left + 2, (left + 2, len(lines))),
         (left, left + 2, (1, len(lines))),
     ]:
-        pick = mapping.compute_levels(lines, lo, hi, ENVS)
+        pick = tex_blocks.compute_levels(lines, lo, hi, ENVS)
         assert (pick["lo"], pick["hi"]) == expected
 
 
@@ -2067,7 +2081,7 @@ def test_a_trailing_break_keeps_its_text_in_the_preceding_paragraph(ending):
     """The line ending a paragraph belongs with the text above, even with no intervening blank line."""
     lines = ["Opening words", "and last words." + ending, "New paragraph", "continues here."]
     for line, expected in enumerate([(1, 2), (1, 2), (3, 4), (3, 4)], 1):
-        pick = mapping.compute_levels(lines, line, line, ENVS)
+        pick = tex_blocks.compute_levels(lines, line, line, ENVS)
         assert (pick["lo"], pick["hi"]) == expected
 
 
@@ -2075,14 +2089,14 @@ def test_a_trailing_break_keeps_its_text_in_the_preceding_paragraph(ending):
 def test_a_literal_break_does_not_split_a_paragraph(text):
     """Only a whole executed control word can separate the quoted examples from their surrounding prose."""
     lines = ["Before", text, "after."]
-    pick = mapping.compute_levels(lines, 3, 3, ENVS)
+    pick = tex_blocks.compute_levels(lines, 3, 3, ENVS)
     assert (pick["lo"], pick["hi"]) == (1, 3)
 
 
 def test_page_commands_printed_verbatim_are_part_of_the_example():
     """A page command printed as code does not split the code block's paragraph."""
     lines = [r"\begin{verbatim}", "Before", r"\newpage", "After", r"\end{verbatim}"]
-    pick = mapping.compute_levels(lines, 4, 4, ENVS)
+    pick = tex_blocks.compute_levels(lines, 4, 4, ENVS)
     assert (pick["lo"], pick["hi"]) == (2, 4)
 
 
@@ -2114,7 +2128,7 @@ def ladder(
     lines: tuple[str, ...], lo: int, hi: int, envs: tuple[str, ...] = ENVS
 ) -> tuple[str, dict[str, tuple[int, int]]]:
     """The default rung's name and every rung as name -> (lo, hi) of the ladder over lo..hi."""
-    rungs_, default, _kind = mapping.rung_ladder(lines, lo, hi, envs)
+    rungs_, default, _kind = tex_blocks.rung_ladder(lines, lo, hi, envs)
     return default["level"], {lv["level"]: (lv["lo"], lv["hi"]) for lv in rungs_}
 
 
@@ -2476,8 +2490,8 @@ def test_a_list_that_is_part_of_something_else_does_not_end_the_paragraph(lines,
     a verbatim block is part of it, and so is one that opens or closes on a line it shares, or shares a line with
     another list's \\begin or \\end. The paragraph rung is read under whichever name it merged into (a box the drag's
     line opens is the same range)."""
-    levels, _default, _kind = mapping.rung_ladder(lines, *drag, ENVS)
-    rung = mapping.find_level(levels, "para")
+    levels, _default, _kind = tex_blocks.rung_ladder(lines, *drag, ENVS)
+    rung = tex_blocks.find_level(levels, "para")
     assert rung is not None and (rung["lo"], rung["hi"]) == para
 
 
@@ -2651,7 +2665,7 @@ class RealLuaLatex(unittest.TestCase):
                     box = (130.0, top - 0.5, right + 2.0, bottom + 0.5)
                     sy = source.by_synctex(pdf, 1, *box)
                     text = source.region_text(pdf, 1, *box, source.PageWordsCache())
-                    t = mapping.trace_range(
+                    t = range_choice.trace_range(
                         cache.weights(text, lines, ("d", 1, 1)), lines, (sy[1], sy[2]) if sy else None, ENVS
                     )
                     self.assertIsNotNone(t, (sy, text))
@@ -2709,7 +2723,7 @@ class RealLuaLatex(unittest.TestCase):
                     after = next(y0 for _x0, y0, _x1, _y1, w in words if w == word_after)
                     foot = max(y1 for _x0, y0, _x1, y1, _w in words if top <= y0 < after - 1.0)
                     pieces = source.boxes_for_range(
-                        pdf, str(folder / "d.tex"), None, lines, lo, hi, (page,), mapping.BOX_LIMIT
+                        pdf, str(folder / "d.tex"), None, lines, lo, hi, (page,), mark_boxes.BOX_LIMIT
                     )
                     self.assertTrue(pieces)
                     first = min(y for _page, (_x, y, _w, _h) in pieces) * page[1]
@@ -2755,12 +2769,12 @@ class RealLuaLatex(unittest.TestCase):
                     box = (stages[0] + 2.0, stages[1] - 2.0, right, repeats[3] + 2.0)
                     sy = source.by_synctex(pdf, 1, *box)
                     text = source.region_text(pdf, 1, *box, source.PageWordsCache())
-                    t = mapping.trace_range(
+                    t = range_choice.trace_range(
                         cache.weights(text, lines, ("d", 1, 1)),
                         lines,
                         (sy[1], sy[2]) if sy else None,
                         ENVS,
-                        mapping.printed_words(text),
+                        tex_words.printed_words(text),
                     )
                     self.assertIsNotNone(t, (sy, text))
                     assert t is not None
@@ -2783,12 +2797,12 @@ class RealLuaLatex(unittest.TestCase):
                         box = (x0, top - 2.0, x1, bottom)
                         sy = source.by_synctex(pdf, 1, *box)
                         text = source.region_text(pdf, 1, *box, source.PageWordsCache())
-                        t = mapping.trace_range(
+                        t = range_choice.trace_range(
                             cache.weights(text, lines, ("d", 1, 1)),
                             lines,
                             (sy[1], sy[2]) if sy else None,
                             ENVS,
-                            mapping.printed_words(text),
+                            tex_words.printed_words(text),
                         )
                         self.assertIsNotNone(t, (sy, text))
                         assert t is not None
@@ -2815,7 +2829,7 @@ class RealDisplays(unittest.TestCase):
         self.pdf, self.lines = folder / "d.pdf", text.splitlines()
         self.cache, self.page_words = source.TokenCache(), source.PageWordsCache()
 
-    def answer(self, page: int, box: tuple[float, float, float, float]) -> mapping.Traced:
+    def answer(self, page: int, box: tuple[float, float, float, float]) -> range_choice.Traced:
         """trace_range of a box on a page, asked as a pick asks it: SyncTeX's range and points, and pdftotext's words."""
         answers: source.PointAnswers = {}
         sy = source.by_synctex(self.pdf, page, *box, answers=answers)
@@ -2824,12 +2838,12 @@ class RealDisplays(unittest.TestCase):
         held = source.held_words(self.page_words.read(self.pdf, page, None), *box)
         named = source.named_lines(self.pdf, page, answers, sy[0], dict(enumerate(self.lines, 1)), held, (sy[1], sy[2]))
         key = ("d", 1, 1)
-        t = mapping.trace_range(
+        t = range_choice.trace_range(
             self.cache.weights(text, self.lines, key),
             self.lines,
-            mapping.reaching(sy[1], sy[2], named),
+            synctex_lines.reaching(sy[1], sy[2], named),
             (*ENVS, "gather"),
-            mapping.printed_words(text, self.cache.spellings(text, self.lines, key)),
+            tex_words.printed_words(text, self.cache.spellings(text, self.lines, key)),
             named=named,
         )
         assert t is not None

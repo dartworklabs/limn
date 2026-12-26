@@ -23,7 +23,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.revision import revision_pin, valid_changes
 from limn.revisions import core as revisions, scope as scoping
 from limn.revisions.answer import SCOPE_REJECTIONS, scope_http_error

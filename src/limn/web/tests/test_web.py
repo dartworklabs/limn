@@ -32,7 +32,7 @@ from limn.pins.editing.rules import StaleEdit
 from limn.pins.lifecycle import http as lifecycle_http
 from limn.pins.lifecycle.rules import AgentCannotConfirm, PinStillOpen, ThreadFull
 from limn.pins.listing import http as listing_http
-from limn.pins.location import http as location_http, mapping, resolve as pick_resolve
+from limn.pins.location import http as location_http, range_choice, resolve as pick_resolve
 from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
 from limn.pins.trash import http as trash_http
 from limn.pins.trash.rules import NotInTrash
@@ -573,7 +573,7 @@ class Answers(unittest.TestCase):
 
     def test_pick_warning_joins_its_sentences_in_order(self):
         """stale first, then weak (or else split), then building, one space apart; a region: blank, then redrawing."""
-        traced = mapping.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
+        traced = range_choice.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
         picked = pick_resolve.Picked(
             Path("/ms/main.tex"), 1, traced, 20, "", None, "", [], "pages", True, True, src_mtime=1.0
         )

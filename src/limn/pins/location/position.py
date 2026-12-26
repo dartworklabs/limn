@@ -24,23 +24,18 @@ from functools import cached_property
 from itertools import accumulate
 from typing import Any, Literal, TypeAlias, final, overload
 
-from limn.pins.location.mapping import (
-    STRETCH_CELLS,
-    TOKEN_RE,
-    TokenWeights,
+from limn.pins.location.line_anchors import (
     anchor_holds,
     anchor_of,
     anchor_offset,
     anchor_stands,
     comment_marker,
-    norm,
-    pair_stretches,
-    paired_lines,
     partial_key,
-    score_range,
-    strip_comment,
 )
 from limn.pins.location.rows_rules import SameRows, same_rows
+from limn.pins.location.synctex_lines import STRETCH_CELLS, pair_stretches, paired_lines
+from limn.pins.location.tex_lines import norm, strip_comment
+from limn.pins.location.tex_words import TOKEN_RE, TokenWeights, score_range
 from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
 from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
@@ -1740,7 +1735,7 @@ def _text(value: object) -> str:
 
 
 def _matches(needle: str, text: str) -> bool:
-    """An anchor line's matching on one line, as anchor_holds and anchor_stands match (mapping._line_is): equal, or
+    """An anchor line's matching on one line, as anchor_holds and anchor_stands match (line_anchors._line_is): equal, or
     holding the first 40 characters of a needle of 12 or more."""
     key = partial_key(needle) if needle else None
     return bool(needle) and (text == needle or (key is not None and key in text))
@@ -1868,7 +1863,7 @@ def resync(
     changes. A synced_at that is missing or null counts as 0 (never synced).
 
     - A legacy pin saved without an anchor gets one from its current lines, once (skipping the comment lines of that
-      file's kind, limn.pins.location.mapping.comment_marker) - never from a file the record does not name (path differs
+      file's kind, limn.pins.location.line_anchors.comment_marker) - never from a file the record does not name (path differs
       from the stored file: it may be a guess).
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file still has the time synced_at the pin is left alone - unless path is another file than the stored

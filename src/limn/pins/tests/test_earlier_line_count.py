@@ -11,7 +11,8 @@ import os
 import unittest
 
 from limn.pins.location import position
-from limn.pins.location.mapping import anchor_of, norm
+from limn.pins.location.line_anchors import anchor_of
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import parse_pin
 from limn.platform.text import split_lines
 from limn.runtime.documents import Doc

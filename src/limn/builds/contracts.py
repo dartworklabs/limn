@@ -169,7 +169,7 @@ MarkPieces: TypeAlias = tuple[tuple[int, Frac], ...]
 MarkRange: TypeAlias = Callable[[int, int], MarkPieces]
 # Which lines of the build one range of that file is: (lo, hi) -> the build's line range, or None when nothing can be
 # measured for it because the range no longer stands whole in the lines that build read
-# (limn.pins.location.mapping.built_range). It is what a kept answer is keyed by: the pieces are a function of the
+# (limn.pins.location.mark_boxes.built_range). It is what a kept answer is keyed by: the pieces are a function of the
 # build and of those lines, of nothing else (artifacts.RangeBoxCache).
 BuiltRange: TypeAlias = Callable[[int, int], tuple[int, int] | None]
 # The two askers of one file, bound together to one build's facts (limn.pins.location.resolve.RangeAsker): the lines

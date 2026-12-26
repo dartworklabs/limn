@@ -41,9 +41,9 @@ from limn.pins.location.figure import (
 )
 from limn.pins.location.http import PICK_WARNINGS, pick_answer
 from limn.pins.location.input import PickRequest
-from limn.pins.location.mapping import compute_levels, snippet
 from limn.pins.location.range import SourceRange, snippet_api
 from limn.pins.location.resolve import PickedRegion
+from limn.pins.location.tex_blocks import compute_levels, snippet
 from limn.platform import files
 from limn.runtime.documents import Doc, RunPaths
 
@@ -486,7 +486,7 @@ class SnippetLadder(unittest.TestCase):
             self.assertNotIn("default_level", out)
 
     def test_the_latex_ladder_is_never_run_for_a_map_ladder_document(self):
-        """source_ladder false never builds the LaTeX ladder (mapping.rung_ladder), however the lines look like
+        """source_ladder false never builds the LaTeX ladder (tex_blocks.rung_ladder), however the lines look like
         LaTeX."""
         rng = SourceRange(Path("/ms/figs/src/a.py"), self.TEX, 2, 2)
         with mock.patch("limn.pins.location.range.rung_ladder", side_effect=AssertionError("LaTeX rules")):

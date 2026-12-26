@@ -27,14 +27,16 @@ from limn.pins.location import (
     http as location_http,
     input as location_input,
     lookup as locate,
-    mapping,
     position,
     range as source_range,
+    range_choice,
     resolve as pick_resolve,
     source as pick_source,
+    synctex_lines,
+    tex_words,
 )
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.model import parse_pin
 from limn.platform.files import ManuscriptFile, ManuscriptReadError
 from limn.security.access import LOCAL_ACTOR
@@ -251,7 +253,7 @@ class SyncAllCopies(unittest.TestCase):
         pins = [parse_pin(self.rec), parse_pin(alpha)]
         locate.sync_all(pins, self.locator, copies=copies)
         self.write(["Inserted line."] + self.lines, 1_000_010.0)
-        with mock.patch.object(position, "paired_lines", wraps=mapping.paired_lines) as diff:
+        with mock.patch.object(position, "paired_lines", wraps=synctex_lines.paired_lines) as diff:
             self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
         self.assertEqual(diff.call_count, 1)
         self.assertEqual([(p.record["lo"], p.record["hi"]) for p in pins], [(12, 16), (4, 8)])
@@ -1525,7 +1527,7 @@ class NumbersTheSourceLacks(unittest.TestCase):
         """Two printed numbers that both match another line stay under the word that only the right line has."""
         lines = ("Frozen encoder (\\ref{a}, \\ref{b}).", "encoder 3.2 4.5") + ("filler",) * 98
         tw = pick_source.TokenCache().weights("Frozen encoder 3.2 4.5", lines, ("f", 1, 1))
-        self.assertEqual(mapping.trace_range(tw, lines, (1, 1), ("table",)).raw_lo, 1)
+        self.assertEqual(range_choice.trace_range(tw, lines, (1, 1), ("table",)).raw_lo, 1)
 
     def test_numbers_tell_two_rows_of_one_label_apart(self):
         """Two tables with the same row label: the numbers are what picks the row SyncTeX did not name."""
@@ -1537,14 +1539,14 @@ class NumbersTheSourceLacks(unittest.TestCase):
             "\\end{tabular}",
         ) + ("filler words",) * 40
         tw = pick_source.TokenCache().weights("Frozen encoder 0.12 0.34", lines, ("f", 1, 1))
-        t = mapping.trace_range(tw, lines, (4, 4), ("table",))
+        t = range_choice.trace_range(tw, lines, (4, 4), ("table",))
         self.assertEqual((t.via, t.raw_lo), ("text", 1))
 
     def test_a_word_of_another_file_still_counts_against_the_place(self):
         """The drag is on a file SyncTeX did not name: its words are absent here, and they must weigh, or a wrong file looks
         sure. One held word of three keeps the score at a third of the weight."""
         tw = pick_source.TokenCache().weights("transfer unrelated absentwords", self.LINES, ("f", 1, 1))
-        self.assertLess(mapping.score_range(tw, self.LINES, 2, 2), 0.5)
+        self.assertLess(tex_words.score_range(tw, self.LINES, 2, 2), 0.5)
 
 
 class RegionText(unittest.TestCase):

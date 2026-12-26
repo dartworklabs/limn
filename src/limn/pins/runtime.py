@@ -20,7 +20,7 @@ from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.markdown import PinMarkdown
 from limn.pins.listing.projection import Shown, pin_state, public_record as view_public_record, suggest_view
 from limn.pins.listing.service import PinListing
-from limn.pins.location import mapping
+from limn.pins.location import line_anchors
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.figure import PickedElement
 from limn.pins.location.input import PickRequest
@@ -152,8 +152,8 @@ class PinPlaces:
         doc = self.doc_by_key(self.doc_key(pin.record))
         match pin.core:
             case PinCore(place=LineSpan(lo=lo, hi=hi), anchor={"head": str(head), "tail": str(tail)} as anchor) as core:
-                head_at = SourceLine(lo + mapping.anchor_offset(anchor.get("head_off")))
-                tail_at = SourceLine(hi - mapping.anchor_offset(anchor.get("tail_off")))
+                head_at = SourceLine(lo + line_anchors.anchor_offset(anchor.get("head_off")))
+                tail_at = SourceLine(hi - line_anchors.anchor_offset(anchor.get("tail_off")))
                 if doc is not None and not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
                     stood = Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
                     built = partial(self.built_versions, doc, file.path)
@@ -501,11 +501,11 @@ class PinCommands:
         return paths | self.pairs.watched()
 
     def anchor_stands(self, pin: Pin, lines: Sequence[str]) -> bool:
-        """Whether a stored line pin's anchor stands on its stored lines in lines (mapping.anchor_stands); False for a
+        """Whether a stored line pin's anchor stands on its stored lines in lines (line_anchors.anchor_stands); False for a
         pin that is not a line pin."""
         match pin.core.place:
             case LineSpan(lo=lo, hi=hi):
-                return mapping.anchor_stands(pin.core.anchor, lo, hi, lines)
+                return line_anchors.anchor_stands(pin.core.anchor, lo, hi, lines)
             case Region() | None:
                 return False
 

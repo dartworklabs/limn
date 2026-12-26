@@ -11,9 +11,10 @@ capture) unless its body is `assert_never(...)`.
 Counts per module and rule are held to tools/fitness-baseline/<slice>.json, one file per top-level package of
 src/limn (root.json for the files directly under it), so work on different slices edits different files. A count above
 its baseline fails (new code meets the rules); a count below it fails too until --update lowers the baseline, and
---update refuses to raise one. --rename OLD=NEW carries a moved module's counts to its new path within one --update.
+--update refuses to raise one. --rename OLD=NEW carries a moved module's counts to its new path within one --update,
+and --split OLD=NEW,NEW... those of a module taken apart to its parts: together they may hold no more than it did.
 
-Run: uv run python tools/check_fitness.py [--update [--rename OLD=NEW ...]]
+Run: uv run python tools/check_fitness.py [--update [--rename OLD=NEW ...] [--split OLD=NEW,NEW... ...]]
 """
 
 import argparse
@@ -677,6 +678,31 @@ def renamed(baseline: Counts, renames: Mapping[str, str]) -> tuple[Counts, list[
     return moved, problems
 
 
+def taken_apart(counts: Counts, baseline: Counts, splits: Mapping[str, Sequence[str]]) -> tuple[Counts, list[str]]:
+    """The baseline with each OLD path's counts handed to its parts as they are now, and the refusals: an OLD that the
+    baseline lacks, a part it already holds, and a rule that the parts break more often together than OLD did. A module
+    whose name says no role breaks that rule once, and so does each part of it."""
+    moved = {path: dict(rules) for path, rules in baseline.items()}
+    problems = []
+    for old, parts in splits.items():
+        name = f"--split {old}={','.join(parts)}"
+        held = [part for part in parts if part in moved]
+        if old not in moved:
+            problems.append(f"{name}: the baseline lists no {old}")
+            continue
+        if held:
+            problems.append(f"{name}: the baseline already lists {', '.join(held)}")
+            continue
+        before = moved.pop(old)
+        for rule in RULES:
+            now = sum(counts.get(part, {}).get(rule, 0) for part in parts)
+            most = before.get(rule, 0) * (len(parts) if rule == "role-unknown" else 1)
+            if now > most:
+                problems.append(f"{name}: {rule} {now} in the parts, {most} before")
+        moved |= {part: dict(counts[part]) for part in parts if part in counts}
+    return moved, problems
+
+
 def _raised(counts: Counts, baseline: Counts) -> list[tuple[str, str]]:
     """The (module path, rule) pairs whose count is above the baseline."""
     return [
@@ -745,12 +771,27 @@ def parse_renames(pairs: Sequence[str]) -> dict[str, str]:
     return renames
 
 
+def parse_splits(pairs: Sequence[str]) -> dict[str, list[str]]:
+    """The OLD=NEW,NEW... values of --split as paths below src/limn; a malformed value exits with a message."""
+    splits = {}
+    for value in pairs:
+        old, _, new = value.partition("=")
+        parts = new.split(",")
+        if not old or len(parts) < 2 or not all(parts) or len(set(parts)) < len(parts):
+            raise SystemExit(f"--split takes OLD=NEW,NEW..., got {value!r}")
+        splits[old.removeprefix("src/limn/")] = [part.removeprefix("src/limn/") for part in parts]
+    return splits
+
+
 def main(argv: Sequence[str]) -> int:
     """Compare the counts with the baseline (exit 1 on any difference); with --update lower the baseline to them."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--update", action="store_true", help="lower the baseline to the current counts")
     parser.add_argument(
         "--rename", action="append", default=[], metavar="OLD=NEW", help="carry a moved module's counts"
+    )
+    parser.add_argument(
+        "--split", action="append", default=[], metavar="OLD=NEW,NEW...", help="hand a module's counts to its parts"
     )
     args = parser.parse_args(argv)
     sources = production_sources(SOURCE)
@@ -768,6 +809,8 @@ def main(argv: Sequence[str]) -> int:
     if args.update:
         baseline, problems = renamed(baseline, parse_renames(args.rename))
         if not problems:
+            baseline, problems = taken_apart(counts, baseline, parse_splits(args.split))
+        if not problems:
             problems = lowered(counts, baseline)
         for line in problems:
             print(line, file=sys.stderr)
@@ -777,8 +820,8 @@ def main(argv: Sequence[str]) -> int:
         written = write_baseline(BASELINE_DIR, counts)
         print(f"lowered {len(written)} baseline file(s): {sum(sum(r.values()) for r in counts.values())} violations")
         return 0
-    if args.rename:
-        print("--rename only applies with --update", file=sys.stderr)
+    if args.rename or args.split:
+        print("--rename and --split only apply with --update", file=sys.stderr)
         return 1
     problems = compare(counts, baseline)
     for line in problems:

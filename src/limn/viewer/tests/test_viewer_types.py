@@ -25,7 +25,7 @@ from limn.builds import values as build_values
 from limn.builds.artifacts import BuildOkWithErrors
 from limn.documents import http as documents_http, source as document_source
 from limn.pins import model
-from limn.pins.location import mapping, range as ranges
+from limn.pins.location import range as ranges, range_choice, tex_blocks
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.place_answer import lag_row_wire, place_answer, place_wire
 from limn.platform import files
@@ -430,18 +430,18 @@ LATEX = [
 
 
 def recorded_rungs() -> list[dict]:
-    """The ladder rungs the server builds: LaTeX ladders from limn.pins.location.mapping (a paragraph, a float
+    """The ladder rungs the server builds: LaTeX ladders from limn.pins.location.tex_blocks (a paragraph, a float
     environment, a merged raw rung, and a traced pick's rungs with their score, weighed and not), a figure script's raw
     rung (range.raw_rung), and the rungs of the recorded figure flow - the element rungs of its picks and the
     rungs of the snippet ladders it ends with, where the LaTeX document's carry the boxes their lines print in."""
     ladders = [
-        mapping.compute_levels(LATEX, 6, 6, ["figure"]),
-        mapping.compute_levels(LATEX, 2, 2, ["figure"]),
+        tex_blocks.compute_levels(LATEX, 6, 6, ["figure"]),
+        tex_blocks.compute_levels(LATEX, 2, 2, ["figure"]),
         {"levels": [ranges.raw_rung(LATEX, 1, 3)]},
     ]
     rungs = [r for lad in ladders for r in lad["levels"]]
     for weights, synctex in (([("Para", 1.0)], (2, 2)), ([], (6, 6))):
-        traced = mapping.trace_range(weights, LATEX, synctex, ["figure"])
+        traced = range_choice.trace_range(weights, LATEX, synctex, ["figure"])
         assert traced is not None
         rungs += traced.levels
     for entry in json.loads(SNAPSHOTS[1].read_text(encoding="utf-8")):

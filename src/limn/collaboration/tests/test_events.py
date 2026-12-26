@@ -22,7 +22,7 @@ from unittest import mock
 
 from limn.collaboration import events
 from limn.collaboration.events import EventLog, events_since, make_event
-from limn.pins.location import mapping
+from limn.platform.text import flat
 
 from helpers import Base, ps, req, split_resp
 from helpers_access import ALICE, BOB, CAROL, actor, configure, reset_access, talk_to
@@ -128,11 +128,11 @@ class MakeEvent(unittest.TestCase):
         self.assertNotIn("excerpt", notice("dropped", r, ALICE_PICTURED, [BOB_LOGIN], text="  "))
 
     def test_the_excerpt_is_pins_md_one_line_rule_at_140_characters(self):
-        """The excerpt is limn.pins.location.mapping.flat at EXCERPT_CHARS: whitespace collapsed, cut with an ellipsis."""
+        """The excerpt is limn.platform.text.flat at EXCERPT_CHARS: whitespace collapsed, cut with an ellipsis."""
         r = {"id": 3, "doc": "main"}
         text = "a  b\n\tc " + "x" * 500
         ev = notice("replied", r, ALICE_PICTURED, [BOB_LOGIN], text=text)
-        self.assertEqual(ev["excerpt"], mapping.flat(text, events.EXCERPT_CHARS))
+        self.assertEqual(ev["excerpt"], flat(text, events.EXCERPT_CHARS))
         self.assertEqual(len(ev["excerpt"]), events.EXCERPT_CHARS)
         self.assertTrue(ev["excerpt"].startswith("a b c x"))
 

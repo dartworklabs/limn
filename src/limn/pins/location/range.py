@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any, TypeAlias
 
 from limn.pins.editing.values import SUGGEST_LINES_MAX
-from limn.pins.location.mapping import Level, MarkPiece, mark_wire, rung_ladder, snippet
+from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.pick_values import Level, MarkPiece
+from limn.pins.location.tex_blocks import rung_ladder, snippet
 from limn.pins.suggestion import lines_text
 from limn.platform.values import is_int
 
@@ -68,7 +70,7 @@ def snippet_api(
     boxes_build: str | None = None,
 ) -> dict[str, Any]:
     """GET /api/snippet: the source lines lo..hi of a manuscript file (a range parsed by location.input.parse_snippet),
-    and with levels the range ladder around them - mapping.rung_ladder's for the float environments envs when the
+    and with levels the range ladder around them - tex_blocks.rung_ladder's for the float environments envs when the
     document's ladder comes from its text (source_ladder), else the raw rung alone. Every rung carries where its own
     lines print (`boxes`, the run's asker) when the caller asked for marks (?boxes=1, limn.pins.location.http.snippet):
     the composing box reads this route for every range it settles on, so the mark follows the range with no further
@@ -117,8 +119,8 @@ def _rung_with_boxes(rung: Mapping[str, object], boxes: RangeBoxes) -> Mapping[s
     A rung with no pieces is left as it was rather than given an empty list, so a client reads "no mark for this
     range" and not "a mark of no pieces" - the same rule as a pick's default rung
     (limn.pins.location.http._levels_with_boxes). Each rung is asked by its own range, and the asker owns the cost of
-    answering: a rung longer than mapping.FORWARD_LINES_MAX answers nothing without a single call. A rung is read as
-    the mapping it is (mapping.Level puts no type on its values), so its line numbers are checked and not assumed; a
+    answering: a rung longer than mark_boxes.FORWARD_LINES_MAX answers nothing without a single call. A rung is read as
+    the mapping it is (tex_blocks.Level puts no type on its values), so its line numbers are checked and not assumed; a
     rung that holds no integer range is answered without a mark rather than asked about."""
     lo, hi = rung["lo"], rung["hi"]
     pieces = boxes(lo, hi) if is_int(lo) and is_int(hi) else ()

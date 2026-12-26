@@ -4,7 +4,7 @@ What traces a drag back to code numbers the lines of the files its build read: S
 map for a figure. Once a file is edited, those numbers name other text in it as it is now, and a pick against that
 build - a pin queued offline, a drag on a PDF older than the manuscript - would land on it. So a build publishes, next
 to its PDF, the lines of the source files it read (SOURCE_NAME); a pick carries a range from those lines over to
-today's (limn.pins.location.mapping.carry_range).
+today's (limn.pins.location.synctex_lines.carry_range).
 
     {"format": 1, "files": {"<path below the build root, POSIX>": ["<line>", ...]}}
 

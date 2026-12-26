@@ -314,6 +314,39 @@ def test_a_rename_carries_the_counts_and_refuses_unknown_paths():
     ]
 
 
+def test_a_split_hands_the_counts_to_the_parts_and_refuses_a_new_violation():
+    """--split OLD=NEW,NEW gives each part its counts of now. The parts of a module without a role may have none either;
+    of any other rule they may break no more together than OLD did. An OLD the baseline lacks and a part it holds are
+    refused, and nothing else of the baseline moves."""
+    baseline = {"pins/mapping.py": {"role-unknown": 1, "isinstance": 3}, "pins/b.py": {"cast": 1}}
+    parts = {"pins/mapping.py": ["pins/lines.py", "pins/boxes.py"]}
+    counts = {"pins/lines.py": {"role-unknown": 1, "isinstance": 2}, "pins/boxes.py": {"role-unknown": 1}}
+    assert fitness.taken_apart(counts, baseline, parts) == ({**counts, "pins/b.py": {"cast": 1}}, [])
+    more = {"pins/lines.py": {"isinstance": 2}, "pins/boxes.py": {"isinstance": 2, "cast": 1}}
+    name = "--split pins/mapping.py=pins/lines.py,pins/boxes.py: "
+    assert fitness.taken_apart(more, baseline, parts)[1] == [
+        name + "isinstance 4 in the parts, 3 before",
+        name + "cast 1 in the parts, 0 before",
+    ]
+    known = {"pins/mapping.py": {"isinstance": 1}}
+    assert fitness.taken_apart(counts | {"pins/lines.py": {}}, known, parts)[1] == [
+        name + "role-unknown 1 in the parts, 0 before"
+    ]
+    assert fitness.taken_apart(counts, {"pins/b.py": {"cast": 1}}, parts)[1] == [
+        name + "the baseline lists no pins/mapping.py"
+    ]
+    assert fitness.taken_apart(counts, baseline | {"pins/boxes.py": {"cast": 1}}, parts)[1] == [
+        name + "the baseline already lists pins/boxes.py"
+    ]
+
+
+@pytest.mark.parametrize("value", ["a.py", "a.py=", "a.py=b.py", "=b.py,c.py", "a.py=b.py,", "a.py=b.py,b.py"])
+def test_a_split_names_a_module_and_two_parts_or_more(value):
+    """A --split that says no OLD, fewer than two parts, an empty one or one twice ends with a message."""
+    with pytest.raises(SystemExit, match="--split takes OLD=NEW,NEW..."):
+        fitness.parse_splits([value])
+
+
 def test_the_baseline_is_one_file_per_slice(tmp_path):
     """Counts land in <slice>.json (root.json for files directly under src/limn); a slice with none has no file."""
     (tmp_path / "sync.json").write_text("{}", encoding="utf-8")

@@ -13,7 +13,7 @@ from limn.administration.serve_documents import RunDocuments, pick_documents
 from limn.builds import artifacts
 from limn.builds.artifacts import BuildOk
 from limn.pins.location.http import PICK_WARNINGS
-from limn.pins.location.mapping import WEAK_SCORE
+from limn.pins.location.pick_values import WEAK_SCORE
 
 from helpers import Base, needs_tex, needs_tex_files, pick, ps, set_config
 

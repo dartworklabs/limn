@@ -20,7 +20,7 @@ LINES_MAX = 1000  # a page with more lines of print is no page of text
 PLACES_MAX = 2  # an entry breaks over one column or page end at most; more places are not one entry's
 
 PrintedWord: TypeAlias = tuple[Edges, str]  # a word of a page: its box as the page is displayed, and its text
-Piece: TypeAlias = tuple[int, tuple[float, float, float, float]]  # a box on a page, as mapping.MarkPiece
+Piece: TypeAlias = tuple[int, tuple[float, float, float, float]]  # a box on a page, as mark_boxes.MarkPiece
 
 
 @dataclass(frozen=True)

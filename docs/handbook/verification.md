@@ -432,7 +432,7 @@ CI는 uv `0.12.23`을 쓰고, 패키지 빌드는 Hatchling `1.32.4`를 요구�
 | --- | --- |
 | 측정 대상 | 프로덕션 모듈마다 경로와 파일 이름이 정하는 역할과 그 역할의 규칙([code-style-roadmap.md](code-style-roadmap.md) §R11): 역할이 없는 이름(`role-unknown`), 역할이 import할 수 없는 역할의 모듈 import(`role-imports`), 순수 역할이 런타임 import 경로로 닿는 I/O와 그 밖 역할의 직접 I/O(`io`), 허용되지 않은 역할의 `limn.web` import(`web-import`), 파싱 역할 밖의 `isinstance`·`issubclass`(`isinstance`), `typing.cast`(`cast`), `# type: ignore`·`# pyright:` 주석(`ignore-comment`), 몸이 `assert_never(...)` 하나가 아닌 와일드카드 `case`(`wildcard-case`), 판단·모델·선언의 공개 서명과 필드의 `str`·`int`·`dict`(`primitive`, 별칭은 펼쳐서 본다) |
 | 적용 조건 | Python 파일을 더하거나 옮기거나 바꿀 때. CI `lint` 작업과 파이썬 테스트가 항상 실행한다 |
-| 실행 | `uv run python tools/check_fitness.py`. 기준선을 내릴 때는 `--update`, 모듈을 옮겼을 때는 `--update --rename src/limn/<옛 경로>=src/limn/<새 경로>`. 검사기 자체의 탐지 능력은 `uv run pytest -q tests/architecture/test_fitness.py` |
+| 실행 | `uv run python tools/check_fitness.py`. 기준선을 내릴 때는 `--update`, 모듈을 옮겼을 때는 `--update --rename src/limn/<옛 경로>=src/limn/<새 경로>`, 여럿으로 나눴을 때는 `--update --split src/limn/<옛 경로>=src/limn/<새 경로>,…`. 검사기 자체의 탐지 능력은 `uv run pytest -q tests/architecture/test_fitness.py` |
 | 합격 기준 | 모듈별·규칙별 수가 `tools/fitness-baseline/<슬라이스>.json`과 같다. 수가 기준선보다 많으면 실패하고 그 위반의 줄을 알린다. 적어도 실패하며 `--update`로 내릴 때까지 그렇다. `--update`는 수를 하나라도 올려야 하면 아무것도 쓰지 않고 실패한다. `PRIMITIVE_ALIASES`가 없는 별칭을 가리켜도 실패한다. 검사기 시험은 규칙마다 넣은 위반이 거부되고 같은 자리의 합법 코드가 통과하는지, 역할이 없는 이름이 거부되는지, 기준선이 오르지 않고 낡은 기준선이 실패하는지 확인한다 |
 | 보장 범위 | Python AST에 드러나는 파일 이름·import·호출·주석·`match`·타입 표기. 이름이 모듈의 실제 일과 맞는지, `Path` 값의 I/O 메서드 호출, 동적 import, 런타임 속성 접근은 리뷰가 본다. 원시 타입 규칙은 `str`·`int`·`dict`만 본다. 기준선 안의 위반은 막지 않는다. 기준선의 수를 늘리는 변경은 설계 리뷰 대상이다 |
 
