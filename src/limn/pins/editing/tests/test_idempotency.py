@@ -159,6 +159,24 @@ class Replay(IdemBase):
         rec = self.stored()[0]
         self.assertEqual((rec["note"], rec["lo"], rec["hi"]), (NOTE, 4, 5))
 
+    def test_a_keyed_suggestion_is_checked_once_and_then_replayed(self):
+        """A suggestion that does not fit the lines is refused, and its key stays free; one that fits makes the pin, and
+        the same send again answers that pin without asking the lines, which have changed since."""
+        base = "\n".join(self.main.read_text(encoding="utf-8").splitlines()[3:5])
+        for suggest, reason in (
+            ({"base": base, "text": base}, "suggest_noop"),
+            ({"base": "x", "text": "y"}, "suggest_base_changed"),
+        ):
+            with self.subTest(reason=reason):
+                code, d = self.post({**self.body(idem=KEY), "suggest": suggest})
+                self.assertEqual((code, d["reason"]), (400 if reason == "suggest_noop" else 409, reason), d)
+                self.assertFalse(ps.APP.C.pins_jsonl.exists())
+        sent = {**self.body(idem=KEY), "suggest": {"base": base, "text": "new words"}}
+        self.assertEqual(self.post(sent), (200, {"id": 1}))
+        self.assertEqual(self.stored()[0]["suggest"]["text"], "new words")
+        self.main.write_text("new\n" * 9, encoding="utf-8")
+        self.assertEqual(self.post(sent), (200, {"id": 1, "replay": True}))
+
     def test_another_key_and_no_key_each_make_a_new_pin(self):
         """Keys tell pins apart, not their content: the same body under another key, or with no key, is a new pin."""
         self.assertEqual(self.post(self.body(idem=KEY))[1], {"id": 1})

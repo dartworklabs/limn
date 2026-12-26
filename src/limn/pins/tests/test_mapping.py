@@ -184,6 +184,29 @@ class FloatEnvironments(unittest.TestCase):
         self.assertEqual((with_table["default_level"], with_table["lo"], with_table["hi"]), ("env", 3, 7))
         self.assertEqual((without["default_level"], without["lo"], without["hi"]), ("para", 5, 5))
 
+    def test_an_item_of_a_list_in_a_table_is_the_default_and_not_the_table(self):
+        """The rungs above it are the list and the table."""
+        lines = [
+            "\\begin{table}",
+            "\\caption{c}",
+            "\\begin{itemize}",
+            "\\item one",
+            "\\item two",
+            "\\end{itemize}",
+            "\\end{table}",
+        ]
+        got = tex_blocks.compute_levels(lines, 4, 4, ("table",))
+        self.assertEqual((got["default_level"], got["lo"], got["hi"], got["kind"]), ("para", 4, 4, "paragraph"))
+        self.assertEqual(
+            [(r["lo"], r["hi"], r.get("env")) for r in got["levels"][1:]], [(3, 6, "itemize"), (1, 7, "table")]
+        )
+
+    def test_a_figure_that_another_environment_wraps_by_a_line_is_chosen_as_that_environment(self):
+        """The ladder has one rung for the two, and a drag on the picture still means the whole figure."""
+        lines = ["\\begin{center}", "\\begin{figure}", "\\includegraphics{a}", "\\caption{c}", "\\end{figure}"]
+        got = tex_blocks.compute_levels([*lines, "\\end{center}"], 3, 3, ("figure",))
+        self.assertEqual((got["default_level"], got["lo"], got["hi"], got["kind"]), ("env", 1, 6, "float"))
+
 
 class TraceRange(unittest.TestCase):
     """trace_range: SyncTeX's range and the text's range compete on score; the winner is expanded into the ladder and
@@ -380,6 +403,16 @@ class TraceRange(unittest.TestCase):
             with self.subTest(comparison=comparison):
                 lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Hidden duplicate")
                 self.assertIsNone(range_choice.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_a_space_or_the_end_of_the_line_is_an_operand_of_ifx_behind_a_character(self):
+        """TeX skips blanks behind a control word alone, so in these the \\ifdraft is no operand: it opens a condition
+        that is still open at \\endinput, which therefore ends no file."""
+        for comparison in ((r"\ifx A \ifdraft",), (r"\ifx A", r"\ifdraft")):
+            with self.subTest(comparison=comparison):
+                lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Visible wombat", r"\fi")
+                self.assertIsNotNone(
+                    range_choice.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                )
 
     def test_filecontents_needs_a_directive_opener_and_closes_before_trailing_code(self):
         """A literal mention never starts a body, a real closer can carry a suffix, and an unclosed body is uncertain."""

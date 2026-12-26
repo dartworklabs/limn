@@ -574,6 +574,13 @@ def in_hwpx(*texts):
     return hwpx_body("".join(form % text for text in texts))
 
 
+def link_in_hwpx(text, before, after):
+    """A .hwpx file with a link that reads text between two texts; no text element stands where one of them is empty: a
+    paragraph may begin or end with the control itself."""
+    run = "<hp:t>%s</hp:t>" % (before + hwpx_field("HYPERLINK") + text + HWPX_END + after)
+    return hwpx_body('<hp:p id="1"><hp:run charPrIDRef="0">%s</hp:run></hp:p>' % run.replace("<hp:t></hp:t>", ""))
+
+
 def in_word(*bodies):
     """A .docx file with one paragraph for each body; {글} stands for a run that reads 글."""
     made = "".join("<w:p>%s</w:p>" % body for body in bodies)
@@ -651,11 +658,7 @@ LINKS = {
             before + hwp_field("%hlk") + text + hwp_end("%hlk") + after,
         )
     ),
-    "a.hwpx": (
-        lambda text, before, after: in_hwpx(
-            (before + hwpx_field("HYPERLINK") + text + HWPX_END + after).replace("<hp:t></hp:t>", "")
-        )
-    ),
+    "a.hwpx": link_in_hwpx,
     "a.docx": (
         lambda text, before, after: in_word(
             "%s<w:hyperlink w:anchor='a'>%s</w:hyperlink>%s"

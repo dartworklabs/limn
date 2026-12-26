@@ -402,7 +402,8 @@ class SupplierAnswers(unittest.TestCase):
         self.assertEqual(self.pick(SelectionUnavailable()), FigureFallback("figure_map_unavailable", None))
 
     def test_the_suppliers_selection_is_traced_to_the_chosen_elements_lines(self):
-        """limn.builds.ElementSelection is an element pick: the chosen element, its kind and its script lines."""
+        """limn.builds.ElementSelection is an element pick: the chosen element, its kind and its script lines. The
+        answer warns of a weak choice first and then of pages that are being redrawn."""
         cell = ElementFact(
             "F/a", ("F", "F/a"), "칸", "Cell", None, (0.0, 0.0, 0.1, 0.1), ("src/a.py", 1, 2), ("", "칸")
         )
@@ -410,6 +411,14 @@ class SupplierAnswers(unittest.TestCase):
         self.assertIsInstance(got, PickedElement)
         self.assertEqual((got.el.id, got.kind, got.n_lines), ("F/a", "el:Cell", 2))
         self.assertEqual([(r.level, r.lo, r.hi) for r in got.rungs], [("el", 1, 2)])
+        weak, redrawing = PICK_WARNINGS["weak"] % 20, PICK_WARNINGS["redrawing"]
+        for score, busy, warn in (
+            (1.0, False, ""),
+            (0.2, False, weak),
+            (1.0, True, redrawing),
+            (0.2, True, weak + " " + redrawing),
+        ):
+            self.assertEqual(pick_answer(replace(got, score=score, redrawing=busy))["warn"], warn)
 
 
 class RegionBodies(unittest.TestCase):

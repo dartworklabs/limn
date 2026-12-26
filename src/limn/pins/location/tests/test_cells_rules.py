@@ -92,6 +92,13 @@ class Texts(unittest.TestCase):
         self.assertEqual(frame_of(LineText("\\cellcolor{red!20} 3.4")), frame_of(LineText("3.4")))
         self.assertEqual(frame_of(LineText("\\rowcolor[gray]{0.9} Seoul")), frame_of(LineText("Seoul")))
 
+    def test_the_stars_around_a_value_of_a_markdown_table_are_its_look(self):
+        """Bold and italic numbers are the numbers; the star of a significance level, on one side, belongs to the text."""
+        for held in ("*3.4*", "**3.4**", "***3.4***", "Seoul ** 3.4**"):
+            with self.subTest(held=held):
+                self.assertEqual(frame_of(LineText(held)), frame_of(LineText(held.replace("*", ""))))
+        self.assertNotEqual(frame_of(LineText("3.4*")), frame_of(LineText("3.4")))
+
     def test_an_index_and_an_argument_are_no_values(self):
         """x_{1} and f(1) are names, and x_{2} and f(2) others."""
         for name in ("x_{1}", "f(1)", "x^{2}"):

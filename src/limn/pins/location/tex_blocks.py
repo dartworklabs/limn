@@ -471,8 +471,6 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
             if item:
                 ea, eb = item
         pa, pb = max(pa, ea), min(pb, eb)
-        if pa > pb:
-            pa, pb = raw_lo, raw_hi
     # Also never half-overlaps an environment outside the drag (a paragraph right after \end{table*} was
     # swallowing the table's tail). An environment fully contained in the paragraph (an equation with no
     # blank-line break) is left as-is, but for a list: LaTeX ends a paragraph where a list in its text begins and
@@ -518,6 +516,4 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         kind = "paragraph"
     # "para" was added above; a later rung with the same range keeps it in its merged list, so find_level() finds it.
     assert default is not None
-    if not default["level"].startswith("env") and kind != "paragraph":
-        kind = "paragraph"
     return levels, default, kind

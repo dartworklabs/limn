@@ -431,6 +431,12 @@ def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
     assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None
 
 
+def test_a_run_of_the_drags_words_is_followed_as_far_as_the_block_writes_it():
+    """ "stone marten" stands on two lines and tells no place; with the word behind it, it stands on one."""
+    lines = (r"\author{stone marten}", r"\author{stone marten hall}", r"\maketitle")
+    assert said_once(lines, [(1, 3)], "1 stone marten hall 2") == (2, 2)
+
+
 PARAGRAPHS = ["Heat is lost.", "", "The wall is warm.", "", "The roof is cold."]
 
 
