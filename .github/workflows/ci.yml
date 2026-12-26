@@ -411,7 +411,7 @@ jobs:
               APP_NAME = 'Limn'
               def viewer(self): return v
           class Request:
-              path = '/viewer.js'
+              path, query = '/viewer.js', {}
           reply = routes.get(Request(), App())
           assert reply.code == 200 and reply.body == v.script.encode() and reply.ctype.startswith('text/javascript')
           print('viewer script served without node:', len(reply.body), 'bytes, key', key)
