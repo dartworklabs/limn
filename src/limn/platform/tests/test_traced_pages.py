@@ -8,6 +8,8 @@ import gzip
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from limn.platform.traced_pages import TracedPage, TracedPages
 
 from helpers_model_tex import Word
@@ -79,3 +81,23 @@ def test_a_page_of_a_build_that_is_replaced_while_it_is_read_is_not_kept(tmp_pat
     assert pages.read(pdf, 1, lambda: [HEAT], read) is None
     after = answered(pages, tmp_path, source)
     assert after is not None and after.came[0] is not None and after.came[0].at == ((1, 4),)
+
+
+@pytest.mark.parametrize(("words", "kept"), [(1, True), (500, False)])
+def test_more_slides_than_pages_of_a_manuscript_are_kept(tmp_path, words, kept):
+    """The pins of a deck ask for each of its slides at once, and a slide has few words: forty are kept, where forty full
+    pages are not."""
+    pages, source, asked = TracedPages(), ["\\begin{document}", "heat", "\\end{document}"], []
+
+    def ask(number: int) -> None:
+        """Ask for the page of build `number`, and note it when its words are read."""
+        folder = tmp_path / str(number)
+        if not folder.exists():
+            folder.mkdir()
+            write_record(folder, 2)
+            (folder / "main.pdf").touch()
+        pages.read(folder / "main.pdf", 1, lambda: asked.append(number) or [HEAT] * words, lambda _: source)
+
+    for number in (*range(40), 0):
+        ask(number)
+    assert (asked.count(0) == 1) is kept
