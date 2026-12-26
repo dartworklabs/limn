@@ -154,6 +154,8 @@ class Estimation(unittest.TestCase):
         self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed + 3600, bsm=placed - 600)))
         self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed - 1, bsm=placed + 600)))
         self.assertFalse(estimation.pin_est({"at": "not a time"}, c))
+        for unchanged in (None, placed):  # nothing says that the manuscript was saved after the pin
+            self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed + 3600, bsm=unchanged)))
 
     def test_epoch_reads_local_and_offset_times(self):
         """A local 'YYYY-MM-DD HH:MM:SS' is local time; an offset string is absolute; anything else is None."""
