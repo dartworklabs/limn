@@ -1355,11 +1355,11 @@ class ManuscriptRevisions(Base):
             "\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\begin{document}\n"
             "Déjà oldword.\n\n\\inputencoding{latin1}\n\\input{one}\n\\end{document}\n"
         )
-        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé firstword.\n".encode("latin-1")})
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé earlyword.\n".encode("latin-1")})
         files = {"main.tex": main.replace("oldword", "newword").encode()}
         files["one.tex"] = "Le résumé très lastword.\n".encode("latin-1")
         text = self.comparison_text(self.commit_files(files))
-        for word in ("Déjà", "oldword", "newword", "résumé", "très", "firstword", "lastword"):
+        for word in ("Déjà", "oldword", "newword", "résumé", "très", "earlyword", "lastword"):
             with self.subTest(word=word):
                 self.assertIn(word, text)
 

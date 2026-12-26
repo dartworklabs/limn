@@ -455,11 +455,11 @@ fn literals(source: &Source, keys: &HashSet<String>, out: &mut Vec<Literal>) {
 }
 
 /// Another letter of the same kind for letter number `i` of the `k`-th literal that holds the same letters. Two of those
-/// differ at the first letter while there are fewer than the kind has letters. `salt` is of the literal's letters: it
+/// differ at the first letter while there are fewer than the kind has letters. `blend` is of the literal's letters: it
 /// keeps a word from changing alike in two literals that both hold it.
-fn other_letter(c: char, i: usize, k: usize, salt: u64) -> char {
+fn other_letter(c: char, i: usize, k: usize, blend: u64) -> char {
     let turn = |first: u32, count: u32| {
-        let mixed = (salt ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        let mixed = (blend ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
             .wrapping_mul(0xD6E8_FEB8_6659_FD93)
             >> 40;
         let step = 1 + ((k as u64 * (i as u64 % 5 * 2 + 1) + mixed) % u64::from(count - 1)) as u32;
@@ -697,7 +697,7 @@ fn changed(
         let one = &all[i];
         let k = nth.entry(&one.letters).or_default();
         let whole = world.text_of(one.file).unwrap_or_default();
-        let salt = one
+        let blend = one
             .letters
             .iter()
             .fold(0xCBF2_9CE4_8422_2325, |sum: u64, c| {
@@ -706,7 +706,7 @@ fn changed(
         let mut text = one.letters.clone();
         for (n, &at) in one.at.iter().enumerate() {
             let old = whole[at..].chars().next().unwrap_or(' ');
-            let new = other_letter(old, n, *k, salt);
+            let new = other_letter(old, n, *k, blend);
             if new != old {
                 edits.entry(one.file).or_default().push((at, old, new));
                 text[n] = new.to_lowercase().next().unwrap_or(new);

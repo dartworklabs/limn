@@ -138,6 +138,7 @@ class RealRepository(unittest.TestCase):
             with self.subTest(dirty=dirty):
                 d = self._clone("tidied-%s" % dirty)
                 self._run(["git", "config", "gc.auto", "1"], d)
+                self._run(["git", "config", "maintenance.geometric-repack.auto", "1"], d)  # git 2.54 and later
                 many = d / ("many-%s" % dirty)
                 many.mkdir()
                 for n in range(600):
@@ -827,8 +828,9 @@ class RealRepository(unittest.TestCase):
         d = self.root / "c22"
         try:
             self._run(["git", "init", "--quiet", "-b", "main", "--object-format=sha256", str(d)], self.root)
-        except subprocess.CalledProcessError:
+        except AssertionError:
             self.skipTest("this git has no SHA-256 repositories")
+        self._configure(d)
         (d / "f.txt").write_text("seed\n", encoding="utf-8")
         self._run(["git", "add", "-A"], d)
         self._run(["git", "commit", "--quiet", "-m", "a file"], d)

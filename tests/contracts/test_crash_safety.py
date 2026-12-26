@@ -14,8 +14,8 @@ import errno
 import io
 import itertools
 import json
-import os
 import shutil
+import sys
 import unittest
 from collections.abc import Callable
 
@@ -39,7 +39,7 @@ SAVES = {
 }
 
 
-@unittest.skipUnless(os.path.isdir("/proc/self/fd"), "the watched disk finds a file by its descriptor in /proc")
+@unittest.skipIf(sys.platform == "darwin", "runs on Linux so far: the state is written by the same calls on macOS")
 class CrashSafety(AccessBase):
     """Pin 1 is open, 2 waits for review and 3 is in the Trash; Alice owns the instance and Bob edits."""
 
