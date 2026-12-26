@@ -141,6 +141,8 @@ function onImageError(event: Event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
+  // the lines of a description over line ends (drawInline) stay with it
+  for (const key of ['lo', 'hi', 'kind']) if (box.dataset[key]) fallback.dataset[key] = box.dataset[key];
   const here = isMarkdownDoc() && !!box.closest('#md'); // the side pane keeps no spot of the main pane's
   if (here) refreshMovedSpot(); // the spot where the pane stands, before the alt text takes the box's place
   box.replaceWith(fallback);

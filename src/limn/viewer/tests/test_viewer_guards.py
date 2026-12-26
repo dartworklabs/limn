@@ -508,7 +508,7 @@ class GuardRules(unittest.TestCase):
             worker[worker.index("function mdParser(") :],
             r"""
             const DECLARED = ['type', 'tag', 'nesting', 'map', 'content', 'info', 'hidden', 'level', 'markup', 'attrs',
-              'children'].sort().join();
+              'children', 'ends', 'cuts'].sort().join();
             const keys = new Set();
             const walk = (tokens) => tokens.forEach((t) => { keys.add(Object.keys(t).sort().join()); if (t.children) walk(t.children); });
             import(%s).then((module) => {
