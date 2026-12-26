@@ -189,6 +189,40 @@ class LostCanvas(BlankPage):
         self.assertLess(self.shade(page), 20)
 
 
+class NetworkGone(BlankPage):
+    """A phone loses its connection for a moment, a server restarts: what did not arrive is asked for again."""
+
+    DRAWING = SQUARE
+
+    def test_a_page_picture_that_failed_comes_with_the_network(self):
+        """Neither the picture nor the PDF arrived, so the page is white; it fills once the browser is online again."""
+        page = self.view()
+        is_gone = [True]
+
+        def answer(route):
+            """No answer while the network is gone, the server's afterwards."""
+            return route.abort() if is_gone[0] else self.forward(route)
+
+        page.route("**/pdf?*", lambda route: route.abort())
+        self.reload_holding(page, "**/pages/*/page-*.png*", answer)
+        page.wait_for_function("document.querySelector('#p1 img').complete")
+        self.assertGreater(self.shade(page), 230)
+        is_gone[0] = False
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function("document.querySelector('#p1 img').naturalWidth > 0")
+        self.assertLess(self.shade(page), 20)
+
+    def test_the_pdf_is_opened_once_the_server_answers_again(self):
+        """A proxy says 502 while the server restarts: the viewer tries again by itself, draws, and takes its notice of a
+        view without vectors back."""
+        page = self.view()
+        answers = [lambda route: route.fulfill(status=502, body="")]
+        self.reload_holding(page, "**/pdf?*", lambda route: (answers.pop() if answers else self.forward)(route))
+        page.wait_for_function(CHIP)
+        page.wait_for_function(DRAWN)
+        self.assertFalse(page.evaluate(CHIP))
+
+
 class FirstPhotoWebKit(BlankPage):
     """WebKit's own picture decoder gives back the first picture of a page and of a worker empty, without an error. The
     server's picture is white here, so that only the canvas can show the photo."""

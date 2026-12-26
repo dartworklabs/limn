@@ -31,6 +31,8 @@ import {
   isVectorCached,
   trackVectorOpening,
 } from './state-vector.ts';
+import { askAgain } from './flow-again.ts';
+import { api, API_WAIT } from '../platform/api.ts';
 const PDFJS_VERSION = '__PDFJS_VERSION__';
 // Whether PDF.js may decode pictures with the browser's ImageDecoder, which is several times faster than its own decoder.
 // Not in WebKit: in 26.6 the first picture of a page and of each worker comes back empty, without an error, and the page
@@ -87,6 +89,19 @@ async function importPdfLibrary(): Promise<PdfLibrary> {
   loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   return loaded;
 }
+/** The PDF did not arrive: the network, or a server that is starting or stands behind a proxy that says so. */
+class PdfUnanswered extends Error {}
+/** The bytes of a build's PDF. Rejects with PdfUnanswered where asking again can help. */
+async function fetchPdf(url: string, signal?: AbortSignal) {
+  try {
+    const response = await fetch(url, { signal });
+    if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
+    if (!response.ok) throw new Error('PDF HTTP ' + response.status);
+    return new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  }
+}
 /** Open the named build with the viewer's PDF.js restrictions. A superseded fetch never starts a worker.
  * A pane without a document cache can own both fetch and worker through one signal, even after opening. */
 async function loadPdfBuild(
@@ -97,12 +112,10 @@ async function loadPdfBuild(
   current: () => boolean,
   signal?: AbortSignal,
 ) {
-  const response = await fetch(
-    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
-    { signal },
-  );
-  if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer()),
+  const data = await fetchPdf(
+      withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+      signal,
+    ),
     bytes = data.length; // asked before PDF.js takes the array away to its worker
   if (!current() || signal?.aborted) return null;
   const task = library.getDocument({
@@ -126,6 +139,14 @@ async function loadPdfBuild(
     throw error;
   }
 }
+// Opens the document on screen again once the server answers, after its PDF did not arrive.
+const reopening = askAgain(() => {
+  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
+    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => reopening.later(),
+  );
+});
 /** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. */
 async function bootVector() {
   if (!window.IntersectionObserver) {
@@ -193,7 +214,10 @@ async function openVectorDocument() {
       if (!opened) return;
       doc = opened;
     } catch (error) {
-      if (gen === VECTOR_PDF.gen) failVector('PDF 를 벡터로 열지 못했습니다', error);
+      if (gen === VECTOR_PDF.gen) {
+        failVector('PDF 를 벡터로 열지 못했습니다', error);
+        if (error instanceof PdfUnanswered) reopening.later();
+      }
       return;
     }
     if (gen !== VECTOR_PDF.gen) {
@@ -218,6 +242,7 @@ async function openVectorDocument() {
   setVectorDocument(doc);
   setVectorBuild(build);
   setVectorFailed(null);
+  reopening.came();
   setVectorOpenedAt(performance.now());
   $('#vec-chip').hidden = true;
   loadOutline(doc, gen);

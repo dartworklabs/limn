@@ -1078,6 +1078,8 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorBuild"),
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
+                "class PdfUnanswered extends Error {} const reopening={later(){}, came(){}};",
+                extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),

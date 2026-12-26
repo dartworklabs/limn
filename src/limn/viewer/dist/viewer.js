@@ -16753,6 +16753,60 @@ function watchVectorViewport() {
     });
 }
 
+const FIRST_WAIT_MS = 2000,
+  LONGEST_WAIT_MS = 30000;
+function askAgain(work) {
+  let timer = 0,
+    wait = FIRST_WAIT_MS;
+  const run = () => {
+    clearTimeout(timer);
+    timer = 0;
+    work();
+  };
+  window.addEventListener('online', () => {
+    if (timer) run();
+  });
+  return {
+    later() {
+      if (timer) return;
+      timer = setTimeout(run, wait);
+      wait = Math.min(wait * 2, LONGEST_WAIT_MS);
+    },
+    came() {
+      wait = FIRST_WAIT_MS;
+    },
+  };
+}
+const missing = new Set();
+const pictures = askAgain(() => {
+  const asked = [...missing].filter((picture) => picture.isConnected);
+  missing.clear();
+  for (const picture of asked) picture.src = picture.src;
+});
+function keepPicturesComing(column) {
+  const pagePicture = (event) =>
+    event.target instanceof HTMLImageElement && event.target.parentElement?.classList.contains('pg')
+      ? event.target
+      : null;
+  column.addEventListener(
+    'error',
+    (event) => {
+      const picture = pagePicture(event);
+      if (!picture) return;
+      missing.add(picture);
+      pictures.later();
+    },
+    { capture: true },
+  );
+  column.addEventListener(
+    'load',
+    (event) => {
+      if (pagePicture(event)) pictures.came();
+    },
+    { capture: true },
+  );
+}
+
 
 function drawnWidths(pages, figure) {
   const widths = pages.map((page) => page.pt_w),
@@ -17049,6 +17103,7 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
+keepPicturesComing($('#doc'));
 function goSheetPage() {
   const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
   if (page === null) return;
@@ -17398,6 +17453,17 @@ async function importPdfLibrary() {
   loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   return loaded;
 }
+class PdfUnanswered extends Error {}
+async function fetchPdf(url, signal) {
+  try {
+    const response = await fetch(url, { signal });
+    if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
+    if (!response.ok) throw new Error('PDF HTTP ' + response.status);
+    return new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  }
+}
 async function loadPdfBuild(
   library,
   documentKey,
@@ -17406,12 +17472,10 @@ async function loadPdfBuild(
   current,
   signal,
 ) {
-  const response = await fetch(
-    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
-    { signal },
-  );
-  if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer()),
+  const data = await fetchPdf(
+      withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+      signal,
+    ),
     bytes = data.length;
   if (!current() || signal?.aborted) return null;
   const task = library.getDocument({
@@ -17435,6 +17499,13 @@ async function loadPdfBuild(
     throw error;
   }
 }
+const reopening = askAgain(() => {
+  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
+    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => reopening.later(),
+  );
+});
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
@@ -17490,7 +17561,10 @@ async function openVectorDocument() {
       if (!opened) return;
       doc = opened;
     } catch (error) {
-      if (gen === VECTOR_PDF.gen) failVector('PDF 를 벡터로 열지 못했습니다', error);
+      if (gen === VECTOR_PDF.gen) {
+        failVector('PDF 를 벡터로 열지 못했습니다', error);
+        if (error instanceof PdfUnanswered) reopening.later();
+      }
       return;
     }
     if (gen !== VECTOR_PDF.gen) {
@@ -17514,6 +17588,7 @@ async function openVectorDocument() {
   setVectorDocument(doc);
   setVectorBuild(build);
   setVectorFailed(null);
+  reopening.came();
   setVectorOpenedAt(performance.now());
   $('#vec-chip').hidden = true;
   loadOutline(doc, gen);
