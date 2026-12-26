@@ -24,19 +24,19 @@ import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeAlias, get_args
+from typing import TypeAlias, get_args
 
 from limn.collaboration.contracts import EventType as EventType, Notice
+from limn.collaboration.event_parse import EventRow, event_line, event_row
 from limn.platform.files import atomic_write
 from limn.platform.text import flat
-from limn.platform.values import is_int
 
-# One notice or events.jsonl record, a pin record, an actor or a thread post as read from JSON.
-Row: TypeAlias = dict[str, Any]
+# A notice before it is numbered and stamped, or a poll's answer: fields on their way into JSON.
+Row: TypeAlias = dict[str, object]
 # The file signature the read cache is keyed by: (path, st_mtime_ns, st_size).
 Signature: TypeAlias = tuple[str, int, int]
 # The process's read cache: {"v": (signature, records)}.
-ReadCache: TypeAlias = dict[str, tuple[Signature, list[Row]]]
+ReadCache: TypeAlias = dict[str, tuple[Signature, list[EventRow]]]
 
 EVENTS_KEEP = 5000  # number of recent events kept in events.jsonl. seq only increases (consumers follow along by seq)
 # The notices make_event() builds - every one of them reaches a viewer's poll (events_since). The audit notices
@@ -75,12 +75,12 @@ def make_event(notice: Notice, local_login: str) -> Row | None:
     return ev
 
 
-def last_seq(rows: Iterable[Mapping[str, Any]]) -> int:
+def last_seq(rows: Iterable[EventRow]) -> int:
     """The highest seq among the records, 0 for none."""
-    return max((e.get("seq", 0) for e in rows), default=0)
+    return max((e["seq"] for e in rows), default=0)
 
 
-def events_since(rows: list[Row], me: str | None, cursor: int | None, doc_names: Mapping[str, str]) -> Row:
+def events_since(rows: Sequence[EventRow], me: str | None, cursor: int | None, doc_names: Mapping[str, str]) -> Row:
     """Notification material carried in /api/meta polling (docs/handbook/api.md §브라우저 알림 커서).
 
     Always includes ev_seq (the latest event number). With a cursor (the parsed ev=<number>) it also includes
@@ -96,19 +96,19 @@ def events_since(rows: list[Row], me: str | None, cursor: int | None, doc_names:
     evs = [
         _with_doc_name(e, doc_names)
         for e in rows
-        if e.get("seq", 0) > cursor
+        if e["seq"] > cursor
         and e.get("type") in NOTIFY_TYPES
-        and me in (e.get("to") or [])
-        and (e.get("by") or {}).get("login") != me
+        and me in e.get("to", ())
+        and e.get("by", {}).get("login") != me
     ]
     out["events"] = evs[-EVENTS_SINCE_MAX:]
     return out
 
 
-def _with_doc_name(e: Row, doc_names: Mapping[str, str]) -> Row:
+def _with_doc_name(e: EventRow, doc_names: Mapping[str, str]) -> Row:
     """A copy of record e with doc_name: the name doc_names gives its doc key, else the key itself (None if absent)."""
-    doc: Any = e.get("doc")
-    return dict(e, doc_name=doc_names.get(doc, doc))
+    doc = e.get("doc")
+    return dict(e, doc_name=None if doc is None else doc_names.get(doc, doc))
 
 
 # ---------------------------------------------------------------- The file
@@ -133,10 +133,10 @@ class EventLog:
         st = self.path.stat()
         return str(self.path), st.st_mtime_ns, st.st_size
 
-    def read(self) -> tuple[list[Row], Signature | None]:
+    def read(self) -> tuple[list[EventRow], Signature | None]:
         """(event list, file signature); ([], None) when the file is missing or cannot be read. Since polling reads
         this often, the cache is used when mtime/size are unchanged. Lines end at LF only: emit() writes U+0085, U+2028 and U+2029
-        in a notice's text as they are. Lines that are not JSON objects with an integer seq are skipped. Returns a new
+        in a notice's text as they are. A line that is no record (event_line) is skipped. Returns a new
         list each time (the records themselves are shared with the cache)."""
         try:
             sig = self._signature()
@@ -146,18 +146,11 @@ class EventLog:
             text = self.path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return [], None
-        rows = []
-        for line in text.split("\n"):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(e, dict) and is_int(e.get("seq")):
-                rows.append(e)
+        rows = [row for line in text.split("\n") if (row := event_line(line)) is not None]
         self.cache["v"] = (sig, rows)
         return list(rows), sig
 
-    def _stored(self, rows: Sequence[Row], keep: int) -> str:
+    def _stored(self, rows: Sequence[EventRow], keep: int) -> str:
         """The lines of the newest `keep` of rows, the records just read, as the file holds them: writing thousands of
         records again for each notice would keep every other pin write waiting. A file with a line that is no record is
         written again from the records, without it. OSError when it cannot be read."""
@@ -194,7 +187,7 @@ class EventLog:
                 stored = self._stored(rows, keep - len(batch)) if signature is not None else ""
                 # Nobody is told that a notice is saved, so a loss of power may take the newest ones back.
                 atomic_write(self.path, stored + added, settled=False)
-                rows = (rows + batch)[-keep:]
+                rows = (rows + [row for e in batch if (row := event_row(e)) is not None])[-keep:]
                 self.cache["v"] = (self._signature(), rows)  # the next poll need not parse what was just written
             except OSError as e:
                 print("warning: failed to write events.jsonl: %s" % e, file=sys.stderr)

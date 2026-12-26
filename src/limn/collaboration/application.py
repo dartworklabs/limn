@@ -4,11 +4,11 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from limn.collaboration import events
 from limn.collaboration.contracts import Notice
 from limn.collaboration.directory import PeopleDirectory
+from limn.collaboration.event_parse import EventRow
 from limn.collaboration.notices import Notices
 from limn.runtime.documents import Doc
 from limn.security import access, people_store as people
@@ -16,7 +16,7 @@ from limn.security.people_parse import PersonRow
 from limn.security.values import ManagedAccess
 from limn.web.routes import RouteBundle
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ class NoticeSink:
 
     _notices: Notices
 
-    def read(self) -> tuple[list[events.Row], events.Signature | None]:
+    def read(self) -> tuple[list[EventRow], events.Signature | None]:
         """Read recent event rows and their signature."""
         return self._notices.read()
 
@@ -77,7 +77,7 @@ class NoticeSink:
         """Persist events after their pin transaction committed."""
         self._notices.emit_events(notices)
 
-    def since(self, actor: Json, cursor: int | None) -> Json:
+    def since(self, actor: access.Actor, cursor: int | None) -> Json:
         """Return events visible to an actor after a cursor."""
         return self._notices.since(actor, cursor)
 
