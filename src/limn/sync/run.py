@@ -51,6 +51,7 @@ from limn.sync.rules import (
     tracks_main,
     unexpected,
 )
+from limn.sync.undo_service import before_merge, undo_merge
 
 PULL_SHARE_S = 20  # seconds - if another document already pulled within this window, reuse its result
 SYNC_EVERY_S = 60  # interval for checking remote main. Checked even when no browser is open.
@@ -59,7 +60,7 @@ DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon 
 # line delivers, and stands still only while it resolves the deltas or waits for the disk.
 PACK_GIVEN_UP_S = 600
 # The most a merge may take, in seconds. It writes the checkout, which a filter (Git LFS) can make slow, and one stopped
-# half way leaves new files among old ones, which every later pull takes for somebody's work and stops at.
+# half way leaves new files among old ones and git's index.lock, which only a person can judge.
 MERGE_LIMIT_S = 600
 # The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
 # pull meanwhile must not take the pack it is receiving for one given up.
@@ -145,7 +146,7 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
     (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
-    ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
     nothing from a request reaches them."""
@@ -175,12 +176,19 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
-    if ref_locked(git, root):
+    _, out, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
+    branch = out.strip()
+    if ref_locked(git, root, branch):
         return PullFailed("locked", head)
+    before = before_merge(git, root, head)
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root, timeout=MERGE_LIMIT_S)
+    merge = ["merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    rc, _, _ = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
-        return refused_merge(git, root, rc, head)
+        refusal = refused_merge(git, root, rc, head)
+        if before is not None:
+            undo_merge(git, root, before)
+        return refusal
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
 
@@ -227,14 +235,13 @@ def drop_given_up_packs(git: Git, root: str) -> None:
                 part.unlink()
 
 
-def ref_locked(git: Git, root: str) -> bool:
-    """Whether a lock on HEAD or on the branch's ref would stop a fast-forward of the repository at root half way. git
+def ref_locked(git: Git, root: str, branch: str) -> bool:
+    """Whether a lock on HEAD or on the ref branch, the one checked out, would stop a fast-forward of the repository at root half way. git
     takes these two only once it has written the checkout, unlike index.lock, which stops it before (refused_merge);
     one left by a git that was killed would leave the new files under the old commit. False when no fast-forward is
     due (nothing new, or the histories parted): the merge then writes nothing and says so itself. A lock counts when git
     cannot say which it is."""
-    _, branch, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
-    locks = ["--git-path", "HEAD.lock", "--git-path", branch.strip() + ".lock"]
+    locks = ["--git-path", "HEAD.lock", "--git-path", branch + ".lock"]
     rc, out, _ = git(["-C", root, "rev-parse", *locks], root)
     if rc != 0 or not any((Path(root) / lock).exists() for lock in out.splitlines()):
         return False

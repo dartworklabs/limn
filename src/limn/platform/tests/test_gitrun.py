@@ -71,7 +71,10 @@ class Environment(unittest.TestCase):
     def test_drops_git_variables_but_the_ssh_transport_and_turns_prompts_off(self):
         """Every GIT_* goes except KEPT_GIT_VARS, and so does ssh's prompt program; GIT_TERMINAL_PROMPT is 0 even when the
         server set it to 1; the rest of the environment and the extra variables pass as given."""
-        env = git_env({**LEAKY, **KEPT, "SSH_ASKPASS": "/bin/ask", "GIT_SSH": "/usr/bin/ssh", "HOME": "/home/a", "PATH": "/bin"}, {"LC_ALL": "C"})
+        env = git_env(
+            {**LEAKY, **KEPT, "SSH_ASKPASS": "/bin/ask", "GIT_SSH": "/usr/bin/ssh", "HOME": "/home/a", "PATH": "/bin"},
+            {"LC_ALL": "C"},
+        )
         self.assertEqual(
             env,
             {
