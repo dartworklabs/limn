@@ -260,8 +260,14 @@ class AnchorResync(unittest.TestCase):
         )
 
     def test_resync_leaves_a_pin_alone_when_the_file_is_not_newer(self):
-        """synced_at >= mtime on the stored file: nothing to do (None)."""
+        """synced_at is the time of the stored file: nothing to do (None)."""
         self.assertIsNone(resync_record(self.pin(), LINES, [norm(t) for t in LINES], 100.0, "/ms/main.tex"))
+
+    def test_resync_follows_a_file_whose_time_went_back(self):
+        """An older version is copied over the file with its time: another time is another text."""
+        edited = ["inserted"] + LINES
+        new = resync_record(self.pin(), edited, [norm(t) for t in edited], 50.0, "/ms/main.tex")
+        self.assertEqual((new["lo"], new["hi"], new["synced_at"]), (3, 4, 50.0))
 
     def test_resync_moves_lines_bumps_rev_and_keeps_key_order(self):
         """A newer file with lines moved: lo/hi follow, sync "moved +1", rev+1, synced_at; the input is not changed and
@@ -1422,6 +1428,64 @@ class DiffFollow(unittest.TestCase):
                 self.assertIsNone(position.follow_by_diff(prev, now, 2, 2, paragraphs=True))
         away = [prev[0], "New words.", *prev[2:], prev[1]]
         self.assertNotEqual(position.follow_by_diff(prev, away, 2, 2, paragraphs=True), (2, 2))
+
+    def test_a_paragraph_that_was_moved_and_reworded_is_not_the_new_one_in_its_place(self):
+        """New words stand where the paragraph stood, and it is found further down with one word changed."""
+        prev = ["Heading", "The quick brown fox jumps.", "Costs"]
+        now = ["Heading", "Unrelated words stand here.", "Costs", "The quick brown fox leaps."]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 2, paragraphs=True))
+
+    def test_a_line_that_reads_as_others_does_not_stay_among_rows_that_changed_places(self):
+        """Cells of a sorted table, one to a paragraph, with new values: the empty cell at the old place belongs to another
+        row now, which its neighbour tells by its name."""
+        prev = ["Head", "Busan: 10", "n/a", "Cairo: 20", "n/a", "Ansan: 30", "n/a", "Foot"]
+        now = ["Head", "Ansan: 35", "n/a", "Busan: 15", "n/a", "Cairo: 25", "n/a", "Foot"]
+        for i in (3, 5):
+            for paragraphs in (True, False):
+                with self.subTest(i=i, paragraphs=paragraphs):
+                    self.assertNotEqual(position.follow_by_diff(prev, now, i, i, paragraphs=paragraphs), (i, i))
+
+    def test_a_lost_range_does_not_take_in_what_stands_between_its_scattered_lines(self):
+        """The two lines of a paragraph went to two others, with a blank line and new text between them: the pin goes with
+        one."""
+        prev = ["Head", "First of two lines.", "Second of two lines.", "Middle", "Foot"]
+        now = ["Head", "Middle", prev[2], "", "% a note", "New text.", prev[1], "Foot"]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 3), (7, 7))
+
+    def test_a_range_does_not_grow_over_another_paragraph_to_a_line_of_its_own(self):
+        """A line of the range was reworded in place and the old text stands in a new paragraph below, or the range was
+        copied there without one of its lines: no answer holds the new text between them."""
+        prev = ["Head", "The plant runs at night.", "It rests by day.", "Foot"]
+        now = ["Head", "The plant runs at night now.", prev[2], "", "New text.", prev[1], "Foot"]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 3), (6, 6))
+        prev = ["Head", "One line of three.", "The second line.", "And the third one.", "Foot"]
+        now = [*prev[:3], "", "New text.", prev[1], prev[3], "Foot"]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 4), (2, 4))
+
+    def test_a_range_does_not_grow_over_two_figures_that_share_its_lines(self):
+        """The pinned figure was copied, one of the two took another picture and the other another caption: the pin is on
+        one of them, not from the middle of the first to the end of the second."""
+        block = ["\\begin{figure}", "\\centering", "\\includegraphics{%s}", "\\caption{%s}", "\\end{figure}"]
+        one, new, copy = (
+            [
+                line % name if "%" in line else line
+                for line, name in zip(block, ("", "", picture, title, ""), strict=True)
+            ]
+            for picture, title in (("a", "Old"), ("a", "New"), ("b", "Old"))
+        )
+        place = position.follow_by_diff(["Head", *one, "Foot"], ["Head", *new, *copy, "Foot"], 2, 6)
+        self.assertIn(place, ((2, 6), (7, 11)))
+
+    def test_a_long_range_of_equal_lines_is_followed_in_the_time_its_length_takes(self):
+        """Each text of the range is looked up once, however many lines say it: this runs under the pin lock."""
+        n = 40_000
+        prev, now = (
+            ["Head", *["\\hline"] * n, "Foot"],
+            ["New", "Head", *["\\hline"] * (n - 1), "Changed", "Foot", "End"],
+        )
+        started = time.process_time()
+        self.assertEqual(position.follow_by_diff(prev, now, 1, n + 2), (2, n + 3))
+        self.assertLess(time.process_time() - started, cpu_budget(0.5))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy

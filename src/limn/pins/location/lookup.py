@@ -515,7 +515,7 @@ def sync_all(
     copies: SyncedCopies | None = None,
     lost: LostFiles = lambda pin: None,
 ) -> bool:
-    """If the manuscript is newer than a pin, re-match its line numbers (limn.pins.location.position.resync).
+    """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.position.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
     whose document has none (has_pages, limn.pins.pages.keep_pages); returns whether any pin changed. The pin store
     calls this under its lock before every transaction (limn.pins.store.PinStore.sync).

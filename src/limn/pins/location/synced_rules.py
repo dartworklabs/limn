@@ -46,7 +46,7 @@ def version_matched(versions: Sequence[Text], pins: Sequence[Stood]) -> Text | N
     if not pins or not found:
         return None
     first = found[0]
-    if any(text[pin.lo - 1 : pin.hi] != first[pin.lo - 1 : pin.hi] for text in found[1:] for pin in pins):
+    if any(list(text[pin.lo - 1 : pin.hi]) != list(first[pin.lo - 1 : pin.hi]) for text in found[1:] for pin in pins):
         return None
     counts = Counter(map(_plain, first))
     ends = (end for pin in pins for end in (pin.head, pin.tail))

@@ -126,11 +126,54 @@ def another_number(rng, run):
     return 2 * rng.randint(1, 30) + run
 
 
+def saved_by_chance(rng):
+    """A small table saved with new values, in which much is the same by chance: names of one word, or of one or two words
+    and a number, that share their words; kinds that a name could be; numbers from one to four. A column may come or go.
+    The names of a table in which their first cells are enough are those cells, and no such table is made; in the others
+    the words differ and a name is still there. No word of a name stands in another column when one came or went."""
+    how = rng.choice(["word", "pair", "triple"])
+    several = [(kind,) for kind in KINDS[:2]] if how == "pair" else [(a, b) for a in WORDS[:2] for b in KINDS[:2]]
+    pool = [(word,) for word in KINDS] if how == "word" else [(*words, str(n)) for words in several for n in (1, 2, 3)]
+    moved = rng.choice([0, 0, -1, 1])
+    kinds = WORDS[:3] if how == "word" and moved else KINDS[1:]
+    drawn = {"kind": lambda: rng.choice(kinds), "small": lambda: rng.randint(1, 4), "unit": lambda: rng.randint(5, 60)}
+    columns = [rng.choice(sorted(drawn)) for _ in range(rng.randint(2, 3))]
+    columns_now = columns[: moved or None] if moved < 0 else [*["small"] * moved, *columns]
+
+    def is_apart(names):
+        """Whether the first cells of these names tell them apart without the last."""
+        return any(len({name[:size] for name in names}) == len(names) for size in range(1, len(names[0])))
+
+    while True:
+        rng.shuffle(pool)
+        count = rng.randint(2, min(6, len(pool)))
+        old, new = pool[:count], [*rng.sample(pool[:count], rng.randint(1, count)), *pool[count:][: rng.randint(0, 2)]]
+        rng.shuffle(new)
+        words = {name[:-1] for name in (*old, *new)}
+        if how == "word" or (len(words) > 1 and not (is_apart(old) and is_apart(new))):
+            break
+    texts = [
+        [
+            "The sites:",
+            *(" & ".join([*name, *(str(drawn[c]()) for c in cells)]) + " \\\\" for name in names),
+            "By hand.",
+        ]
+        for names, cells in ((old, columns), (new, columns_now))
+    ]
+    return Saved(*texts, {i: 1 + new.index(name) if name in new else None for i, name in enumerate(old, 1)})
+
+
 def told(before, now):
     """same_rows of the two texts, given the lines a diff of them is certain of."""
     diff = line_diff(before, now)
     sure = {SourceLine(i): SourceLine(j) for i in diff.certain if (j := diff.pairs[i]) is not None}
     return same_rows([LineText(line) for line in before], [LineText(line) for line in now], sure)
+
+
+def rows_told(before, now):
+    """Which row each row of these became, by same_rows, when they stand between two lines that stay."""
+    texts = (["The sites are these.", *rows, "They were chosen by hand."] for rows in (before, now))
+    return {i - 1: j - 1 for i, j in told(*texts).lines.items()}
 
 
 SEEDS = st.integers(0, 2**32)
@@ -157,6 +200,16 @@ class Tables(unittest.TestCase):
             if i in save.rows:
                 self.assertEqual(j, save.rows[i], (save.before[i], save.now))
 
+    @settings(max_examples=1500, deadline=None)
+    @given(SEEDS)
+    def test_no_row_is_taken_for_another_where_much_is_the_same_by_chance(self, seed):
+        """Small tables with few words and small numbers: another column often looks like the name, for two or three rows
+        or between two lines that stayed."""
+        save = saved_by_chance(random.Random(seed))
+        found = told(save.before, save.now)
+        for i, j in {**found.lines, **dict.fromkeys(found.gone)}.items():
+            self.assertEqual(j, save.rows[i], (save.before[i], save.before, save.now))
+
     @settings(max_examples=400, deadline=None)
     @given(SEEDS, *TABLES, st.lists(st.sampled_from(sorted({*VALUES} - {"kind"})), min_size=1, max_size=4), st.data())
     def test_every_row_is_told_when_rows_only_left_or_only_came(self, seed, syntax, how, counted, columns, data):
@@ -178,8 +231,7 @@ class Rows(unittest.TestCase):
 
     def assert_told(self, before, now, expected):
         """same_rows of the two tables, each between two lines that stay, by the place of the row in them."""
-        texts = (["The sites are these.", *rows, "They were chosen by hand."] for rows in (before, now))
-        self.assertEqual({i - 1: j - 1 for i, j in told(*texts).lines.items()}, expected)
+        self.assertEqual(rows_told(before, now), expected)
 
     def test_a_row_of_another_name_is_not_the_row_that_stood_there(self):
         """One row stands for another and all that both say is what every such row says."""
@@ -198,6 +250,52 @@ class Rows(unittest.TestCase):
         only, but not in the whole table. The table says that row is gone, and it is not the line with half its name."""
         before = ["Daegu & Busan & 1 \\\\", "Sydney & Busan & 2 \\\\", "Daegu & Suwon & 3 \\\\"]
         self.assert_told(before, ["Sydney & Turin & 4 \\\\", before[2]], {})
+
+    def test_a_word_with_its_number_denies_what_another_column_says(self):
+        """Names of a word and a number, too few of them left to be sure: the kinds behind them changed hands, and the rows
+        do not go with the kinds."""
+        before = ["steel & 4 & red \\\\", "steel & 5 & blue \\\\", "brick & 4 & green \\\\"]
+        self.assert_told(before, ["steel & 4 & blue \\\\", "brick & 4 & red \\\\"], {})
+
+    def test_a_number_drawn_anew_beside_the_only_word_there_is_denies_nothing(self):
+        """The first two cells of every row are one word and a value; the value of one row is there again by chance. The
+        names behind them tell the rows."""
+        before = ["steel & 14 & Seoul \\\\", "steel & 27 & Busan \\\\", "steel & 35 & Daegu \\\\"]
+        now = ["steel & 27 & Daegu \\\\", "steel & 41 & Seoul \\\\", "steel & 52 & Busan \\\\"]
+        self.assert_told(before, now, {0: 1, 1: 2, 2: 0})
+
+    def test_a_column_that_came_in_for_the_names_says_that_they_are_gone(self):
+        """No name is left, and where they stood is a column that says the same in every row: the kinds in front do not
+        become the names."""
+        before = ["red & Seoul \\\\", "blue & Busan \\\\", "green & Daegu \\\\"]
+        self.assert_told(before, ["red & ok & Oslo \\\\", "blue & ok & Lyon \\\\", "green & ok & Turin \\\\"], {})
+
+    def test_a_column_stays_in_its_place_when_some_of_it_is_there(self):
+        """The sites stand in the first column and the sites they are fed from in another, before and after. More of the
+        first are now in the other one, by chance."""
+        before = ["Seoul & 1 & Lyon \\\\", "Busan & 2 & Lyon \\\\", "Daegu & 3 & Busan \\\\"]
+        now = ["Lyon & 4 & Seoul \\\\", "Daegu & 5 & Lyon \\\\", "Oslo & 6 & Busan \\\\"]
+        self.assert_told(before, now, {2: 1})
+
+    def test_what_a_table_says_of_a_row_holds_between_two_lines_too(self):
+        """The table tells where the row of brick and 3 is. Between two rows that stayed is another one of brick, whose
+        value is a 3."""
+        before = ["steel & 2 & 4 \\\\", "brick & 3 & 3 \\\\", "steel & 3 & 3 \\\\"]
+        now = ["brick & 3 & 1 \\\\", before[0], "steel & 3 & 1 \\\\", "brick & 2 & 3 \\\\"]
+        self.assert_told(before, now, {})
+
+    def test_a_row_of_another_number_is_not_the_row_that_left(self):
+        """The first cells name the rows before, and in the table now it takes the number behind them too: the line of brick
+        with the same kind and another number is a row of its own."""
+        before = ["glass & 2 & red \\\\", "brick & 2 & blue \\\\", "steel & 2 & red \\\\"]
+        self.assert_told(before, [before[0], "brick & 1 & blue \\\\", "glass & 1 & green \\\\"], {})
+
+    def test_numbers_that_most_rows_keep_deny_what_another_column_says(self):
+        """Rows of one word and a number, every one still there: two kinds behind them changed places, and neither the
+        numbers nor the kinds are sure to be the names."""
+        before = ["steel & 4 & red \\\\", "steel & 1 & blue \\\\", "steel & 3 & green \\\\"]
+        now = ["steel & 4 & red \\\\", "steel & 1 & green \\\\", "steel & 3 & blue \\\\"]
+        self.assert_told(before, now, {})
 
     def test_a_row_that_went_to_another_table_is_told_by_all_its_words(self):
         """Two tables with a blank line between them exchange a row each. A row is told when every word in it came
