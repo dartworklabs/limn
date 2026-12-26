@@ -197,13 +197,12 @@ class Handler(BaseHTTPRequestHandler):
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
         http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
-        headers, so none of the checks here could apply, and its answer would be a bare body without a status; a line
-        that says that version is read as one without it. A header block that is not whole (request_input.header_block)
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status; nor is
+        a line read that ends with that version. A header block that is not whole (request_input.header_block)
         hides headers from every check: the body's length would go unread and a request a proxy forwarded would look
         local. A target that is no URL (unpaired brackets) names no path to answer for."""
-        line = str(self.raw_requestline, "iso-8859-1").split()
-        if line[-1:] == ["HTTP/0.9"]:
-            self.raw_requestline = " ".join(line[:-1]).encode("iso-8859-1")
+        if str(self.raw_requestline, "iso-8859-1").split()[-1:] == ["HTTP/0.9"]:
+            self.raw_requestline = b"HTTP/0.9"  # without a method and a path the parse refuses it, with a whole page
         stream, block = self.rfile, _KeptLines(self.rfile)
         self.rfile = block
         try:

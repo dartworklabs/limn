@@ -122,7 +122,9 @@ class RequestBoundary(Base):
         """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body, also
         when the line names that version and whatever headers follow."""
         crowded = b"X-N: a\r\n" * 200
-        for line in (b"GET /api/version", b"GET /api/version HTTP/0.9", b"POST /api/clear HTTP/0.9", b"GET HTTP/0.9"):
+        named = (b"GET /api/version HTTP/0.9", b"POST /api/clear HTTP/0.9", b"GET HTTP/0.9", b"HTTP/0.9")
+        twice = (b"GET /api/version HTTP/0.9 HTTP/0.9", b"GET /api/version HTTP/1.1 HTTP/0.9")
+        for line in (b"GET /api/version", *named, *twice):
             for headers in (b"", b"Host: evil.example\r\n", b"Host: localhost\r\nConnection: keep-alive\r\n", crowded):
                 with self.subTest(line=line, headers=headers[:40]):
                     self.assert_malformed(line + b"\r\n" + headers + b"\r\n")
