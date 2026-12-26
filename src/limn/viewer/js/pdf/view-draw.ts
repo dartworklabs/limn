@@ -197,7 +197,7 @@ function pageBackingTarget(pageElement: HTMLElement) {
 const LACKING = new WeakMap<PdfDocument, Map<number, boolean>>();
 function lackingPages(doc: PdfDocument) {
   let pages = LACKING.get(doc);
-  if (!pages) LACKING.set(doc, (pages = new Map()));
+  if (!pages) LACKING.set(doc, (pages = new Map<number, boolean>()));
   return pages;
 }
 // The server's picture of a page.
