@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from limn.builds.values import Json
@@ -245,7 +245,8 @@ class RevisionBuildQueries:
 class PinBuildQueries:
     """Completed publication, source-equivalence and element answers for pin placement. page_root answers whether an
     element id is the root (the figure) of a page on a named build's map, built_versions what the kept builds of a
-    document read of a file (its checkout path), the build on screen first."""
+    document read of a file (its checkout path), the build on screen first, and built_documents what each of them read of
+    all the document's source files."""
 
     publication: Callable[[Doc, str, Path], Publication]
     position: Callable[[Doc], PositionHistory]
@@ -255,3 +256,4 @@ class PinBuildQueries:
     document_facts: Callable[[Doc, Path, Path, int], DocumentFacts]
     page_root: Callable[[Doc, str, int, str], bool]
     built_versions: Callable[[Doc, Path], tuple[BuiltVersion, ...]]
+    built_documents: Callable[[Doc], tuple[Mapping[PurePosixPath, tuple[FreeText, ...]], ...]]

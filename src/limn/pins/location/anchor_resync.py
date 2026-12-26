@@ -205,6 +205,18 @@ def _returned(stood: Previous, span: LineSpan, lines: Sequence[str], nlines: Seq
     return Found(*place, True) if place is not None and list(nlines[place[0] - 1 : place[1]]) == was else None
 
 
+def settle(pin: OpenPin, was: LineSpan, path: str, lo: int, hi: int, lines: Sequence[str], mtime: float) -> OpenPin:
+    """pin, placed at was, on lines lo..hi of the file at path, read as lines at mtime, where its text went from another file: found, by
+    a change of place like any (sync, rev), with the anchor taken from there. `file_rel` is not added here. Pure."""
+    out = dict(pin.record)
+    out.pop("stale", None)
+    out["file"], out["name"], out["lo"], out["hi"] = path, path.rpartition("/")[2], lo, hi
+    out["anchor"] = anchor_of(lines, lo, hi, comment_marker(path))
+    out["sync"] = "ok" if lo == was.lo else "moved %+d" % (lo - was.lo)
+    out["synced_at"], out["rev"] = mtime, rev_after(pin.core.rev)
+    return OpenPin.from_record(out)
+
+
 def lose_file(pin: OpenPin) -> OpenPin | None:
     """pin, whose file is gone and was not found anywhere else, marked as lost where it was: stale and sync "lost", like a
     pin whose text is gone from its file, with rev bumped. synced_at goes, since the pin is matched on no file: that is

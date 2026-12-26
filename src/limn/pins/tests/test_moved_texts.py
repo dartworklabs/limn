@@ -1,0 +1,249 @@
+"""Pins whose text went to another file of the document (docs/adr/0154-a-text-that-goes-to-another-file.md,
+docs/handbook/domain.md §다른 파일로 간 글).
+
+Ten chapters are put into one file, a chapter is cut in two, a paragraph goes to another section. A pin goes along when
+its text stood once in the document a kept build read and stands once in the document as it is, and stays lost in every
+other case: a pin at a wrong place sends an agent to change the wrong text.
+
+Run: uv run pytest -q src/limn/pins/tests/test_moved_texts.py
+"""
+
+from __future__ import annotations
+
+import os
+import unittest
+from pathlib import PurePosixPath
+from unittest import mock
+
+from limn.builds import built_source
+from limn.pins.location import moved_service
+from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.moved_rules import DocumentText, MovedText, moved_text, named_files, read_part
+from limn.platform.text import SourceLine
+from limn.security.access import LOCAL_ACTOR
+
+from helpers import Base, add_pin, ps, records
+
+A = ["Pump number %d was opened and cleaned before the winter." % k for k in range(1, 9)]
+B = ["Valve number %d stayed shut while the tank was filled." % k for k in range(1, 9)]
+MAIN = [r"\documentclass{article}", r"\begin{document}", r"\input{a}", r"\input{b}", r"\end{document}"]
+FILE_A, FILE_B = PurePosixPath("a.tex"), PurePosixPath("b.tex")
+
+
+class Rule(unittest.TestCase):
+    """The decision over texts already read (moved_rules)."""
+
+    def ask(self, was: dict[str, list[str]], now: dict[str, list[str]], lo: int, hi: int) -> MovedText | None:
+        """Where lines lo..hi of a.tex went between two states of a document."""
+        then, today = (
+            DocumentText({PurePosixPath(name): text for name, text in files.items()}) for files in (was, now)
+        )
+        return moved_text(then, today, FILE_A, was["a.tex"], SourceLine(lo), SourceLine(hi))
+
+    def test_a_text_that_stood_once_and_stands_once_elsewhere_moved_there(self):
+        """Blank lines and indents that came on the way do not matter, and the lines are numbered with them."""
+        now = {"a.tex": A[:3], "b.tex": [*B, "", "  " + A[3], "", A[4], *A[5:]]}
+        self.assertEqual(self.ask({"a.tex": A, "b.tex": B}, now, 4, 5), MovedText(FILE_B, 10, 12, (A[3], A[4])))
+
+    def test_a_text_that_stands_twice_on_either_side_tells_nothing(self):
+        """Two places now, or two places then: the pin's could be either."""
+        moved = {"a.tex": A[:3], "b.tex": [*B, *A[3:]]}
+        self.assertIsNone(self.ask({"a.tex": A, "b.tex": B}, {**moved, "c.tex": A[3:]}, 4, 5))
+        self.assertIsNone(self.ask({"a.tex": A, "b.tex": B, "c.tex": A}, moved, 4, 5))
+
+    def test_a_row_that_is_everywhere_goes_by_the_lines_around_it(self):
+        """A rule of a table is known by the row beside it, and by nothing when no line beside it tells."""
+        rows = [r"\hline", "pressure of the dry pump & 3", r"\hline", r"\hline", r"\hline", r"\hline", r"\hline"]
+        now = {"a.tex": ["x"], "b.tex": [*B, *rows]}
+        self.assertEqual(self.ask({"a.tex": rows, "b.tex": B}, now, 1, 1), MovedText(FILE_B, 9, 9, (r"\hline",)))
+        self.assertIsNone(self.ask({"a.tex": rows, "b.tex": B}, now, 7, 7))
+
+    def test_a_text_of_commands_alone_is_not_known(self):
+        """An empty figure may be taken away here and made anew there."""
+        frame = [r"\begin{figure}[ht]", r"\centering", r"\end{figure}"]
+        self.assertIsNone(self.ask({"a.tex": frame, "b.tex": B}, {"a.tex": ["x"], "b.tex": [*B, *frame]}, 1, 3))
+
+    def test_a_text_changed_on_the_way_is_not_followed(self):
+        """One word less, and it is not the text the pin was on."""
+        now = {"a.tex": A[:3], "b.tex": [*B, A[3].replace("cleaned", "oiled"), *A[4:]]}
+        self.assertIsNone(self.ask({"a.tex": A, "b.tex": B}, now, 4, 4))
+
+    def test_a_search_without_end_is_given_up(self):
+        """A passage of lines the document repeats by the thousand is not looked for."""
+        same = ["The same words are said in every row."] * 3000
+        self.assertIsNone(self.ask({"a.tex": same, "b.tex": B}, {"a.tex": ["x"], "b.tex": same}, 1, 1500))
+
+
+class Named(unittest.TestCase):
+    """Which files a source names (moved_rules.named_files, read_part)."""
+
+    def named(self, file: str, lines: list[str]) -> set[str]:
+        """The names found in the lines of file, of a document whose main file is paper/main."""
+        main = PurePosixPath("paper/main" + PurePosixPath(file).suffix)
+        return {name.as_posix() for name in named_files(PurePosixPath(file), lines, main)}
+
+    def test_a_latex_name_counts_from_the_main_file_or_from_its_own(self):
+        """The suffix may be left out; a comment names nothing, and neither does a label."""
+        found = self.named("paper/ch/one.tex", [r"\input{two} \label{three}", r"50\% \include{../four}% \input{five}"])
+        self.assertLessEqual({"paper/two.tex", "paper/ch/two.tex", "four.tex", "paper/four.tex"}, found)
+        self.assertFalse({name for name in found if "three" in name or "five" in name})
+
+    def test_a_folder_named_with_a_file_is_looked_in(self):
+        """The import package takes the folder and the file apart."""
+        self.assertIn("paper/ch/end.tex", self.named("paper/main.tex", [r"\import{ch/}{end}"]))
+
+    def test_a_typst_name_counts_from_its_own_file_or_from_the_folder(self):
+        """A package is no file."""
+        lines = ['#include "two.typ"', '#import "/lib/x.typ": a', '#import "@preview/y:1.0.0"', '// #include "no.typ"']
+        self.assertEqual(self.named("paper/ch/one.typ", lines), {"paper/ch/two.typ", "lib/x.typ"})
+
+    def test_what_stands_after_the_end_of_a_document_is_not_read(self):
+        """Typst has no such end."""
+        lines = ["a", r"\end{document}", "b"]
+        self.assertEqual(read_part(PurePosixPath("m.tex"), lines), ["a"])
+        self.assertEqual(read_part(PurePosixPath("m.typ"), lines), lines)
+
+
+class Upkeep(Base):
+    """A pin on the fourth line of a.tex, in a document of two files that a build read, as the application keeps it."""
+
+    def setUp(self):
+        """The two files, their build and the pin, seen by one upkeep pass."""
+        super().setUp()
+        self.root = ps.APP.C.src
+        self.main = ps.APP.docs[0].main.name
+        self.clock = 1_700_000_000
+        self.files: dict[str, list[str]] = {}
+        self.save({self.main: MAIN, "a.tex": A, "b.tex": B})
+        self.build()
+        add_pin({"file": str(self.root / "a.tex"), "lo": 4, "hi": 4, "note": "n"}, LOCAL_ACTOR)
+        self.upkeep()
+
+    def save(self, files: dict[str, list[str]]) -> None:
+        """Save these files a minute after the last save."""
+        self.clock += 60
+        for name, lines in files.items():
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+            os.utime(path, (self.clock, self.clock))
+        self.files.update(files)
+
+    def build(self) -> None:
+        """The pages on screen are of the manuscript as it is saved now."""
+        pages = ps.APP.docs[0].dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode(self.files), encoding="utf-8")
+
+    def upkeep(self) -> None:
+        """One pass, as the maintenance thread makes one when a watched file changes."""
+        ps.APP.assembly.pins.startup.maintain()
+
+    def pin(self) -> dict:
+        """The pin as it is stored after an upkeep pass."""
+        self.upkeep()
+        (pin,) = records(ps.APP.snapshot_pins())
+        return pin
+
+    def assert_at(self, name: str, line: int) -> None:
+        """The pin is on this line of the file name, by a write that agents see, and pins.md says so."""
+        pin = self.pin()
+        self.assertEqual((pin["file"], pin["lo"], pin["hi"]), (str(self.root / name), line, line), pin)
+        self.assertEqual((pin["name"], pin.get("stale")), (name.rpartition("/")[2], None))
+        self.assertGreater(pin["rev"], 0)
+        self.assertEqual(pin["synced_at"], (self.root / name).stat().st_mtime)
+        shown = ps.APP.C.pins_md.read_text(encoding="utf-8")
+        self.assertIn(name, shown)
+        self.assertNotIn("위치 잃음", shown)
+
+    def assert_lost(self) -> None:
+        """The pin is where it was, and says that its text is gone."""
+        pin = self.pin()
+        at = (pin["file"], pin["lo"], pin.get("stale"), pin["sync"])
+        self.assertEqual(at, (str(self.root / "a.tex"), 4, True, "lost"), pin)
+
+    def test_a_paragraph_moved_to_another_file_takes_its_pin_along(self):
+        """The file it left is still there. Later edits of the new file are followed like any."""
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        self.assert_at("b.tex", 9)
+        self.save({"b.tex": ["A new opening.", *B, *A[3:]]})
+        self.assert_at("b.tex", 10)
+
+    def test_files_put_into_one_take_their_pins_along(self):
+        """a.tex is gone, and no file is like it."""
+        (self.root / "a.tex").unlink()
+        self.save({self.main: [*MAIN[:2], *A, *MAIN[3:]]})
+        self.assert_at(self.main, 6)
+
+    def test_a_file_cut_in_two_keeps_its_pins(self):
+        """The new file is read from a folder of its own, named by a command of the import package."""
+        self.save(
+            {self.main: [*MAIN[:3], r"\subimport{parts/}{end}", *MAIN[3:]], "a.tex": A[:3], "parts/end.tex": A[3:]}
+        )
+        self.assert_at("parts/end.tex", 1)
+
+    def test_a_pin_lost_between_two_saves_is_found_after_the_second(self):
+        """The text was cut out in one save and put in by the next."""
+        self.save({"a.tex": A[:3]})
+        self.assert_lost()
+        self.save({"b.tex": [*B, *A[3:]]})
+        self.assert_at("b.tex", 9)
+
+    def test_a_pin_whose_file_went_first_is_found_later(self):
+        """The file was deleted before its text was put into the other one."""
+        (self.root / "a.tex").unlink()
+        self.assert_lost()
+        self.save({"b.tex": [*B, *A]})
+        self.assert_at("b.tex", 12)
+
+    def test_a_lost_pin_is_found_after_a_restart(self):
+        """What the run remembered is gone: the build tells what stood at the pin's lines."""
+        self.save({"a.tex": A[:3]})
+        self.assert_lost()
+        SyncedCopies.__init__(ps.APP.assembly.pins.commands.RT.pin_copies)
+        self.save({"b.tex": [*B, *A[3:]]})
+        self.assert_at("b.tex", 9)
+
+    def test_a_text_in_a_file_the_document_does_not_read_is_no_target(self):
+        """A draft beside the paper and a letter that quotes it hold the text; the paper does not."""
+        commented = [*MAIN[:4], r"% \input{draft}", *MAIN[4:]]
+        self.save({self.main: commented, "a.tex": A[:3], "draft.tex": A, "letter.tex": [*A, r"\input{b}"]})
+        self.assert_lost()
+
+    def test_a_text_that_was_reworded_where_it_stood_stays_there(self):
+        """The old wording, quoted elsewhere, does not call the pin away from the new one."""
+        self.save({"a.tex": [*A[:3], A[3].replace("cleaned", "oiled"), *A[4:]], "b.tex": [*B, A[3]]})
+        pin = self.pin()
+        self.assertEqual((pin["file"], pin["lo"], pin.get("stale")), (str(self.root / "a.tex"), 4, None), pin)
+
+    def test_without_a_build_the_pin_is_lost_as_before(self):
+        """Nothing tells whether the text stood once in the document."""
+        (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        self.assert_lost()
+
+    def test_a_document_too_large_to_read_loses_the_pin_as_before(self):
+        """The upkeep reads a bounded part of the disk, and a part of a document tells nothing."""
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        with mock.patch.object(moved_service, "DOCUMENT_BYTES", 200):
+            self.assert_lost()
+
+    def test_a_file_changed_after_the_search_does_not_get_the_pin(self):
+        """The place is looked at once more under the lock: other lines there are not the pin's."""
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        commands = ps.APP.assembly.pins.commands
+        commands.look_for_files()
+        self.save({"b.tex": ["A new opening.", *B, *A[3:]]})
+        with mock.patch.object(type(commands), "look_for_files"):
+            self.assert_lost()
+        self.assert_at("b.tex", 10)
+
+    def test_nothing_is_read_while_every_pin_stands(self):
+        """The upkeep runs every minute: the document is read only for a pin whose text left its file."""
+        with mock.patch.object(moved_service, "document_now", side_effect=AssertionError("the document was read")):
+            self.save({"a.tex": ["A new opening.", *A]})
+            self.assert_at("a.tex", 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

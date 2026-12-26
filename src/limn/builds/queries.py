@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from limn.builds import (
@@ -64,7 +64,7 @@ from limn.builds.figure_map import (
 from limn.builds.line_map_rules import Held, SourceFile, letters_in, lines_at_box
 from limn.builds.values import Json
 from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
-from limn.platform.text import PageNumber, SourceLine
+from limn.platform.text import FreeText, PageNumber, SourceLine
 from limn.platform.values import is_num
 from limn.runtime.documents import Doc
 from limn.web.parse import DocumentFacts
@@ -428,6 +428,18 @@ class BuildQueries:
                 found.append(BuiltVersion(lines, freshness_queries.build_ref_mtime(doc, pages.name)))
         return tuple(found)
 
+    def built_documents(self, doc: Doc) -> tuple[Mapping[PurePosixPath, tuple[FreeText, ...]], ...]:
+        """All source files of a document as the build on screen read them, then as the one before it did: of each that has
+        a source record (built_source), the lines of its files by their paths below the document's folder. Empty for a
+        document without builds. Reads the two records, and nothing of the manuscript."""
+        found: list[Mapping[PurePosixPath, tuple[FreeText, ...]]] = []
+        for pages in (document_store.cur_pages(doc), build_history_store.previous_pages(doc)):
+            sources = None if pages is None else built_source.PublicationSources(doc.src, pages, self.source_records)
+            files = {} if sources is None else sources.files()
+            if files:
+                found.append({PurePosixPath(name): lines for name, lines in files.items()})
+        return tuple(found)
+
     def boxes(self, doc: Doc, dpi: int, by: float | None = None) -> MarkBoxes | None:
         """Where a line range of document doc prints on the build it has on screen, or None when nothing could print.
 
@@ -637,6 +649,7 @@ class BuildQueries:
             self.document_facts,
             self.page_root,
             self.built_versions,
+            self.built_documents,
         )
 
     def document_facts(self, doc: Doc, root: Path, state: Path, dpi: int) -> DocumentFacts:
