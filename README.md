@@ -237,7 +237,7 @@ To compare two open documents, use [Side by side](docs/README.md#compare-documen
 | A nested paper that needs files from the project root | `--doc 'main=Manuscript:.::paper/main.tex'` keeps the root available during the build. |
 | Notes or code | `--doc 'notes=Notes:notes.md'` renders Markdown. `--doc 'code=Code:plot.py'` shows the original lines. Pins point into those files. |
 | A PDF without its source | `--doc 'review=Review:review.pdf'` opens a view-only tab. |
-| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
+| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both; [this guide](skills/limn/references/figure-map.md) has the code to start from. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
 
 ### Offer verdicts
 

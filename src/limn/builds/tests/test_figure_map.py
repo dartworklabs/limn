@@ -13,8 +13,11 @@ Run: uv run pytest -q src/limn/builds/tests/test_figure_map.py
 
 import ast
 import copy
+import hashlib
 import inspect
 import json
+import re
+import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -37,12 +40,12 @@ from limn.builds.figure_map import (
     SourceRef,
     parse_map,
 )
-
 from limn.pins.editing.location import parse_frac
 
 from helpers import MINI_PDF, figure_map, map_bytes
 
 FIGMAP_PY = Path(figmap.__file__)
+MAP_GUIDE = Path(__file__).resolve().parents[4] / "skills" / "limn" / "references" / "figure-map.md"
 PURE_IMPORTS = {"__future__", "json", "collections.abc", "dataclasses", "typing", "limn.platform.values"}
 
 
@@ -319,35 +322,35 @@ class Accepted(unittest.TestCase):
     def test_a_box_at_the_left_or_top_edge_may_be_off_by_rounding_too(self):
         """1 - y1 / H of a box that touches the top edge is -2.2e-16 as often as 0. Such a box starts at the edge, with
         its far side where the producer put it, and a pin can store it; one further out is refused."""
-        for given, kept in (
+        for written, kept in (
             ([-2.220446049250313e-16, 0.5, 0.25, 0.25], (0.0, 0.5, 0.25, 0.25)),
             ([0.5, -5e-7, 0.25, 0.25], (0.5, 0.0, 0.25, 0.25 - 5e-7)),
             ([-5e-7, 0, 1.0000015, 1], (0.0, 0.0, 1.000001, 1.0)),
         ):
-            with self.subTest(given=given):
-                got = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+            with self.subTest(written=written):
+                got = parse(changed(lambda m, written=written: elements0(m)[1].update(frac=written)))
                 self.assertIsInstance(got, FigureMap, got)
                 box = got.page(1).elements[1].frac
                 for value, want in zip(box, kept, strict=True):
                     self.assertAlmostEqual(value, want, places=12)
                 self.assertEqual(parse_frac(list(box)), box)
-        for given in ([-2e-6, 0.5, 0.25, 0.25], [0.5, -2e-6, 0.25, 0.25], [-5e-7, 0.5, 4e-7, 0.25]):
-            with self.subTest(given=given):
-                refused = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+        for written in ([-2e-6, 0.5, 0.25, 0.25], [0.5, -2e-6, 0.25, 0.25], [-5e-7, 0.5, 4e-7, 0.25]):
+            with self.subTest(written=written):
+                refused = parse(changed(lambda m, written=written: elements0(m)[1].update(frac=written)))
                 self.assertEqual(refused.reason, "bad_frac")
 
     def test_a_straight_line_gets_the_thickness_it_is_drawn_with(self):
         """The box a browser or matplotlib gives an axis line has no height. It is kept as a box of LINE_THICKNESS around
         the line, on the page also where the line runs along its edge, and a drag along it chooses it."""
         t = figmap.LINE_THICKNESS
-        for given, kept in (
+        for written, kept in (
             ([0.1, 0.5, 0.8, 0], (0.1, 0.5 - t / 2, 0.8, t)),
             ([0.3, 0.1, 0, 0.8], (0.3 - t / 2, 0.1, t, 0.8)),
             ([0, 0, 1, 0], (0.0, 0.0, 1.0, t)),
             ([0.1, 1, 0.8, 0], (0.1, 1 - t, 0.8, t)),
         ):
-            with self.subTest(given=given):
-                got = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+            with self.subTest(written=written):
+                got = parse(changed(lambda m, written=written: elements0(m)[1].update(frac=written)))
                 self.assertIsInstance(got, FigureMap, got)
                 box = got.page(1).elements[1].frac
                 for value, want in zip(box, kept, strict=True):
@@ -625,3 +628,36 @@ class AcceptedMaps(unittest.TestCase):
         got = parse(extra)
         self.assertIsInstance(got, FigureMap)
         self.assertEqual(got, parse(m))
+
+
+class WrittenGuide(unittest.TestCase):
+    """The recipe an agent copies from the skill (references/figure-map.md) writes maps this version takes."""
+
+    def test_the_recipe_writes_a_map_that_is_taken(self):
+        """The guide's Python block is run as it is printed. Its box of an artist that lies on the page's edge, runs
+        past it or is a straight line, given in points from the bottom left as matplotlib gives it, is one the parser
+        takes, and its writer leaves the PDF, a map that names the PDF's bytes, and no temporary file."""
+        blocks = re.findall(r"```python\n(.*?)```", MAP_GUIDE.read_text(encoding="utf-8"), re.S)
+        self.assertEqual(len(blocks), 1)
+        recipe: dict = {}
+        exec(compile(blocks[0], str(MAP_GUIDE), "exec"), recipe)
+        extents = {
+            "edge": (0, 7, 30, 100.1),
+            "past": (-5, -5, 250, 50),
+            "line": (10, 40, 90, 40),
+            "all": (0, 0, 200, 100.1),
+        }
+        elements = [{"id": "F1", "frac": [0, 0, 1, 1]}]
+        for name, extent in extents.items():
+            elements.append({"id": "F1/" + name, "parent": "F1", "frac": recipe["frac"](*extent, 200, 100.1)})
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "figures.limnmap.json"
+            recipe["write_figures"](target, MINI_PDF, [{"page": 1, "figure": "F1", "elements": elements}])
+            taken = parse_map(target.read_bytes())
+            left = sorted(p.name for p in Path(folder).iterdir())
+            self.assertEqual((Path(folder) / "figures.pdf").read_bytes(), MINI_PDF)
+        self.assertIsInstance(taken, FigureMap, taken)
+        assert isinstance(taken, FigureMap)
+        self.assertEqual((taken.pdf, taken.pdf_sha256), ("figures.pdf", hashlib.sha256(MINI_PDF).hexdigest()))
+        self.assertEqual(left, ["figures.limnmap.json", "figures.pdf"])
+        self.assertEqual([e.id for e in taken.pages[0].elements], ["F1", *("F1/" + name for name in extents)])
