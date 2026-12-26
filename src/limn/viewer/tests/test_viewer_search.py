@@ -25,6 +25,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_search.py
 
 import base64
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -381,7 +382,7 @@ class SearchLogic(unittest.TestCase):
             {"str": "reading", "hasEOL": False},
         ]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
@@ -392,6 +393,38 @@ class SearchLogic(unittest.TestCase):
                 ["tide 조류 height", [{"i": 0, "from": 0}, {"i": 2, "from": 5}, {"i": 3, "from": 7}]],
                 ["first", [{"i": 4, "from": 0}]],
                 ["reading", [{"i": 6, "from": 0}]],
+            ],
+        )
+
+    def test_a_text_turned_from_the_one_before_it_starts_a_line(self):
+        """PDF.js marks no line end between a plot's upright axis title and the caption after it. Each is a line with a
+        place of its own, so the caption is found where it stands. Letters set along a curve, each turned a little
+        from the last, stay one line."""
+
+        def item(text, degrees, x, y, width):
+            turn = math.radians(degrees)
+            across, up = 10 * math.cos(turn), 10 * math.sin(turn)
+            return {"str": text, "transform": [across, up, -up, across, x, y], "width": width, "hasEOL": False}
+
+        items = [item("error", 90, 69, 600, 25), item("Figure 1:", 0, 72, 560, 40), item(" ", 0, 112, 560, 3)]
+        items += [item("Growth", 0, 115, 560, 30), item("time", -90, 300, 500, 20)]
+        items += [item(letter, 30 * at, 100 + 9 * at, 400, 5) for at, letter in enumerate("arc")]
+        js = (
+            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
+            + "\n"
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + (
+                "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.ang])));"
+                % json.dumps(items)
+            )
+        )
+        self.assertEqual(
+            node_json(self, js),
+            [
+                ["error", True, 90],
+                ["figure 1: growth", True, 0],
+                ["time", True, -90],
+                ["arc", True, None],
             ],
         )
 
@@ -409,7 +442,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
@@ -445,7 +478,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
@@ -476,6 +509,7 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
                 "SLANT_MAX",
+                "TURN_MIN",
             )
             + "\n"
             + fns(
@@ -1187,6 +1221,7 @@ def corpus_answers(test, case):
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
                 "SLANT_MAX",
+                "TURN_MIN",
             )
             + "\n"
             + fns(

@@ -25,6 +25,7 @@ def passage():
         "SEARCH_NUMBER",
         "SEARCH_PITCH",
         "SLANT_MAX",
+        "TURN_MIN",
     )
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.extend(

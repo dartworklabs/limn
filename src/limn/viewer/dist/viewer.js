@@ -10434,7 +10434,8 @@ function searchFold(text) {
 
 function searchLines(items) {
   const rows = [];
-  let row = [];
+  let row = [],
+    direction = 0;
   items.forEach((item, index) => {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
@@ -10443,6 +10444,15 @@ function searchLines(items) {
       ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
     const runX = ok ? matrix[0] / runScale : 1,
       runY = ok ? matrix[1] / runScale : 0;
+    const angle = Math.round((Math.atan2(runY, runX) * 180) / Math.PI);
+    if (ok && item.str.trim()) {
+      const turned = Math.abs(angle - direction) % 360;
+      if (row.length && Math.min(turned, 360 - turned) >= TURN_MIN) {
+        rows.push(row);
+        row = [];
+      }
+      direction = angle;
+    }
     row.push({
       i: index,
       it: item,
@@ -10451,7 +10461,7 @@ function searchLines(items) {
       w: Number(item.width) || 0,
       y: matrix[5] * runX - matrix[4] * runY,
       size,
-      ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
+      ang: angle,
     });
     if (item.hasEOL) {
       rows.push(row);
@@ -10532,6 +10542,7 @@ function searchLines(items) {
   return lines;
 }
 const SLANT_MAX = 0.5;
+const TURN_MIN = 60;
 function searchHeight(matrix) {
   const runScale = Math.hypot(matrix[0], matrix[1]);
   return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
