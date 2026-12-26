@@ -6,12 +6,14 @@ Every case makes its own small Git repository and asks the routes, as the viewer
 Run: uv run pytest -q src/limn/revisions/tests/test_any_repository.py
 """
 
+import resource
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
 
+from limn.platform.git import run_git
 from limn.revisions import core as revisions
 
 from helpers import ps
@@ -209,3 +211,76 @@ class NothingToList(AnyRepository):
         self.assertEqual(self.call("GET", "/api/revisions"), (200, none))
         self.git("commit", "-q", "--allow-empty", "-m", "nothing")
         self.assertEqual(self.call("GET", "/api/revisions"), (200, {"available": True, "revisions": []}))
+
+
+TEX_FILES = ("tex", "bib", "sty", "cls", "bst")
+
+
+def cpu_of(run: Callable[[], object]) -> float:
+    """The least CPU time, in seconds, that the processes run starts take, of three runs."""
+
+    def once() -> float:
+        """One run."""
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        run()
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+
+    return min(once() for _ in range(3))
+
+
+class LongHistory(AnyRepository):
+    """What a long history costs is git's walk over it, and Limn asks for as little of it as it can."""
+
+    def setUp(self):
+        """6,000 commits, of which every 200th edits main.tex and the others one of 100 files beside it."""
+        super().setUp()
+        self.init()
+        made = []
+        for number in range(6000):
+            name, text = ("main.tex" if number % 200 == 0 else "notes/%d.txt" % (number % 100)), "line %d\n" % number
+            head = "commit refs/heads/main\ncommitter A <alice@example.com> %d +0000\ndata 1\nc\n" % (10**9 + number)
+            made.append(head + "M 100644 inline %s\ndata %d\n%s\n" % (name, len(text), text))
+        subprocess.run(["git", "fast-import", "--quiet"], cwd=self.src, input="".join(made).encode(), check=True)
+        self.git("reset", "-q", "--hard")
+
+    def log(self, paths: Sequence[str]) -> list[str]:
+        """The commits git's own log lists for paths."""
+        return run_git(["log", "--topo-order", "--format=%H", "HEAD", "--", *paths], self.src, 60).stdout.split()
+
+    def test_the_list_costs_half_of_a_pattern_for_each_depth(self):
+        """The commits of the manuscript's files are those of a pattern for the folder and one for the folders below it,
+        for half of the time git needs for these."""
+        both = [":(glob)%s*.%s" % (below, ext) for ext in TEX_FILES for below in ("", "**/")]
+        paths = revisions.revision_scope(ps.APP.docs[0])[1]
+        self.assertEqual(self.log(paths), self.log(both))
+        self.assertLess(cpu_of(lambda: self.log(paths)), 0.7 * cpu_of(lambda: self.log(both)))
+
+    def test_a_range_walks_the_history_once(self):
+        """The diff of two far commits names and counts the commits between them in one walk."""
+        ids = self.log(["main.tex"])
+        window = revisions.revision_window(ps.APP.docs[0], windows=ps.APP.revision_context().windows)
+        self.assertEqual([row["id"] for row in window[2]], ids)
+        walk = cpu_of(lambda: self.log(window[1]))
+        query = "/api/revision-diff?commit=%s&base=%s" % (ids[0], ids[-1])
+        self.assertEqual(self.call("GET", query)[1]["commits"], len(ids) - 1)
+        self.assertLess(cpu_of(lambda: self.call("GET", query)), 1.7 * walk)
+
+
+class NamesOfFiles(AnyRepository):
+    """Which files are the manuscript's does not depend on how git is asked for them."""
+
+    def test_each_name_that_ends_as_a_manuscript_file(self):
+        """Files in the folder and below it count, whatever is in their names; a folder's name, another ending, another
+        letter case and a dot in front do not make one."""
+        self.init()
+        yes = ["a.tex", "b/c/d.bib", "p[1]/x*.sty", "한글/é.cls", ":q/y.tex", "sp ace/z.bst", "f.tex/g.tex"]
+        no = ["f.tex/h.txt", "i.TEX", "j.texx", ".k.tex", ".l/m.tex", "b/.n/o.bib", "tex"]
+        for name in yes + no:
+            (self.src / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.src / name).write_text("x\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "all")
+        paths = revisions.revision_scope(ps.APP.docs[0])[1]
+        listed = run_git(["log", "--format=", "--name-only", "-z", "HEAD", "--", *paths], self.src, 10).stdout
+        self.assertEqual(sorted(filter(None, listed.split("\0"))), sorted([*yes, "main.tex"]))

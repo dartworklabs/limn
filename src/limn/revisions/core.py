@@ -749,10 +749,10 @@ def revision_scope(
         return None
     prefix = "" if prefix == "." else prefix + "/"
     at = glob_literal(prefix)  # the folder is a name, not a pattern: paper[1]/ must not match paper1/
-    # Git :(glob) ** only matches subfolders, so root files are included via a separate pattern.
-    exts = ("tex", "bib", "sty", "cls", "bst")
-    paths = [":(glob)%s*.%s" % (at, ext) for ext in exts]
-    paths += [":(glob)%s**/*.%s" % (at, ext) for ext in exts]
+    # Without the glob magic a * stands for / too, so one pattern has the files of the folder and of those below it. git
+    # compares every pattern with every name a commit's folders hold: on a long history that is nearly all of its time,
+    # and a pattern with one * at the start of the name is the one it compares fastest.
+    paths = [":(top)%s*.%s" % (at, ext) for ext in ("tex", "bib", "sty", "cls", "bst")]
     paths += [":(exclude,literal)" + rel for rel in repo_files(repo, apart)]
     # Nothing under a dot-named part is the manuscript (limn.platform.files.tree_part; the build copy skips dot folders,
     # limn.builds.artifacts._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
@@ -1587,13 +1587,11 @@ def range_diff(
     if not isinstance(found, dict):
         return found
     span = "%s..%s" % (ends.old, commit)
-    rc, count, _ = git(["rev-list", "--count", span, "--"] + paths, repo)
-    rc_ids, listed, _ = git(
-        ["rev-list", "--topo-order", "--max-count=%d" % REVISION_HISTORY_MAX, span, "--"] + paths, repo
-    )
-    ids = listed.split()
-    if rc != 0 or rc_ids != 0 or not count.strip().isdigit() or not all(map(REVISION_ID_RE.fullmatch, ids)):
+    rc, listed, _ = git(["rev-list", "--topo-order", span, "--"] + paths, repo)
+    every = listed.split()
+    if rc != 0 or not all(map(REVISION_ID_RE.fullmatch, every)):
         return DiffUnavailable()
+    ids = every[:REVISION_HISTORY_MAX]
     match windows:
         case WindowCache() | None:
             extra = 0
@@ -1601,7 +1599,7 @@ def range_diff(
             ids, extra = windows.range_ids(repo, span, ids)
             if windows.images.limited:
                 tail["images_limited"] = True
-    return {"id": commit, **found, **tail, "commits": int(count.strip()) + extra, "commit_ids": ids}
+    return {"id": commit, **found, **tail, "commits": len(every) + extra, "commit_ids": ids}
 
 
 def _file_range(repo: Path, paths: Sequence[str], old: str, commit: str) -> Json | DiffFailed | DiffUnavailable:
