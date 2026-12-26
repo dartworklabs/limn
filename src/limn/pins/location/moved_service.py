@@ -90,8 +90,8 @@ class MovedTexts:
         return self._answers.get((pin_id, path, lo, hi))
 
     def look(self, pins: Iterable[PinnedText]) -> None:
-        """Look for the text of each of pins that is not in its file any more. Past SEARCH_S no other document is read:
-        its pins are lost, and looked for again by the next look."""
+        """Look for the text of each of pins that is not in its file any more. Past SEARCH_S no more are looked
+        for: they are lost, and looked for again by the next look."""
         documents: dict[Path, list[PinnedText]] = {}
         for pin in pins:
             documents.setdefault(pin.document.main, []).append(pin)
@@ -99,11 +99,13 @@ class MovedTexts:
         answers: dict[tuple[int, Path, int, int], NewPlace] = {}
         for asked in documents.values():
             if self._clock() < until:
-                answers.update(self._found(asked[0].document, asked))
+                answers.update(self._found(asked[0].document, asked, until))
         self._answers = answers
 
-    def _found(self, document: ReadDocument, pins: Sequence[PinnedText]) -> dict[tuple[int, Path, int, int], NewPlace]:
-        """The answers for the pins of one document."""
+    def _found(
+        self, document: ReadDocument, pins: Sequence[PinnedText], until: float
+    ) -> dict[tuple[int, Path, int, int], NewPlace]:
+        """The answers for the pins of one document, those found until then."""
         files: dict[Path, DocumentText | None] = {}
         builds: Sequence[Mapping[PurePosixPath, Text]] | None = None
         strays: list[tuple[PinnedText, PurePosixPath, Text]] = []
@@ -135,6 +137,8 @@ class MovedTexts:
         read = [DocumentText(build) for build in builds or ()]
         answers: dict[tuple[int, Path, int, int], NewPlace] = {}
         for pin, file, version in strays:
+            if self._clock() >= until:
+                break
             at = pin.stood
             before = [DocumentText({file: version})] if document.alone else read
             found = (moved_text(was, now, file, version, at.lo, at.hi) for was in before)

@@ -231,6 +231,13 @@ class Upkeep(Base):
         with mock.patch.object(moved_service, "DOCUMENT_BYTES", 200):
             self.assert_lost()
 
+    def test_a_look_that_takes_too_long_leaves_the_rest_to_the_next_one(self):
+        """A server that starts waits for the look."""
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        with mock.patch.object(moved_service, "SEARCH_S", 0.0):
+            self.assert_lost()
+        self.assert_at("b.tex", 9)
+
     def test_a_file_changed_after_the_search_does_not_get_the_pin(self):
         """The place is looked at once more under the lock: other lines there are not the pin's."""
         self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
