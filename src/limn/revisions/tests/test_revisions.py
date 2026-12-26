@@ -1792,6 +1792,31 @@ class MergeCommitPins(AccessBase):
             self.refused("pin=%d" % self.closed("alpha", merge), "diff_unreadable")
         self.shown("commit=" + merge)
 
+    def test_a_git_that_was_killed_has_not_said_that_there_is_no_merge(self):
+        """git ended by a signal, at the merge's parents or at the hash a pin was closed with, is no answer: the request
+        is refused as unreadable, and the next one is asked again."""
+        merge = self.two_pins_merged()
+        pin = self.closed("alpha", merge)
+        real = revisions.git
+        for word, query in (("--parents", "commit=" + merge), ("--quiet", "pin=%d" % pin)):
+
+            def killed(args, *rest, word=word):
+                """git, killed when word is among its arguments."""
+                return (-9, "", "") if word in args else real(args, *rest)
+
+            with self.subTest(word):
+                with mock.patch.object(revisions, "git", killed):
+                    self.refused(query, "diff_unreadable")
+                self.shown(query)
+
+    def test_a_branch_without_a_commit_has_no_merge_in_its_history(self):
+        """A merge of another branch is not of the empty history of a new one: git, which knows no HEAD there, is not
+        asked, and has not failed."""
+        merge = self.two_pins_merged()
+        self.git("checkout", "--quiet", "--orphan", "fresh")
+        self.refused("commit=" + merge, "commit_not_recent")
+        self.has_no_pdf(merge)
+
     def test_a_history_git_could_not_list_says_nothing_about_a_commit(self):
         """When HEAD or the list of commits cannot be read, a commit of the list and a merge outside it are refused as
         unreadable, alone, as a range and for a pin, and so is the PDF. The next request asks git again."""

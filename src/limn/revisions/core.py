@@ -960,13 +960,14 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json
     first lies on line (a merge of the main line into a topic branch brought the main line nothing); the files of paths
     differ from the first parent's; and the commit that gave the document its text is one of rows on both sides, in the
     merge and in its first parent (which may have no text of it yet). A merge that dropped the main line's edit fails
-    the last one: the list does not hold that edit, so its text is not shown as the old side either."""
-    if not REVISION_ID_RE.fullmatch(commit):
+    the last one: the list does not hold that edit, so its text is not shown as the old side either. So does any merge
+    when there are no rows, as before the first commit, where git could not even name line.head."""
+    if not rows or not REVISION_ID_RE.fullmatch(commit):
         return ""
     repo = line.repo
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     ids = out.split()
-    if rc is None:
+    if _unanswered(rc):
         return None
     if rc != 0 or len(ids) < 3 or ids[0] != commit or not all(map(REVISION_ID_RE.fullmatch, ids)):
         return ""
@@ -987,6 +988,12 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json
     if brought is None or told is None:
         return None
     return brought if brought in listed and (not told or told in listed) else ""
+
+
+def _unanswered(rc: int | None) -> bool:
+    """Whether git ended without an answer: it ran out of time (None) or a signal killed it (a negative status). An error
+    status of its own can be an answer, as for a commit the repository does not have."""
+    return rc is None or rc < 0
 
 
 def _text_source(repo: Path, paths: Sequence[str], commit: str) -> str | None:
@@ -1973,7 +1980,7 @@ def read_referenced_commit(
             commit = out.strip()
             # a branch named like the hash would answer for it: only an id that starts with the token is its commit
             source = merged_source(repo, paths, rows, commit, windows, line) if commit.startswith(token) else ""
-            if rc is None or source is None:
+            if _unanswered(rc) or source is None:
                 return None
             if source:
                 return commit
