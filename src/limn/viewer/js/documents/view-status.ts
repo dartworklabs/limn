@@ -19,7 +19,7 @@ import { setBuildUnchanged, SHOWN_BUILD } from './state-build.ts';
 import { EVENT_TYPE, NOTICE_DOT, NOTICE_KIND, tableEntry } from '../platform/tables.ts';
 import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
 import { BUILD_STATE, LAYOUT_BAND, LAYOUT_MODE, STATUS_KIND, SYNC_STATE } from '../app/rules-tables.ts';
-import { isViewer, noPdfYet, STATUS_SYNC } from './state.ts';
+import { isMarkdownDoc, isViewer, noPdfYet, STATUS_SYNC } from './state.ts';
 import { offlineQueue } from './state-seams.ts';
 let STATUS_SIG = ''; // what the line's marks and buttons were drawn from (statusSig); its text is written at every draw
 // the number of the message the line shows (0: none, or another item): lineNote reads out one it does not
@@ -347,7 +347,7 @@ function statusInput() {
     outdated: versionOutdated(),
     sync: STATUS_SYNC,
     stale: !$('#meta-stale').hidden,
-    png: !$('#vec-chip').hidden,
+    png: !$('#vec-chip').hidden && !isMarkdownDoc(), // the chip may be up for the PDF read before it
     canRebuild: !!META && buildsFromSource(META.kind) && !isViewer(),
     unchanged: SHOWN_BUILD.unchanged,
   };

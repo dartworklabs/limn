@@ -67,7 +67,7 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 
 Send an API token with every request. Where the token comes from depends on where you run:
 
-- **On the machine that serves the instance**, read it from the instance's token file at each request: `curl -H "Authorization: Bearer $(cat ~/.config/limn/<instance>.token)" ...`. The user writes that file once with `limn token create <instance> --save` (mode `0600`). Never print the file, echo the token, or copy it into a repository. When `pins.md`'s authentication line names a token file, use that path. If the file is missing, ask the user to run the command.
+- **On the machine that serves the instance**, read it from the instance's token file at each request: `curl --noproxy '*' -H "Authorization: Bearer $(cat ~/.config/limn/<instance>.token)" ...`. Without `--noproxy '*'`, a shell that sets `http_proxy` sends the request, token included, to that proxy. The user writes that file once with `limn token create <instance> --save` (mode `0600`). Never print the file, echo the token, or copy it into a repository. When `pins.md`'s authentication line names a token file, use that path. If the file is missing, ask the user to run the command.
 - **From another machine**, use the token the user created with `limn token create <instance>` (it is shown only then) and gave you: keep it in `LIMN_TOKEN` and send `curl -H "Authorization: Bearer $LIMN_TOKEN" ...`, never in a repository.
 
 The examples below send `$LIMN_TOKEN`; on the server machine send the token file's header instead. Use the same header for the requester check and for every write.

@@ -42,6 +42,16 @@ def test_a_linked_pair_with_a_fresh_alignment_places_its_open_line_pins(tmp_path
     assert [(r.file, r.lo, r.hi) for r in place.place.ranges] == [("en/sec.tex", 1, 1)]
 
 
+def test_a_pin_that_followed_its_text_has_the_place_of_its_file_now(tmp_path):
+    """A release before 0.8.4 left the name below the manuscript folder as it was when a file was renamed."""
+    tree = Tree(tmp_path)
+    service = tree.service()
+    service.aligned(tree.pairs[0])
+    for left_behind in ("kr/old name.tex", "sec.tex"):  # the second: the file went into the folder kr
+        facts = service.md_facts([pin(7, "ms", "kr/sec.tex", 1, 1, tree.root, file_rel=left_behind)], always)
+        assert facts is not None and [r.file for r in facts.places[PinId(7)].place.ranges] == ["en/sec.tex"]
+
+
 def test_a_pin_whose_anchor_does_not_stand_gets_no_place(tmp_path):
     tree = Tree(tmp_path)
     service = tree.service()

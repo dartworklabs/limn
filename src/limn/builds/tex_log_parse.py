@@ -124,7 +124,6 @@ def _with_places_of_stops(errors: list[LoggedError]) -> list[LoggedError]:
 # How BibTeX names the place of an error, on the error's own line or on the next. Its warnings begin with "Warning--",
 # and that a manuscript cites nothing is its business.
 _BIBTEX_PLACE = re.compile(r"(?P<message>.*?)---line (?P<line>\d+) of file (?P<file>.+)")
-_BIBTEX_MISSING = re.compile(r"I couldn't open (?:database|style) file ")
 _BIBER_ERROR = re.compile(r"\[\d+\] \S+?:\d+> ERROR - (?P<message>.*)")
 _BIBER_PLACE = re.compile(r"BibTeX subsystem: (?P<file>.+?), line (?P<line>\d+), (?P<message>.*)")
 _BIBER_SOURCE = re.compile(r"\[\d+\] \S+?:\d+> INFO - Found BibTeX data source '(?P<file>.+)'")
@@ -157,6 +156,12 @@ _VETOED = re.compile(
 
 
 _UNCITED = re.compile(r"Citation [`'].+?' .*undefined")
+
+
+def lacks_a_database(printed: str) -> bool:
+    """Whether latexmk printed that it ran neither BibTeX nor biber because a .bib is missing: a .bbl beside it is then
+    of an earlier manuscript."""
+    return _VETOED.search(printed) is not None
 
 
 def missing_databases(printed: str) -> list[LoggedError]:

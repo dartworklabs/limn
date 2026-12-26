@@ -22,7 +22,7 @@ from limn.builds.values import BuildOk
 from limn.viewer.assemble import script_key
 
 from helpers import needs_tex, ps
-from helpers_live import PDF_WORDS, LiveBase, LiveTab
+from helpers_live import CACHE_NAME, PDF_WORDS, LiveBase, LiveTab
 
 CAUGHT_UP = "a note written at 35000 feet"
 
@@ -68,6 +68,70 @@ class WorkerCopies(LiveBase):
             got = tab.fetch(url)
             self.assertFalse(got["ok"], (url, got))
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
+
+
+class OldBuilds(LiveBase):
+    """The copies of the builds a document has left behind (sw.js dropOldBuilds)."""
+
+    # Leaves what a day of rebuilds under an older version leaves: a copy of the PDF and of a page for each build, a pin
+    # waiting on the first of them and the second noted as kept for offline use; then the worker is taken away.
+    LEAVE = """async ([name, doc, builds]) => {
+      const c = await caches.open(name);
+      for (const b of builds) for (const path of [`/pdf?build=${b}&v=1&doc=${doc}`, `/pages/${b}/page-1.png?doc=${doc}`])
+        await c.put(path, new Response('copy'));
+      const db = await offDb(), t = db.transaction(['pins', 'state'], 'readwrite');
+      t.objectStore('pins').put({doc, build: builds[0], note: 'half a thought'});
+      t.objectStore('state').put({key: 'kept', docs: {}, old: [{doc, build: builds[1], files: [], at: 0}]});
+      await new Promise(done => t.oncomplete = done);
+      await (await navigator.serviceWorker.getRegistration()).unregister();
+    }"""
+
+    def test_a_new_worker_drops_the_builds_left_behind_and_keeps_those_of_a_waiting_pin_and_of_offline_use(self):
+        """Eight builds of a document were left in the browser's cache. The worker that takes over leaves the three
+        copied last, the one a waiting pin was drawn on and the one kept for offline use; the pin still waits."""
+        tab = self.open_live()
+        builds = ["pages-2026010100000%d" % n for n in range(8)]
+        tab.page.evaluate(self.LEAVE, [CACHE_NAME, "elsewhere", builds])
+        tab.page.reload()
+        stay = [builds[0], builds[1], *builds[5:]]
+
+        def held():
+            return sorted(u for u in tab.cache_urls() if u.endswith("doc=elsewhere"))
+
+        tab.until(lambda: len(held()) <= 2 * len(stay), what="the copies of the older builds dropped")
+        self.assertEqual(
+            held(),
+            sorted(
+                u
+                for b in stay
+                for u in ("/pdf?build=%s&v=1&doc=elsewhere" % b, "/pages/%s/page-1.png?doc=elsewhere" % b)
+            ),
+        )
+        notes = tab.page.evaluate("async () => (await offIn('pins', 'readonly', s => s.getAll())).map(r => r.note)")
+        self.assertEqual(notes, ["half a thought"])
+
+
+class LetGo(LiveBase):
+    """A file the page gives up while it is on its way (pdf/flow-open.ts, pdf/flow-pictures.ts)."""
+
+    # Asks for a file, gives it up once its head is there, and says whether that ended the request.
+    GIVE_UP = """async url => {const leave = new AbortController(), answer = await fetch(url, {signal: leave.signal});
+      leave.abort(); return answer.arrayBuffer().then(() => 'whole', error => error.name);}"""
+
+    def test_a_pdf_the_page_gave_up_is_not_fetched_to_its_end_for_the_copy(self):
+        """The worker passes the PDF on and keeps a copy of it. Once the page wants it no longer, the worker lets go of
+        it as well: it used to read on to the last byte, on a line the page needed for something else."""
+        tab = self.open_live()
+        tab.keep()
+        pdf = next(url for url in tab.cache_urls() if url.startswith("/pdf"))
+        given_up, wanted = (re.sub("&v=[^&]*", "&v=" + time, pdf) for time in ("1", "2"))
+        self.stop_finishing()
+        self.assertEqual(tab.page.evaluate(self.GIVE_UP, given_up), "AbortError")
+        self.answer_again()
+        got = tab.fetch(wanted)
+        self.assertTrue(got["ok"], (wanted, got))
+        tab.until(lambda: wanted in tab.cache_urls(), what="the copy of the PDF asked for after it")
+        self.assertNotIn(given_up, tab.cache_urls())
 
 
 class Deploys(LiveBase):

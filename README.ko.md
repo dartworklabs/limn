@@ -80,7 +80,7 @@ latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 �
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.4
 limn version
 ```
 
@@ -88,7 +88,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.4
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -169,6 +169,22 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 
 포트가 이미 사용 중이면 `--port 18300`을 빼고 실행하세요. Limn이 빈 포트를 찾습니다.
 [서버가 뜨지 않거나 원문 위치가 보이지 않을 때](docs/README.ko.md#문제-해결)
+
+### 원고를 옮기거나 이름을 바꿀 때
+
+핀은 원고 폴더가 아니라 `state` 줄에 나온 폴더에 있고, 그 폴더의 이름은 원고의 경로에서 나옵니다. 옮긴 원고를
+옛 상태 폴더로 열면 핀이 모두 제자리에 돌아옵니다.
+
+- **폴더의 이름을 바꾸거나 옮겼을 때.** `limn serve`가 핀 없이 뜨면서 핀이 있는 곳을 알려 줍니다. 서버를 끄고, 알려 준
+  `--state-dir`을 붙여 다시 실행하세요. `limn doctor`는 그 옵션을 명령에 넣어 줍니다.
+- **`limn add`로 서버를 계속 켜 둘 때.** `~/.config/limn/<이름>.env`의 `MANUSCRIPT`를 새 경로로 고치고
+  `limn start <이름>`을 실행하세요.
+- **컴퓨터를 바꿨을 때.** 서버를 끄고 상태 폴더를 통째로 새 컴퓨터에 복사한 뒤, 복사한 경로를 `--state-dir`로 주세요.
+  원고의 경로는 달라도 됩니다.
+- **저장소를 하나 더 복제하거나 worktree를 만들었을 때.** 핀을 따로 두는 두 번째 원고입니다.
+
+원고 안에서는 파일의 이름을 바꾸고 나누고 합쳐도 됩니다. 핀이 글을 따라갑니다. 글이 어디로 갔는지 확실하지 않으면
+짐작한 자리로 옮기지 않고, 위치를 잃었다고 표시합니다.
 
 ### Typst 원고 검토하기
 

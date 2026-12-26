@@ -21,12 +21,19 @@ import { refreshPair } from './flow-pair.ts';
 import { retryLag } from './flow-pair-lag.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
-  LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
+  LIGHT_TIMER: ReturnType<typeof setTimeout> | undefined = undefined,
   LIGHT_INFLIGHT: Promise<void> | null = null;
 // A real draft edit gets the same protection as opening a document, without sending the draft.
 // Coalesce typing into at most one full metadata read per minute on the existing polling clock.
 // Focus, restored values and an old edit in a suspended tab must not keep a server busy.
 const EDIT_POLL_MS = 60_000;
+// Somebody is writing: a save and the build it sets going come in the seconds after the one before. For LIVE_FOR_MS after
+// the manuscript or its build moved the light poll goes out every LIVE_MS, so the pages of a document that builds itself
+// and the text of a Markdown one come sooner; a tab where nothing moves keeps to LIGHT_MS.
+const LIGHT_MS = 5000,
+  LIVE_MS = 1500,
+  LIVE_FOR_MS = 120_000;
+let liveUntil = -Infinity;
 let lastDraftInput = -Infinity,
   lastEditPoll = -Infinity;
 
@@ -46,8 +53,35 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+// On a thin line the poll itself is the load: the meta of a book is 17 KB, a quarter of 100 kbit/s every five seconds. So
+// a poll that was long on its way, with what it had read again, is followed by a rest of REST_SHARE times as long, up to
+// LONGEST_REST_MS: the next one goes out before the 15 seconds after which the server stops watching a document nobody asks about
+// (docs/handbook/build-sync.md). A lost connection is found out at the usual pace.
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+/** Note how long a poll took, for the timer's next turn. */
+function restAfter(took: number) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+/** Set the light poll's next turn: LIVE_MS or LIGHT_MS from now, and not before the line has rested. */
+function pollLightLater() {
+  const now = performance.now();
+  LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
+}
+/** The timer's turn: a poll, and the next turn once it is answered. A poll that somebody else asked for since may have
+ * the line resting, and a timer may wake a moment early: then the turn waits for what is left of the rest. A hidden tab
+ * polls nothing, so its turns end here (LIGHT_TIMER undefined) until it is seen again (startLightPolling), rather than
+ * wake the machine every five seconds of a night. */
+function pollInTurn() {
+  const left = restUntil - performance.now();
+  if (document.hidden) LIGHT_TIMER = undefined;
+  else if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
+  else void pollLight().finally(pollLightLater);
 }
 // While the tab is hidden the list is never redrawn, but if notifications are on (notifyOn) a light /api/meta?light=1
 // call (slow - the browser throttles it anyway) is still made just to surface events as notifications, so a hidden tab
@@ -137,7 +171,7 @@ async function pollLightOnce(editing = false) {
     return;
   } // a return to the same document is a new visit too
   setPollFails(0);
-  $('#conn-lost').hidden = true;
+  if (!$('#conn-lost').hidden) $('#conn-lost').hidden = true; // written again, it would have the status line drawn
   if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
@@ -157,6 +191,11 @@ async function pollLightOnce(editing = false) {
   const sig = meta.src_sig || meta.src_mtime;
   // A failed or superseded pin refresh has not observed this revision; retry it on the next light poll.
   const needsPins = LAST_PINS_REVISION === null || meta.pins_rev !== LAST_PINS_REVISION || sig !== LAST_SRC_MTIME;
+  if (
+    (LAST_SRC_MTIME !== null && sig !== LAST_SRC_MTIME) ||
+    (BUILD.lastSeq !== null && typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq)
+  )
+    liveUntil = performance.now() + LIVE_FOR_MS;
   if (sig !== LAST_SRC_MTIME || meta.building || (meta.sync && meta.sync.state === SYNC_STATE.UPDATING))
     expectUpdate(sig !== LAST_SRC_MTIME); // its pins' moves wait for its update message
   const applied = !needsPins || (await documentPins().load());
@@ -179,11 +218,11 @@ async function pollLightOnce(editing = false) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
   }
-  // A build started via curl by another session/agent is also caught through light meta's build.state - the 1-second
-  // poll only runs during that (or when this tab itself pressed rebuild()).
+  // A build started via curl by another session/agent is also caught through light meta's build.state - the looks
+  // at the build only go on during that (or when this tab itself pressed rebuild()).
   if (meta.build && meta.build.state === BUILD_STATE.RUNNING && !BUILD.timer) pollBuild();
   // If build_seq (number of finished builds) differs from what this tab has seen, it means a build started and finished
-  // entirely within a 5-second polling gap, never seen as "running" - the details are fetched to sync up the
+  // entirely between two light polls, never seen as "running" - the details are fetched to sync up the
   // screen/banner/chip.
   else if (typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq) pollBuild();
   if (back) digestSoon(DIGEST_TAIL_MS);
@@ -246,11 +285,14 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
   return pairMoved;
 }
 function startLightPolling() {
-  clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  clearTimeout(LIGHT_TIMER);
+  pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) pollLight();
+    if (!document.hidden) {
+      pollLight();
+      if (LIGHT_TIMER === undefined) pollLightLater();
+    }
     syncHiddenNotifyTimer();
   });
   window.addEventListener('focus', () => pollLight());

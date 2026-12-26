@@ -10,6 +10,7 @@ to its pages (limn.builds.latex_build.compile_tex), so the answer needs no field
 
 import contextlib
 import os
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,11 @@ TYPST_STYLE_EXTS = (".csl", ".wasm", ".tmtheme", ".sublime-syntax")  # what cite
 TYPST_EXTS = (".typ", ".bib", ".webp", ".gif") + SRC_FIG_EXTS + TYPST_DATA_EXTS + TYPST_STYLE_EXTS
 FONT_EXTS = (".ttf", ".otf", ".ttc")  # the fonts a HWP or Word document brings in fonts/
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
+LISTED_EXTS = frozenset(SRC_MTIME_EXTS + TYPST_EXTS)
+FOLDER_SETTLED_NS = 2_000_000_000  # a folder changed no longer ago may change again within one tick of its clock
+FOLDER_KEPT_S = (
+    60.0  # a folder is read again after this long whatever its times say: some network disks keep them badly
+)
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.
 BUILD_OUTDIRS = ("build", "out") + BUILD_EXCLUDE_DIRS
 
@@ -121,7 +127,8 @@ def iter_sources(
 @dataclass(frozen=True)
 class SourceListing:
     """The manuscript and picture files below one build root with their mtimes, newest first, as one walk found them:
-    what every LaTeX document on that root chooses its own from. began is when the walk began, on the wall clock."""
+    what every LaTeX document on that root, or every Typst one, chooses its own from. began is when the walk began, on
+    the wall clock."""
 
     root: Path
     files: tuple[tuple[float, tuple[str, ...]], ...]
@@ -130,27 +137,108 @@ class SourceListing:
     def newest(self, D: BuildDoc, reads: frozenset[str]) -> float:
         """The newest mtime of D's own files (iter_sources with the same reads); 0.0 when it has none."""
         main_pdf = (*D.main_rel.parent.parts, D.pdf_name)
-        return next((at for at, parts in self.files if parts != main_pdf and not set_apart(D.apart, parts, reads)), 0.0)
+        return next(
+            (
+                at
+                for at, parts in self.files
+                if parts != main_pdf
+                and not set_apart(D.apart, parts, reads)
+                and not (D.has_line_map and not typst_parse.valid_name("/".join(parts)))
+            ),
+            0.0,
+        )
 
 
-def list_sources(root: Path, state_dir: Path, began: float) -> SourceListing:
-    """Walk root once for all the LaTeX documents built from it: the files iter_sources has for any of them."""
-    files: list[tuple[float, tuple[str, ...]]] = []
+@dataclass(frozen=True)
+class _Folder:
+    """The names in one folder that a walk goes on with: its folders, and its plain files with a suffix of LISTED_EXTS.
+    They hold until `until` on the steady clock while the folder still bears `mark`."""
+
+    mark: tuple[int, int, int, int]
+    until: float
+    folders: tuple[str, ...]
+    files: tuple[str, ...]
+
+
+class KeptFolders:
+    """The names in the folders that the manuscript watch walks, kept from one round to the next: a folder's own times
+    move whenever a name in it comes, goes or is replaced, so a round reads only the folders that changed and asks the
+    manuscript files for their times. Without it a paper beside 20,000 files of data has them all listed every second.
+    Used by the thread of the watch alone."""
+
+    def __init__(self) -> None:
+        """No folder is known yet."""
+        self._now: dict[str, _Folder] = {}
+        self._before: dict[str, _Folder] = {}
+
+    def next_round(self) -> None:
+        """A round begins: a folder that the last one did not come to is forgotten."""
+        self._before, self._now = self._now, {}
+
+    def names(self, folder: str) -> _Folder:
+        """The names in folder now. Raises OSError when it cannot be read."""
+        st = os.stat(folder)
+        mark = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+        kept = self._now.get(folder) or self._before.get(folder)
+        now = time.monotonic()
+        if kept is None or kept.mark != mark or now >= kept.until:
+            settled = max(st.st_mtime_ns, st.st_ctime_ns) + FOLDER_SETTLED_NS <= time.time_ns()
+            folders: list[str] = []
+            files: list[str] = []
+            for e in os.scandir(folder):
+                if e.is_dir(follow_symlinks=False):
+                    folders.append(e.name)
+                elif os.path.splitext(e.name)[1].lower() in LISTED_EXTS and e.is_file(follow_symlinks=False):
+                    files.append(e.name)
+            kept = _Folder(mark, now + FOLDER_KEPT_S if settled else now, tuple(folders), tuple(files))
+        self._now[folder] = kept
+        return kept
+
+
+def _kept_walk(
+    root: Path, state_dir: Path, extensions: tuple[str, ...], kept: KeptFolders
+) -> Iterator[tuple[tuple[str, ...], os.stat_result]]:
+    """The files with these extensions below root that iter_sources has for some document, by their path in parts, each
+    with its times now. The names in the folders are the kept ones."""
     state_in_root = state_in_source(root, state_dir)
     folders: list[tuple[str, tuple[str, ...]]] = [(str(root), ())]
     while folders:
         folder, above = folders.pop()
         try:
-            entries = list(os.scandir(folder))
+            names = kept.names(folder)
         except OSError:
             continue
-        for e in entries:
-            if e.is_dir(follow_symlinks=False):
-                if not _excluded_dir(e.name) and (*above, e.name) not in state_in_root:
-                    folders.append((e.path, (*above, e.name)))
-            elif os.path.splitext(e.name)[1].lower() in SRC_MTIME_EXTS and not is_lock_file(e.name):
+        folders += [
+            (os.path.join(folder, name), (*above, name))
+            for name in names.folders
+            if not _excluded_dir(name) and (*above, name) not in state_in_root
+        ]
+        for name in names.files:
+            if os.path.splitext(name)[1].lower() in extensions and not is_lock_file(name):
                 with contextlib.suppress(OSError):
-                    if e.is_file(follow_symlinks=False):
-                        files.append((e.stat().st_mtime, (*above, e.name)))
-    files.sort(reverse=True)
-    return SourceListing(root, tuple(files), began)
+                    yield (*above, name), os.stat(os.path.join(folder, name), follow_symlinks=False)
+
+
+def list_sources(
+    root: Path,
+    state_dir: Path,
+    began: float,
+    extensions: tuple[str, ...] = SRC_MTIME_EXTS,
+    kept: KeptFolders | None = None,
+) -> SourceListing:
+    """Walk root once for all the documents built from it whose files have these extensions (SRC_MTIME_EXTS for LaTeX,
+    TYPST_EXTS for Typst): the files iter_sources has for any of them. kept holds what earlier walks read."""
+    walk = _kept_walk(root, state_dir, extensions, KeptFolders() if kept is None else kept)
+    return SourceListing(root, tuple(sorted(((st.st_mtime, parts) for parts, st in walk), reverse=True)), began)
+
+
+def snapshot_stats(D: BuildDoc, state_dir: Path, kept: KeptFolders | None = None) -> dict[str, os.stat_result]:
+    """The files a snapshot of D, a document with a line map, would take now, by path ('a/b.typ'), with their stats.
+    With kept the names in the folders of a Typst document come from there, so that a watch which asks every second
+    lists no folder that stayed as it was."""
+    if kept is None or D.numbers_paragraphs:
+        entries = iter_sources(D, D.src, state_dir, keep_apart=True)
+        return {name: entry.stat(follow_symlinks=False) for name, entry in entries}
+    main_pdf = (*D.main_rel.parent.parts, D.pdf_name)
+    found = {"/".join(parts): st for parts, st in _kept_walk(D.src, state_dir, TYPST_EXTS, kept) if parts != main_pdf}
+    return {name: st for name, st in found.items() if typst_parse.valid_name(name)}

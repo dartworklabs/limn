@@ -2,10 +2,11 @@
 
 import unittest
 
+from limn.pins.claims.input import CLAIM_TTL_MAX
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, ClaimRequest, NotClaimed, claim, unclaim
-from limn.pins.model import DonePin, OpenPin, ReviewPin
+from limn.pins.model import CLAIM_REACH_S, DonePin, OpenPin, ReviewPin, claim_unexpired
 
-from helpers_pin_rules import ALICE_PERSON, AT, NOW, open_record, review_record
+from helpers_pin_rules import AGENT, ALICE_PERSON, AT, NOW, open_record, review_record
 
 
 class ClaimTransitions(unittest.TestCase):
@@ -22,6 +23,11 @@ class ClaimTransitions(unittest.TestCase):
         for eta in (0, -1, True, 1.5):
             with self.subTest(eta=eta), self.assertRaises(ValueError):
                 ClaimRequest(30, eta)
+
+    def test_one_minute_is_the_shortest_claim(self):
+        """Both the lifetime and the estimate begin at one."""
+        request = ClaimRequest(1, 1)
+        self.assertEqual((request.ttl_min, request.eta_min), (1, 1))
 
     def test_closed_pin_cannot_be_claimed(self):
         """Claiming a review or done pin is refused with the pin."""
@@ -46,6 +52,32 @@ class ClaimTransitions(unittest.TestCase):
             claim(OpenPin.from_record(record), ALICE_PERSON, NOW, AT, ClaimRequest(30), None),
             ClaimedByOther({"login": "bob@example.com"}, NOW + 60, NOW + 30),
         )
+
+    def test_an_end_too_large_for_a_time_is_no_claim(self):
+        """A record may hold any JSON number, also one that no float can: the pin list is made from it all the same."""
+        self.assertFalse(claim_unexpired(10**400, NOW))
+
+    def test_a_claim_made_by_a_clock_that_ran_ahead_is_no_claim_once_the_clock_is_right(self):
+        """The longest claim lasts two hours. One that would last longer than twice that was timed by another clock: a
+        year ahead, it would keep everybody else off the pin for a year. A clock set back by less leaves it held."""
+        self.assertEqual(CLAIM_REACH_S, 2 * CLAIM_TTL_MAX * 60)
+        for ahead, held in (
+            (60, True),
+            (CLAIM_TTL_MAX * 60, True),
+            (CLAIM_TTL_MAX * 60 + 1, False),
+            (365 * 86400, False),
+        ):
+            with self.subTest(ahead=ahead):
+                wrong = claim(
+                    OpenPin.from_record(open_record()), AGENT, NOW + ahead, AT, ClaimRequest(CLAIM_TTL_MAX), None
+                )
+                now = claim(wrong, ALICE_PERSON, NOW, AT, ClaimRequest(30), None)
+                if held:
+                    self.assertIsInstance(now, ClaimedByOther)
+                else:
+                    self.assertEqual(
+                        (now.record["claimed_by"]["login"], now.record["claim_ts"]), ("alice@example.com", NOW)
+                    )
 
     def test_same_identity_extends_and_keeps_the_start(self):
         """Extending keeps claimed_at/claim_ts, re-measures claim_until, and keeps the estimate unless a new one is given."""

@@ -8,11 +8,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.security.access_store import write_access
 from limn.security.people_store import PeopleUnreadable, load_people
 
 from helpers import ps
-from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create, token_revoke
+from helpers_access import (
+    A_LOGIN,
+    ALICE,
+    B_LOGIN,
+    BOB,
+    AccessBase,
+    member_add,
+    token_create,
+    token_revoke,
+    write_access,
+)
 
 
 @contextlib.contextmanager

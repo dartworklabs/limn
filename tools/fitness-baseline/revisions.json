@@ -3,9 +3,6 @@
     "role-imports": 2,
     "isinstance": 4
   },
-  "revisions/close_ref_service.py": {
-    "isinstance": 1
-  },
   "revisions/commit_scope.py": {
     "role-unknown": 1,
     "isinstance": 3
@@ -50,8 +47,7 @@
     "role-imports": 1
   },
   "revisions/scope.py": {
-    "role-unknown": 1,
-    "isinstance": 1
+    "role-unknown": 1
   },
   "revisions/service.py": {
     "role-imports": 4,

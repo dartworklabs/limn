@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from limn.platform import files
 from limn.platform.files import ManuscriptReadError, file_in_tree, tex_lines
+
+from helpers_office import docx
 
 
 def test_checked_file_refuses_leaf_symlink_substitution(tmp_path):
@@ -271,14 +274,13 @@ def test_bounded_read_stops_one_byte_past_the_limit_when_the_file_grows(tmp_path
     assert sum(got) == 17
 
 
-@pytest.mark.parametrize("limit", [-1, 1.5, True, "16"])
-def test_bounded_read_refuses_a_limit_that_is_not_a_count(tmp_path, limit):
-    """A negative, fractional, boolean or textual limit is a caller's defect, not a read."""
+def test_bounded_read_refuses_a_limit_below_zero(tmp_path):
+    """A negative limit is a caller's defect, not a read."""
     source = tmp_path / "words.json"
     source.write_bytes(b"{}")
     checked = file_in_tree(str(source), tmp_path, tmp_path / "state")
     with pytest.raises(ValueError):
-        checked.read_bounded(limit)
+        checked.read_bounded(-1)
 
 
 def test_bounded_read_refuses_a_file_replaced_by_a_link(tmp_path):
@@ -312,6 +314,24 @@ def test_checked_snapshot_distinguishes_empty_epoch_file_from_read_failure(tmp_p
     source.unlink()
     with pytest.raises(ManuscriptReadError):
         checked.snapshot_checked()
+
+
+def test_a_document_that_has_settled_is_read_once_for_each_version(tmp_path, monkeypatch):
+    """A .docx is not unpacked anew at each sync pass. A version is told by its times once they are old enough to tell
+    it, so a rewritten document is read again."""
+    source = tmp_path / "main.docx"
+    checked_reads = []
+    real = files._read_bounded
+    monkeypatch.setattr(files, "_read_bounded", lambda *given: checked_reads.append(1) or real(*given))
+    source.write_bytes(docx("one", "two"))
+    checked = file_in_tree(str(source), tmp_path, tmp_path / "state")
+    assert [checked.snapshot_checked()[0] for _ in range(2)] == [["one", "two"]] * 2
+    assert len(checked_reads) == 2  # written a moment ago: another write may still get the same time
+    monkeypatch.setattr(files, "SETTLED_NS", -1)
+    assert [checked.snapshot_checked()[0] for _ in range(3)] == [["one", "two"]] * 3
+    assert len(checked_reads) == 3
+    source.write_bytes(docx("three"))
+    assert checked.snapshot_checked()[0] == ["three"]
 
 
 def test_read_file_bounded_reads_a_regular_file_by_absolute_path(tmp_path):

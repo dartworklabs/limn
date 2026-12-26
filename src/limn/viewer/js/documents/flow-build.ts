@@ -12,7 +12,7 @@ import { checkDocUpdate } from './flow-updates.ts';
 import { buildChipText, pullSuffix } from './view-build-chip.ts';
 import { buildUnchanged } from './view-status.ts';
 // ---------------------------------------------- Async build-progress chip (docs/handbook/build-sync.md §비동기 재빌드)
-// BUILD.timer only exists while a build is actually running - /api/build is never hit every second once there's nothing
+// BUILD.timer only exists while a build is actually running - /api/build is never asked again and again once there's nothing
 // to do (already settled into idle/ok/fail). There are only three places it starts: this tab pressing rebuild(),
 // pollLight (the 5-second poll) seeing build.state==='running', and catching an already-running build at boot. A
 // finished build is counted via build_seq (the server bumps it by 1 per build). BUILD.lastSeq is the value this tab has
@@ -25,7 +25,7 @@ import { buildUnchanged } from './view-status.ts';
 // answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while the
 // status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
 interface BuildState {
-  timer: ReturnType<typeof setInterval> | null;
+  timer: ReturnType<typeof setTimeout> | null;
   lastSeq: number | null;
   booted: boolean;
   inflight: Promise<void> | null;
@@ -48,10 +48,7 @@ function processNextBuild() {
 }
 // Reset the visible build controls and baseline when a different document takes the screen.
 function resetBuildForDoc() {
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  }
+  stopBuildTimer();
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
@@ -73,10 +70,11 @@ function resetBuildForDoc() {
   else pollBuild();
 }
 // Single-flight: if a request is already in flight, that same promise is returned instead of sending a new one (even if
-// the 1-second timer, visibilitychange, focus, and pollLight all call it together, /api/build only goes out once and
+// its own timer, visibilitychange, focus, and pollLight all call it together, /api/build only goes out once and
 // completion is only processed once). So a request without an answer is given up after a read's wait (API_WAIT.READ): it
 // would keep the progress and the end of every build unsaid, and a rebuild waiting for it.
 function pollBuild() {
+  stopBuildTimer(); // whoever asks, the next look is counted from this one
   if (document.hidden) return Promise.resolve(); // the request is never even sent while the tab is hidden
   if (BUILD.inflight) return BUILD.inflight;
   BUILD.inflight = pollBuildOnce().finally(() => {
@@ -84,7 +82,26 @@ function pollBuild() {
   });
   return BUILD.inflight;
 }
-// One /api/build poll for the document on screen: shows or hides the progress chip and the 1-second timer, and
+// No look at a running build is waited for any more.
+function stopBuildTimer() {
+  if (BUILD.timer) clearTimeout(BUILD.timer);
+  BUILD.timer = null;
+}
+// How long after this answer of a running build the next is asked for, in ms. The end of a build is seen half of that
+// late on average, which counts for much after a build of a second and for little after one of a minute: so it is a
+// twentieth of the time the build has run, between a quarter of a second and a second. While pages are drawn the end
+// is near, whatever the build took until then.
+const BUILD_POLL_MIN_MS = 250,
+  BUILD_POLL_MAX_MS = 1000;
+function buildPollGap(build: BuildStatus): number {
+  if (build.phase === 'render') return BUILD_POLL_MIN_MS;
+  return Math.min(BUILD_POLL_MAX_MS, Math.max(BUILD_POLL_MIN_MS, (build.elapsed_s || 0) * 50));
+}
+function pollBuildIn(gap: number) {
+  stopBuildTimer();
+  BUILD.timer = setTimeout(pollBuild, gap);
+}
+// One /api/build poll for the document on screen: shows or hides the progress chip, sets the timer of the next look, and
 // processes a finished build exactly once per `seq` (refresh the pages; a success says so on the status line for
 // NOTICE_MS, a failure or LaTeX errors open the error panel, and the line's failure item and the chips keep it). A
 // build whose meta did not come to the screen is not processed and nothing is said of its end: the light poll, which
@@ -105,13 +122,15 @@ async function pollBuildOnce() {
         wait: API_WAIT.READ,
       })
     ).data;
-  } catch (error) {
-    return;
-  }
-  // Reloading during the body read can leave this poll without a result in WebKit.
-  if (!build) return;
+  } catch (error) {}
   // showDoc queries again after a switch, including a return to this key
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+  // Lost, or without a result (reloading during the body read can leave that in WebKit): a build that ran is looked at
+  // again, and so is the one this tab asked for, which may not have been seen running yet.
+  if (!build) {
+    if (SHOWN_BUILD.cur || BUILD.asked) pollBuildIn(BUILD_POLL_MAX_MS);
+    return;
+  }
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
     // The chip is no live region and the desktop's line leaves a running build to it, so the start is said here.
@@ -121,23 +140,22 @@ async function pollBuildOnce() {
     chip.hidden = false;
     chip.textContent = buildChipText(build);
     $('#btn-rebuild').ariaDisabled = 'true'; // not disabled: that would drop the focus of who pressed it
-    if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
+    pollBuildIn(buildPollGap(build));
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
   $('#btn-rebuild').ariaDisabled = null;
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  } // polling stops once there's nothing left to watch
   const seq = typeof build.seq === 'number' ? build.seq : 0;
   const booted = BUILD.booted;
   BUILD.booted = true;
   if (BUILD.lastSeq === null) BUILD.lastSeq = seq;
-  if (seq === BUILD.lastSeq && BUILD.asked && build.unchanged === true) {
-    BUILD.asked = false;
+  // A rebuild runs by the time the server has answered the ask. Still at the old count and not running, it has ended: it
+  // kept the pages, or the server was started again and knows nothing of it.
+  const isAskOver = BUILD.asked && seq === BUILD.lastSeq;
+  if (isAskOver) BUILD.asked = false;
+  if (isAskOver && build.unchanged === true) {
     buildUnchanged(build);
   } else if (seq !== BUILD.lastSeq) {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on
@@ -195,7 +213,7 @@ function startBuildPolling() {
     if (!document.hidden) pollBuild();
   });
   window.addEventListener('focus', () => pollBuild());
-  // once at boot - if a build is already running (started by another session), this turns on the 1-second poll
+  // once at boot - if a build is already running (started by another session), this starts the looks at it
   pollBuild();
 }
 
@@ -225,7 +243,7 @@ async function rebuild(force?: boolean) {
     }
     $('#build-err').hidden = true;
     // If a request already went out before this POST, its completion is awaited before asking again - that request
-    // carries a stale state (ok) and would never turn on 1-second polling. Completion is distinguished by build_seq, so
+    // carries a stale state (ok) and would never start the looks at the build. Completion is distinguished by build_seq, so
     // this tab has nothing separate to remember.
     if (BUILD.inflight) {
       try {

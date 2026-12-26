@@ -3,7 +3,6 @@ tables whose rows carry their identity: no pair is ever another row, and the row
 are all told (docs/adr/0127-a-row-is-told-by-its-name.md)."""
 
 import random
-import time
 import unittest
 from dataclasses import dataclass
 
@@ -15,7 +14,7 @@ from limn.pins.location.rows_rules import same_rows
 from limn.pins.location.words_rules import LineText
 from limn.platform.text import SourceLine
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 WORDS = [
     "Seoul",
@@ -539,9 +538,8 @@ class Cost(unittest.TestCase):
         now = [line.replace("won", "euro") if n % 2 else line for n, line in enumerate(before)]
         sure = {SourceLine(n): SourceLine(n) for n, line in enumerate(before) if line and line == now[n]}
         texts = [LineText(line) for line in before], [LineText(line) for line in now]
-        started = time.process_time()
-        self.assertEqual(len(same_rows(*texts, sure).lines), 0)
-        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+        with within_cpu(1.0):
+            self.assertEqual(len(same_rows(*texts, sure).lines), 0)
 
     def test_one_wide_row_among_many_short_ones_costs_what_its_cells_do(self):
         """Ten thousand rows of two cells and one of five thousand: what is read grows with the cells there are, not with
@@ -551,9 +549,8 @@ class Cost(unittest.TestCase):
         now = ["Start.", " & ".join("c%d" % (n + 1) for n in range(5000)) + " \\\\", *rows, "End."]
         sure = {SourceLine(n): SourceLine(n) for n in range(len(before)) if n != 1}
         texts = [LineText(line) for line in before], [LineText(line) for line in now]
-        started = time.process_time()
-        same_rows(*texts, sure)
-        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+        with within_cpu(1.0):
+            same_rows(*texts, sure)
 
 
 if __name__ == "__main__":

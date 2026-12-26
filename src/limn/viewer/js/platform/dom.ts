@@ -143,8 +143,20 @@ function isTabStop(x: Element | null): x is HTMLElement {
     getComputedStyle(x).visibility !== 'hidden'
   );
 }
+// Hides or shows an element, writing only a change: whatever watches it is told of a value written again all the same.
+function setHidden(element: HTMLElement, hidden: boolean) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+/** Stop an observer for good. What it saw and has not reported yet goes with it: disconnect() alone leaves those reports
+ * to come (Firefox does), and they tell of the page as it was before whatever the observer is stopped for. */
+function stopWatching(observer: IntersectionObserver) {
+  observer.disconnect();
+  observer.takeRecords();
+}
 
 export {
+  setHidden,
+  stopWatching,
   $,
   $$,
   ICONS,

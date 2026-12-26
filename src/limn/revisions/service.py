@@ -1,7 +1,6 @@
 """Per-instance revision requests using the established comparison jobs and cache."""
 
 from collections.abc import Callable
-from typing import Any
 
 from limn.revisions import jobs, source_diff, source_service
 from limn.revisions.context import RevisionContext
@@ -25,7 +24,7 @@ class RevisionRequests:
 
     def __init__(self, context: Callable[[], RevisionContext]) -> None:
         """Read the current instance settings and caches for each request."""
-        self.context = context
+        self.context: Callable[[], RevisionContext] = context
 
     @property
     def authority_scope(self) -> AuthorityScope:
@@ -56,7 +55,7 @@ class RevisionRequests:
 
     def diff(
         self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None, images: bool = False
-    ) -> dict[str, Any] | DiffRefusal | RangeRefusal:
+    ) -> dict[str, object] | DiffRefusal | RangeRefusal:
         """Read the source changes between a commit and its parent, or from base to the commit (a range), scoped like
         history()."""
         context = self.context()
@@ -108,14 +107,14 @@ class RevisionRequests:
 
     def status(
         self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None
-    ) -> dict[str, Any] | StatusRefusal | RangeRefusal:
+    ) -> dict[str, object] | StatusRefusal | RangeRefusal:
         """Read a comparison job or cached PDF state (of the range from base when given)."""
         context = self.context()
         return jobs.revision_status(doc, commit, pin, context, base, context.history_apart(doc))
 
     def start(
         self, doc: Doc, commit: str, pin: int | None = None, *, authority: PostAuthority, base: str | None = None
-    ) -> dict[str, Any] | StartRefusal | RangeRefusal:
+    ) -> dict[str, object] | StartRefusal | RangeRefusal:
         """Start a comparison PDF job (of the range from base when given) using this instance's slots and cache."""
         context = self.context()
         require_authority(

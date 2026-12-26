@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
+from limn.platform.text import is_canonical_path
 from limn.platform.values import is_finite_num, is_int
 
 MAP_FORMAT = "limn-figure-map/1"
@@ -428,14 +429,6 @@ def _rooted(elements: list[MapElement], figure: str, where: str) -> tuple[MapEle
         )
     root = roots[0]
     return (root,) + tuple(el for el in elements if el is not root)
-
-
-def is_canonical_path(path: str) -> bool:
-    """Whether path is a canonical relative POSIX path, the only form a pin stores: no leading or trailing '/', no
-    empty, '.' or '..' part, and no backslash or NUL. Where it leads is not asked here: src.file's reader asks
-    (read_source in limn.pins.location.figure), and impl.file is never opened. The rule a map's src.file and
-    impl.file are parsed by, and a request's el.impl.file (limn.pins.editing.location.parse_el) is held to."""
-    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))
 
 
 def _tree_rejection(elements: tuple[MapElement, ...], where: str) -> MapRejected | None:

@@ -32,12 +32,12 @@ from limn.sync.rules import (
     Built,
     DocProgress,
     GitWords,
-    Json,
     Pulled,
     PullFailed,
     PullOutcome,
     PullRefusal,
     PullSkipped,
+    Status,
     UpToDate,
     after_pull,
     concerns_builds,
@@ -383,9 +383,9 @@ class PullShare:
 
     def __init__(self, clock: Clock = time.time) -> None:
         """No pull yet: the next shared pull runs."""
-        self.lock = threading.Lock()
+        self.lock: threading.Lock = threading.Lock()
         self.clock: Clock = clock
-        self.at = 0.0
+        self.at: float = 0.0
         self.last: PullOutcome | None = None
         self.asks: object = object()  # a new object for every ask, so that no two are ever taken for one another
         self.answers: object = None  # the ask that had been made when the last pull began
@@ -409,7 +409,7 @@ class PullShare:
 
 
 @contextlib.contextmanager
-def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome]) -> Generator[Json]:
+def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome]) -> Generator[dict[str, object]]:
     """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
 
     One document (several False) pulls on every build, unshared, and holds nothing: its pulls only ever run under its own
@@ -420,7 +420,7 @@ def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome
     (docs/handbook/build-sync.md §여러 문서에서의 pull). Callers take it after their own build lock; nothing that holds
     the share's lock waits for a build lock."""
     if not several:
-        yield pull_record(run())
+        yield dict(pull_record(run()))
         return
     with share.lock:
         last = share.fresh()
@@ -430,7 +430,7 @@ def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome
         asks = share.asks
         outcome = run()
         share.remember(outcome, asks)
-        yield pull_record(outcome)
+        yield dict(pull_record(outcome))
 
 
 def start_due_commands(docs: Iterable[Doc], due: Callable[[Doc], bool], start_build: Callable[[Doc], object]) -> None:
@@ -443,7 +443,7 @@ def start_due_commands(docs: Iterable[Doc], due: Callable[[Doc], bool], start_bu
             start_build(D)
 
 
-def round_pulled(out: Json) -> bool:
+def round_pulled(out: Status) -> bool:
     """Whether a round's status says its pull went through - it fast-forwarded or found nothing new (updated, updating,
     current, or a build failure kept from the documents: error with reason build_failed) - rather than being refused
     or deferred."""
@@ -494,8 +494,8 @@ class SyncWatch:
 
     def __init__(self) -> None:
         """Before the first round: "checking"."""
-        self.lock = threading.Lock()
-        self.record: Json = initial_status()
+        self.lock: threading.Lock = threading.Lock()
+        self.record: Status = initial_status()
         self._logged: str | None = None  # the reason the log told last (_log)
 
     def status(
@@ -504,7 +504,7 @@ class SyncWatch:
         enabled: bool,
         last_failed: Callable[[Doc], bool],
         built_head: Callable[[Doc], str],
-    ) -> Json:
+    ) -> Status:
         """The status for GET /api/meta: "disabled" without --git-pull. An "updating" status is settled here once every
         rebuildable document (built from source, or a figure document with a build command) was built from the pulled
         commit ("current"), or one still behind it failed its build ("error", build_failed). Returns a copy."""
@@ -512,9 +512,9 @@ class SyncWatch:
             return disabled()
         with self.lock:
             record = dict(self.record)
-        if record.get("state") != "updating" or not record.get("head_after"):
+        head = record.get("head_after")
+        if record.get("state") != "updating" or not head:
             return record
-        head = record["head_after"]
         done = settled(head, [_progress(D, last_failed, built_head) for D in list(docs) if D.rebuildable])
         if done is None:
             return record
@@ -549,7 +549,7 @@ class SyncWatch:
         command_due: Callable[[Doc], bool] = lambda D: False,
         last_failed: Callable[[Doc], bool] = lambda D: False,
         worth_building: Callable[[Doc], bool] = lambda D: True,
-    ) -> Json:
+    ) -> Status:
         """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
         built from source the pull left behind (needs_rebuild) unless its input is the one whose build failed already
         (worth_building, asked only of a document that is behind; by default every one is worth it), a figure document with a build command whose command is
@@ -635,7 +635,7 @@ class SyncWatch:
         self,
         stop: threading.Event,
         every: float,
-        once: Callable[[], Json],
+        once: Callable[[], Status],
         stamp: Stamp,
         ahead: Callable[[], bool] = lambda: False,
     ) -> None:

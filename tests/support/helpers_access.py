@@ -26,6 +26,7 @@ from limn.revisions.jobs import WORKER_THREAD
 from limn.runtime import config
 from limn.security import access
 from limn.security.access import LOCAL_ACTOR
+from limn.security.access_store import staged_access
 from limn.viewer import assemble
 
 from helpers import (
@@ -111,6 +112,12 @@ def token_create(state, name=None):
 def token_revoke(state, ref):
     """`limn token revoke` on state as the CLI runs it -> the removed entry, or None."""
     return token_state.token_revoke(state, ref, cli_audit(state))
+
+
+def write_access(path, managed, at, by):
+    """Write the access flag at path as the owner's switch does."""
+    with staged_access(path, managed, at, by) as put:
+        put()
 
 
 def member_add(state, login, role=access.DEFAULT_ROLE, name=None):

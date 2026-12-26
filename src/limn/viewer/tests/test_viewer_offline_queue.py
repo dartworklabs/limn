@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 import helpers_js
-from helpers import extract_js_fn, js_const, js_seam_wired, run_node
+from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
 
 # The guards offline/flow.ts reads a stored record or a worker's answer through (GuardedRecords tests them); a pulled
 # function that reads one needs them beside it.
@@ -1076,11 +1076,11 @@ class StoredReadsServe(unittest.TestCase):
             "endpointUrl",
             "isExpected",
             "apiUnanswered",
-            "requestApi",
             "api",
         )
         wired = js_seam_wired("setRequestFallback", late=True)
-        return json.loads(run_node("\n".join([SERVE_SCOPE, *(extract_js_fn(n) for n in names), wired, scenario])))
+        pulled = [js_request_api(), *(extract_js_fn(n) for n in names)]
+        return json.loads(run_node("\n".join([SERVE_SCOPE, *pulled, wired, scenario])))
 
     def test_a_read_that_fails_while_connected_is_a_failure(self):
         """After the first reads, with the light poll answering: the failure is said, not papered over."""
@@ -2433,6 +2433,8 @@ class OfflineKeys(unittest.TestCase):
                 extract_js_fn("withDocQuery"),
                 extract_js_fn("offlineDocFiles"),
                 "const PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true; class PdfUnanswered extends Error {}",
+                js_const("API_WAIT"),
+                js_patience(),
                 extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 """
@@ -2486,7 +2488,7 @@ class StoredReads(unittest.TestCase):
 
     def test_every_read_loadpins_makes_is_stored(self):
         """Both of loadPins' reads, whatever they are, have to be in the list."""
-        reads = set(re.findall(r"api\('(GET /api/[^']*)'", extract_js_fn("loadPins")))
+        reads = set(re.findall(r"api\('(GET /api/[^']*)'", extract_js_fn("readPins")))
         self.assertTrue(reads, "loadPins makes no api() read any more - this test needs rewriting")
         self.assertLessEqual(reads, self.off_reads(), "a read loadPins makes is not stored for an offline visit")
 

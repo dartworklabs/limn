@@ -31,7 +31,7 @@ function autoFitWidth(){LOG.push(['fitWidth']);}
 function widestPagePoints(){LOG.push(['widestPoints']); return 600;}
 function startScale(){LOG.push(['startScale']); return 1.25;}
 function reapplyScale(){LOG.push(['reapplyScale']);}
-function pageSrc(page){LOG.push(['pageSource',page.n]); return 'png-'+page.n;}
+function showNewPicture(box,page){LOG.push(['showPicture',page.n]); box.querySelector('img').src='png-'+page.n;}
 function openVectorDocument(){LOG.push(['openVector']);}
 function releaseAllVectorPages(){LOG.push(['releaseVector']);}
 function searchLeave(){LOG.push(['leaveSearch']);}
@@ -217,7 +217,7 @@ class Refresh(unittest.TestCase):
         )
 
     def test_the_same_page_count_swaps_the_pictures_in_place(self):
-        """Lets go of the PDF.js pages, gives each page its new picture's address, sizes the pages again, then opens
+        """Lets go of the PDF.js pages, gives each page its new picture, sizes the pages again, then opens
         the new PDF and reads the commits before the pins."""
         got = self.refresh("const SNAPSHOT={pages:[{n:1,pt_w:1,pt_h:1},{n:2,pt_w:1,pt_h:1}]};")
         self.assertEqual(
@@ -225,8 +225,8 @@ class Refresh(unittest.TestCase):
             [
                 ["drawMeta"],
                 ["releaseVector"],
-                ["pageSource", 1],
-                ["pageSource", 2],
+                ["showPicture", 1],
+                ["showPicture", 2],
                 ["reapplyScale"],
                 ["restoreAnchor", 0],
                 ["openVector"],
@@ -835,6 +835,7 @@ class QueuedPins(unittest.TestCase):
             let POLL_FAILS=0,STATUS_SYNC=null,META=null;
             function versionOutdated(){return false;} function $(){return {hidden:true};}
             function buildsFromSource(){return false;} function isViewer(){return false;}
+            function isMarkdownDoc(){return false;}
             """,
             extract_js_fn("noPdfYet"),
             extract_js_fn("statusInput"),

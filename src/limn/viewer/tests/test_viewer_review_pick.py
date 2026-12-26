@@ -32,6 +32,7 @@ from helpers import (
     extract_js_fn,
     find_record,
     js_i18n,
+    js_request_api,
     js_seam_wired,
     ps,
     run_node,
@@ -1096,7 +1097,7 @@ class ReviewPickOutcome(unittest.TestCase):
                 extract_js_fn("endpointUrl"),
                 extract_js_fn("isExpected"),
                 "let pendingWrites=0;",
-                extract_js_fn("requestApi"),
+                js_request_api(),
                 extract_js_fn("api"),
                 """globalThis.fetch=(u,init)=>Promise.resolve({status:200,json:()=>new Promise((ok,no)=>{
                   if(!init.signal){no(new SyntaxError('not JSON'));return;}

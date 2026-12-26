@@ -26,6 +26,7 @@ from pathlib import Path
 
 from limn.runtime.paths import ACCESS_FILE
 from limn.security.access_store import read_access, staged_access
+from limn.security.people_parse import PersonRow
 from limn.security.people_store import (
     PEOPLE_FILE,
     AlreadyMember as AlreadyMember,
@@ -33,7 +34,6 @@ from limn.security.people_store import (
     MemberChange,
     PeopleAudit,
     PeopleUnusable as PeopleUnusable,
-    Row,
     SecondFile,
     add_member,
     deciding_rows,
@@ -45,7 +45,6 @@ from limn.security.people_store import (
 from limn.security.values import (
     DEFAULT_ROLE,
     ROLES,
-    SETTABLE_ROLES as SETTABLE_ROLES,
     ManagedAccess,
     is_role,
     is_settable_role,
@@ -146,19 +145,14 @@ class DuplicateTarget(Exception):
         self.login = login
 
 
-def current_admitted(allow: Collection[str], members_only: bool, rows: Sequence[Row]) -> tuple[str, ...]:
+def current_admitted(allow: Collection[str], members_only: bool, rows: Sequence[PersonRow]) -> tuple[str, ...]:
     """The logins the transition screen starts with checked: who gets in today, sorted. --members-only admits --allow
     and the people.json members; --allow alone admits only its logins; with neither everyone a header identifies gets
     in, of whom the instance knows those in people.json (and any --allow login). A login no person could hold
     (valid_login) is left out. Pure."""
-    members = {row_login(x) for x in rows}
-    if members_only:
-        admitted = set(allow) | members
-    elif allow:
-        admitted = set(allow)
-    else:
-        admitted = members
-    return tuple(sorted(login for login in admitted if valid_login(login)))
+    members = _member_logins(rows)
+    now = _admitted(False, allow, members_only, members)
+    return _listed(members if now is None else now)
 
 
 @dataclass(frozen=True)
@@ -167,7 +161,7 @@ class FixedMember:
     keeps it. `admitted_today` says whether the instance lets this login in as it runs now; one that is not admitted
     today is let in by the transition (people.json lists it) and belongs in the screen's "newly admitted" column."""
 
-    row: Row
+    row: PersonRow
     admitted_today: bool
 
 
@@ -178,11 +172,11 @@ class TransitionView:
     two lists, so the screen can show whoever gets in today and the default press keeps them all."""
 
     admitted_today: tuple[str, ...]
-    settable: tuple[Row, ...]
+    settable: tuple[PersonRow, ...]
     fixed: tuple[FixedMember, ...]
 
 
-def unrowed_admitted(allow: Collection[str], members_only: bool, rows: Sequence[Row]) -> tuple[str, ...]:
+def unrowed_admitted(allow: Collection[str], members_only: bool, rows: Sequence[PersonRow]) -> tuple[str, ...]:
     """The logins today's admission lets in that people.json holds no row for, sorted: the --allow logins (which
     --members-only admits beside the members) with no row at all. They are co-authors the run admits and the file does
     not know, so the transition screen offers them as rows of their own and the default press keeps them; without that
@@ -191,7 +185,7 @@ def unrowed_admitted(allow: Collection[str], members_only: bool, rows: Sequence[
     return tuple(x for x in current_admitted(allow, members_only, rows) if x not in held)
 
 
-def transition_view(allow: Collection[str], members_only: bool, rows: Sequence[Row]) -> TransitionView:
+def transition_view(allow: Collection[str], members_only: bool, rows: Sequence[PersonRow]) -> TransitionView:
     """The transition screen's contents for an unmanaged instance run with --allow/--members-only and holding these
     people.json rows. Only `settable` logins may be sent back as targets: current_admitted also lists owners and
     agents, whom a target must not name.
@@ -202,7 +196,7 @@ def transition_view(allow: Collection[str], members_only: bool, rows: Sequence[R
     press. Pure."""
     admitted = current_admitted(allow, members_only, rows)
     everyone = not members_only and not allow  # an open instance admits any person a header identifies
-    unrowed: tuple[Row, ...] = tuple(
+    unrowed: tuple[PersonRow, ...] = tuple(
         {"login": login, "role": DEFAULT_ROLE} for login in unrowed_admitted(allow, members_only, rows)
     )
     return TransitionView(
@@ -216,8 +210,8 @@ def _admitted(
     managed: bool, allow: Collection[str], members_only: bool, members: Collection[str]
 ) -> frozenset[str] | None:
     """The logins admission lets in with the flag as `managed`, these people.json logins and these run arguments
-    (access.admit); None when everyone a header identifies gets in (an open instance), which cannot be listed. Three
-    things read it, so all follow the same rule: the result's `newly_admitted`, by comparing the state before the
+    (access.admit); None when everyone a header identifies gets in (an open instance), which cannot be listed. Four
+    things read it, so all follow the same rule: current_admitted, for the list of today; the result's `newly_admitted`, by comparing the state before the
     press with the state after; _would_lock_out, by asking whether a state lets the requester in (the transition's
     refusal and the screen's off-direction preview both go through it); and off_preview, for the two columns it
     shows."""
@@ -230,7 +224,7 @@ def _admitted(
     return None
 
 
-def _member_logins(rows: Sequence[Row]) -> set[str]:
+def _member_logins(rows: Sequence[PersonRow]) -> set[str]:
     """The logins of these people.json rows."""
     return {row_login(x) for x in rows}
 
@@ -241,7 +235,7 @@ def _listed(logins: Collection[str]) -> tuple[str, ...]:
     return tuple(sorted(x for x in logins if valid_login(x)))
 
 
-def _is_fixed(row: Row) -> bool:
+def _is_fixed(row: PersonRow) -> bool:
     """Is this people.json row an owner or an agent - a row the transition never edits or removes?"""
     return role_value(row.get("role")) in ("owner", "agent")
 
@@ -321,7 +315,7 @@ class OffPreview:
 def off_preview(
     allow: Collection[str],
     members_only: bool,
-    rows: Sequence[Row],
+    rows: Sequence[PersonRow],
     requester: str,
     *,
     admitted_without_people: bool,
@@ -351,7 +345,7 @@ def off_preview(
 
 
 def _judge_against(
-    rows: Sequence[Row],
+    rows: Sequence[PersonRow],
     wanted: dict[str, str],
     requester: str,
     managed: bool,
@@ -383,7 +377,9 @@ def _judge_against(
         raise LocksOutOwner(requester)
 
 
-def _rows_as_target(rows: Sequence[Row], managed: bool, allow: Collection[str], members_only: bool) -> dict[str, str]:
+def _rows_as_target(
+    rows: Sequence[PersonRow], managed: bool, allow: Collection[str], members_only: bool
+) -> dict[str, str]:
     """The target list a press that sent none means: the viewer and editor rows as they stand, taken from the rows read
     under the lock. A press that turns management **on** also keeps whoever gets in today with no row of their own
     (unrowed_admitted), with the role person_role gives them (DEFAULT_ROLE) - once the flag is on only people.json
@@ -411,7 +407,7 @@ def _stamp(now: float) -> str:
 def apply_managed(
     state: Path,
     targets: Sequence[TargetMember] | None,
-    by: Row,
+    by: Mapping[str, object],
     managed: bool,
     now: float,
     audit: PeopleAudit,
@@ -467,7 +463,7 @@ def apply_managed(
         admitted = admitted_now(members)
         return frozenset() if admitted is None else frozenset(members) - admitted
 
-    def step(rows: list[Row]) -> tuple[ManagedResult, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[ManagedResult, list[MemberChange]]:
         """Edits rows to the target -> the result, and the audit changes."""
         wanted = judged if judged is not None else _rows_as_target(rows, managed, allow, members_only)
         _judge_against(
@@ -527,11 +523,11 @@ def apply_managed(
     return people_transaction(state, step, audit, SecondFile(flag, change, refused))
 
 
-def add_one(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> Row:
+def add_one(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> PersonRow:
     """Adds login to people.json with role -> the new entry; audits `member_added`. ValueError for an invalid login or
     role or an existing member."""
 
-    def step(rows: list[Row]) -> tuple[Row, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow, list[MemberChange]]:
         """Appends the entry -> (entry, its change)."""
         entry, change = add_member(rows, login, role, name)
         return entry, [change]
@@ -539,7 +535,7 @@ def add_one(state: Path, login: str, role: str, name: str | None, audit: PeopleA
     return people_transaction(Path(state), step, audit)
 
 
-def set_one_role(state: Path, login: str, role: str, audit: PeopleAudit) -> Row | None:
+def set_one_role(state: Path, login: str, role: str, audit: PeopleAudit) -> PersonRow | None:
     """Sets login's role -> the updated entry, or None if it is not a member (or there is no file, which is then not
     created). Audits `member_role` when the effective role changes. ValueError for an unknown role - judged before the
     file is looked at, so a malformed role is never answered "not a member"; LastOwner when the entry is the only owner
@@ -549,7 +545,7 @@ def set_one_role(state: Path, login: str, role: str, audit: PeopleAudit) -> Row 
     if not (Path(state) / PEOPLE_FILE).exists():
         return None
 
-    def step(rows: list[Row]) -> tuple[Row | None, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow | None, list[MemberChange]]:
         """Sets the role -> (entry or None, its change if any)."""
         hit, change = set_member_role(rows, login, role)
         return hit, [] if change is None else [change]
@@ -557,13 +553,13 @@ def set_one_role(state: Path, login: str, role: str, audit: PeopleAudit) -> Row 
     return people_transaction(Path(state), step, audit)
 
 
-def remove_one(state: Path, login: str, audit: PeopleAudit) -> Row | None:
+def remove_one(state: Path, login: str, audit: PeopleAudit) -> PersonRow | None:
     """Removes login -> the removed entry, or None if it is not a member (or there is no file, which is then not
     created). Audits `member_removed`. LastOwner when the entry is the only owner."""
     if not (Path(state) / PEOPLE_FILE).exists():
         return None
 
-    def step(rows: list[Row]) -> tuple[Row | None, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow | None, list[MemberChange]]:
         """Drops the entry -> (entry or None, its change if any)."""
         hit, change = remove_member(rows, login)
         return hit, [] if change is None else [change]
@@ -581,7 +577,7 @@ def _require_managed(state: Path) -> None:
         raise NotManagedNow(flag)
 
 
-def add_settable(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> Row:
+def add_settable(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> PersonRow:
     """add_one for a screen: the role must be one a screen may give (viewer or editor), so no request can write an owner
     or agent row, and the access flag must be on under the lock that writes (NotManagedNow). RoleNotSettable otherwise,
     before any file is opened; the command line uses add_one, which takes all four roles (the first owner is made with
@@ -589,7 +585,7 @@ def add_settable(state: Path, login: str, role: str, name: str | None, audit: Pe
     if not is_settable_role(role):
         raise RoleNotSettable(login, role)
 
-    def step(rows: list[Row]) -> tuple[Row, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow, list[MemberChange]]:
         """Checks the flag, then appends the entry -> (entry, its change)."""
         _require_managed(state)
         entry, change = add_member(rows, login, role, name)
@@ -598,7 +594,7 @@ def add_settable(state: Path, login: str, role: str, name: str | None, audit: Pe
     return people_transaction(Path(state), step, audit)
 
 
-def set_settable_role(state: Path, login: str, role: str, audit: PeopleAudit) -> Row | None:
+def set_settable_role(state: Path, login: str, role: str, audit: PeopleAudit) -> PersonRow | None:
     """set_one_role for a screen: the role must be viewer or editor (RoleNotSettable otherwise, before any file is
     opened), so no request can raise anyone to owner or agent, and the access flag must be on under the lock that
     writes (NotManagedNow)."""
@@ -608,7 +604,7 @@ def set_settable_role(state: Path, login: str, role: str, audit: PeopleAudit) ->
         _require_managed(state)
         return None  # not a member, and no file is created; nothing is written, so nothing needs the lock
 
-    def step(rows: list[Row]) -> tuple[Row | None, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow | None, list[MemberChange]]:
         """Checks the flag, then sets the role -> (entry or None, its change if any)."""
         _require_managed(state)
         hit, change = set_member_role(rows, login, role)
@@ -617,14 +613,14 @@ def set_settable_role(state: Path, login: str, role: str, audit: PeopleAudit) ->
     return people_transaction(Path(state), step, audit)
 
 
-def remove_settable(state: Path, login: str, audit: PeopleAudit) -> Row | None:
+def remove_settable(state: Path, login: str, audit: PeopleAudit) -> PersonRow | None:
     """remove_one for a screen: the access flag must be on under the lock that writes (NotManagedNow), since while it
     is off the member list does not decide who is admitted. The command line uses remove_one, which needs no flag."""
     if not (Path(state) / PEOPLE_FILE).exists():
         _require_managed(state)
         return None  # not a member, and no file is created
 
-    def step(rows: list[Row]) -> tuple[Row | None, list[MemberChange]]:
+    def step(rows: list[PersonRow]) -> tuple[PersonRow | None, list[MemberChange]]:
         """Checks the flag, then drops the entry -> (entry or None, its change if any)."""
         _require_managed(state)
         hit, change = remove_member(rows, login)

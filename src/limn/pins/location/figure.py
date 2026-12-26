@@ -201,8 +201,6 @@ def read_source(D: Doc, rel: str, root: Path, state: Path) -> tuple[ManuscriptFi
 def pick_figure(
     D: Doc,
     page_no: int,
-    box: tuple[float, float, float, float],
-    size: tuple[float, float],
     frac: list[float] | None,
     pdir: Path,
     selection: ElementChoice | FigureMapUnavailable,
@@ -213,8 +211,7 @@ def pick_figure(
     built_lines: Callable[[Path], Sequence[str] | None],
     counted: SyncedCopies,
 ) -> PickedElement | FigureFallback:
-    """A drag on figure document D's page page_no (box in points, size the page's, frac the viewer's as sent) traced
-    through selection, the build owner's answer for that drag on the map of the page directory pdir it was made on:
+    """A drag on figure document D's page page_no (frac is the viewer's box as sent) traced through selection, the build owner's answer for that drag on the map of the page directory pdir it was made on:
     the element's lines (PickedElement), or why not (FigureFallback) - no loadable map or no such page in it
     (figure_map_unavailable, no element), or a chosen element whose src is missing, unreadable, outside D.src or
     names no code that stands in its file now (element_without_source, with that element). overlaps gives the stored

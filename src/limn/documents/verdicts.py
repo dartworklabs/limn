@@ -25,10 +25,10 @@ import re
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Literal, NoReturn, TypeAlias, TypeGuard
 
 from limn.platform.files import (
     BoundedBytes,
@@ -36,6 +36,7 @@ from limn.platform.files import (
     ManuscriptFile,
     OverLimit,
     ReadRefused,
+    TreePathRefusal,
     file_in_tree,
 )
 from limn.runtime.documents import MAP_SUFFIX, Doc
@@ -69,12 +70,10 @@ class VerdictChoice:
     def __post_init__(self) -> None:
         """Reject a choice the file rules would not let through (a defect of whoever built it): the label is the
         file's own (1-12 characters, _usable_label) or the key itself, which may be up to 16."""
-        if not (isinstance(self.key, str) and KEY_RE.fullmatch(self.key)):
+        if not KEY_RE.fullmatch(self.key):
             raise ValueError("a verdict key is 1-16 letters, digits, '-' or '_'")
         if not (self.label == self.key or _usable_label(self.label)):
             raise ValueError("a verdict label is the key or 1-12 characters without control characters")
-        if not isinstance(self.confirm, bool):
-            raise ValueError("confirm is a boolean")
 
 
 @dataclass(frozen=True)
@@ -119,10 +118,13 @@ class _Invalid(Exception):
     """A rule of the format is broken; caught inside parse_verdicts and answered as VerdictsUnusable("invalid")."""
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+_loads: Callable[..., object] = json.loads
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """json.loads' object hook: the object, or _Invalid when a name repeats - json would keep the last value
     silently, so a file could show one key to a reviewer and mean another."""
-    out: dict[str, Any] = {}
+    out: dict[str, object] = {}
     for name, value in pairs:
         if name in out:
             raise _Invalid("repeated name %r" % name)
@@ -130,12 +132,22 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _no_constant(name: str) -> Any:
+def _no_constant(name: str) -> NoReturn:
     """json.loads' constant hook: NaN, Infinity and -Infinity are not JSON, so a file holding one is invalid."""
     raise _Invalid("not JSON: %s" % name)
 
 
-def _usable_label(label: object) -> bool:
+def _is_object(value: object) -> TypeGuard[Mapping[str, object]]:
+    """A JSON object, as _unique_object makes one."""
+    return isinstance(value, dict)
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """A JSON list."""
+    return isinstance(value, list)
+
+
+def _usable_label(label: object) -> TypeGuard[str]:
     """Is label a button name the file may give: a string of 1 to LABEL_MAX characters, none of them in
     LABEL_REFUSED_CATEGORIES?"""
     return (
@@ -149,13 +161,15 @@ def _choice(item: object) -> VerdictChoice:
     """One entry of `verdicts` as a choice, or _Invalid: an object with a key that fits KEY_RE, an optional label
     (_usable_label; without one the button shows the key, which may be longer than a label) and an optional boolean
     confirm. Other names in it are ignored."""
-    if not isinstance(item, dict):
+    if not _is_object(item):
         raise _Invalid("a verdict is an object")
     key = item.get("key")
     if not isinstance(key, str) or not KEY_RE.fullmatch(key):
         raise _Invalid("bad key")
-    label = item.get("label", key)
-    if "label" in item and not _usable_label(label):
+    label = item.get("label")
+    if "label" not in item:
+        label = key
+    elif not _usable_label(label):
         raise _Invalid("bad label")
     confirm = item.get("confirm", False)
     if not isinstance(confirm, bool):
@@ -173,14 +187,14 @@ def parse_verdicts(raw: bytes) -> VerdictWords | VerdictsUnusable:
     if len(raw) > VERDICTS_MAX_BYTES:
         return VerdictsUnusable("too_large")
     try:
-        top = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_no_constant)
-        if not isinstance(top, dict) or top.get("format") != VERDICTS_FORMAT:
+        top = _loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_no_constant)
+        if not _is_object(top) or top.get("format") != VERDICTS_FORMAT:
             raise _Invalid("not a limn-verdicts/1 object")
         page = top.get("page", False)
         if not isinstance(page, bool):
             raise _Invalid("page is not a boolean")
         items = top.get("verdicts")
-        if not isinstance(items, list) or not 1 <= len(items) <= VERDICTS_MAX:
+        if not _is_list(items) or not 1 <= len(items) <= VERDICTS_MAX:
             raise _Invalid("verdicts is a list of 1-5 entries")
         choices = tuple(_choice(item) for item in items)
         if len({choice.key for choice in choices}) != len(choices):
@@ -206,7 +220,7 @@ def page_verdicts(doc: Doc, words: VerdictWords) -> bool:
     return words.page and (doc.has_element_map or doc.view_only)
 
 
-def verdict_fields(doc: Doc, answer: VerdictAnswer) -> dict[str, Any]:
+def verdict_fields(doc: Doc, answer: VerdictAnswer) -> dict[str, object]:
     """What a document's /api/docs entry and the full /api/meta add for its word file: {"verdicts": {"page", "choices":
     [{"key", "label", "confirm"}, ...]}} for a usable file (page after page_verdicts), {"verdicts_error": <reason>}
     for an unusable one, {} without one."""
@@ -287,7 +301,7 @@ class VerdictFiles:
         return answer
 
     @staticmethod
-    def _version(path: Path, checked: object) -> Version:
+    def _version(path: Path, checked: ManuscriptFile | TreePathRefusal) -> Version:
         """The version of the file at path now: its descriptor's signature when the checked handle opens it, else
         "absent" when nothing is at path (not even a dangling link) or "unopened" when something is."""
         if isinstance(checked, ManuscriptFile):
@@ -297,7 +311,7 @@ class VerdictFiles:
         return "unopened" if os.path.lexists(path) else "absent"
 
     @staticmethod
-    def _load(path: Path, checked: object, version: Version) -> tuple[Version, VerdictAnswer]:
+    def _load(path: Path, checked: ManuscriptFile | TreePathRefusal, version: Version) -> tuple[Version, VerdictAnswer]:
         """Read and parse one version: (the version the answer belongs to, the answer). A bounded read names the
         signature of the descriptor it read, which may be newer than the one stat'ed a moment before; the entry is
         kept under that one, so the next read misses only if the file changed again."""

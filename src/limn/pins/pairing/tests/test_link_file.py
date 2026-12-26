@@ -138,6 +138,14 @@ def test_a_damaged_file_is_rewritten_with_every_declared_pair_named(tmp_path):
     assert switch(damaged, [MS_EN], MS_EN, False) is not None
 
 
+def test_a_time_no_float_holds_leaves_the_link_as_it_says():
+    """A ts edited by hand is no reason to fail: the entry is read, and the next switch writes a time of its own."""
+    huge = b'{"format": "limn-pairs/1", "links": {"ms=en": {"linked": false, "ts": 1' + b"0" * 400 + b"}}}"
+    file = parse_links(huge)
+    assert link_value(file, MS_EN) == LinkValue(False, None, None, None)
+    assert json.loads(switch(file, [MS_EN], MS_EN, True))["links"]["ms=en"]["ts"] < 10**12
+
+
 def test_an_entry_of_an_undeclared_key_is_not_read_and_not_deleted(tmp_path):
     path = links_file(tmp_path, {"format": FORMAT, "links": {"old=gone": {"linked": False}}})
     file = read_links(path)

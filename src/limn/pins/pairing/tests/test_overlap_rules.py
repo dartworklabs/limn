@@ -6,7 +6,8 @@ import pytest
 
 from limn.pins.pairing.model import BlockIndex, Count, Token
 from limn.pins.pairing.overlap_rules import Overlaps, Scores, Work
-from limn.pins.pairing.token_rules import score, weights
+from limn.pins.pairing.tests.cases import score
+from limn.pins.pairing.token_rules import weights
 
 LEAST = 0.24
 

@@ -30,8 +30,9 @@ SURE_CELLS = Comparisons(400_000)
 UNEQUAL = 50
 # How much of what a range says must be sure, of what it and its answer say together (SureStretch._reworded).
 KEPT = 0.5
-# A text cut short or written out at length keeps this share of the shorter one, which is no less than CUT_LEAST of the longer.
-CUT = 0.75
+# A text cut short or written out at length is its old self too: the shorter of the two keeps this share of its words in the
+# longer, and is no less than CUT_LEAST of its size (likeness.py compares lines by the same two numbers).
+CUT_WORDS = 0.75
 CUT_LEAST = 0.2
 # The words a text needs before a share of them says anything; a text of fewer words must keep nearly all it says.
 ENOUGH = 3.0
@@ -312,7 +313,7 @@ class SureStretch:
 
     def _reworded(self, old: Sequence[int], new: Sequence[int], kept: Sequence[int]) -> bool:
         """Whether the words new after are the words old before written anew, by those of them that are sure to have been
-        kept: they are KEPT of what either says, or, where one is much shorter, CUT of that one. Of a text of fewer than
+        kept: they are KEPT of what either says, or, where one is much shorter, CUT_WORDS of that one. Of a text of fewer than
         ENOUGH words FEW_KEPT must be kept, its short words and numbers counted too, or all it said."""
         was = [word for i in old if (word := self._old[i]).said]
         now = [word for j in new if (word := self._new[j]).said]
@@ -326,7 +327,7 @@ class SureStretch:
             sum(word.weight / self._holders[word.text] for word in words) for words in (was, now, both)
         )
         short, long = sorted((before, after))
-        is_cut = short >= CUT_LEAST * long and stay >= CUT * short and sum(word.weight for word in both) >= ENOUGH
+        is_cut = short >= CUT_LEAST * long and stay >= CUT_WORDS * short and sum(word.weight for word in both) >= ENOUGH
         return is_cut or stay >= KEPT * (before + after - stay)
 
     def _built(self, first: int, last: int, mine: Sequence[int]) -> tuple[SourceLine, SourceLine] | None:

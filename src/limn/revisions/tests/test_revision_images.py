@@ -402,3 +402,31 @@ def test_a_reference_into_the_state_folder_is_none_under_either_name(tmp_path):
                 assert refs.items == [], (held, name)
     refs = references("![a](fig/page.png)", main, tree, in_state_folder(tree, state), tree)
     assert [item.path for item in refs.items] == ["fig/page.png"]
+
+
+def _pictures(text: str, main: str = "/tree/plan.md") -> tuple[list[tuple[int, str]], bool]:
+    """The line and the path of each picture text shows as a document of the folder /tree, and whether some were cut."""
+    tree = Path("/tree")
+    found = references(text, Path(main), tree, in_state_folder(tree, tree / "state"), tree)
+    return [(item.line, item.path) for item in found.items], found.limited
+
+
+def test_pictures_around_a_displayed_formula_are_shown_and_none_inside_it():
+    """A formula of one line ends on it, and one of several lines at the next pair of dollar signs."""
+    text = "$$x$$\n\n![a](a.png)\n\n$$\n\n![b](b.png)\n\n$$\n\n![c](c.png)\n"
+    assert _pictures(text) == ([(3, "a.png"), (11, "c.png")], False)
+
+
+def test_a_document_outside_the_manuscript_shows_no_picture():
+    """Its pictures would be read from outside the registered folder."""
+    assert _pictures("![a](a.png)\n", "/elsewhere/plan.md") == ([], False)
+
+
+def test_pictures_past_either_limit_are_left_out_and_said_to_be():
+    """64 different files, any number of times up to 1,024 in all."""
+    many = "".join("![a](p%d.png)\n\n" % at for at in range(65)) + "![a](p0.png)\n"
+    shown, limited = _pictures(many)
+    assert limited and [path for _line, path in shown] == ["p%d.png" % at for at in range(64)] + ["p0.png"]
+    shown, limited = _pictures("![a](a.png)" * 1025 + "\n")
+    assert limited and len(shown) == 1024
+    assert not _pictures("![a](a.png)" * 1024 + "\n")[1]

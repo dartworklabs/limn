@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import build_history_store, document_store, figure, page_folder_store
+from limn.builds import build_history_store, document_store, figure, page_folder_store, page_publication_service
 from limn.builds.answer import BUILD_FAILURES, build_failure_log
 from limn.builds.service import BuildRequests
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
@@ -227,6 +227,18 @@ class Runs(CommandTree):
         self.assertNotEqual(forced.build, first.build)
         self.assertEqual(document_store.state_snapshot(self.doc)["seq"], 2)
 
+    def test_a_forced_rebuild_draws_every_page_again(self):
+        """Whatever the last render drew, a forced one is given no image to take over; the next plain one is."""
+        self.first_build()
+        given: list[bool] = []
+        with mock.patch.object(
+            page_publication_service, "same_pages", lambda now, last, folders: given.append(last is not None) or []
+        ):
+            self.requests.build_all(self.doc, force=True)
+            self.stage(b"%PDF-1.4 another")
+            self.requests.build_all(self.doc)
+        self.assertEqual(given, [False, True])
+
     def test_a_command_that_is_no_longer_runnable_fails_figure_build_without_running(self):
         """The file lost its execute bit, or became a link out of the tree, after the instance started: checked again
         right before it runs, it is BuildFailed figure_build naming the path, and nothing ran (no output)."""
@@ -378,6 +390,11 @@ class WhenItRuns(CommandTree):
         log = self.figs / "runs.txt"
         return log.read_text(encoding="utf-8") if log.exists() else ""
 
+    def ran_for(self) -> str | None:
+        """The short commit the command last ran for, or None before any run finished."""
+        record = figure.command_record(self.doc)
+        return record and record[0]
+
     def test_an_undecodable_command_record_counts_as_absent(self):
         """An unreadable marker gives no evidence that the command finished."""
         self.assertIsNone(figure.command_record(self.doc))
@@ -428,7 +445,7 @@ class WhenItRuns(CommandTree):
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
         self.requests.init_doc(self.doc, no_build=True, wait=True)
-        self.assertEqual((self.runs(), figure.command_head(self.doc)), ("run\n", "-"))
+        self.assertEqual((self.runs(), self.ran_for()), ("run\n", "-"))
 
     def test_no_build_runs_the_command_after_a_failed_build_or_with_no_recorded_run(self):
         """A restart after a failed build runs the command again (a retry once per start, not every round); so does
@@ -450,7 +467,7 @@ class WhenItRuns(CommandTree):
         self.assertTrue(self.requests.command_due(self.doc))
         self.command("exit 9\n")
         self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
-        self.assertEqual(figure.command_head(self.doc), "-")
+        self.assertEqual(self.ran_for(), "-")
         self.assertFalse(self.requests.command_due(self.doc))
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.assertTrue(self.requests.command_due(self.doc))
@@ -468,7 +485,7 @@ class WhenItRuns(CommandTree):
         self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
         self.addCleanup((self.figs / "go").touch)
         self.wait_for(self.figs / "started")
-        self.assertEqual(figure.command_head(self.doc), "abc1234")
+        self.assertEqual(self.ran_for(), "abc1234")
         self.assertTrue(figure.command_run_unfinished(self.doc))
         self.assertTrue(self.requests.command_due(self.doc))
         self.assertIsInstance(self.requests.build_async(self.doc), BuildBusy)

@@ -58,7 +58,7 @@ import {
   selectSection,
   setSectionSeen,
 } from '../platform/prefs.ts';
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 import {
   drawBanners,
   drawChips,
@@ -72,6 +72,7 @@ import {
 import { drawDocTabs, multiDoc } from '../documents/view-tabs.ts';
 import { setViewMode } from '../revisions/flow.ts';
 import { docTitle, switchDoc, viaDoc } from '../documents/flow-switch.ts';
+import { setLastPinsRevision } from '../documents/flow-polling.ts';
 import { noteNewPins } from '../documents/flow-updates.ts';
 import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
@@ -186,7 +187,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     reviewBefore = REVIEW_ALL;
   notePinChanges(openBefore, rows, dropped, gotoReview, (id) => restoreDroppedPin(id, loadPins));
   noteReviewChanges(reviewBefore, rows);
-  noteNewPins(rows); // others' new pins (documents/flow-updates.ts)
+  noteNewPins(rows, dropped); // others' new pins (documents/flow-updates.ts)
   setOpenAll(lists.openAll);
   setReviewAll(lists.reviewAll);
   setDoneAll(lists.doneAll);
@@ -244,33 +245,60 @@ function afterPins(read: () => void) {
 }
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
-// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
-/** Prepare both lists before advancing the sequence. A lost body leaves the last applied pair intact. */
+// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도], which goes by itself once
+// the light poll has read the list.
+// The reads of the list on their way, by their sequence: a newer one that is applied ends the older ones, whose failure
+// would be said of a list that is there.
+const LIST_READS = new Map<number, AbortController>();
+/** Read the list and the Trash and show them. Prepare both lists before advancing the sequence. A lost body leaves the
+ * last applied pair intact. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
+  const overtaken = new AbortController();
+  LIST_READS.set(seq, overtaken);
+  try {
+    return await readPins(seq, overtaken.signal);
+  } finally {
+    LIST_READS.delete(seq);
+  }
+}
+/** One read of the list, the seq-th of this page: whether it was applied. */
+async function readPins(seq: number, signal: AbortSignal) {
   // A replay needs the identity of every pin. A response with no readable body cannot establish absence.
   const identified = (pin: Pin) => Number.isSafeInteger(pin?.id);
   let rows: Pin[], dropped: Pin[];
   let lists, serverIds;
+  // A transport failure on either read stops the refresh and belongs on the list banner.
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '핀 읽기', // one read of the list to its reader: its own words read as a deletion that failed
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE, // the whole list is lost with it: on a thin line it stands behind a page picture or PDF.js
+      signal,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead: ReturnType<typeof readTrash> | undefined;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
       what: '핀 읽기',
       where: NOTICE_HOST.LIST,
+      signal,
       retry: () => {
         loadPins();
+      },
+      // Not before the server has read the pins, or one deleted in between would be in neither list; and not after they
+      // have come, which on a thin line is long, with the few bytes of the Trash behind whatever was asked for since.
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {}); // awaited below, unless the pins themselves do not come
       },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    // A transport failure on either read stops the refresh and belongs on the list banner.
-    const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
@@ -279,12 +307,15 @@ async function loadPins() {
     const listed = rows.filter((pin) => !DELETING.has(pin.id));
     lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    // the newest read is lost: the next light poll that is answered reads the list again, though its revision stands
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
+  for (const [older, read] of LIST_READS) if (older < seq) read.abort();
   SERVER_ACTIVE_PIN_IDS = serverIds;
   for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);

@@ -67,7 +67,7 @@ async function snippet(file: string, firstLine: number, lastLine: number, boxes 
         (boxes ? '&levels=1&boxes=1' : ''),
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
     expect: [400],
   });
   if (status !== 200 || isRefusal(data) || data.lo !== firstLine || data.hi !== lastLine) return null;
@@ -92,7 +92,7 @@ async function previousFrame(pin: Pin) {
       y1: (y + height) * info.pt_h,
     },
     silent: true,
-    wait: 2000,
+    within: 2000,
   });
   if (isRefusal(data) || data.pdf_build !== pin.pdf_build || data.page !== pin.page || data.file !== pin.file)
     return null;

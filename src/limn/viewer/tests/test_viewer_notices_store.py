@@ -18,11 +18,10 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_notices_store.py
 """
 
 import json
-import time
 import unittest
 
 from helpers import extract_js_fn, js_const, js_i18n, js_seam_wired, run_node
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 from helpers_notices import COUNT_CONFIRMS, SEEN, WATCH_ALERTS, NoticePage, node_or_skip
 
 # The store's functions, pulled from the served page as written, and the constants they read.
@@ -118,8 +117,19 @@ class NoticeStoreModel(unittest.TestCase):
         self.assertEqual(json.loads(run_node(script)), [])
 
 
+# The page's own six seconds from now, and from the next click: when they are over is in WINDOW_OVER.
+SIX_SECONDS = "setTimeout(()=>{window.WINDOW_OVER=performance.now();},6000);"
+SIX_SECONDS_FROM_CLICK = "document.addEventListener('click',()=>{%s},{once:true,capture:true})" % SIX_SECONDS
+
+
 class StoreFlows(NoticePage, BrowserBase):
     """Each regression of the second review, in the browser."""
+
+    def sent_after(self, page):
+        """The seconds from the end of the page's own six (SIX_SECONDS) to the first confirm it sends. A page that stood
+        still for a while, or a test that did, is late with both."""
+        page.wait_for_function("CONFIRMS.length>=1&&window.WINDOW_OVER", timeout=30000)
+        return page.evaluate("(CONFIRMED_AT[0]-WINDOW_OVER)/1000")
 
     def test_1_dismissing_the_last_message_under_the_mouse_leaves_no_hold(self):
         """Desktop: the mouse on the line dismisses its last message (the line hides) and moves away; a [확인] made
@@ -134,11 +144,9 @@ class StoreFlows(NoticePage, BrowserBase):
         page.click("#status [data-act=notice-x]")
         settle(page)
         page.mouse.move(700, 300)
-        page.evaluate("confirmPin(%d)" % pid)
+        page.evaluate("()=>{confirmPin(%d);%s}" % (pid, SIX_SECONDS))
         self.assertTrue(self.line_has(page, "확인"))
-        t0 = time.monotonic()
-        page.wait_for_function("CONFIRMS.length===1", timeout=9000)
-        self.assertLess(time.monotonic() - t0, 7.5)
+        self.assertLess(self.sent_after(page), 1.5)
 
     def test_2_a_pressed_save_undo_is_offered_nowhere_while_its_delete_is_out(self):
         """[되돌리기] on the save chip while the delete waits for the server: no other [되돌리기] for that pin anywhere
@@ -232,14 +240,12 @@ class StoreFlows(NoticePage, BrowserBase):
         page = self.view("desktop", init=SEEN + ";" + COUNT_CONFIRMS)
         page.evaluate("setSide(false)")
         page.mouse.move(700, 300)
-        page.evaluate("confirmPin(%d)" % pid)
-        t0 = time.monotonic()
+        page.evaluate("()=>{confirmPin(%d);%s}" % (pid, SIX_SECONDS))
         page.evaluate("for(let i=0;i<5;i++)lineNote('오류 '+i+' — 사유',NOTICE_KIND.ERR,null,{source:'burst '+i})")
         settle(page)
         self.assertTrue(page.evaluate("LINE.some(n=>!!n.gone)"))
         self.assertEqual(page.evaluate("CONFIRMS.length"), 0)
-        page.wait_for_function("CONFIRMS.length===1", timeout=9000)
-        self.assertGreater(time.monotonic() - t0, 5.0)
+        self.assertGreater(self.sent_after(page), -1.0)
 
     def review_pins(self, *los):
         """Pins by Alice on page 1 at lines lo, each closed by the agent (awaiting review); their ids."""
@@ -263,6 +269,7 @@ class StoreFlows(NoticePage, BrowserBase):
         settle(page)
         last = '#review-pins [data-id="%d"] [data-act=confirm]' % second
         bb = page.locator(last).bounding_box()
+        page.evaluate(SIX_SECONDS_FROM_CLICK)
         page.click(last)
         page.locator("#review-pins .nt-row").wait_for(state="visible")
         settle(page)
@@ -271,9 +278,7 @@ class StoreFlows(NoticePage, BrowserBase):
             [bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2],
         )
         self.assertTrue(under)  # the row was drawn under the resting pointer
-        t0 = time.monotonic()
-        page.wait_for_function("CONFIRMS.length===1", timeout=9000)
-        self.assertLess(time.monotonic() - t0, 7.5)
+        self.assertLess(self.sent_after(page), 1.5)
         settle(page)
         page.click('#review-pins [data-id="%d"] [data-act=confirm]' % first)
         row = page.locator("#review-pins .nt-row")
@@ -297,13 +302,11 @@ class StoreFlows(NoticePage, BrowserBase):
         page.evaluate("LINE.slice().forEach(n=>endNotice(n,false))")  # gone without the mouse: the line hides
         settle(page)
         page.mouse.move(box["x"] + 10, box["y"] + box["height"] / 2, steps=4)
-        page.evaluate("confirmPin(%d)" % pid)
+        page.evaluate("()=>{confirmPin(%d);%s}" % (pid, SIX_SECONDS))
         settle(page)
         self.assertTrue(page.evaluate("(()=>{const r=document.querySelector('#status .st-tx').getBoundingClientRect();"
                                       "return r.width>0;})()"))  # fmt: skip
-        t0 = time.monotonic()
-        page.wait_for_function("CONFIRMS.length===1", timeout=9000)
-        self.assertLess(time.monotonic() - t0, 7.5)
+        self.assertLess(self.sent_after(page), 1.5)
 
     def test_8_a_note_edit_does_not_clear_a_failed_append(self):
         """Desktop: appending to a pin's note fails; a later edit of that pin's note (the same URL, another intent)
@@ -390,10 +393,7 @@ class StoreFlows(NoticePage, BrowserBase):
                 settle(page)
                 page.evaluate("NOTICE_ACT_WAIT=150")
                 page.locator('[data-act="notice-act"][data-n="%d"]' % page.evaluate(retry)).first.click()
-                for _ in range(100):
-                    if len(drops) == 2:
-                        break
-                    page.wait_for_timeout(20)
+                until(page, lambda: len(drops) > 1)
                 self.assertEqual(len(drops), 2)
                 if moved:
                     page.focus("#btn-zoom-in")
@@ -626,6 +626,7 @@ class TrashRestore(NoticePage, BrowserBase):
         page.route(lambda url: "/api/pins?" in url or url.endswith("/api/pins"), lambda route: reloads.append(route))
         self.press(page, a)
         page.wait_for_function("()=>[...NOTICES.values()].some(n=>n.kind===NOTICE_KIND.ERR)")
+        until(page, lambda: reloads)
         page.wait_for_timeout(500)  # past the bound, the reload still held
         self.assertTrue(reloads)
         self.assertIsNone(page.evaluate(RESTORE_LATE, a))

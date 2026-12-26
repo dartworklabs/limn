@@ -35,6 +35,7 @@ from limn.sync import run as gitsync
 from limn.sync.rules import UpToDate
 
 from helpers_process import process_gone
+from helpers_time import longer_limits
 
 SRC = Path(gitrun.__file__).resolve().parents[1]
 
@@ -298,6 +299,11 @@ def comes(path: Path, within: float = 10.0) -> bool:
     return path.exists()
 
 
+def tells_pid(path: Path) -> bool:
+    """Whether a process has written its number to path."""
+    return path.is_file() and bool(path.read_text().strip())
+
+
 class GitOutcome(unittest.TestCase):
     """The tuple adapter preserves process output and normalizes execution failures."""
 
@@ -335,11 +341,14 @@ class GitOutcome(unittest.TestCase):
         helper, here a shell alias's sleep) end with it, and run_git raises TimeoutExpired without waiting for them."""
         with tempfile.TemporaryDirectory() as directory:
             pidfile = Path(directory) / "pid"
-            alias = "alias.hang=!sleep 20 & echo $! > %s; wait" % pidfile
-            started = time.monotonic()
-            with self.assertRaises(subprocess.TimeoutExpired):
-                gitrun.run_git(["--no-pager", "-c", alias, "hang"], directory, 1)
-            self.assertLess(time.monotonic() - started, 10)
+            alias = "alias.hang=!sleep 200 & echo $! > %s; wait" % pidfile
+            for limit in longer_limits(1):
+                started = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    gitrun.run_git(["--no-pager", "-c", alias, "hang"], directory, limit)
+                self.assertLess(time.monotonic() - started, limit + 9)
+                if tells_pid(pidfile):
+                    break
             pid = int(pidfile.read_text())
             self.addCleanup(kill_quietly, pid)
             self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
@@ -362,27 +371,45 @@ class GitOutcome(unittest.TestCase):
             (Path(directory) / "go").touch()
             self.assertTrue(comes(Path(directory) / "done"), "git died of what it had to say")
 
-    def test_a_long_git_answers_its_status_and_ends_when_told_to_or_out_of_time(self):
-        """git_until gives git's exit status. A git still at work when stop is set, when its time is up, or when it has
-        said nothing for longer than it may, is killed with every process it started and answers None at once, and so
-        does one that cannot start. One that goes on saying something is waited for."""
+    def test_a_long_git_answers_its_status_and_is_waited_for_while_it_talks(self):
+        """git_until gives git's exit status, and None for a git that cannot start. One that goes on saying something is
+        waited for, however short a silence it may keep."""
         with tempfile.TemporaryDirectory() as tmp:
             never = threading.Event()
             self.assertEqual(gitrun.git_until(never, ["init", "--quiet", "."], tmp, 30, 30), 0)
             self.assertEqual(gitrun.git_until(never, ["rev-parse", "--verify", "--quiet", "none"], tmp, 30, 30), 1)
             self.assertIsNone(gitrun.git_until(never, ["version"], Path(tmp) / "gone", 30, 30))
-            talks = "alias.talk=!for i in 1 2 3 4 5; do echo $i >&2; sleep 0.4; done"
-            self.assertEqual(gitrun.git_until(never, ["-c", talks, "talk"], tmp, 30, 1.5), 0)
-            for told, limit, silence in ((True, 60, 60), (False, 1, 60), (False, 60, 1)):
-                with self.subTest(told=told, limit=limit):
-                    pid_file, stop = Path(tmp) / ("pid-%s-%d" % (told, limit)), threading.Event()
-                    if told:
-                        threading.Timer(0.5, stop.set).start()
+            said = Path(tmp) / "said"  # a line for each second of the clock below, so it never runs on in silence
+            said.touch()
+            talks = 'alias.talk=!for i in 1 2 3 4 5; do echo $i >&2; echo $i >> "%s"; sleep 0.3; done' % said
+            seconds = mock.Mock(monotonic=lambda: float(len(said.read_text().splitlines())))
+            with mock.patch.object(gitrun, "time", seconds):
+                self.assertEqual(gitrun.git_until(never, ["-c", talks, "talk"], tmp, 30, 1.5), 0)
+
+    def test_a_long_git_told_to_stop_or_out_of_time_is_killed_with_all_it_started(self):
+        """A git still at work when stop is set, when its time is up, or when it has said nothing for longer than it may
+        answers None at once, and no process of it is left."""
+        for ended_by in ("stop", "time", "silence"):
+            with self.subTest(ended_by=ended_by), tempfile.TemporaryDirectory() as tmp:
+                pid_file, stop = Path(tmp) / "pid", threading.Event()
+                alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 600'" % pid_file
+
+                def stop_it(pid_file: Path = pid_file, stop: threading.Event = stop) -> None:
+                    """Set stop once git's process has told its number."""
+                    while not tells_pid(pid_file):
+                        time.sleep(0.02)
+                    stop.set()
+
+                if ended_by == "stop":
+                    threading.Thread(target=stop_it, daemon=True).start()
+                for short in longer_limits(1):
+                    limit, silence = short if ended_by == "time" else 300, short if ended_by == "silence" else 300
                     began = time.monotonic()
-                    alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
                     self.assertIsNone(gitrun.git_until(stop, ["-c", alias, "wait"], tmp, limit, silence))
-                    self.assertLess(time.monotonic() - began, 10)
-                    self.assertTrue(process_gone(int(pid_file.read_text())))
+                    self.assertLess(time.monotonic() - began, 40 if ended_by == "stop" else short + 9)
+                    if tells_pid(pid_file):
+                        break
+                self.assertTrue(process_gone(int(pid_file.read_text())))
 
     def test_a_long_git_does_not_outlive_limn(self):
         """A Limn that exits while such a git is at work takes it along, though nobody set stop."""

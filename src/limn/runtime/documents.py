@@ -113,14 +113,6 @@ class PairDecl(NamedTuple):
         return "%s=%s" % (self.source, self.translation)
 
 
-def pair_of(pairs: Sequence[PairDecl], doc_key: str) -> PairDecl | None:
-    """The pair the document keyed doc_key is a side of, or None. A document is in one pair only."""
-    for pair in pairs:
-        if doc_key in (pair.source, pair.translation):
-            return pair
-    return None
-
-
 @dataclass(frozen=True)
 class RunPaths:
     """The instance's run paths a document reads (limn.runtime.config.RunConfig.paths), fixed when the run starts: the
@@ -322,6 +314,54 @@ class FreshnessMemo:
             self._given = None
 
 
+@dataclass(frozen=True)
+class DrawnPages:
+    """The page images of one build: the name of the page folder that holds them, what drew them (compared, never read),
+    and what each page shows (limn.builds.pdf_page_parse.page_digests)."""
+
+    folder: str
+    drawn_by: object
+    shows: tuple[bytes | None, ...]
+
+
+class DrawnMemo:
+    """One document's memory of the pages its last render drew, so that the next draws only what looks otherwise. Only
+    this process's own: after a restart every page is drawn once. Used under the document's build lock."""
+
+    def __init__(self) -> None:
+        """Nothing was drawn yet."""
+        self.last: DrawnPages | None = None
+
+    def forget(self) -> None:
+        """Have the next render draw every page."""
+        self.last = None
+
+
+@dataclass(frozen=True)
+class GoodByproducts:
+    """The LaTeX byproducts a good build left, by their path below the build copy, with the recipe of the pages that
+    were on screen then (limn.builds.warm) and the signature of the manuscript that was built with them next."""
+
+    files: Mapping[str, bytes]
+    recipe: object
+    taken: bytes
+
+
+class GoodMemo:
+    """One document's memory of what a good build left, for the build after a failed one
+    (limn.builds.good_byproducts_service). Only this process's own, and used under the document's build lock."""
+
+    def __init__(self) -> None:
+        """Nothing is held."""
+        self.held: GoodByproducts | None = None
+        """Of the build that runs now, or of the last one when it failed."""
+
+    def take(self) -> GoodByproducts | None:
+        """What is held, which is then held no more."""
+        held, self.held = self.held, None
+        return held
+
+
 def _parts_below(root: Path, path: Path) -> tuple[str, ...] | None:
     """The parts of `path` below `root`, both with symlinks resolved, when it lies strictly inside; None when it is
     root itself, lies elsewhere or a path cannot be resolved."""
@@ -465,21 +505,24 @@ class Doc:
         build_command is the build command the instance owner set for a figure document (--doc-build), as the path
         relative to the manuscript tree it was given as - never resolved here: the build checks it again each time it
         runs it (limn.builds.figure.command_build). None: no command."""
-        self.key, self.name = key, name
+        self.key: str = key
+        self.name: str = name
         self.kind: DocKind = kind
-        self.apart = apart
+        self.apart: ApartPaths = apart
         self.build_command: Path | None = build_command
-        self._src, self._main, self.legacy = src, main, legacy
-        self.paths = paths
-        self.root = legacy if root is None else root
-        self.lock = lock or threading.Lock()
+        self._src: Path | None = src
+        self._main: Path | None = main
+        self.legacy: bool = legacy
+        self.paths: RunPaths = paths
+        self.root: bool = legacy if root is None else root
+        self.lock: threading.Lock = lock or threading.Lock()
         self.bstate = bstate if bstate is not None else fresh_build_state()
-        self.bstate_lock = bstate_lock or threading.Lock()
-        self.builds_lock = builds_lock or threading.Lock()
+        self.bstate_lock: threading.Lock = bstate_lock or threading.Lock()
+        self.builds_lock: threading.Lock = builds_lock or threading.Lock()
         self.holds_lock: threading.Lock = threading.Lock()
         self.mcache = list(mcache) if mcache is not None else [None, 0.0, 0.0]
-        self.mcache_lock = threading.Lock()
-        self.mcache_epoch = 0
+        self.mcache_lock: threading.Lock = threading.Lock()
+        self.mcache_epoch: int = 0
         # What limn.builds.source_mtime_store keeps beside the memo (it owns the rules; this is only where they live): when a
         # summary last asked for the manuscript mtime and when the manuscript watch last finished measuring it, both on
         # the clock that never goes back and both read and written under mcache_lock; and the lock one measurement of
@@ -489,15 +532,20 @@ class Doc:
         self.mcache_asked: float = float("-inf")
         self.mcache_watched: float = float("-inf")
         self.mcache_measuring: threading.Lock = threading.Lock()
-        self.input_sets = InputSetCache()
+        self.input_sets: InputSetCache = InputSetCache()
         self.freshness: FreshnessMemo = FreshnessMemo()
+        self.drawn: DrawnMemo = DrawnMemo()
+        self.good: GoodMemo = GoodMemo()
         # Set only at startup if this key's last publication belongs to another registration.
         # Keep the old folder for history, but show an empty one until pages.cur advances.
         self.withheld_pages: tuple[str, Path] | None = None
         registered = (paths.src, paths.main) if legacy else (src, main)
-        self._registered = (_resolved_once(registered[0]), _resolved_once(registered[1]))
+        self._registered: tuple[Path | None, Path | None] = (
+            _resolved_once(registered[0]),
+            _resolved_once(registered[1]),
+        )
         manuscript = _resolved_once(paths.src)
-        self._registered_manuscript = paths.src if manuscript is None else manuscript
+        self._registered_manuscript: Path = paths.src if manuscript is None else manuscript
 
     def write_fences(self) -> tuple[threading.Lock, ...]:
         """The locks this document's state writers hold while they write, in the order they take them: one build at a
@@ -707,7 +755,7 @@ def doc_by_key(docs: Sequence[Doc], key: object) -> Doc | None:
     return next((d for d in docs if d.key == key), None)
 
 
-def pin_doc_key(r: Mapping[str, Any], docs: Sequence[Doc]) -> str:
+def pin_doc_key(r: Mapping[str, object], docs: Sequence[Doc]) -> str:
     """The document key pin record r belongs to. A legacy record without a doc field (or with an empty or non-string
     one) is read as the first document's - never migrated by a write."""
     k = r.get("doc")

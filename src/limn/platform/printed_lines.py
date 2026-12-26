@@ -17,8 +17,10 @@ from pathlib import PurePath
 
 from limn.platform.copied_files import ReadWord, copied
 from limn.platform.kept_texts import beside_slide, lines_of_head
+from limn.platform.leftward_rows import read_leftwards
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
 from limn.platform.read_windows import TELLING, Bounds, Window, in_order
+from limn.platform.right_to_left import has_leftward, printed_rows, turned_stretches
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
@@ -317,7 +319,9 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
     """Where each of a page's words came from, None for one that no row or box of the record holds (the words of an image).
     record is the page's, and order that of the build's inputs."""
     out: list[WordLines | None] = [None] * len(words)
-    bounds, spots = Bounds(record, order), spotted(words, record)
+    rows = printed_rows(words) if any(has_leftward(word.text) for word in words) else []
+    record, rows = read_leftwards(record, words, rows)
+    bounds, spots = Bounds(record, order), spotted(words, record, turned_stretches(words, rows))
     others = _of_other_files(bounds, spots)
     for index, lines in chain(_entries(words, bounds, others), _read_back(words, bounds, others)):
         out[index] = lines

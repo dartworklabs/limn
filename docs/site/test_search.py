@@ -236,11 +236,11 @@ def test_installation_shows_one_system(browser: Browser, directory: Path, system
         page.goto((directory / "install.html").as_uri() + f"#{anchor}")
         expect(debian).to_have_attribute("aria-selected", "true")
         # The tab that names the system is in sight, not under the page's fixed head, once the page has scrolled there.
-        page.wait_for_timeout(600)
-        assert debian.evaluate(
+        page.wait_for_function(
             "tab => { const r = tab.getBoundingClientRect();"
-            " return tab.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }"
-        ), size
+            " return tab.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }",
+            arg=debian.element_handle(),
+        )
     page.close()
 
 

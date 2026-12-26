@@ -37,10 +37,10 @@ class HTTPError(Exception):
     def __init__(self, code: int, msg: str, *, reason: str, page: PageRef | None = None, **extra: object) -> None:
         """Keep the status, the reason, the JSON body (error, reason, then extra in order) and the optional page reference."""
         super().__init__(msg)
-        self.code = code
+        self.code: int = code
         self.reason: str = reason
         self.body: dict[str, object] = dict({"error": msg, "reason": reason}, **extra)
-        self.page = page
+        self.page: PageRef | None = page
 
 
 class InputRejected(NamedTuple):

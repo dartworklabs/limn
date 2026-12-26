@@ -96,16 +96,18 @@ class MarkdownHistory(AccessBase):
         self.assertEqual(self.subjects("nt")[:3], ["before\x85after", "before\u2029after", "before\u2028after"])
 
     def test_the_rows_are_the_commits_git_lists_whatever_their_texts_hold(self):
-        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one. The ids
-        of the answer are those git lists for the file, and each text is as written."""
-        self.git("config", "user.name", "Alice\rKim")
+        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one, and a
+        separator character in either moves no text into another field. The ids of the answer are those git lists for
+        the file, and each text is as written."""
+        self.git("config", "user.name", "Alice\r\x1fKim")
         self.md.write_text("carriage return\n", encoding="utf-8")
         self.commit("before\rafter\r\x1fmore", ".")
         code, body = self.call("GET", "/api/revisions?doc=nt")
         self.assertEqual(code, 200, body)
         self.assertEqual([r["id"] for r in body["revisions"]], self.git("rev-list", "HEAD", "--", "plan.md").split())
         newest = body["revisions"][0]
-        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\rKim"))
+        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\r\x1fKim"))
+        self.assertEqual(newest["time"], self.git("log", "-1", "--format=%cI").strip())
 
     def test_a_commit_whose_texts_are_not_utf_8_is_listed(self):
         """A commit in an old encoding git cannot turn into UTF-8 does not close the history: its bytes that are not

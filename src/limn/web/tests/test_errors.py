@@ -29,11 +29,12 @@ from limn.pins.location.service import PinLocationService
 from limn.platform.diagnostics import BoundedDiagnostics
 from limn.revisions import refusal_values
 from limn.revisions.answer import RANGE_REJECTIONS, REVISION_FAILURES, SCOPE_REJECTIONS, scope_http_error
+from limn.revisions.jobs import UNEXPECTED_FAILURE
 from limn.security.access import Principal
 from limn.security.application import SecurityApplication
 from limn.security.guidance import UNAUTHENTICATED
 from limn.web import handler as web_handler
-from limn.web.errors import HTTPError, InputRejected
+from limn.web.errors import HTTPError, InputRejected, error_page_html
 
 from helpers import UI_EN, extract_js_fn, js_const, ps, req, run_node, set_config, split_resp
 from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk_to, token_create
@@ -132,13 +133,14 @@ def input_rejections(tree):
 @functools.cache
 def emitted_reasons():
     """Every reason code the server can put in an error body or error status: HTTPError reason= literals, the
-    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables and error
-    dict literals."""
+    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables, a
+    comparison's UNEXPECTED_FAILURE and error dict literals."""
     codes = (
         {reason for _, _, reason in SCOPE_REJECTIONS.values()}
         | {reason for _, _, reason in RANGE_REJECTIONS.values()}
         | {reason for _, reason in REVISION_FAILURES.values()}
         | {reason for _, reason in PICK_REFUSALS.values()}
+        | {UNEXPECTED_FAILURE.reason}
     )
     for _, tree in parsed():
         codes |= {c for _, r in http_error_calls(tree) + input_rejections(tree) for c in _codes(r)}
@@ -541,8 +543,9 @@ class ErrorPage(AccessBase):
             self.assertIn(want, text)
             self.assertIn("carol@example.com", text)
             self.assertNotIn('{"error"', text)
-        code, hdrs, _ = split_resp(talk_to(ps, req("GET", "/api/pins", b"", CAROL)))
-        self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"))  # the API stays JSON
+        for path, headers in (("/api/pins", dict(CAROL, Accept="text/html")), ("/", CAROL)):  # the rest stays JSON
+            code, hdrs, _ = split_resp(talk_to(ps, req("GET", path, b"", headers)))
+            self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"), path)
 
     def test_the_instance_default_language_beats_the_browser_language(self):
         """--ui-lang ko: an English browser refused at GET / reads the Korean page (the viewer's own order)."""
@@ -551,6 +554,22 @@ class ErrorPage(AccessBase):
             talk_to(ps, req("GET", "/", b"", dict(CAROL, **{"Accept": "text/html", "Accept-Language": "en-US"})))
         )
         self.assertIn("이 뷰어의 멤버가 아닙니다", body.decode("utf-8"))
+
+    def test_a_page_says_each_thing_once_and_offers_the_other_language(self):
+        """A refusal with a page of its own has a heading and a hint; any other has its status and the error text.
+        Neither leaves an empty paragraph, and both link to the page in the other language, named in that language."""
+        named = HTTPError(403, "raw", page=("not-allowed", {"login": "bob@example.com"}), reason="not_allowed")
+        plain = HTTPError(400, "a < b", reason="bad_query")
+        silent = HTTPError(400, "", reason="bad_query")
+        for lang, link in (("ko", '<a href="/?lang=en">English</a>'), ("en", '<a href="/?lang=ko">한국어</a>')):
+            for error, details, paragraphs in ((named, [], 2), (plain, ["a &lt; b"], 2), (silent, [], 1)):
+                with self.subTest(lang=lang, error=error):
+                    page = error_page_html(error, lang, {})
+                    self.assertEqual(re.findall(r'<p class="d">(.*?)</p>', page), details)
+                    self.assertEqual(len(re.findall(r"<p[ >]", page)), paragraphs)
+                    self.assertNotRegex(page, r"<p[^>]*></p>|None")
+                    self.assertIn("<p>%s</p></body>" % link, page)
+                    self.assertNotIn("raw", page)
 
     def test_page_escapes_the_login(self):
         set_config(members_only=True)

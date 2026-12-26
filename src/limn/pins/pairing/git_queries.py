@@ -358,58 +358,30 @@ def _hunk(
 
 
 class _HunkReader:
-    """One hunk of a diff as it is read: the old and new lines it is at, and the run of removed and added lines not yet
-    given to _hunk. A line of context (git may give some inside a hunk: diff.interHunkContext) ends a run."""
+    """One hunk of a diff as it is read. _DIFF asks for no line of context, not even between two hunks, so the lines a
+    hunk removes stand before those it adds and nothing else is in it."""
 
     def __init__(self, found: _Found, file: FileRel | None, old: int, old_n: int, new: int, new_n: int) -> None:
         """A hunk whose header says old,old_n and new,new_n (a count of 0 names the line before)."""
         self.found: _Found = found
         self.file: FileRel | None = file
-        self.minus: int = old_n  # old lines still to come
-        self.plus: int = new_n  # new lines still to come
-        self.old_at: int = old if old_n > 0 else old + 1  # the next old line
-        self.new_at: int = new if new_n > 0 else new + 1  # the next new line
-        self.run_old: int = self.old_at  # where the run not yet given to _hunk starts
-        self.run_new: int = self.new_at
+        self.at: tuple[int, int, int, int] = (old, old_n, new, new_n)
         self.removed: list[str] = []
         self.added: list[str] = []
 
     def open(self) -> bool:
         """Whether the hunk has lines still to come."""
-        return self.minus > 0 or self.plus > 0
+        _, old_n, _, new_n = self.at
+        return len(self.removed) < old_n or len(self.added) < new_n
 
     def take(self, line: str) -> None:
-        """Read the hunk's next output line."""
-        if line.startswith("\\"):
-            return
-        if line.startswith("-") and self.minus > 0:
+        """Read the hunk's next output line, and give the hunk to _hunk with its last one."""
+        if line.startswith("-"):
             self.removed.append(line[1:])
-            self.old_at, self.minus = self.old_at + 1, self.minus - 1
-        elif line.startswith("+") and self.plus > 0:
+        elif line.startswith("+"):
             self.added.append(line[1:])
-            self.new_at, self.plus = self.new_at + 1, self.plus - 1
-        elif line.startswith(" ") and self.minus > 0 and self.plus > 0:
-            self.flush()
-            self.old_at, self.minus = self.old_at + 1, self.minus - 1
-            self.new_at, self.plus = self.new_at + 1, self.plus - 1
-            self.run_old, self.run_new = self.old_at, self.new_at
-        else:
-            self.minus = self.plus = 0
-        if not self.open():
-            self.flush()
-
-    def flush(self) -> None:
-        """Give the run read so far to _hunk, with -U0's header for it."""
-        if self.file is not None and (self.removed or self.added):
-            old_n, new_n = len(self.removed), len(self.added)
-            at = (
-                self.run_old if old_n else self.run_old - 1,
-                old_n,
-                self.run_new if new_n else self.run_new - 1,
-                new_n,
-            )
-            _hunk(self.found, self.file, at, self.removed, self.added)
-        self.removed, self.added = [], []
+        if self.file is not None and not self.open():
+            _hunk(self.found, self.file, self.at, self.removed, self.added)
 
 
 def _read_diff(repo: Repository, out: str, files: Sequence[FileRel]) -> Changed:

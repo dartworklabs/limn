@@ -38,6 +38,7 @@ from limn.sync.undo_service import before_merge, undo_merge
 from helpers import Base, needs_tex, ps, set_config
 from helpers_authority import post_authority
 from helpers_old_git import old_git
+from helpers_time import longer_limits
 
 GITSYNC_PY = Path(gitsync.__file__)
 A, B = "a" * 40, "b" * 40
@@ -84,6 +85,8 @@ class RealRepository(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.bare = self.root / "upstream.git"
         self._run(["git", "init", "--quiet", "--bare", str(self.bare)], self.root)
+        # git packs the upstream's objects behind a push that brought many, and a clone that copies them then fails.
+        self._run(["git", "config", "receive.autogc", "false"], self.bare)
         seed = self.root / "_seed"
         self._run(["git", "clone", "--quiet", str(self.bare), str(seed)], self.root)
         self._configure(seed)
@@ -792,6 +795,35 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
         self.assertEqual(self._changes(d), "")
 
+    def test_a_figure_git_can_neither_read_nor_write_keeps_no_other_file_back(self):
+        """The upstream changes figures whose filter now fails both ways: git gives up a whole list of files at the first
+        of them, when it reads them and when it writes them. The texts beside them are put back all the same."""
+        d, other, works = self._clone("c23"), self._clone("figures"), self.root / "filter"
+        works.touch()
+        for at in (d, other):
+            for way in ("smudge", "clean"):
+                self._run(["git", "config", f"filter.far.{way}", "test -e ../filter && cat"], at)
+            self._run(["git", "config", "filter.far.required", "true"], at)
+        (other / ".gitattributes").write_text("*.dat filter=far\n", encoding="utf-8")
+        for name in ("a.txt", "b.dat", "c.dat", "gone.txt"):
+            (other / name).write_text("old\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        self._run(["git", "pull", "--quiet", "--ff-only"], d)
+        for path in d.glob("*.*"):
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        self._run(["git", "update-index", "--refresh"], d)  # so that git tells by the time that c.dat is as it was
+        for name in ("a.txt", "b.dat", "c.dat"):
+            (other / name).write_text("theirs\n", encoding="utf-8")
+        (other / "gone.txt").unlink()
+        self._run(["git", "commit", "--quiet", "-am", "new figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        works.unlink()
+        self.assertEqual(pull(d, True, gitrun.git).reason, "merge_failed")
+        self.assertEqual([(d / name).read_text(encoding="utf-8") for name in ("a.txt", "gone.txt")], ["old\n"] * 2)
+        self.assertEqual(self._changes(d), " D b.dat\n")
+
     def test_a_file_of_a_person_outlives_a_merge_that_breaks_off(self):
         """What the merge did not write is nobody's to put back: a file that lay in the way with the upstream's very
         text, and one saved over the merge's while it was at work."""
@@ -866,15 +898,23 @@ class RealRepository(unittest.TestCase):
         the next pull then goes through."""
         d = self._clone("c21")
         new = self._slow_to_check_out(d)
+        goes_on, half_way = Path(self.tmp.name) / "goes-on", Path(self.tmp.name) / "half-way"
+        smudge = "if [ %%f = b.dat ]; then touch '%s'; while [ -e '%s' ] && [ ! -e '%s' ]; do sleep 0.05; done; fi; cat"
+        self._run(["git", "config", "filter.slow.smudge", smudge % (half_way, half_way, goes_on)], d)
         before = self._head(d)
+        for limit in longer_limits(1.5):
 
-        def hurried(args, cwd, timeout=30):
-            """The real git, whose merge has time for one file of the three."""
-            return gitrun.git(args, cwd, timeout=1.5 if "merge" in args else timeout)
+            def hurried(args, cwd, timeout=30, limit=limit):
+                """The real git, whose merge writes one file of the three and stands still in the second."""
+                return gitrun.git(args, cwd, timeout=limit if "merge" in args else timeout)
 
-        self.assertEqual(pull(d, True, hurried), PullFailed("merge_timeout", before))
-        self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+            self.assertEqual(pull(d, True, hurried), PullFailed("merge_timeout", before))
+            self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+            if half_way.exists():
+                break
+            (d / ".git" / "index.lock").unlink(missing_ok=True)
         (d / ".git" / "index.lock").unlink()
+        goes_on.touch()
         self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
 
     def test_a_merge_stopped_after_it_moved_the_branch_keeps_its_files(self):

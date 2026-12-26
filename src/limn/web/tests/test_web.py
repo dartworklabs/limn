@@ -468,7 +468,7 @@ class Answers(unittest.TestCase):
     def test_a_build_pdf_that_cannot_be_served(self):
         """A named build is pdf_build_gone, no name is pdf_missing; the body names the build on screen."""
         self.assert_refused(
-            lambda: builds_http.pdf_gone("pages-1", "pages-2", str),
+            lambda: builds_http.pdf_gone("pages-1", "pages-2"),
             404,
             {
                 "error": "그 빌드의 PDF 가 없습니다: pages-1",
@@ -478,7 +478,7 @@ class Answers(unittest.TestCase):
             },
         )
         self.assert_refused(
-            lambda: builds_http.pdf_gone("", "pages-2", str),
+            lambda: builds_http.pdf_gone("", "pages-2"),
             404,
             {
                 "error": "그 빌드의 PDF 가 없습니다: ",

@@ -33,11 +33,11 @@ TYPST_WORK = ".typst-"  # how the name of a build's working folder in the docume
 INSTALL = "Install the matching limn-typst on PATH with cargo install --locked --path typst"
 
 
-def mapped_signature(doc: Manuscript, state: Path) -> bytes:
-    """Names and stat signatures detect edits, replacements, additions and removals without hashing contents."""
+def mapped_signature(doc: Manuscript, state: Path, kept: source_list_queries.KeptFolders | None = None) -> bytes:
+    """Names and stat signatures detect edits, replacements, additions and removals without hashing contents. kept is
+    what the manuscript watch knows of the folders (source_list_queries.snapshot_stats)."""
     digest = hashlib.sha256()
-    for name, entry in source_list_queries.iter_sources(doc, doc.src, state, keep_apart=True):
-        st = entry.stat(follow_symlinks=False)
+    for name, st in sorted(source_list_queries.snapshot_stats(doc, state, kept).items()):
         digest.update(repr((name, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)).encode())
     return digest.digest()
 

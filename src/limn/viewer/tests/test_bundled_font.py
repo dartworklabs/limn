@@ -23,7 +23,7 @@ from limn.viewer import assemble
 from helpers import HTML, Base, add_pin, ps, req, split_resp
 from helpers_access import ALICE, actor
 from helpers_authority import post_authority
-from helpers_browser import BrowserBase, booted, settle, until, watch_idle
+from helpers_browser import KEPT_AND_REAL, BrowserBase, booted, settle, until, watch_idle
 
 FONT_DIR = assemble.default_pretendard_dir()
 # The files of the folder that are not slices: the record of where they come from, their license, the slices' hashes and
@@ -225,16 +225,6 @@ MEASURED = """() => {const f = document.querySelector('#more-foot').style;
   return {bar: ['bar-sel-icon', 'bar-snug', 'bar-tight'].filter(c => document.querySelector('#bar1').classList.contains(c)),
     select: document.querySelector('#btn-select').style.getPropertyValue('--sel-w'),
     foot: ['--ink-word', '--ink-ver'].map(k => f.getPropertyValue(k))};}"""
-# The heights the cards the browser skips stand at (--card-h), and those they have once drawn, in whole pixels.
-KEPT_AND_REAL = """() => {const far = [...document.querySelectorAll('#list .pin.card.lazy')];
-  const kept = far.map(card => Math.round(parseFloat(card.style.getPropertyValue('--card-h'))));
-  const inner = card => {const s = getComputedStyle(card);
-    return card.getBoundingClientRect().height - ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
-      .reduce((sum, side) => sum + parseFloat(s[side]), 0);};
-  far.forEach(card => card.classList.remove('lazy'));
-  const real = far.map(card => Math.round(inner(card)));
-  far.forEach(card => card.classList.add('lazy'));
-  return [kept, real];}"""
 # A line of Hangul and Latin as long as a document name, and its width in the sans stack at the interface's 12px and at a
 # hundred times that, where rounding an advance to a pixel changes the line by less than a part in a thousand.
 ADVANCE_TEXT = "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본 Response to reviewers"

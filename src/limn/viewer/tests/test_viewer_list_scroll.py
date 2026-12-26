@@ -29,7 +29,7 @@ from limn.security.access import LOCAL_ACTOR
 from helpers import add_pin, edit_pin, ps, record_of
 from helpers_access import ALICE, actor
 from helpers_authority import post_authority
-from helpers_browser import BrowserBase, settle
+from helpers_browser import KEPT_AND_REAL, BrowserBase, settle, until
 from helpers_trace import SCROLL_ADDING_FONTS, laid_out, traced
 
 DESKTOP = {"viewport": {"width": 1400, "height": 850}}
@@ -77,6 +77,43 @@ HEIGHTS = """() => {const cs = [...document.querySelectorAll('#list .pin.card')]
   cs.forEach(c => { c.style.contentVisibility = 'visible'; }); const drawn = cs.map(c => c.getBoundingClientRect().height);
   cs.forEach(c => { c.style.contentVisibility = ''; });
   return cs.map((c, i) => [c.dataset.id, at[i], drawn[i]]).filter(r => Math.abs(r[1] - r[2]) > 0.01);}"""
+
+
+# An IntersectionObserver whose reports can be held on their way (__held, a list while they are): what a browser has queued
+# for an observer still comes after disconnect(), unless takeRecords() took it.
+HELD_REPORTS = """(() => {const Real = IntersectionObserver; window.__held = null;
+  window.IntersectionObserver = class extends Real {
+    constructor(said, options) {const queue = [];
+      super(entries => {queue.push(...entries); const say = () => {if (queue.length) said(queue.splice(0), this);};
+        if (window.__held) window.__held.push(say); else say();}, options);
+      this.queue = queue;}
+    takeRecords() {return [...this.queue.splice(0), ...super.takeRecords()];}};})()"""
+
+
+class ReportsOnTheirWay(BrowserBase):
+    """A list short enough to be laid out as one, whose cards change their height."""
+
+    WHO = ALICE
+
+    def test_a_report_from_before_the_cards_changed_does_not_bring_the_old_heights_back(self):
+        """The observer has seen the cards, and the font comes in before it says so: each card out of view then stands at
+        the height it has in the new font, not at the one the late report tells."""
+        for at in range(30):
+            place = {"file": str(self.main), "lo": 3 + at, "hi": 4 + at, "page": 1 + at % 2}
+            add_pin({**place, "note": "%s (%d)" % (NOTES[1], at)}, actor(ALICE))
+        page = self.open(30, init=HELD_REPORTS)
+        until(page, "document.querySelectorAll('#list .pin.card.lazy').length > 10")
+        before, _ = page.evaluate(KEPT_AND_REAL)
+        page.evaluate("__held = []; lazyAgain()")
+        until(page, "__held.length > 0")
+        page.evaluate("""() => {const look = new CSSStyleSheet(); look.replaceSync('#list .pin.card *{line-height:40px!important}');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, look];
+          lazyAgain(); const late = __held; __held = null; late.forEach(say => say());}""")
+        until(page, "document.querySelectorAll('#list .pin.card.lazy').length > 10")
+        settle(page)
+        kept, real = page.evaluate(KEPT_AND_REAL)
+        self.assertEqual(kept, real)
+        self.assertGreater(min(kept), max(before))
 
 
 class ManyCardsWhileThePdfScrolls(BrowserBase):

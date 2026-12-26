@@ -11,7 +11,7 @@ from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
-from limn.sync.rules import Json, deferred
+from limn.sync.rules import Status, deferred
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
@@ -60,7 +60,7 @@ class SyncService:
     context: Callable[[], SyncContext]
 
     @contextlib.contextmanager
-    def checkout(self) -> Generator[Json]:
+    def checkout(self) -> Generator[dict[str, object]]:
         """A LaTeX build's pull record, shared briefly across documents of one manuscript, held while the build reads
         HEAD and copies the checkout (run.held_checkout: with several documents no other pull moves the checkout until
         the block ends). Its fast-forward may bring a figure document's source too: once the block ends, every figure
@@ -69,7 +69,7 @@ class SyncService:
         unexpectedly), which then still propagates: the pull happened either way. If starting them fails too, that
         failure is warned on stderr and the block's exception is the one raised."""
         c = self.context()
-        pulled: Json | None = None
+        pulled: dict[str, object] | None = None
         try:
             with run.held_checkout(
                 c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing)
@@ -87,12 +87,12 @@ class SyncService:
         if record.get("state") in ("ok", "up_to_date"):
             run.start_due_commands(c.docs, c.command_due, c.start_build)
 
-    def status(self) -> Json:
+    def status(self) -> Status:
         """The current remote main watch status for GET /api/meta."""
         c = self.context()
         return c.watch.status(c.docs, c.enabled, c.last_failed, c.built_head)
 
-    def once(self) -> Json:
+    def once(self) -> Status:
         """Pull remote main once and start builds for documents left behind."""
         c = self.context()
         return c.watch.once(
@@ -109,7 +109,7 @@ class SyncService:
             last_failed=c.last_failed,
         )
 
-    def refresh_watched(self, key: str) -> Json:
+    def refresh_watched(self, key: str) -> Status:
         """Bring the files of the document keyed `key` up to date before a close of one of its pins is announced
         (docs/handbook/api.md §닫을 때 사유 남기기), all within c.refresh_budget seconds: one watch round now with the
         periodic check's rules (fast-forward only, main only, a clean tree; nothing at all without --git-pull), which

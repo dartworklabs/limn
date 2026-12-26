@@ -62,16 +62,6 @@ from limn.pins.pairing.model import (
     Worktree,
 )
 
-
-@dataclass(frozen=True)
-class LagComputed:
-    """What one computation found: the repository it read (None when there is none to read), and the rows or why
-    there are none."""
-
-    repo: Repository | None
-    outcome: tuple[LagRow, ...] | LagError
-
-
 DIFF_WORKERS = 4  # base diffs one computation runs at a time
 # The newest edits of a file looked through for the one that took lines out of a block: a diff each, as BASES_MAX.
 EDITS_MAX = 256
@@ -157,29 +147,6 @@ class KeptHistory:
         return {base: kept[key, base] if (key, base) in kept else found[base] for base in bases}
 
 
-def compute_lag(
-    alignment: Alignment,
-    source: Mapping[FileRel, Sequence[SourceLine]],
-    translation: Mapping[FileRel, Sequence[SourceLine]],
-    root: Path,
-    history: KeptHistory,
-    budget: Budget,
-    split: SplitFile,
-    git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
-) -> LagComputed:
-    """The lag list of an alignment whose documents read the files source and translation (each file's lines, as the
-    alignment read them), in the manuscript tree root (module docstring). split gives an old version's blocks. git_lines is both documents' ReadDoc.git_lines;
-    None when git counts the lines of every file alike."""
-    repo = git_queries.repository(root, budget)
-    match repo:
-        case str() as error:
-            return LagComputed(None, error)
-        case Repository():
-            pass
-    outcome = rows_in(repo, alignment, source, translation, history, budget, split, git_lines)
-    return LagComputed(repo, outcome)
-
-
 def rows_in(
     repo: Repository,
     alignment: Alignment,
@@ -190,7 +157,9 @@ def rows_in(
     split: SplitFile,
     git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
 ) -> tuple[LagRow, ...] | LagError:
-    """compute_lag's work once the repository is known (repo, read by git_queries.repository)."""
+    """The lag list of an alignment whose documents read the files source and translation (each file's lines, as the
+    alignment read them), in the manuscript's repository repo (module docstring). split gives an old version's blocks.
+    git_lines is both documents' ReadDoc.git_lines; None when git counts the lines of every file alike."""
     counted = git_lines or {}
     files_s, files_t = list(source), list(translation)
     known = git_queries.tracked(repo, files_s, budget)

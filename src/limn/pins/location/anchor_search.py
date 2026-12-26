@@ -11,6 +11,7 @@ from limn.pins.location.line_anchors import anchor_offset, partial_key
 from limn.pins.location.line_diff import Passage
 from limn.pins.location.tex_lines import strip_comment
 from limn.pins.location.tex_words import TokenWeights, score_range
+from limn.platform.text import without_mark
 
 #
 # After a restart, for a pin matched on another version, a lost pin or a moved checkout there is no copy to diff
@@ -172,10 +173,11 @@ def _stands_as_it_was(shape: _Shape, lo: int, hi: int, nlines: Sequence[str]) ->
 
 
 def anchor_text(value: object) -> str:
-    """An anchor line as stored, or "" for a value that is not a string."""
+    """An anchor line as stored, without the byte order mark that releases through 0.8.3 stored with a file's first line,
+    or "" for a value that is not a string."""
     match value:
         case str():
-            return value
+            return without_mark(value)
         case object():
             return ""
 

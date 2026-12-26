@@ -139,6 +139,7 @@ function readSpot(force?: boolean) {
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
+  if (!force && spot && spot.off !== null && Math.abs(pane.scrollTop - spot.top) < 1) return; // held (holdPlace)
   const top = pane.getBoundingClientRect().top,
     element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
@@ -157,6 +158,39 @@ function readSpot(force?: boolean) {
     sel: isChosenSeen(),
     again: false,
   });
+}
+// Keeps a place that lies past what its element shows so far as the spot, by its px: the view of a reload, read inside a
+// diagram or an image that is not drawn yet - its source or an empty box, shorter, stands there. Read off the screen
+// now, the place would count as past the element's end, and go on by the element's whole growth. So too a place the
+// document is too short to be scrolled to yet, near its end. It is held until the element has grown over it
+// (keepReadingSpot) or the pane is scrolled (readSpot). Answers whether it is held: not when the element holds the place
+// already, nor when the pane stands elsewhere without being at its end.
+function holdPlace(place: ReadingPlace) {
+  const column = $('#md'),
+    line = lineNow(place),
+    element = line ? elementForLine(line, place.key) : null;
+  if (!column || !element || !isColumnShown() || !carriesLine(element, line)) return false;
+  const pane = $('#left'),
+    rect = element.getBoundingClientRect(),
+    into = pane.getBoundingClientRect().top - rect.top;
+  const isThere = Math.abs(into - place.off) < 1,
+    isAtEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  if (isThere ? place.off <= rect.height : place.off < into || !isAtEnd) return false;
+  setReadingSpot({
+    doc: DOC,
+    w: column.getBoundingClientRect().width,
+    top: pane.scrollTop,
+    el: element,
+    line,
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: lineKey(element),
+    frac: 1,
+    past: place.off - rect.height,
+    off: place.off,
+    sel: isChosenSeen(),
+    again: false,
+  });
+  return true;
 }
 // The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
 // that line (elementForLine). null: the very top.
@@ -220,13 +254,14 @@ function keepReadingSpot() {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
-      into =
-        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
+      isPx = spot.off !== null && (!spot.w || spot.w === width), // px of another width say nothing
+      into = !line || carriesLine(element, line) ? (isPx ? spot.off || 0 : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
   if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
-  readSpot(true);
+  if (spot.off === null || !holdPlace({ line: spot.line, off: spot.off, key: spot.key, lines: spot.lines }))
+    readSpot(true);
 }
 // Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
 // its alt text (onImageLoad, onImageError): the spot is put back as after a reflow (keepReadingSpot), one model for
@@ -390,6 +425,7 @@ export {
   refreshMovedSpot,
   goOnToHeading,
   putSpotBack,
+  holdPlace,
   goToHeading,
   lineElementAt,
   lineElements,

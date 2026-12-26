@@ -275,10 +275,6 @@ class PairService:
         self._lag_wanted: set[str] = set()
         self._history: KeptHistory = KeptHistory()
 
-    def declared(self) -> Sequence[PairDocs]:
-        """The declared pairs, in declared order."""
-        return self._pairs()
-
     def pair_for(self, doc_key: str) -> PairDocs | None:
         """The pair the document keyed doc_key is a side of, or None."""
         return next((p for p in self._pairs() if doc_key in (p.decl.source, p.decl.translation)), None)
@@ -419,19 +415,6 @@ class PairService:
         if brief is None:
             raise RuntimeError("the document %s is in no pair" % doc_key)
         return PairView(brief, counts, lag)
-
-    def blocks(self, doc_key: str) -> BlockCounts | None:
-        """How many bundles of each level the alignment of the pair of the document keyed doc_key holds, aligning it
-        now when no remembered alignment is about today's files (aligned); all zero when it cannot be aligned (too
-        large, unreadable). None when the document is in no pair."""
-        pair = self.pair_for(doc_key)
-        if pair is None:
-            return None
-        match self.aligned(pair):
-            case Aligned() as now:
-                return blocks_by_level(now.alignment)
-            case TooLarge() | Unreadable():
-                return BlockCounts(Count(0), Count(0), Count(0))
 
     def set_link(self, pair: PairDocs, linked: bool, authority: object, doc: Doc) -> LinkOutcome:
         """Switch pair's link to linked for POST /api/pair-link on doc (spec §2 쓰기), as authority (its login and name
@@ -773,13 +756,15 @@ class PairService:
         return None if place is None else PinPlace(DocKey(other), place)
 
     def _rel(self, pin: Pin, span: LineSpan) -> FileRel | None:
-        """A line pin's file below the manuscript root: its stored file_rel, else its stored path (span.file) made
-        relative to the root, else None."""
-        if pin.core.file_rel:
-            return FileRel(pin.core.file_rel)
+        """A line pin's file below the manuscript root: its stored path (span.file) made relative to the root, else, when
+        the manuscript was somewhere else then, its stored file_rel, else None. A file_rel that the path does not end
+        with is of a file the pin has left."""
         try:
             return FileRel(Path(span.file).relative_to(self._root()).as_posix())
         except ValueError:
+            kept = Path(pin.core.file_rel or "").parts
+            if pin.core.file_rel and Path(span.file).parts[-len(kept) :] == kept:
+                return FileRel(pin.core.file_rel)
             return None
 
     def _read_links(self) -> LinkFile:

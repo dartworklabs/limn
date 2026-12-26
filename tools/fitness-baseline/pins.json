@@ -63,12 +63,12 @@
   },
   "pins/lifecycle/rules.py": {
     "role-imports": 1,
-    "isinstance": 9,
+    "isinstance": 8,
     "primitive": 26
   },
   "pins/lifecycle/service.py": {
     "role-imports": 4,
-    "isinstance": 12
+    "isinstance": 11
   },
   "pins/listing/http.py": {
     "role-imports": 1
@@ -203,7 +203,7 @@
   },
   "pins/record.py": {
     "role-unknown": 1,
-    "isinstance": 22
+    "isinstance": 21
   },
   "pins/retention.py": {
     "role-unknown": 1

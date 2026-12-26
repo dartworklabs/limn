@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
-from limn.platform.text import name_among, split_lines, split_lines_with_ends
+from limn.platform.text import name_among, split_lines, split_lines_with_ends, without_mark
 from limn.revisions.needs import LocatedPin
 from limn.revisions.refusal_values import PinNotInDoc
 
@@ -26,14 +26,16 @@ _U0_HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
 def _norm(line: str) -> str:
-    """Collapse whitespace exactly as stored pin anchors do."""
-    return " ".join(line.split())
+    """Collapse whitespace and leave out a byte order mark exactly as stored pin anchors do."""
+    return " ".join(without_mark(line).split())
 
 
-def _find_line(lines: Sequence[str], needle: object, near: int) -> int | None:
-    """Return the nearest one-based exact or stable-prefix anchor match."""
-    if not isinstance(needle, str) or not needle:
+def _find_line(lines: Sequence[str], needle: str, near: int) -> int | None:
+    """Return the nearest one-based exact or stable-prefix anchor match, the needle read without the byte order mark
+    that releases through 0.8.3 stored with a file's first line."""
+    if not needle:
         return None
+    needle = without_mark(needle)
     candidates = [index for index, text in enumerate(lines) if text == needle]
     key = needle[:40] if len(needle) >= 12 else None
     if not candidates and key is not None:
@@ -193,7 +195,7 @@ def git_lines(data: bytes) -> tuple[bytes, ...]:
 def parse_u0_blocks(patch: bytes) -> list[Block]:
     """The blocks of one file's `git diff -U0` output. Only the @@ headers are read: the lines themselves come from
     the two blobs, so a missing final newline or odd bytes never have to be reconstructed from the patch."""
-    out = []
+    out: list[Block] = []
     for m in _U0_HUNK_RE.finditer(patch):
         a, c = int(m[1]), int(m[3])
         b = 1 if m[2] is None else int(m[2])
@@ -254,7 +256,8 @@ def _pin_lines(lines: tuple[bytes, ...]) -> tuple[list[str], Callable[[int], int
     texts = split_lines(text)
     if len(texts) == len(lines):
         return texts, lambda n: n
-    starts, line = [], 1
+    starts: list[int] = []
+    line = 1
     for piece in split_lines_with_ends(text):
         starts.append(line)
         line += piece.count("\n")
@@ -271,7 +274,7 @@ def attribute_blocks(
     pin.relative_path is its repo-relative file; git may spell a name composed that the disk has taken apart, and a name
     means the commit's file limn.platform.text.name_among gives), and if that hits nothing either the answer is
     ("none", set()) and the caller shows the whole commit as before."""
-    chosen = set()
+    chosen: set[BlockId] = set()
     named = {path for f in files for path in (f.old_path, f.new_path) if path is not None}
     ranges = [(name_among(rel, named), lo, hi) for rel, lo, hi in changes if rel is not None]
     for fi, f in enumerate(files):
@@ -345,7 +348,8 @@ def _hunk(f: FileChange, i: int, j: int) -> list[str]:
         bl[j + 1].old_lo if j + 1 < len(bl) else len(f.old), bl[j].old_lo + bl[j].old_n + SCOPE_CONTEXT, len(f.old)
     )
     shift = bl[i].new_lo - bl[i].old_lo
-    body, oc, nc, pos = [], 0, 0, start
+    body: list[str] = []
+    oc, nc, pos = 0, 0, start
     for b in bl[i : j + 1]:
         for ln in f.old[pos : b.old_lo]:
             body += _patch_line(" ", ln)
@@ -371,7 +375,8 @@ def scoped_patch(files: Sequence[FileChange], chosen: AbstractSet[BlockId], want
     """(unified patch text, number of places) for the blocks whose membership in chosen equals want. A place is one
     changed spot (a block); blocks of the same side within 2 x context of each other with nothing between them share
     one hunk, like git. Files without blocks (pure rename, mode change, binary) are one place on the "other" side."""
-    out, places = [], 0
+    out: list[str] = []
+    places = 0
     for fi, f in enumerate(files):
         if not f.blocks:
             if not want:
@@ -511,7 +516,9 @@ def parse_raw_entries(raw: bytes) -> list[RawEntry]:
     """The entries of `git diff --raw -z --no-abbrev` output. A side whose mode is not a regular file (symlink
     120000, submodule 160000) makes the entry non-text. Raises ValueError or UnicodeError on output it cannot read
     (a non-UTF-8 path included); revision_changes() then shows the whole commit."""
-    tokens, out, i = raw.split(b"\0"), [], 0
+    tokens = raw.split(b"\0")
+    out: list[RawEntry] = []
+    i = 0
     while i < len(tokens):
         meta = tokens[i]
         if not meta.startswith(b":"):

@@ -40,7 +40,7 @@ from limn.pins.editing import input as editing_input
 from limn.pins.location import http as location_http
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import KeptLines, PinLines, find_pin, line_value
+from limn.pins.store import KeptLines, PinLines, line_value
 from limn.revisions import comparison_spec
 from limn.runtime import config
 from limn.runtime.config import AccessOptions, RunConfig
@@ -143,7 +143,8 @@ JS_API_WAIT = "var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000
 JS_UPDATE_STUBS = (
     JS_API_WAIT
     + r"""
-var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
+var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null,LIVE_FOR_MS=120000,liveUntil=-Infinity;
+function stopBuildTimer(){} function pollBuildIn(){} function buildPollGap(){return 1000;}
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
 function drawStatus(){} function announce(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
 var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
@@ -176,6 +177,23 @@ def js_const(name: str) -> str:
     for a harness that needs the served table or constant instead of a copy. A name no script declares, or declares
     twice, raises."""
     return helpers_js.declaration_source(HTML, name)
+
+
+def js_patience() -> str:
+    """What the page measures a standing answer with (js/platform/api.ts patience and readBody)."""
+    declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS", "AHEAD_BYTES")]
+    return "\n".join(declared + [extract_js_fn(name) for name in ("hearFile", "patience", "readBody")])
+
+
+def js_request_api() -> str:
+    """The page's requestApi (js/platform/api.ts) with js_patience(), for a harness that runs api() against its own
+    fetch."""
+    return js_patience() + "\n" + extract_js_fn("requestApi")
+
+
+def js_load_pins() -> str:
+    """The page's loadPins (js/pins/flow-list.ts) with the reads it keeps count of."""
+    return "\n".join([js_const("LIST_READS"), extract_js_fn("readPins"), extract_js_fn("loadPins")])
 
 
 # A seam (docs/handbook/viewer.md §모듈 경계) - one a lower module calls the features above it through: `let STORE: Kind |
@@ -759,6 +777,11 @@ def forget_kept_lines(mod=None) -> None:
     been reported for: for a test that changed or planted a kept value on purpose and has made its assertions."""
     environment = (mod or ps).APP.assembly.environment
     environment.RT = audited_runtime(dataclasses.replace(environment.RT, pin_lines=PinLines()))
+
+
+def find_pin(rows: list, pid: int) -> dict | None:
+    """The first record whose id is pid, or None: the row itself, so a test can change it in place."""
+    return next((r for r in rows if r.get("id") == pid), None)
 
 
 def find_record(parsed, pid: int) -> dict | None:

@@ -48,6 +48,7 @@ from helpers import (
     js_icons,
     js_listener_body,
     js_markup,
+    js_patience,
     js_seams_wired,
     js_source_diff,
     js_thread,
@@ -324,7 +325,6 @@ class FrontendLogic(unittest.TestCase):
             function lineNote(m,k){said.push(k);} function showBuildErr(b){panels.push(b.state);} function hideBuildErr(){}
             async function refreshDoc(){refreshes++; META.build_seq=nextState.seq;} // the build's meta came
             const META={pages:[1,2],build_seq:3};
-            let timers=0; function setInterval(){timers++; return 1;} function clearInterval(){}
             const BUILD={timer:null,lastSeq:3,booted:false,inflight:null}; const SHOWN_BUILD={error:null};
             // 여러 문서(§Multiple documents) 전역 — 단일 문서 뷰어와 같은 값
             const DOC='main', SWITCHSEQ=0, DOC_SEQ=new Map(), BUILD_ERR_BY=new Map(); function withDocQuery(u){return u;}
@@ -605,15 +605,14 @@ class FrontendStructure(unittest.TestCase):
     def test_build_polling_is_conditional_not_permanent(self):
         # bug: startBuildPolling() used to unconditionally set setInterval(pollBuild,1000), calling
         # /api/build every second even when the tab was hidden or there was nothing to do.
+        # test_viewer_document_visit.py LooksWhileSomethingMoves counts the requests of a build that runs and one that ended.
         start = sq(js_fn_body("startBuildPolling"))
         self.assertNotIn("setInterval(pollBuild", start)
+        self.assertNotIn("pollBuildIn", start)
         self.assertIn("pollBuild()", start)
         poll = sq(js_fn_body("pollBuild"))
         self.assertIn(sq("if(document.hidden)return Promise.resolve()"), poll)
         self.assertIn(sq("if(BUILD.inflight)return BUILD.inflight"), poll)
-        body = sq(js_fn_body("pollBuildOnce"))
-        self.assertIn(sq("if(!BUILD.timer)BUILD.timer=setInterval(pollBuild,1000)"), body)
-        self.assertIn("clearInterval(BUILD.timer)", body)
 
     def test_light_poll_kicks_off_build_polling_when_running_or_seq_changed(self):
         body = sq(js_fn_body("pollLightOnce"))
@@ -707,7 +706,7 @@ class FrontendStructure(unittest.TestCase):
     def test_load_pins_fetches_dropped_list_for_diff_and_panel(self):
         """loadPins reads the Trash too, and applyPinLists hands it to the list comparison that tells a drop from a
         close (notePinChanges) before it keeps it for the panel."""
-        body = js_fn_body("loadPins")
+        body = js_fn_body("readPins")
         self.assertIn("/api/pins/dropped", body)
         applied = JS_UPDATE_STUBS + extract_js_fn("applyPinLists")
         self.assertIn(
@@ -973,7 +972,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
+        self.assertIn("loadPdfBuild(library,docKey,build,builtAt,current,opening?.leave.signal)", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -1079,10 +1078,13 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
                 "class PdfUnanswered extends Error {} const reopening={later(){}, came(){}};",
+                js_const("API_WAIT"),
+                js_patience(),
                 extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),
+                extract_js_fn("startOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
@@ -1114,13 +1116,15 @@ class FrontendVectorLogic(unittest.TestCase):
             global.fetch=function(){return new Promise(res=>{resolveFetch=res;});};
             VECTOR_PDF.lib={getDocument(){return {promise:new Promise(res=>{resolveGetDoc=res;})};}};
 
+            const firstPicture=()=>Promise.resolve();   // the new document's first page is there
+            let onItsWay=null;
             const p=openVectorDocument();
             const results={translationSources};
             results.docNulledBeforeFetch=(VECTOR_PDF.doc===null);
             results.oldClosedImmediately=oldClosed;
             results.noJobWhileDocNull=(nextDrawJob()===null);
 
-            resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))});
+            setTimeout(()=>resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))}),0);
             setTimeout(()=>{
               resolveGetDoc(newDoc);
               p.then(()=>{
@@ -4715,7 +4719,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     self.assertEqual(anchor["page"], current["page"])
                     self.assertAlmostEqual(anchor["frac"], current["frac"], delta=0.003)
                     self.assertGreaterEqual(page.locator("#pdf-center").bounding_box()["width"], 480)
-                    self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
+                    self.assertFalse(page.evaluate("(d=>d.scrollWidth>d.clientWidth)(document.documentElement)"))
                     self.assertFalse(
                         page.evaluate(
                             "document.querySelector('#doc-nav').scrollWidth>document.querySelector('#doc-nav').clientWidth"

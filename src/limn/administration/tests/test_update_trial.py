@@ -13,6 +13,8 @@ import pytest
 from limn.administration import update_trial_service as trial
 from limn.administration.older_version_service import FIRST_SERVED
 
+from helpers_time import longer_limits
+
 SERVER = """
 import http.server, socketserver, sys, time
 if sys.argv[1] == "version":
@@ -44,20 +46,43 @@ def test_a_release_that_serves_has_no_fault(tmp_path):
     assert trial.release_fault(release(tmp_path), tmp_path, seconds=20) is None
 
 
+def fault_in_time(command: Path, folder: Path) -> str | None:
+    """What the trial says of a release that is given as long as this machine needs to start it."""
+    fault: str | None = None
+    for seconds in longer_limits(3):
+        fault = trial.release_fault(command, folder, seconds=seconds)
+        if fault != "its limn command does not run" and "does not answer" not in str(fault):
+            break  # those two are said of a sound release too, when the time was too short for it
+    return fault
+
+
 @pytest.mark.parametrize(
     ("broken", "said"),
     [
-        ({"version": "sys.exit(1)"}, "limn command does not run"),
         ({"serve": 'sys.exit("no module of that name")'}, "no module of that name"),
-        ({"serve": "time.sleep(60)"}, "does not answer"),
         ({"status": 500}, "HTTP 500"),
         ({"body": b'{"name": "limn", "version": "1.0.0"}'}, "another version"),
     ],
 )
 def test_a_release_that_cannot_serve_is_told_with_its_cause(tmp_path, broken, said):
     """Each of these once took every running server down, one after the other."""
-    fault = trial.release_fault(release(tmp_path, **broken), tmp_path, seconds=3)
+    fault = fault_in_time(release(tmp_path, **broken), tmp_path)
     assert fault is not None and said in fault
+
+
+def test_a_release_whose_command_fails_is_told_so(tmp_path):
+    """Its command says no version: no server is started."""
+    broken = release(tmp_path, version="sys.exit(1)")
+    assert trial.release_fault(broken, tmp_path, seconds=30) == "its limn command does not run"
+
+
+def test_a_release_that_never_answers_is_told_with_its_cause(tmp_path):
+    """Its server runs and says nothing: the trial ends with its time. The time is for the version too, which comes first."""
+    fault: str | None = "its limn command does not run"
+    for seconds in longer_limits(2):
+        if fault == "its limn command does not run":
+            fault = trial.release_fault(release(tmp_path, serve="time.sleep(600)"), tmp_path, seconds=seconds)
+    assert fault is not None and "does not answer" in fault
 
 
 def test_the_trial_sees_nothing_of_this_account(tmp_path, monkeypatch):
@@ -101,10 +126,10 @@ def test_this_version_passes_on_a_machine_without_tex(tmp_path, monkeypatch):
 def test_a_release_from_before_markdown_is_asked_for_its_version_alone(tmp_path):
     """Its server would build a LaTeX document first. The way back to it stays open."""
     old = 'print("limn 0.4.47"); sys.exit()'
-    assert trial.release_fault(release(tmp_path, version=old, serve="sys.exit(1)"), tmp_path, seconds=3) is None
+    assert trial.release_fault(release(tmp_path, version=old, serve="sys.exit(1)"), tmp_path, seconds=30) is None
     assert FIRST_SERVED[".md"] == (0, 4, 48)
     known = 'print("limn 0.4.48"); sys.exit()'
-    assert trial.release_fault(release(tmp_path, version=known, serve="sys.exit(1)"), tmp_path, seconds=3)
+    assert trial.release_fault(release(tmp_path, version=known, serve="sys.exit(1)"), tmp_path, seconds=30)
 
 
 def test_a_folder_where_nothing_may_run_says_nothing_of_the_release(tmp_path, monkeypatch):

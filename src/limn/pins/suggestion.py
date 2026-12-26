@@ -15,6 +15,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, TypeGuard
 
+from limn.platform.text import without_mark
+
 # What a stored suggestion's lines say now (GET /api/pins `suggest_state`): replace them (ready), leave them because
 # they no longer read as the base (changed), or leave them because they cannot be compared (unknown).
 SuggestState: TypeAlias = Literal["ready", "changed", "unknown"]
@@ -111,10 +113,18 @@ def suggestion_of(v: object) -> Suggestion | None:
     return Suggestion(without_cr(v["base"]), without_cr(v["text"]))
 
 
+def reads_as(suggestion: Suggestion, current: str | None) -> bool:
+    """Whether current - the pin's lines now, as lines_text reads them, None when they lie outside the file - is the base
+    of suggestion. A byte order mark at the head of either is no text of the lines: a file saved again with one, or
+    without its own, still reads as the base."""
+    return current is not None and without_mark(without_cr(current)) == without_mark(suggestion.base)
+
+
 def suggest_state(suggestion: Suggestion, current: str | None, stale: bool) -> SuggestState:
     """Whether a suggestion still fits its pin's lines. "unknown" when the pin lost its place (stale) or its lines
     could not be read - current None: the file is outside the manuscript tree, unreadable, or shorter than the range;
-    otherwise "ready" when current (the lines lo..hi now, as lines_text reads them) is the base, else "changed"."""
+    otherwise "ready" when current (the lines lo..hi now, as lines_text reads them) is the base (reads_as), else
+    "changed"."""
     if stale or current is None:
         return "unknown"
-    return "ready" if without_cr(current) == suggestion.base else "changed"
+    return "ready" if reads_as(suggestion, current) else "changed"

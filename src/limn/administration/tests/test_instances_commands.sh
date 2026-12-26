@@ -236,6 +236,21 @@ for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a pap
         "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
 done
 
+echo "── 4z. a manuscript folder that was renamed ──"
+mkdir -p "$T/old-name" && printf '\\documentclass{article}\n' > "$T/old-name/main.tex"
+"$PV" add moved-t --manuscript "$T/old-name" --main main.tex --port 18397 --ts-port 18297 --no-start > /dev/null 2>&1
+mv "$T/old-name" "$T/new-name"
+for command in "start moved-t --no-serve" "run moved-t"; do
+    : > "$STUB_LOG"
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$(ends_in 20 "$PV" $command 2>&1)
+    rc=$?
+    chk "$command says at once that the folder is gone, and which line of which file names it" \
+        "[[ $rc -eq 1 ]] && grep -qF 'after MANUSCRIPT in $T/' <<< \"\$out\" && grep -qF 'moved-t.env' <<< \"\$out\" && ! grep -q enable '$STUB_LOG'"
+done
+out=$("$PV" remove moved-t 2>&1)
+chk "remove says with which option its pins come back" "grep -qE -- '--state-dir .*/moved-t' <<< \"\$out\""
+
 echo "── 5. remove ──"
 # fake paper-b's tailnet port as used by someone else → remove must not take it down.
 "$PY" -c 'import json,sys

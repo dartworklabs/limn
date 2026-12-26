@@ -1,5 +1,5 @@
 """The lag list end to end on real repositories (spec §검증 목록): git_queries reads, lag_rules decides, through
-lag_service.compute_lag. Every repository is a temporary one made by plain git with fixed names and dates.
+lag_service.rows_in. Every repository is a temporary one made by plain git with fixed names and dates.
 
 The made-up manuscript: a heading, three paragraphs each with its own evidence (a citation, a reference and a number, a
 citation), two paragraphs with none (one group), and a closing heading. The Korean file is the source.
@@ -22,8 +22,8 @@ from limn.pins.pairing import git_queries, lag_service
 from limn.pins.pairing.align_rules import align
 from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.git_queries import Budget
-from limn.pins.pairing.lag_service import KeptHistory, LagComputed, compute_lag
-from limn.pins.pairing.model import LagRow
+from limn.pins.pairing.lag_service import KeptHistory, rows_in
+from limn.pins.pairing.model import LagError, LagRow
 from limn.pins.pairing.reading_service import ReadDoc, file_blocks, read_document
 from limn.pins.pairing.tests.cases import PARSER, doc
 
@@ -100,7 +100,8 @@ class Repo:
         self.git("commit", "-qm", "edit", date=date)
         return self.git("rev-parse", "HEAD").strip()
 
-    def lag(self, budget: Budget | None = None, history: KeptHistory | None = None) -> LagComputed:
+    def lag(self, budget: Budget | None = None, history: KeptHistory | None = None) -> tuple[LagRow, ...] | LagError:
+        """The rows of the pair as its files are now, or why there are none."""
         state = self.top.parent / "state"
         state.mkdir(exist_ok=True)
         read = [
@@ -112,12 +113,14 @@ class Repo:
         kept = history or KeptHistory()
         git_lines = {**source.git_lines, **translation.git_lines}
         split = partial(file_blocks, floats=FLOAT_ENVS, parser=PARSER)
-        return compute_lag(
-            alignment, source.lines, translation.lines, self.root, kept, budget or Budget(), split, git_lines
-        )
+        budget = budget or Budget()
+        repo = git_queries.repository(self.root, budget)
+        if isinstance(repo, str):
+            return repo
+        return rows_in(repo, alignment, source.lines, translation.lines, kept, budget, split, git_lines)
 
     def rows(self, history: KeptHistory | None = None) -> tuple[LagRow, ...]:
-        outcome = self.lag(history=history).outcome
+        outcome = self.lag(history=history)
         assert isinstance(outcome, tuple), outcome
         return outcome
 
@@ -496,7 +499,7 @@ class LagOnRealRepositories(unittest.TestCase):
         plain.root.mkdir()
         plain.source, plain.translation = "kr.tex", "en.tex"
         plain.write(kr(), en())
-        self.assertEqual(plain.lag(), LagComputed(None, "no_git"))
+        self.assertEqual(plain.lag(), "no_git")
 
     def test_a_git_that_exits_non_zero(self):
         real = git_queries.read_git
@@ -505,7 +508,7 @@ class LagOnRealRepositories(unittest.TestCase):
             return (1, "", "boom") if "blame" in args else real(args, cwd, timeout)
 
         with mock.patch.object(git_queries, "read_git", failing):
-            self.assertEqual(self.repo.lag().outcome, "git_failed")
+            self.assertEqual(self.repo.lag(), "git_failed")
 
     def test_a_git_past_the_budget(self):
         now = [0.0]
@@ -516,7 +519,7 @@ class LagOnRealRepositories(unittest.TestCase):
 
         with mock.patch.object(git_queries, "read_git", slow):
             computed = self.repo.lag(Budget(20.0, clock=lambda: now[0]))
-        self.assertEqual(computed, LagComputed(None, "timeout"))
+        self.assertEqual(computed, "timeout")
 
     def test_more_base_commits_than_the_limit(self):
         retold = {"b1": "The first, retold, follows \\cite{k1}.\nIts second line says the value 7."}
@@ -526,9 +529,9 @@ class LagOnRealRepositories(unittest.TestCase):
         self.repo.write(translation=en(**retold))
         self.repo.commit(self.repo.translation)  # three base commits now: the first, and one per retold paragraph
         with mock.patch.object(lag_service, "BASES_MAX", 2):
-            self.assertEqual(self.repo.lag().outcome, "too_much_history")
+            self.assertEqual(self.repo.lag(), "too_much_history")
         with mock.patch.object(lag_service, "BASES_MAX", 3):
-            self.assertIsInstance(self.repo.lag().outcome, tuple)
+            self.assertIsInstance(self.repo.lag(), tuple)
 
     def test_blame_runs_once_per_translation_file(self):
         calls: list[list[str]] = []
@@ -603,7 +606,7 @@ class LagOnRealRepositories(unittest.TestCase):
 
         self.repo.write(kr(b3="셋째 문단은 \\cite{k3} 의 새 결과다."))
         with mock.patch.object(git_queries, "read_git", failing):
-            self.assertEqual(self.repo.lag().outcome, "git_failed")
+            self.assertEqual(self.repo.lag(), "git_failed")
 
     def test_an_untracked_translation_file_is_all_uncommitted(self):
         repo = Repo(Path(self.tmp.name) / "fresh")
@@ -632,8 +635,25 @@ class LagPaths(unittest.TestCase):
         rows = repo.rows()
         self.assertEqual(summary(rows), [("changed", "block", 8, 8)])
         self.assertEqual(rows[0].source.ranges[0].file, "kr.tex")
-        computed = repo.lag()
-        self.assertEqual(computed.repo and computed.repo.prefix, "paper/")
+        self.assertEqual(git_queries.repository(repo.root, Budget()).prefix, "paper/")
+
+    def test_a_name_git_writes_in_quotes_is_the_file_it_names(self):
+        """git writes a name with a quote, a backslash or a control character in C quotes and with escapes, and the
+        lines changed in it are still that file's."""
+        repo = Repo(Path(self.tmp.name) / "quoted", source='원문 "1"\\초안.tex', translation="en\t2.tex")
+        repo.write(kr(), en())
+        repo.commit()
+        repo.write(kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다."))
+        repo.commit(repo.source)
+        rows = repo.rows()
+        self.assertEqual(summary(rows), [("changed", "block", 8, 8)])
+        self.assertEqual(rows[0].source.ranges[0].file, repo.source)
+
+    def test_a_repository_with_no_commit_yet_cannot_tell_which_side_came_first(self):
+        """No commit is no failure of git: every paragraph of the two new files is there, unsure and since no commit."""
+        repo = Repo(Path(self.tmp.name) / "empty")
+        repo.write(kr(), en())
+        self.assertEqual({(row.why, row.since) for row in repo.rows()}, {("unsure", None)})
 
     def test_an_older_git_names_the_same_folders(self):
         """git before 2.31 has no way to be asked for absolute paths: what it names relative to the manuscript folder is

@@ -72,6 +72,17 @@ class Quoting:
         found = self._begins.search(code) if "\\begin" in code else None
         return None if found is None or f"\\end{{{found[1]}}}" in code else found[1]
 
+    def without_held(self, code: str) -> str:
+        """code, one line or more, without what stands in such environments. One that nothing closes takes the rest."""
+        kept: list[str] = []
+        at = 0
+        while (found := self._begins.search(code, at)) is not None:
+            kept.append(code[at : found.end()])
+            at = code.find(f"\\end{{{found[1]}}}", found.end())
+            if at < 0:
+                return "".join(kept)
+        return "".join((*kept, code[at:]))
+
 
 @dataclass(frozen=True, slots=True)
 class Code:

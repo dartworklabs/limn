@@ -44,6 +44,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "doc_awaiting_map_line",
         "doc_start_line",
         "docs_of",
+        "earlier_lines",
         "pick_documents",
         "run_doc_builds",
         "run_pairs",

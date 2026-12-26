@@ -44,7 +44,7 @@ _CELL_RE = re.compile(r"(?<!\\)&")
 _LONE_CELL_RE = re.compile(r"(?<!\\)&(?!\w)|(?<![\w\\])&")
 _BAR_RE = re.compile(r"(?<!\\)\|")
 _BRACKET_RE = re.compile(r"\]\s*,\s*\[")
-_GROUP_RE = re.compile(r"\{[^{}]*\}")
+_GROUP_RE = re.compile(r"\{(?:[^{}]|\{[^{}]*\})*\}")
 _RULED_RE = re.compile(r"\s*:?-+:?\s*")
 _TYPST_CELL_RE = re.compile(r"table\.cell\((?:[^()]|\([^()]*\))*\)(?=\[)")
 # What may stand before the first cell of a row: the line above it.
@@ -184,7 +184,7 @@ def _latex_cells(text: str) -> list[str]:
     """The cells of a row as LaTeX writes it, one that spans several columns followed by empty ones; none for two rows."""
     text = _COMMENT_RE.sub("", text)
     ends = _ROW_END_RE.findall(text)
-    if len(ends) > 1:  # a cell may be broken into lines: \makecell{a \\ b}
+    if ends:  # a cell may be broken into lines: \makecell{a \\ b}
         text = _GROUP_RE.sub(lambda m: _ROW_END_RE.sub(" ", m.group()), text)
     body, *others = _ROW_END_RE.split(text)
     if any(map(_CELL_RE.search, others)):

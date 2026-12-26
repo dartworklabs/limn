@@ -8,7 +8,7 @@ from typing import final
 from limn.platform.files import NO_STATE_NAMES, StateNames
 from limn.platform.git import GIT_TIMEOUT, git
 from limn.revisions.git_service import read_git, revision_first_parent
-from limn.revisions.history_parse import REVISION_ID_RE, Json, row_id
+from limn.revisions.history_parse import REVISION_ID_RE, HistoryRow
 from limn.revisions.pathspec_service import dot_excludes, dot_named, state_excludes
 from limn.revisions.window_service import ImageWindow, WindowCache
 
@@ -23,7 +23,7 @@ REVISION_NAMED_FILES = frozenset(
 
 
 def in_history(
-    repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
+    repo: Path, paths: Sequence[str], rows: Sequence[HistoryRow], commit: str, windows: WindowCache | ImageWindow | None
 ) -> bool | None:
     """Whether a request may read commit alone (a whole commit id): a commit of the window rows, or a merge the list leaves
     out that brought the document a change (merged_source). None when git cannot tell."""
@@ -55,7 +55,7 @@ class MainLine:
 def merged_source(
     repo: Path,
     paths: Sequence[str],
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     commit: str,
     windows: WindowCache | ImageWindow | None,
     line: MainLine | None = None,
@@ -71,7 +71,7 @@ def merged_source(
     return read("HEAD") if windows is None else windows.answer(rows, ("merge", commit), read)
 
 
-def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json], commit: str) -> str | None:
+def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[HistoryRow], commit: str) -> str | None:
     """merged_source's git reads. `git log -- <paths>` leaves out a merge whose files equal one parent's - every merged
     pull request whose document the main line did not touch meanwhile - and lists the merged commits instead.
 
@@ -104,7 +104,7 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json
     rc, _, _ = git(["diff", "--quiet", "--no-ext-diff", "--no-textconv", parents[0], commit, "--", *paths], repo)
     if rc != 1:
         return "" if rc == 0 else None
-    listed = {row_id(row) for row in rows}
+    listed = {row["id"] for row in rows}
     brought, told = _text_source(repo, paths, commit), _text_source(repo, paths, parents[0])
     if brought is None or told is None:
         return None
@@ -127,7 +127,7 @@ def _text_source(repo: Path, paths: Sequence[str], commit: str) -> str | None:
 def folder_in_history(
     repo: Path,
     source: str,
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     commit: str,
     windows: WindowCache | ImageWindow | None,
     left_out: StateNames = NO_STATE_NAMES,
@@ -157,7 +157,7 @@ def folder_in_history(
 
 
 def _read_folder_in_history(
-    repo: Path, source: str, rows: Sequence[Json], commit: str, head: str, left_out: StateNames, alone: bool
+    repo: Path, source: str, rows: Sequence[HistoryRow], commit: str, head: str, left_out: StateNames, alone: bool
 ) -> str | None:
     """folder_in_history's git reads: commit when every file is found, "" when one is not, None when git cannot tell."""
     base = commit if alone else revision_first_parent(repo, commit)
@@ -171,7 +171,7 @@ def _read_folder_in_history(
         shown |= files
     prefix = "" if source == "." else source + "/"
     parents: list[list[str]] = [row["parents"][:1] for row in rows]
-    commits = dict.fromkeys([row_id(row) for row in rows] + [first for old in parents for first in old])
+    commits = dict.fromkeys([row["id"] for row in rows] + [first for old in parents for first in old])
     # --full-history --sparse: git drops a commit whose folder is the same as a parent's, a merge above all, from a list
     # limited to paths - in some versions (2.34, 2.56) even from one that walks nothing - and its files with it.
     cmd = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--full-history", "--sparse"]
@@ -221,14 +221,14 @@ _EMPTY_TREE = {
 }
 
 
-def window_base(rows: Sequence[Json], base: str) -> bool:
+def window_base(rows: Sequence[HistoryRow], base: str) -> bool:
     """Whether base may be a range's base: a commit of the window rows, or the first parent of one (what "from this
     commit" sends, even when that parent did not touch the manuscript). Pure."""
     return any(row["id"] == base or row["parents"][:1] == [base] for row in rows)
 
 
 def old_side_text(
-    repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
+    repo: Path, paths: Sequence[str], rows: Sequence[HistoryRow], commit: str, windows: WindowCache | ImageWindow | None
 ) -> str | None:
     """Whether a range may start at commit, a merge base that git chose and no request named: commit itself when it is of
     the document's history or a request may name it (window_base), OLD_SIDE_TEXT when only what its files of paths hold

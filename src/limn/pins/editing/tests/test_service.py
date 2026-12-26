@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import unittest
 from pathlib import Path
 
@@ -34,7 +33,7 @@ from helpers import (
 )
 from helpers_access import ALICE_ACTOR, BOB_ACTOR, AccessBase
 from helpers_authority import post_authority
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_pin_service import STAMP, ServiceBase
 
 
@@ -595,6 +594,19 @@ class FollowedText(unittest.TestCase):
             edges = [moved.fields[key] for key in ("lo", "raw_lo", "raw_hi", "hi")]
             self.assertEqual(edges, sorted(edges))
 
+    def test_a_drag_past_the_range_is_followed_on_its_own(self):
+        """Dragged lines that reach past an edge of the range, as a drag does whose range was then made smaller, go where
+        their own text went. Lines inside the range that are found outside it now become its edges."""
+        down = {(4, 6): (5, 7), (3, 6): (4, 7), (4, 8): (5, 9), (4, 4): (1, 1), (6, 6): (9, 9), (4, 5): (5, 6)}
+        for raw, expected in (((3, 6), (4, 7)), ((4, 8), (5, 9)), ((4, 5), (5, 6)), ((4, 4), (5, 7)), ((6, 6), (5, 7))):
+            with self.subTest(raw=raw):
+                fields = {"file": "/ms/main.tex", "name": "main.tex", "lo": 4, "hi": 6, "page": 1}
+                fields.update(raw_lo=raw[0], raw_hi=raw[1])
+                place = LinePlace(fields, frozenset({"file", "lo", "hi"}), counted_in=1.0)
+                moved = moved_place(place, lambda span: LineSpan(span.file, *down[span.lo, span.hi]))
+                self.assertEqual((moved.lo, moved.hi), (5, 7))
+                self.assertEqual((moved.fields["raw_lo"], moved.fields["raw_hi"]), expected)
+
     def test_a_long_range_among_equal_lines_is_followed_without_reading_every_place(self):
         """A table of 30,000 equal rows around one label, picked down to the label, three of its rows since replaced by
         one: the picked lines could start at thousands of places, each read almost to its end. A save asks this while
@@ -603,9 +615,8 @@ class FollowedText(unittest.TestCase):
         now = text.splitlines()
         now[14_997:15_000] = ["9.9,"]
         follow = followed_from(text.splitlines(), now)
-        start = time.process_time()
-        self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
-        self.assertLess(time.process_time() - start, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
 
     @given(st.integers(0, 6), st.integers(0, 6), st.integers(0, 6), st.integers(1, 4))
     def test_text_that_stands_once_is_always_found(self, above, above2, below2, size):

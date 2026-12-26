@@ -208,3 +208,14 @@ def test_the_boxes_of_a_line_hold_what_it_prints_and_what_it_writes(tmp_path):
     assert geometry.boxes(Path("/src/main.typ"), 2, 2) == box
     assert geometry.boxes(Path("/src/t.typ"), 1, 3) == box
     assert geometry.boxes(Path("/src/t.typ"), 4, 9) == ()
+
+
+def test_an_error_behind_a_character_only_typst_ends_a_line_at_has_the_line_of_the_file() -> None:
+    """Typst counts one line more from there on; a line past the file's last is left as it was printed."""
+    files = {"main.typ": ['#include "b.typ"'], "b.typ": ["one\u2028still one", "two"]}
+    errors = typst_parse.errors("b.typ:3: unknown variable\nb.typ:9: more\nmain.typ:1: here\n", files, "main.typ")
+    assert [(error["line"], error["msg"]) for error in errors] == [
+        (2, "b.typ: unknown variable"),
+        (9, "b.typ: more"),
+        (1, "here"),
+    ]

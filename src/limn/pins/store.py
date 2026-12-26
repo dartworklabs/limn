@@ -245,11 +245,6 @@ class OwnWrite:
         self.stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
-def find_pin(rows: list[Row], pid: int) -> Row | None:
-    """The first record whose id is pid, or None - a lookup over records as the API shows them (limn.revisions.commit_scope)."""
-    return next((r for r in rows if r.get("id") == pid), None)
-
-
 def pin_index(pins: Sequence[Pin], pid: int) -> int | None:
     """The position of the first pin whose id is pid, or None - so a transaction step can replace it in place."""
     return next((i for i, pin in enumerate(pins) if pin.core.id == pid), None)

@@ -10,7 +10,6 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_map.py
 import contextlib
 import json
 import re
-import time
 import unicodedata
 
 import pytest
@@ -32,7 +31,7 @@ from limn.platform.docx_colours import colour_of
 from limn.platform.paragraph_parts import Caption, Cell, Inside, Paragraph, Place
 from limn.platform.paragraphs import read_paragraphs
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp
 
 WIDE, TALL = 800.0, 1000.0
@@ -103,9 +102,8 @@ def test_a_line_belongs_to_a_paragraph_that_holds_its_text(printed, paragraph, s
 )
 def test_a_long_row_of_combining_signs_is_read_in_one_pass(signs):
     """A run nobody sees can hold them, a hundred thousand in some hundred bytes, and the server waits meanwhile."""
-    began = time.process_time()
-    assert belongs(key_of("x"), key_of("x" + signs * (120_000 // len(signs))))
-    assert time.process_time() - began < cpu_budget(1.8)
+    with within_cpu(1.8):
+        assert belongs(key_of("x"), key_of("x" + signs * (120_000 // len(signs))))
 
 
 @pytest.mark.parametrize("count", [29, 30, 31, 95])
@@ -194,6 +192,21 @@ def test_the_caption_of_a_table_in_a_cell_is_looked_for_in_that_cell():
     lines = [line(text, 0, y=100 + 40 * n, captionOwner=owner) for n, text in enumerate(texts[1:3])]
     result = map_hwp("a.hwp", paragraphs, [0], [page(node("Table", node("Cell", *lines, row=0, col=0), pi=0, ci=0))])
     assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 0)
+
+
+def test_the_caption_of_a_table_in_the_body_is_told_from_the_same_words_beside_it():
+    """The caption hangs on the paragraph and the control its owner numbers name, so an equal body paragraph and an equal
+    caption of another paragraph do not count. Without those numbers the words alone decide, and they fit all four."""
+    places = [
+        Place(0, 0),
+        Place(0, 1),
+        Place(0, 1, (Inside(0, Caption(), 0),)),
+        Place(0, 2, (Inside(0, Caption(), 0),)),
+    ]
+    paragraphs = [Paragraph("표 제목", place) for place in places]
+    for owner, found in (({"paraIdx": 1, "controlIdx": 0}, [(1, 3)]), ({"paraIdx": "1", "controlIdx": 0}, [])):
+        result = map_hwp("a.hwp", paragraphs, [0], [page(line("표 제목", 0, captionOwner=owner))])
+        assert (placed(result), result.missed) == (found, 1 - len(found))
 
 
 def test_a_control_counted_differently_still_leads_to_the_one_cell_that_fits():
@@ -301,9 +314,8 @@ def test_a_document_with_a_box_for_every_word_is_read_in_a_moment(words):
     body = [Para(("",), tuple(TextBox([word]) for word in said))]
     paragraphs = read_paragraphs("a.hwp", hwp(body))
     drawn = page(*[node("TextBox", line(word, 0, y=n * 0.45)) for n, word in enumerate(said)])
-    began = time.process_time()
-    result = map_hwp("a.hwp", paragraphs, [0], [drawn])
-    assert time.process_time() - began < cpu_budget(4)
+    with within_cpu(4):
+        result = map_hwp("a.hwp", paragraphs, [0], [drawn])
     assert [mark.line for mark in result.marks] == [2 + n for n in range(2000)]
 
 

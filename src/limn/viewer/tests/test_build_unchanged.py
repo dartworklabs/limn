@@ -60,12 +60,15 @@ class UnchangedAnswer(unittest.TestCase):
             const withDocQuery=u=>u; const pullSuffix=()=>''; const hideBuildErr=()=>{}; const showBuildErr=()=>{};
             const api=async()=>REPLY; const refreshDoc=async()=>{REFRESHES++; META.build_seq=REPLY.data.seq;};
             const lineNote=(m,k,a)=>{SAID.push([m,k,a?a.label:null]);};
-            const setInterval=()=>1, clearInterval=()=>{}, pollBuild=()=>{}, quietNote=()=>{};
+            const pollBuild=()=>{}, quietNote=()=>{};
             async function poll(reply, asked){REPLY={data:reply}; if(asked)BUILD.asked=true; await pollBuildOnce();}""",
                 *[
                     extract_js_fn(n)
                     for n in ("tableEntry", "buildsFromSource", "buildChipText", "pollBuildOnce", "buildUnchanged")
                 ],
+                js_const("BUILD_POLL_MIN_MS"),
+                extract_js_fn("stopBuildTimer"),
+                extract_js_fn("pollBuildIn"),
                 "(async()=>{" + steps + "console.log(JSON.stringify({said:SAID,refreshes:REFRESHES,"
                 "asked:BUILD.asked,seq:BUILD.lastSeq,line:!!SHOWN_BUILD.unchanged,draws:DRAWS,"
                 "timers:TIMERS.map(t=>t[1])}));})();",
@@ -137,6 +140,24 @@ class UnchangedAnswer(unittest.TestCase):
         self.assertEqual(
             got, {"urls": [["/api/rebuild?async=1&force=1", "POST"], ["/api/rebuild?async=1", "POST"]], "polls": 2}
         )
+
+    def test_the_answer_to_a_rebuild_is_looked_for_again_when_it_was_lost(self):
+        """The first look after [재빌드] gets no answer, before any look saw the build running: it is looked at again, and
+        the unchanged end is said. Without a rebuild of this tab a lost look is left to the light poll."""
+        lost = "await poll(null,%s); const next=TIMERS.map(t=>t[1]);"
+        out = self.polls(
+            "ko",
+            lost % "true" + "await poll({state:'ok',seq:5,unchanged:true},false);"
+            "if(next.join()!=='1000')throw Error('looks: '+next);",
+        )
+        self.assertEqual((out["asked"], out["line"]), (False, True))
+        self.assertEqual(self.polls("ko", lost % "false")["timers"], [])
+
+    def test_a_rebuild_the_server_knows_nothing_of_is_asked_after_no_more(self):
+        """The server was started again before the asked build ended: it is idle at the old count. The ask is over, so a
+        look that gets no answer after that is not made again every second, and the next build is not this tab's."""
+        out = self.polls("ko", "await poll({state:'idle',seq:5},true); await poll(null,false);")
+        self.assertEqual((out["asked"], out["timers"], out["said"]), (False, [], []))
 
     def test_an_unchanged_mark_this_tab_did_not_ask_for_is_silent(self):
         """Another tab's or an agent's unchanged rebuild, or a running one, says nothing here: no line item, no message."""

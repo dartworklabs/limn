@@ -100,14 +100,6 @@ def weights(source: Sequence[frozenset[Token]], translation: Sequence[frozenset[
     }
 
 
-def score(a: frozenset[Token], b: frozenset[Token], weight: Mapping[Token, float]) -> float:
-    """The share of the weight two blocks hold between them that both hold; 0 when they hold no weight."""
-    union = sum(weight.get(token, 0.0) for token in a | b)
-    if not union:
-        return 0.0
-    return sum(weight.get(token, 0.0) for token in a & b) / union
-
-
 def held(a: frozenset[Token], b: frozenset[Token], weight: Mapping[Token, float]) -> float:
     """The share of a's weight that b also holds, Latin words left out: in an English text they are its ordinary
     words, and the few a Korean text also prints would outweigh a key or a number. 0 when a holds no such weight."""

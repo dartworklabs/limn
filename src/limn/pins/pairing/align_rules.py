@@ -56,7 +56,6 @@ SHORT = 20  # characters added to every length compared
 RANGES_MAX = 8  # the most line ranges a place answers
 # Scores are compared rounded, so that 17/50 is the floor and 0.60 - 0.50 is the margin, not a float a hair off.
 DIGITS = 9
-LABEL = "L:"
 PRECISION: Mapping[Level, float] = {"block": 0.0, "group": 1.0, "section": 2.0}
 
 Link: TypeAlias = tuple[BlockIndex, BlockIndex]
@@ -80,14 +79,6 @@ def kind_factor(a: Block, b: Block) -> float:
     return OTHER_ENV if a.kind == "env" and a.env != b.env else 1.0
 
 
-def block_score(
-    a: Block, b: Block, a_tokens: frozenset[Token], b_tokens: frozenset[Token], weight: Mapping[Token, float]
-) -> float:
-    """The score of two blocks scored by a_tokens and b_tokens (a heading by under, another block by what it holds)."""
-    factor = kind_factor(a, b)
-    return factor * token_rules.score(a_tokens, b_tokens, weight) if factor else 0.0
-
-
 def under(blocks: Sequence[Block], held: Sequence[frozenset[Token]], head: BlockIndex) -> frozenset[Token]:
     """What a heading is scored by: its own line and what every block under it holds, down to the next heading of its
     level or above. The line alone is no evidence: two headings that both name one common term would pair whatever
@@ -102,8 +93,8 @@ def under(blocks: Sequence[Block], held: Sequence[frozenset[Token]], head: Block
     return frozenset(bag)
 
 
-def _at_least(value: float, bound: float) -> bool:
-    return round(value, DIGITS) >= bound
+def _reaches_floor(value: float) -> bool:
+    return round(value, DIGITS) >= FLOOR
 
 
 def _over(value: float, bound: float) -> bool:
@@ -136,13 +127,7 @@ def _label_links(
     torn_t = {j for j, is_ in links_t.items() if len(is_) > 1} | {
         j for js in links_s.values() if len(js) > 1 for j in js
     }
-    pairs: dict[BlockIndex, BlockIndex] = {}
-    for i, js in links_s.items():
-        if len(js) != 1 or i in torn_s:
-            continue
-        (j,) = js
-        if j not in torn_t:
-            pairs[i] = j
+    pairs = {i: j for i, js in links_s.items() if i not in torn_s for j in js}  # one j, which no other block has
     return pairs, torn_s, torn_t
 
 
@@ -209,8 +194,6 @@ def _monotone(scores: Mapping[tuple[int, int], float]) -> list[tuple[int, int]]:
         back.append(last[at - 1] if at else -1)
         if at < len(ends) and ends[at] == b and totals[at] >= total:
             continue
-        if at and totals[at - 1] >= total:
-            continue
         past = at
         while past < len(ends) and totals[past] <= total:
             past += 1
@@ -239,7 +222,7 @@ def _region(
             continue
         for j, value in row.get(i, {}).items():
             b = at_t.get(j)
-            if b is None or j in torn[1] or not _at_least(value, FLOOR):
+            if b is None or j in torn[1] or not _reaches_floor(value):
                 continue
             scores[(a, b)] = value
     kept = [(a, b) for a, b in _monotone(scores) if _clear(seq_s[a], seq_t[b], scores[(a, b)], row, col)]
@@ -274,7 +257,7 @@ def _strayed(
         for i in sorted(left_s)
         if source[i].kind == "env"
         for j, value in row.get(i, {}).items()
-        if j in left_t and _at_least(value, FLOOR) and _clear(i, j, value, row, col)
+        if j in left_t and _reaches_floor(value) and _clear(i, j, value, row, col)
         if not _names_another(source[i], j, where_t) and not _names_another(translation[j], i, where_s)
     ]
 
@@ -303,7 +286,7 @@ def _in_step(group: Bundle, source: Sequence[Block], translation: Sequence[Block
     (UNEVEN at most between them). The group as it is otherwise. Its blocks are still matched by order alone, so each
     is a group and no pair."""
     links = list(zip(group.source, group.translation, strict=False))
-    if len(links) < 2 or len(group.source) != len(group.translation):
+    if len(group.source) != len(group.translation):
         return [group]
     if any(not same_kind(source[i], translation[j]) or source[i].env != translation[j].env for i, j in links):
         return [group]

@@ -4031,7 +4031,7 @@ TOP_ROW = """() => {
     const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [b.id, Math.round(r.top), !!t && (t === b || b.contains(t))]; });
   const bottom = document.elementFromPoint(innerWidth / 2, innerHeight - 4);
   return {nav: R('#doc-nav'), bar: R('#bar1'), strip: vis(document.querySelector('#section-strip')), tools,
-    bottomIsPdf: !!bottom && !!bottom.closest('#left'), overflow: document.documentElement.scrollWidth > innerWidth}; }"""
+    bottomIsPdf: !!bottom && !!bottom.closest('#left'), overflow: (d=>d.scrollWidth>d.clientWidth)(document.documentElement)}; }"""
 
 
 # Resolves after two animation frames: a resize the page has seen has also been through scheduleRelayout's frame.
@@ -5657,9 +5657,9 @@ class BarAndSheets(ViewerBase):
         self.assertEqual(self.rebuilds, ["async=1&doc=main", "async=1&force=1&doc=main"])
         self.fake_build = {"state": "ok", "seq": page.evaluate("BUILD.lastSeq"), "unchanged": True}
         page.tap("#status .st-more")
+        shown = time.monotonic()  # before it is shown: a test held up after that would see less than the page gave
         page.tap("#status-list [data-act=rebuild]")
         page.wait_for_function(message + "==='변경 없음'")
-        shown = time.monotonic()
         page.wait_for_function(message + "==='원고가 PDF보다 새롭습니다'", timeout=10000)
         self.assertGreaterEqual(time.monotonic() - shown, 5.5)
 

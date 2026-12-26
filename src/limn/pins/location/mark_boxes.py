@@ -63,6 +63,25 @@ def line_boxes(rows: Sequence[Box], page_h: float) -> list[Box]:
     return [row for row in rows if 0 < row[4] < BODY_HEIGHT_SHARE * page_h and row[3] > 0]
 
 
+# How far apart, in points, two numbers for one edge may stand: SyncTeX's forward search counts in single precision.
+_SAME_EDGE = 0.02
+
+
+def without_mirror(row: Box, from_right: Sequence[tuple[float, float, float]]) -> Box:
+    """row, a box of SyncTeX's forward search, cut at the right edge of its line when the line is recorded there.
+
+    from_right are the page's boxes recorded at their right edge, each as (lower edge, right edge, width)
+    (PagesRecord.from_right). LuaTeX records a line of Hebrew or Arabic so, and the forward search, which takes the place
+    for the left edge, answers the box from the line's first letter to as far right of the line's right edge as the line
+    is wide: a mark drawn from it ran over the margin, or over the next column. A box that ends anywhere else is returned
+    as it came."""
+    page, x, y, w, h = row
+    for low, right, wide in from_right:
+        if abs(y + h - low) <= _SAME_EDGE and abs(x + w - right - wide) <= _SAME_EDGE and right - x > _SAME_EDGE:
+            return page, x, y, right - x, h
+    return row
+
+
 def _median(values: Sequence[float]) -> float:
     """The middle of values (the mean of the two middle ones for an even count); values is not empty."""
     ordered = sorted(values)

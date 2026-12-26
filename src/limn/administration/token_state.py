@@ -12,19 +12,21 @@ from pathlib import Path
 
 from limn.administration.targets import AuditSink
 from limn.platform.files import atomic_write, is_away, store_lock
-from limn.security.access import Json, load_tokens, token_hash
+from limn.platform.text import is_text
+from limn.security.access import load_tokens, token_hash
+from limn.security.token_parse import TokenRow
 
 TOKEN_PREFIX = "limn_"
 TOKEN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
-def _write_tokens(state: Path, rows: list[Json]) -> None:
-    """Replace <state>/tokens.json with rows (atomically, mode 0600)."""
-    atomic_write(
-        Path(state) / "tokens.json",
-        json.dumps({"version": 1, "tokens": rows}, ensure_ascii=False, indent=1) + "\n",
-        mode=0o600,
-    )
+def _write_tokens(state: Path, rows: list[TokenRow]) -> None:
+    """Replace <state>/tokens.json with rows (atomically, mode 0600). A field this version does not read may hold what
+    UTF-8 cannot (limn.platform.text.is_text): the text is then all ASCII, which says the same."""
+    document = {"version": 1, "tokens": rows}
+    text = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+    whole = text if is_text(text) else json.dumps(document, indent=1) + "\n"
+    atomic_write(Path(state) / "tokens.json", whole, mode=0o600)
 
 
 def now_str() -> str:
@@ -32,7 +34,7 @@ def now_str() -> str:
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[Json, str]:
+def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[TokenRow, str]:
     """Creates a token -> (entry, plaintext). Only the hash is stored; the plaintext is returned once and never again.
     Records `token_created` {id, name} through audit - never the token or its hash. Raises ValueError for a bad or
     taken name, or an unreadable tokens.json (nothing is written then)."""
@@ -55,13 +57,13 @@ def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[Json,
         while tid in ids:
             tid = secrets.token_hex(4)
         plain = TOKEN_PREFIX + secrets.token_urlsafe(32)
-        entry = {"id": tid, "name": name, "hash": token_hash(plain), "created": now_str()}
+        entry: TokenRow = {"id": tid, "name": name, "hash": token_hash(plain), "created": now_str()}
         _write_tokens(state, rows + [entry])
         audit("token_created", {"id": tid, "name": name})
     return entry, plain
 
 
-def token_revoke(state: Path, ref: str, audit: AuditSink) -> Json | None:
+def token_revoke(state: Path, ref: str, audit: AuditSink) -> TokenRow | None:
     """Removes the token whose id or name is ref -> the removed entry, or None if there is none. A removal records
     `token_revoked` {id, name} through audit; None writes nothing. ValueError or OSError when the tokens cannot be
     read, so that a token is never said to be gone that comes back with the drive it is on."""

@@ -6,7 +6,6 @@ The search counts the best ways with a table; here every way is tried, so the tw
 Run: uv run pytest -q src/limn/platform/tests/test_word_laying.py
 """
 
-import time
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
@@ -19,7 +18,7 @@ from limn.platform.tex_reader import folded
 from limn.platform.word_laying import CHANGE_COST, JUMP_COST, Bounds, Laying, PlacedWord, Text, choices, claimed
 from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Pair
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 SIZE = 6  # the words of the source
 
@@ -451,7 +450,7 @@ def test_a_line_told_for_the_list_of_a_text_beside_it_falls_with_that_list():
     assert text.told() == [[1, 3], []]
 
 
-SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes less than one
+SECONDS_MAX = 3.5  # of the processor's time (within_cpu), for a page that takes less than one
 
 
 @pytest.mark.parametrize(
@@ -465,9 +464,8 @@ SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes
 )
 def test_a_page_is_laid_without_a_search_through_all_the_manuscript_for_each_word(rows, lines):
     """What a word may be is looked up, and each text is asked for in the lists that may hold it."""
-    begun = time.process_time()
-    assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
 
 
 LABELS = ["Figure 3", "Figure 3.1", "Figure D1", "Figure SI2", "Figure 3a", "Extended Data Figure 3"]
@@ -509,3 +507,27 @@ def test_the_command_that_may_print_the_word_beside_one_may_print_that_one_too(r
     caption = ["\\begin{figure}", "\\caption{the}", "\\end{figure}"]
     lines = [*caption, "\\nameref{a}"] if line == "4" else ["\\nameref{a}", *caption]
     assert all(line in how.split() for _, how in told([row], *lines, apart=True))
+
+
+def test_the_end_of_a_kept_text_broken_over_two_rows_is_told_its_line_too():
+    """Both parts of the word are the one the source writes there, though neither says enough on its own."""
+    came = told(["brick walls measured ev-", "ery"], "brick walls measured every", "", window=(2, 2))
+    assert [how for _, how in came] == ["written 1"] * 5
+
+
+def test_a_text_printed_twice_and_written_once_is_told_its_line_both_times():
+    """A command may print what it is given more than once: neither print is less sure than the other."""
+    came = told(["old walls", "old wa-", "lls"], "old walls", "")
+    assert [how for _, how in came] == ["written 1"] * 5
+
+
+def test_a_word_printed_again_beside_the_text_that_holds_it_is_not_sure():
+    """The source writes the word once, in the text of the row below, so the one above is of a command's."""
+    came = told(["th-", "ermal", "loss thermal"], "loss thermal", window=(1, 1))
+    assert [how for _, how in came] == ["between 1"] * 2 + ["written 1"] * 2
+
+
+def test_a_word_between_rows_read_in_the_other_order_is_told_every_line_it_may_be_on():
+    """The row above was read after the row below, so no line lies between them: the word is not left without one."""
+    came = told(["walls of", "balance", "heat balance"], "heat balance", "", "walls of")
+    assert came[2] == ("balance", "between 1")

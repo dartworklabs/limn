@@ -198,6 +198,15 @@ class NewPinSuggestion(unittest.TestCase):
         s = Suggestion(FIRST_PARAGRAPH, "One paragraph line.")
         self.assertEqual(decide_new_suggestion(s, line_place(), True, LINES), s)
 
+    def test_a_base_with_or_without_the_files_byte_order_mark_is_accepted(self):
+        """The first line of a file that has a byte order mark: a base sent without it is the lines, and so is one sent
+        with it, also once the file has lost it."""
+        marked = ["\ufeff" + LINES[0], *LINES[1:]]
+        for lead, lines in (("", marked), ("\ufeff", marked), ("\ufeff", LINES)):
+            with self.subTest(base=lead, file=lines[0]):
+                s = Suggestion(lead + LINES[0], "x")
+                self.assertEqual(decide_new_suggestion(s, line_place(1, 1), True, lines), s)
+
     def test_a_base_written_against_other_text_is_refused_with_what_the_lines_read(self):
         """The lines changed under the author: SuggestBaseChanged carries what they read now."""
         s = Suggestion("First paragraph line one.\nFirst paragraph line two.", "x")
@@ -278,6 +287,15 @@ class EditSuggestion(unittest.TestCase):
             decide(open_pin(), EditRequest(base_rev=2, suggest=s), facts=SuggestFacts(False, LINES)),
             SuggestUnsupported(),
         )
+
+    def test_an_edit_that_moves_a_line_pin_to_a_region_takes_no_suggestion(self):
+        """The pin has no lines once the edit applies, so the ones it stands on now take no text."""
+        got = decide(
+            open_pin(),
+            EditRequest(base_rev=2, place=REGION, suggest=Suggestion(FIRST_PARAGRAPH, "x")),
+            facts=latex_facts(),
+        )
+        self.assertEqual(got, SuggestUnsupported())
 
     def test_removing_needs_no_file_and_setting_without_facts_is_a_defect(self):
         """suggest null is accepted without any read; a suggestion decided without the shell's facts raises."""
@@ -481,6 +499,17 @@ class SuggestOverHttp(Base):
             (code, d["reason"], d["current"], d["pin"]["id"]), (409, "suggest_base_changed", FIRST_PARAGRAPH, pid)
         )
         self.assertEqual(self.stored_bytes(), before)
+
+    def test_an_edit_takes_a_base_read_before_the_file_got_a_byte_order_mark(self):
+        """The manuscript was saved again with a byte order mark: the base of its first line still fits, and is ready."""
+        first = self.main.read_text(encoding="utf-8").split("\n")[0]
+        code, d = self.post("/api/pin", {"file": str(self.main), "lo": 1, "hi": 1})
+        self.assertEqual(code, 200, d)
+        self.main.write_bytes(b"\xef\xbb\xbf" + self.main.read_bytes())
+        body = {"base_rev": 0, "suggest": {"base": first, "text": "x"}}
+        code, d = self.post("/api/pins/%d/edit" % d["id"], body)
+        self.assertEqual((code, d.get("reason")), (200, None), d)
+        self.assertEqual(d["pin"]["suggest_state"], "ready")
 
     def test_an_edit_checks_the_base_on_the_range_it_moves_to(self):
         """lo/hi 8-9 with the base of lines 8-9 is stored on the moved pin; with the old range's base it is 409."""

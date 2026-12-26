@@ -33,6 +33,7 @@ from helpers import add_pin, minimal_pdf, ps, pulled, set_config
 from helpers_access import ALICE, ALICE_ACTOR, AccessBase
 from helpers_authority import post_authority
 from helpers_figure import FIGURE_SPEC, FigureRepo, fake_poppler, make_figure_set_docs
+from helpers_time import least_seconds
 
 
 class RefreshWatched(unittest.TestCase):
@@ -57,11 +58,12 @@ class RefreshWatched(unittest.TestCase):
         start_build=None,
         command_due=None,
         publication=None,
+        ticks=time.monotonic,
     ):
-        """A sync service over the two documents with a refresh budget of `budget` seconds and a build timeout of
-        `build_timeout`. Its git (by default one that answers 'not a repository'), its build starter (by default one that
-        logs) and its refresh log each call; the refresh logs the wait it was given and answers `publication`.
-        command_due says whether fig's build command is due (by default never)."""
+        """A sync service over the two documents with a refresh budget of `budget` seconds, counted on the clock `ticks`,
+        and a build timeout of `build_timeout`. Its git (by default one that answers 'not a repository'), its build
+        starter (by default one that logs) and its refresh log each call; the refresh logs the wait it was given and
+        answers `publication`. command_due says whether fig's build command is due (by default never)."""
 
         def not_git(args, cwd, timeout=30.0):
             """Log the git subcommand and answer as outside a repository."""
@@ -89,6 +91,7 @@ class RefreshWatched(unittest.TestCase):
                 git_until=lambda stop, args, cwd, timeout, silence: None,
                 writing=contextlib.nullcontext,
                 refresh_budget=budget,
+                ticks=ticks,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),
             )
@@ -164,19 +167,21 @@ class RefreshWatched(unittest.TestCase):
         return [entry[0] for entry in self.log]
 
     def hold(self, lock, seconds):
-        """Hold lock on another thread for `seconds` (as a pull or build in flight does); returns once it is held."""
-        held = threading.Event()
+        """Hold lock on another thread for `seconds` (as a pull or build in flight does), or until the test ends if that
+        is sooner; returns once it is held."""
+        held, over = threading.Event(), threading.Event()
 
         def run():
             """Take the lock, say so, keep it, let it go."""
             with lock:
                 held.set()
-                time.sleep(seconds)
+                over.wait(seconds)
 
         worker = threading.Thread(target=run, daemon=True)
         worker.start()
-        held.wait(5)
+        self.assertTrue(held.wait(30))
         self.addCleanup(worker.join, 10)
+        self.addCleanup(over.set)
 
     def test_the_round_pulls_before_the_document_is_refreshed(self):
         """Every git call of the round comes before the figure's refresh, which gets what is left of the budget, and
@@ -282,58 +287,67 @@ class RefreshWatched(unittest.TestCase):
 
     def test_a_round_held_up_past_the_budget_gives_up_in_time(self):
         """A LaTeX build that keeps its lock past the budget: the round is deferred when the budget runs out, nothing
-        is pulled, and the figure's refresh gets no time left - the whole call ends within the budget and a margin."""
+        is pulled, and the figure's refresh gets no time left - the whole call ends while the build still goes on, and
+        takes the budget once, not twice."""
         service = self.service(budget=0.6)
-        self.hold(self.ms.lock, 3.0)
-        start = time.monotonic()
-        out = service.refresh_watched("fig")
-        self.assertLess(time.monotonic() - start, 0.6 + 0.5)
-        self.assertEqual(out["state"], "deferred")
-        self.assertNotIn("git", self.kinds())
-        self.assertLessEqual(self.log[-1][2], 0.05)
+        self.hold(self.ms.lock, 60.0)
+
+        def close():
+            """One close's refresh beside the build."""
+            out = service.refresh_watched("fig")
+            self.assertTrue(self.ms.lock.locked(), "the close waited for the build to end")
+            self.assertEqual(out["state"], "deferred")
+            self.assertNotIn("git", self.kinds())
+            self.assertLessEqual(self.log[-1][2], 0.05)
+            return True
+
+        self.assertLess(least_seconds(close, 0.6 * 2), 0.6 * 2)
 
     def test_a_git_call_never_outlasts_the_budget(self):
         """A fetch that would hang is given at most what is left of the budget as its timeout, so the round ends in
-        time and the figure is still refreshed."""
+        time and the figure is still refreshed. The clock is the test's: each git call takes a tenth of a second on it,
+        and the fetch all it is given."""
+        now = [100.0]
 
         def slow_git(args, cwd, timeout=30.0):
-            """Answer a repository at once; let the fetch run until its timeout (at most 3 s) and fail."""
+            """Answer a repository at once; let the fetch run until its timeout and fail."""
             self.log.append(("git", args[2] if args[0] == "-C" else args[0], timeout))
             if "fetch" in args:
-                time.sleep(min(timeout, 3.0))
+                now[0] += timeout
                 return None, "", ""
+            now[0] += min(timeout, 0.1)
             return 0, "/srv/paper" if "--show-toplevel" in args else "a" * 40, ""
 
-        service = self.service(budget=0.6, git=slow_git)
-        start = time.monotonic()
+        service = self.service(budget=6.0, git=slow_git, ticks=lambda: now[0])
         out = service.refresh_watched("fig")
-        self.assertLess(time.monotonic() - start, 0.6 + 0.5)
+        self.assertLessEqual(now[0], 106.001)
         self.assertEqual((out["state"], out["reason"]), ("error", "fetch_timeout"))
-        self.assertTrue(all(entry[2] <= 0.6 for entry in self.log if entry[0] == "git"))
+        self.assertTrue(all(entry[2] <= 6.0 for entry in self.log if entry[0] == "git"))
         self.assertEqual(self.kinds()[-1], "refresh")
 
     def test_a_merge_that_outlasts_the_budget_does_not_keep_the_close_waiting(self):
         """The checkout is still being written when the budget runs out: the close goes on at once, with nothing said
         of the figure it shows, and git is not stopped. When the merge ends its round ends as any other: the pull
         counts for a rebuild right after it, the build it calls for starts, and the status names the new commit."""
-        merging, written = threading.Event(), threading.Event()
+        merging, written, merged = threading.Event(), threading.Event(), threading.Event()
         self.addCleanup(written.set)
 
         def slow_merge(args, cwd, timeout=30.0):
-            """Answer as up_to_date_git does, with a merge that lasts until `written` or its time is up, and moves
-            HEAD to bbbb... when it ends."""
+            """Answer as up_to_date_git does, with a merge that lasts until `written` or its time is up, sets `merged` and
+            moves HEAD to bbbb... when it ends."""
             if "merge" in args:
                 merging.set()
-                if not written.wait(timeout):
+                in_time = written.wait(timeout)
+                merged.set()
+                if not in_time:
                     return None, "", ""
             elif written.is_set() and "HEAD" in args:
                 return 0, "b" * 40, ""
             return self.up_to_date_git(args, cwd, timeout)
 
         service = self.service(budget=0.6, git=slow_merge, publication="current")
-        start = time.monotonic()
         out = service.refresh_watched("fig")
-        self.assertLess(time.monotonic() - start, 0.6 + 0.5)
+        self.assertFalse(merged.is_set(), "the close waited for the merge to end")
         self.assertTrue(merging.is_set())
         self.assertEqual(out["publication"], "unknown")
         self.assertNotIn("build", self.kinds())
@@ -516,7 +530,8 @@ class FigureCloseThroughTheServer(AccessBase):
 
     def test_a_refresh_held_up_past_its_budget_still_closes_within_it(self):
         """With the LaTeX document building and the figure importing for longer than the refresh budget (1 s here),
-        the close answers within the budget and a margin, unpulled, and is announced; the watch catches up later."""
+        the close answers when that is over, while both still go on, unpulled, and is announced; the watch catches up
+        later."""
         context = ps.APP.sync_service.context
         mock.patch.object(
             ps.APP.sync_service, "context", lambda: dataclasses.replace(context(), refresh_budget=1.0)
@@ -534,13 +549,21 @@ class FigureCloseThroughTheServer(AccessBase):
         worker.start()
         self.addCleanup(worker.join, 30)
         self.addCleanup(done.set)
-        held.wait(5)
-        began = time.monotonic()
-        answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
-        self.assertLess(time.monotonic() - began, 1.0 + 1.5)
-        self.assertEqual(answer["state"], "review")
-        self.assertEqual(answer.get("publication"), "unknown")
-        self.assertEqual(self.seen, [(["review_requested"], self.before, self.first)])
+        self.assertTrue(held.wait(30))
+
+        def close():
+            """Close the pin beside the two builds, open again after a run before."""
+            if self.seen:
+                ps.APP.pin_lifecycle.reopen_pin(self.pid, self.reopen_authority())
+                self.seen.clear()
+            answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
+            self.assertTrue(self.fig.lock.locked(), "the close waited for the builds to end")
+            self.assertEqual(answer["state"], "review")
+            self.assertEqual(answer.get("publication"), "unknown")
+            self.assertEqual(self.seen, [(["review_requested"], self.before, self.first)])
+            return True
+
+        self.assertLess(least_seconds(close, 1.0 * 2), 1.0 * 2)
 
     def test_without_git_pull_a_close_never_pulls(self):
         """--git-pull off: the agent's close with a reference leaves the checkout at its commit (Limn moves a checkout
@@ -706,16 +729,21 @@ class CommandCloseThroughTheServer(AccessBase):
         holds v1's success and v1 is on screen."""
         self.repo.git(self.src, "pull", "--quiet", "--ff-only")
         self.assertEqual(self.repo.head(), self.merged)
-        self.assertNotEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertNotEqual(self.ran_for(), self.merged[:7])
         self.assertEqual(state_snapshot(self.fig)["state"], "ok")
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+
+    def ran_for(self):
+        """The short commit the figure's command last ran for, or None before any run finished."""
+        record = figure.command_record(self.fig)
+        return record and record[0]
 
     def assert_ran_for_the_merged_commit(self):
         """The command ran for the merged commit: its render is on screen, the build's head and the command's recorded
         commit are the merged one."""
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
         self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
-        self.assertEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertEqual(self.ran_for(), self.merged[:7])
 
     def test_after_a_run_cut_short_a_no_build_startup_runs_the_command(self):
         """The server comes back with --no-build after a run was cut short: the command is still due, so startup runs it

@@ -5,7 +5,6 @@ test_mistakes.py.
 """
 
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,15 +14,16 @@ from hypothesis import example, given, settings, strategies as st
 from limn.builds import latex_errors_queries, mistake_parse, tex_log_parse
 from limn.platform.text import split_lines
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def told(log: str, files: dict[str, str], main: str = "main.tex", **said: object) -> list[tuple[int | None, str]]:
     """The line and the words of each error a TeX log tells of the manuscript files, its main file main."""
     lines = {name: split_lines(text) for name, text in files.items()}
     manuscript = mistake_parse.Manuscript(lines, main, **said)
-    errors = latex_errors_queries.latex_errors(
-        log.splitlines(), lambda name: name.removeprefix("./") in {*files, "main.bbl"}, manuscript
+    errors = mistake_parse.mistakes(
+        tex_log_parse.tex_errors(log.splitlines(), lambda name: name.removeprefix("./") in {*files, "main.bbl"}),
+        manuscript,
     )
     return [(error["line"], error["msg"]) for error in errors]
 
@@ -148,6 +148,17 @@ class ReadLate(unittest.TestCase):
             told(log, files)[0], (2, "one.tex: LaTeX Error: \\begin{center} on input line 2 ended by \\end{document}.")
         )
 
+    def test_an_environment_opened_in_another_file_is_found_there(self):
+        """The \\end that TeX stops at stands in a file whose line of that number opens nothing."""
+        log = (
+            "./main.tex:4: LaTeX Error: \\begin{itemize} on input line 2 ended by \\end{center}.\n\nl.4 \\end{center}\n"
+        )
+        main = "\\begin{document}\n\\begin{center}\n\\input{one}\n\\end{center}\n\\end{document}\n"
+        files = {"main.tex": main, "one.tex": "One.\n\\begin{itemize}\n\\item Two.\n"}
+        self.assertEqual(
+            told(log, files)[0], (2, "one.tex: LaTeX Error: \\begin{itemize} on input line 2 ended by \\end{center}.")
+        )
+
     def test_the_text_of_a_command_of_the_manuscript(self):
         """An error in what a command prints is in the line that defines it, not where the command is used."""
         log = (
@@ -199,6 +210,15 @@ class Bibliography(unittest.TestCase):
         )
         [error] = tex_log_parse.bibliography_errors(biber)
         self.assertEqual((error.message, error.file, error.line), ('syntax error: found "year"', "bib/refs.bib", 7))
+
+    def test_an_error_biber_names_no_place_of_keeps_its_words(self):
+        """What is wrong with the run itself has neither a file nor a line, also behind the name of a source."""
+        report = (
+            "[10] Biber.pm:4504> INFO - Found BibTeX data source 'refs.bib'\n"
+            "[20] Utils.pm:428> ERROR - Cannot find 'other.bib'!\n"
+        )
+        [error] = tex_log_parse.bibliography_errors(report)
+        self.assertEqual((error.message, error.file, error.line), ("Cannot find 'other.bib'!", None, None))
 
     def test_a_brace_that_hides_the_rest_of_a_bib_is_found_from_its_end(self):
         """biber reads to the end of the file for the brace, and names the line after the last."""
@@ -301,8 +321,9 @@ class NamedPlaces(unittest.TestCase):
     def test_a_file_outside_the_manuscript_gives_its_name_and_no_line(self):
         """A line number of a package would be taken for one of the manuscript."""
         log = "/opt/tex/odd.sty:512: Undefined control sequence.\n<argument> \\nosuch \n\nl.512 \\x\n"
-        errors = latex_errors_queries.latex_errors(
-            log.splitlines(), lambda _name: True, mistake_parse.Manuscript({"main.tex": ["Words."]})
+        errors = mistake_parse.mistakes(
+            tex_log_parse.tex_errors(log.splitlines(), lambda _name: True),
+            mistake_parse.Manuscript({"main.tex": ["Words."]}),
         )
         self.assertEqual(errors, [{"line": None, "msg": "odd.sty: Undefined control sequence. \\nosuch"}])
 
@@ -340,10 +361,8 @@ class NamedPlaces(unittest.TestCase):
         ):
             manuscript = mistake_parse.Manuscript({"main.tex": source}, main="main.tex")
             error = tex_log_parse.LoggedError(file="main.tex", line=len(source), **said)
-            with self.subTest(said["message"]):
-                start = time.process_time()
+            with self.subTest(said["message"]), within_cpu(1.5):
                 mistake_parse.mistakes([error], manuscript)
-                self.assertLess(time.process_time() - start, cpu_budget(1.5))
 
     @given(
         st.lists(

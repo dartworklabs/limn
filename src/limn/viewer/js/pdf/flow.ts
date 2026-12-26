@@ -86,6 +86,11 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines: SearchLine[] = [];
+  // Whether a word ends before an item of a line that holds right-to-left text, the ink before it in `box`: LuaLaTeX sets
+  // every letter of such text by itself, each to the left of the last, and PDF.js tells a space only where a line goes on
+  // to the right. The letters of a word touch, and TeX shrinks a word space to a fifth of the font's size at the least.
+  const isNewWord = (box: SearchPieceBox & { ok: boolean }, next: SearchRowItem) =>
+    box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
   rows.forEach((written) => {
     const rowItems = searchReading(written);
     const mine: SearchLine[] = [];
@@ -138,6 +143,8 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
                 (rightToLeft ? pieceBox.size : 0)))
         )
           end();
+        if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
+          raw += ' ';
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
@@ -641,27 +648,37 @@ function searchJoin(
 }
 /** A line's folded text with the spaces inside its letter-spaced words as SEARCH_BREAK.CJK marks, a space or nothing: a
  * heading set wide comes as single letters with a space between each, and is found as the word it is and as it stands.
- * Such a run is three letters or more, or a whole line of Hangul or CJK letters. As long as the text. Pure. */
+ * Such a run is three letters or more, or a whole line of Hangul or CJK letters. A pair that a kern brings together
+ * ("wa l l s o") counts as one of them where most stand alone and there are five or more: "am a b" is a sentence's.
+ * As long as the text. Pure. */
 function searchSpaced(text: string): string {
   const letters = text.split(' ');
   if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
     return letters.join(SEARCH_BREAK.CJK);
-  return text.replace(
-    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
-    (_run, head: string, word: string) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
-  );
+  const run = /(^| )((?:\p{L}|\p{Script=Latin}{2})(?: (?:\p{L}|\p{Script=Latin}{2})){2,})(?= |$)/gu;
+  return text.replace(run, (whole, head: string, word: string) => {
+    const parts = word.split(' '),
+      pairs = parts.filter((part) => /../u.test(part)).length;
+    return pairs * 3 > parts.length || (pairs && parts.length < 5) ? whole : head + parts.join(SEARCH_BREAK.CJK);
+  });
 }
 // A page's lines as one flow of text, so a query may run over a line's end: each line's folded text (searchLines),
 // trimmed, joined to the next by the mark of how they meet (searchJoin). The numbers in the margin are no part of the
 // text they stand beside: a line meets the next line of text, whatever number is written between them, and the numbers
-// follow the page's text, each on its own, where a query for one still finds it. Returns {t, rows, order}: the flow, for
+// follow the page's text, each on its own, where a query for one still finds it. A page of Hebrew or Arabic is measured
+// as its mirror image, for its lines start at the right edge and are full at the left one. Returns {t, rows, order}: the flow, for
 // each line where it starts in the flow (at), how many folded characters the trim takes off its head (cut) and its
 // trimmed length (n), and the lines' numbers in the order the flow has them. Pure.
 function searchFlow(lines: SearchLine[]): SearchFlow {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    page = text.map((index) => lines[index]),
+    letters = text.map((index) => lines[index].t).join(''),
+    leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
+    page = text.map((index) => {
+      const { box } = lines[index];
+      return leftward && box ? { ...lines[index], box: { ...box, x0: -box.x1, x1: -box.x0 } } : lines[index];
+    }),
     edges = searchEdges(page),
     wide = searchWide(page),
     rows = new Array<SearchFlow['rows'][number]>(lines.length);
@@ -672,7 +689,9 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
+          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
+              searchRagged(page, place),
+            )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;

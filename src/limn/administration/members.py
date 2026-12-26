@@ -20,7 +20,7 @@ def cmd_member(argv: Sequence[str]) -> int:
 
     note = "the running server applies it from the next request"
     if sub == "add":
-        state, pos, ns = split_target(
+        state, pos, _, ns = split_target(
             "limn member add",
             "Add a person. A running server applies it from the next request.",
             rest,
@@ -34,10 +34,10 @@ def cmd_member(argv: Sequence[str]) -> int:
             ],
         )
         e = member_state.member_add(state, pos[0], ns.role, ns.name, cli_audit(state))
-        print("added %s as %s (%s) — %s" % (e["login"], e["role"], e["name"], note))
+        print("added %s as %s (%s) — %s" % (e["login"], e.get("role"), e.get("name"), note))
         return 0
     if sub in ("list", "ls"):
-        state, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
+        state, _, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
         rows = member_state.load_people_file(state) if state.is_dir() else []
         if not rows:
             print("no members in %s%s" % (state, missing_note(state)))
@@ -53,7 +53,7 @@ def cmd_member(argv: Sequence[str]) -> int:
             print("* no role recorded — editor by default (set one with `limn member role <instance> <login> <role>`)")
         return 0
     if sub in ("remove", "rm"):
-        state, pos, _ = split_target(
+        state, pos, _, _ = split_target(
             "limn member remove", "Remove a person. The last owner cannot be removed.", rest, ("<login>",)
         )
         if member_state.member_remove(state, pos[0], cli_audit(state)) is None:
@@ -61,7 +61,7 @@ def cmd_member(argv: Sequence[str]) -> int:
         print("removed %s — %s" % (pos[0], note))
         return 0
     if sub == "role":
-        state, pos, _ = split_target(
+        state, pos, _, _ = split_target(
             "limn member role",
             "Change a person's role. The last owner cannot lose that role.",
             rest,
@@ -73,6 +73,6 @@ def cmd_member(argv: Sequence[str]) -> int:
                 "%s is not in %s (add it with `limn member add`)%s"
                 % (pos[0], state / "people.json", missing_note(state))
             )
-        print("%s is now %s — %s" % (changed["login"], changed["role"], note))
+        print("%s is now %s — %s" % (changed["login"], changed.get("role"), note))
         return 0
     return unknown_command("member", sub, "add, list, remove or role")

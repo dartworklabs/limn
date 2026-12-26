@@ -192,12 +192,11 @@ class By:
 
 @dataclass(frozen=True)
 class LinkEntry:
-    """One pair's entry of pairs.json: whether it is linked, and when (at, as written; ts, epoch seconds) and by whom
-    it was last switched - each None when the entry does not say."""
+    """One pair's entry of pairs.json: whether it is linked, and when (at, as written) and by whom it was last
+    switched - each None when the entry does not say."""
 
     linked: bool
     at: FreeText | None
-    ts: float | None
     by: By | None
 
 

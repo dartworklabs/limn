@@ -22,8 +22,8 @@ interface PageSurface {
   startScale(): number;
   /** Sizes the drawn pages again at the current scale. */
   reapplyScale(): void;
-  /** The address of a page's picture. */
-  pageSource(page: unknown): string;
+  /** Gives a page's box its picture in the build now on screen. */
+  showPicture(pageBox: HTMLElement, page: PageImage): void;
   /** Opens the current build's PDF.js document. */
   openVector(): void;
   /** Lets go of every page drawn from the PDF.js document. */

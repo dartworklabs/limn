@@ -137,6 +137,20 @@ def test_an_empty_side_at_the_head_of_the_document_answers_before():
     )
 
 
+def test_an_empty_side_stands_right_beside_a_group():
+    """After the last block of the group before it, or before the first of the group after it."""
+    source, translation = one_file(2), one_file(2)
+    after = alignment(
+        source, translation, bundle("group", "between", (0,), (0, 1)), bundle("group", "between", (1,), ())
+    )
+    before = alignment(
+        source, translation, bundle("group", "between", (0,), ()), bundle("group", "between", (1,), (0, 1))
+    )
+    doc = FileRel("doc.tex")
+    assert place_of(after, "source", at(1)) == Place("group", "between", (), after=Edge(doc, LineNo(5)))
+    assert place_of(before, "source", at(0)) == Place("group", "between", (), before=Edge(doc, LineNo(1)))
+
+
 def test_the_rule_is_the_same_from_either_side():
     left = one_file(4, "kr.tex")
     right = one_file(3, "en.tex")

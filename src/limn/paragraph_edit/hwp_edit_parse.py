@@ -9,7 +9,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limn.paragraph_edit.edit_values import CannotChange, Looks, Reason, Splice, StyleNumber, Wording
+from limn.paragraph_edit.edit_values import INSIDE, CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.hwp_text import (
     CONTROL,
     INLINE,
@@ -35,7 +35,6 @@ ANCHORS = (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23)  # the characters th
 # Form fields, links, bookmarks and memos: their text is the author's own
 LINK = b"%hlk"
 AUTHORS_FIELDS = (b"%clk", LINK, b"%bmk", b"%%me")
-INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 CONTROL_BETWEEN = "a table, a picture, a note or a field lies within the changed words"
 
 

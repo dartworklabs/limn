@@ -4,15 +4,15 @@ The Mozilla PDF.js build the viewer uses to draw the manuscript PDF as vectors. 
 
 | Item | Value |
 | --- | --- |
-| Package | `pdfjs-dist@6.3.289` (npm `latest`, published 2026-08-29, build `1c8020a7d`) |
-| Obtained by | `npm pack pdfjs-dist@6.3.289` → the two files from `package/legacy/build/`, plus `package/LICENSE` |
-| tarball sha256 | `06f25e887adc6489f04c9fcb14198c77e4e5623a59a0bba5c4cea5838a4f1241` |
+| Package | `pdfjs-dist@6.5.438` (npm `latest`, published 2026-11-01, build `0a4153349`) |
+| Obtained by | `npm pack pdfjs-dist@6.5.438` → the two files from `package/legacy/build/`, plus `package/LICENSE` |
+| tarball sha256 | `7461aefcd27c4ef0dd76f9ca5760f09466eb6b3f934432670c12132e7b3d6faa` |
 | License | Apache-2.0 — [`LICENSE`](LICENSE) (unmodified) |
 
 | File | Bytes | sha256 |
 | --- | ---: | --- |
-| `pdf.min.mjs` | 518,555 | `f401927e692efc7735e0cd528c490d0dd31b7f0972c122b7040df805be45cce4` |
-| `pdf.worker.min.mjs` | 1,317,034 | `a33cfe728c584fdba4fcc1fd54bcdc2f9f2f13889ddbb5b2bd1d0f8cbe49b84e` |
+| `pdf.min.mjs` | 537,769 | `522ad2c83bc8a0010e7f0cc60d0892b77c8d2bf2c9702dc12288311d94270f42` |
+| `pdf.worker.min.mjs` | 1,327,591 | `b4c8353ded0d88d2e2009574a29eb4e0c3ff7e942ecdf51ef5f71566a9667f31` |
 | `LICENSE` | 10,174 | `0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594` |
 
 ## Why only these two files

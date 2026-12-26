@@ -2,7 +2,7 @@
 
 import hashlib
 from collections.abc import Mapping
-from typing import Any, NoReturn
+from typing import NoReturn
 
 from limn.platform.images import ASSET_CACHE, ASSET_TYPES, AssetTooLarge, asset_suffix, image_error
 from limn.revisions.comparison import BuildFailure, FontsMissing
@@ -109,7 +109,7 @@ def range_http_error(e: RangeRefusal) -> HTTPError:
     return HTTPError(code, msg, reason=reason)
 
 
-def revision_answer(result: dict[str, Any] | RevisionRefusal | RangeRefusal) -> dict[str, Any]:
+def revision_answer(result: dict[str, object] | RevisionRefusal | RangeRefusal) -> dict[str, object]:
     """A revision route's JSON body (the history, the source diff, or a comparison build's status), or its refusal's
     answer: a range's own through RANGE_REJECTIONS, every other through revision_refused."""
     if isinstance(result, dict):
@@ -119,7 +119,7 @@ def revision_answer(result: dict[str, Any] | RevisionRefusal | RangeRefusal) -> 
     revision_refused(result)
 
 
-def revision_start_answer(result: dict[str, Any] | RevisionRefusal | RangeRefusal) -> tuple[dict[str, Any], int]:
+def revision_start_answer(result: dict[str, object] | RevisionRefusal | RangeRefusal) -> tuple[dict[str, object], int]:
     """POST /api/revision-build: the comparison build's status with 202 while it is running (just started or already
     under way), 200 once it has an answer (ready or failed); a refusal through revision_refused."""
     body = revision_answer(result)

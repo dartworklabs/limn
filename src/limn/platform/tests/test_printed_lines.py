@@ -7,7 +7,6 @@ words repeat, the line a word is written on is among the lines answered; and a w
 Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
-import time
 from collections import Counter
 
 import pytest
@@ -19,7 +18,7 @@ from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
 from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_of
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_model_tex import Sheet, Word, Writer
 
 COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
@@ -346,7 +345,64 @@ def test_a_word_between_far_lines_of_another_file_is_told_that_file_and_quickly(
         Word(12.0 + 30 * at, 12.0, 38.0 + 30 * at, 20.0, text, frozenset())
         for at, text in enumerate(["outer", "walls", "lose", "much", "heat"])
     ]
-    begun = time.process_time()
-    came = printed_lines(words, record, order)
-    assert time.process_time() - begun < cpu_budget(0.6)
+    with within_cpu(0.6):
+        came = printed_lines(words, record, order)
     assert [at is not None and (at.how, at.at) for at in came] == [("written", ((1, 2),))] * 4 + [("read", ((2, 1),))]
+
+
+def _rows_told(rows, source, other="main.toc", *, late=False) -> list[list[tuple[str, tuple[int, ...]] | None]]:
+    """What the words of a page's rows are told, how and the manuscript's lines. A row is (input, line, text) with input 1
+    the manuscript and 2 `other`; the page is put out at the manuscript's last line. late: that line is all the rows name."""
+    sheet = Node("[", 1, len(source), 0.0, 700.0, 600.0, 700.0, 0.0, 0, None, late)
+    nodes, words = [sheet], []
+    for tag, line, text in rows:
+        depth = 20.0 * len(sheet.kids) + 20
+        row = Node("(", tag, line, 10.0, depth, 500.0, 8.0, 0.0, len(nodes), sheet, late)
+        sheet.kids.append(row)
+        nodes.append(row)
+        for at, word in enumerate([*text.split(), None]):
+            row.kids.append(Node("$", tag, line, 10.0 + 60 * at, depth, 0.0, 0.0, 0.0, len(nodes), row, late))
+            nodes.append(row.kids[-1])
+            if word is not None:
+                words.append(Word(12.0 + 60 * at, depth - 8, 68.0 + 60 * at, depth, word, frozenset()))
+    record = PageRecord(tuple(nodes), {1: "/copy/main.tex", 2: "/copy/" + other})
+    came = iter(
+        printed_lines(
+            words, record, reading_order(record.names, lambda name: source if name.endswith("main.tex") else None)
+        )
+    )
+    return [
+        [None if (at := next(came)) is None else (at.how, tuple(line for _tag, line in at.at)) for _ in text.split()]
+        for _tag, _line, text in rows
+    ]
+
+
+def test_an_entry_of_the_contents_is_told_the_line_of_its_heading():
+    """Its numbers too. An entry that a command no table knows wrote is found where the source holds its words, and one
+    whose words stand nowhere is told the line that asks for the contents."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\section{Outer walls}",
+        "one",
+        "\\section{Heat loss}",
+        "\\entry{Thermal bridges everywhere around windows}",
+        "\\end{document}",
+    ]
+    rows = [
+        (2, 1, "1 Outer walls 3"),
+        (2, 2, "2 Heat loss 5"),
+        (2, 3, "Thermal bridges everywhere around windows 7"),
+        (2, 4, "Something else entirely 8"),
+    ]
+    told = _rows_told(rows, source)
+    assert told == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 5, 6, 2), strict=True)
+    ]
+
+
+def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
+    """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
+    source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]
+    assert _rows_told([(1, 3, "outer walls lose much heat")], source, late=True) == [[("written", (2,))] * 5]
+    assert _rows_told([(1, 3, "References Smith heat in winter")], source, late=True) == [[None] * 5]

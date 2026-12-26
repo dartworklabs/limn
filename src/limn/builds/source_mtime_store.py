@@ -6,7 +6,15 @@ from pathlib import Path
 
 from limn.builds.build_inputs_queries import NO_INPUTS, build_inputs
 from limn.builds.document_store import BuildDoc
-from limn.builds.source_list_queries import SourceListing, iter_sources, list_sources, set_apart
+from limn.builds.source_list_queries import (
+    SRC_MTIME_EXTS,
+    TYPST_EXTS,
+    KeptFolders,
+    SourceListing,
+    iter_sources,
+    list_sources,
+    set_apart,
+)
 from limn.platform.files import atomic_write
 
 SRC_MEMO_S = 2.0  # seconds a measured manuscript mtime answers the reads that follow it (src_mtime)
@@ -175,7 +183,29 @@ def shown_src_mtime(D: BuildDoc, state_dir: Path) -> float:
     return src_mtime(D, state_dir) if hit is None else hit
 
 
-def watch_src_mtime(D: BuildDoc, state_dir: Path, listings: dict[Path, SourceListing] | None = None) -> bool:
+class WatchRound:
+    """One round of the manuscript watch over the files: its walks by build root and suffixes, so that the documents of
+    one root share a walk (20 documents of a repository would else walk it 20 times a second), each made with what the
+    rounds before read of its folders (KeptFolders)."""
+
+    def __init__(self, folders: KeptFolders) -> None:
+        """The round begins."""
+        folders.next_round()
+        self.folders: KeptFolders = folders
+        self.listings: dict[tuple[Path, tuple[str, ...]], SourceListing] = {}
+
+    def listing(self, D: BuildDoc, state_dir: Path) -> tuple[SourceListing, bool]:
+        """The walk of D's build root for documents of its kind, and whether it was made just now."""
+        extensions = TYPST_EXTS if D.uses_typst else SRC_MTIME_EXTS
+        known = self.listings.get((D.src, extensions))
+        if known is not None:
+            return known, False
+        made = list_sources(D.src, state_dir, D.mcache_clock.wall(), extensions, self.folders)
+        self.listings[D.src, extensions] = made
+        return made, True
+
+
+def watch_src_mtime(D: BuildDoc, state_dir: Path, watch: WatchRound | None = None) -> bool:
     """The manuscript watch's turn for D: measure its manuscript mtime against the build on screen and keep it for
     the summaries (shown_src_mtime). True when it measured.
 
@@ -186,24 +216,29 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path, listings: dict[Path, SourceLis
     (shown_src_mtime does not note it), so the watch has no turn for it. The watch only reads: folder listings,
     stats, and the recorder file of the build on screen.
 
-    listings, one round's walks by build root, lets the LaTeX documents of one root share a walk: 20 documents of a
-    repository would else walk it 20 times a second. A walk that began before D was last measured is not used: it would
-    put an older manuscript in the memo. D's turn is over then, as the memo was filled a moment ago."""
+    watch, the round this turn belongs to, has the walks of LaTeX and Typst documents (WatchRound). One that began before
+    D was last measured is not used: it would put an older manuscript in the memo. What was measured then is the watch's
+    answer when it is about the build on screen; a pick's, about the build it was made on, is none, and D gets a walk of
+    its own. A HWP or Word document is one file and its fonts, looked at without a walk."""
     with D.mcache_lock:
         if D.mcache_clock.steady() - D.mcache_asked >= SRC_WATCH_ASKED_S:
             D.mcache_watched = NEVER
             return False
+    key = (str(D.src), None)
     if not D.mcache_measuring.acquire(blocking=False):
         return False
     try:
         listing: SourceListing | None = None
-        if listings is not None and not D.has_line_map:
-            listing = listings.get(D.src)
-            if listing is None:
-                listing = listings[D.src] = list_sources(D.src, state_dir, D.mcache_clock.wall())
-            elif listing.began <= D.mcache[2] <= D.mcache_clock.wall():
-                return True
-        _measure(D, state_dir, (str(D.src), None), None, by_watch=True, listing=listing)
+        if watch is not None and not D.numbers_paragraphs:
+            listing, fresh = watch.listing(D, state_dir)
+            with D.mcache_lock:
+                if not fresh and listing.began <= D.mcache[2] <= D.mcache_clock.wall():
+                    if D.mcache[0] == key:
+                        # The watch keeps it from when it was measured, not from now: this round may be a long one.
+                        D.mcache_watched = D.mcache_clock.steady() - (D.mcache_clock.wall() - D.mcache[2])
+                        return True
+                    listing = None
+        _measure(D, state_dir, key, None, by_watch=True, listing=listing)
     finally:
         D.mcache_measuring.release()
     return True

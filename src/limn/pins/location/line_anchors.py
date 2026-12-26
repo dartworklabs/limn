@@ -6,6 +6,7 @@ from typing import Any
 
 from limn.pins.location.tex_lines import is_comment, norm
 from limn.platform.paragraph_parts import holds_paragraphs
+from limn.platform.text import without_mark
 from limn.platform.values import is_int
 
 
@@ -31,7 +32,7 @@ def anchor_of(lines: Sequence[str], lo: int, hi: int, marker: str = "%") -> dict
     head_off/tail_off are the distance from lo to the head line, and from the tail line to hi. Without
     these, a pin that deliberately included comment lines at its edges would silently shrink on the first
     line-matching pass (observed: L7-L9 -> L10-L11)."""
-    idx = [i for i in range(lo - 1, min(hi, len(lines))) if lines[i].strip()]
+    idx = [i for i in range(lo - 1, min(hi, len(lines))) if norm(lines[i])]
     body = [i for i in idx if not is_comment(lines[i], marker)] or idx
     if not body:
         return {}
@@ -71,11 +72,13 @@ def anchor_stands(anchor: Mapping[str, object] | None, lo: int, hi: int, lines: 
 
 def _line_is(needle: object, line: int, lines: Sequence[str]) -> bool:
     """Is 1-based line `line` of lines the anchor line needle: that line norm()-ed (norm is idempotent, so lines may
-    already be) equal to it, or holding its partial_key? False for a needle that is not a non-empty string and for a line outside
-    lines."""
+    already be) equal to it, or holding its partial_key? The needle is read without the byte order mark that releases
+    through 0.8.3 stored with a file's first line. False for a needle that is not a non-empty string and for a line
+    outside lines."""
     i = line - 1
     if not isinstance(needle, str) or not needle or not 0 <= i < len(lines):
         return False
+    needle = without_mark(needle)
     text, key = norm(lines[i]), partial_key(needle)
     return text == needle or (key is not None and key in text)
 

@@ -687,6 +687,13 @@ function isTabStop(x) {
     getComputedStyle(x).visibility !== 'hidden'
   );
 }
+function setHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+function stopWatching(observer) {
+  observer.disconnect();
+  observer.takeRecords();
+}
 
 let LAST_POINTER = 'mouse',
   LAST_TOUCH_AT = 0;
@@ -2899,8 +2906,61 @@ function requestFallback() {
   if (!REQUEST_FALLBACK) throw new Error('setRequestFallback() has not run: api() has no copies to fall back on');
   return REQUEST_FALLBACK;
 }
-const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
+const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
+let heardAt = -Infinity;
+const AHEAD_BYTES = 512 << 10;
+function hearFile(file) {
+  const took = file.responseEnd - file.responseStart;
+  if (took < 1000 || file.encodedBodySize < 16 << 10) return;
+  const ahead = Math.min((AHEAD_BYTES * took) / file.encodedBodySize, API_WAIT.FILE);
+  heardAt = Math.max(heardAt, file.responseEnd + ahead);
+}
+if (window.PerformanceObserver)
+  new PerformanceObserver((files) => {
+    for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
+  }).observe({ type: 'resource', buffered: true });
+function forgetLine() {
+  heardAt = -Infinity;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) forgetLine();
+});
+window.addEventListener('online', forgetLine);
+const WAITS_BEHIND_OTHERS = 4;
+function patience(wait, end) {
+  let pieceAt = performance.now(),
+    timer = undefined;
+  const look = () => {
+    const until = Math.min(Math.max(pieceAt, heardAt), pieceAt + wait * (WAITS_BEHIND_OTHERS - 1)) + wait,
+      left = until - performance.now();
+    if (left > 0) timer = setTimeout(look, left);
+    else end();
+  };
+  timer = setTimeout(look, wait);
+  return {
+    came(further = false) {
+      pieceAt = performance.now();
+      if (further) heardAt = pieceAt;
+    },
+    over() {
+      clearTimeout(timer);
+    },
+  };
+}
+async function readBody(
+  body,
+  came,
+) {
+  const reader = body.getReader(),
+    pieces = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(pieces);
+    came(pieces.length > 0);
+    pieces.push(value);
+  }
+}
 function endpointUrl(endpoint, id, query) {
   return (
     endpoint
@@ -2965,11 +3025,20 @@ async function requestApi(
   }
   const pinWrite = endpoint.startsWith('POST /api/pin');
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
-  let timer = undefined;
-  const controller = wait ? new AbortController() : null;
+  const controller = wait || options.within ? new AbortController() : null,
+    end = () => controller?.abort(),
+    standing = wait ? patience(wait, end) : null;
+  let isGivenUp = false;
+  const giveUp = () => {
+      isGivenUp = true;
+      end();
+    },
+    budget = options.within ? setTimeout(giveUp, options.within) : undefined;
+  const over = () => {
+    standing?.over();
+    clearTimeout(budget);
+  };
   if (controller) {
-    const end = () => controller.abort();
-    timer = setTimeout(end, wait);
     init.signal = controller.signal;
     if (options.signal) {
       if (options.signal.aborted) end();
@@ -2979,20 +3048,25 @@ async function requestApi(
   let response;
   try {
     response = await fetch(url, init);
+    standing?.came();
   } catch (error) {
-    clearTimeout(timer);
-    return apiUnanswered(endpoint, url, options, error);
+    over();
+    return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
+  if (response.ok) options.began?.();
   let body = null;
   try {
-    body = await response.json();
+    body =
+      standing && response.body
+        ? JSON.parse(await (await readBody(response.body, standing.came)).text())
+        : await response.json();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
-      return apiUnanswered(endpoint, url, options, error);
+      return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
-  clearTimeout(timer);
+  over();
   API_OUT = false;
   const status = response.status;
   if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
@@ -3010,8 +3084,10 @@ async function apiUnanswered(
   url,
   options,
   error,
+  isGivenUp,
 ) {
-  if (!(options.signal && options.signal.aborted)) API_OUT = true;
+  if (options.signal?.aborted) throw error;
+  if (!isGivenUp) API_OUT = true;
   const kept = requestFallback().mayServe() ? await requestFallback().stashed(endpoint, url) : null;
   if (kept) {
     requestFallback().staleSaid(kept.at);
@@ -5839,9 +5915,6 @@ function pairSource() {
   const facts = shownPair();
   return facts ? (facts.role === PAIR_ROLE.SOURCE ? DOC : facts.doc) : null;
 }
-function setHidden(element, hidden) {
-  if (element.hidden !== hidden) element.hidden = hidden;
-}
 const SWITCH_DRAWN = new WeakMap();
 function drawSwitch(button, facts) {
   const setAttribute = (name, value) => {
@@ -6861,14 +6934,15 @@ function updateStaleBadge(meta) {
     stale = ref != null && typeof meta.src_mtime === 'number' && meta.src_mtime > ref + 2;
   }
   if (!stale) {
-    badge.hidden = true;
+    setHidden(badge, true);
     rebuildButton.classList.remove('btn-default');
     return;
   }
   const age = typeof meta.src_age_s === 'number' ? meta.src_age_s : Date.now() / 1000 - meta.src_mtime;
   const minutes = Math.max(0, Math.round(age / 60));
-  badge.hidden = false;
-  badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
+  setHidden(badge, false);
+  const text = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
+  if (badge.textContent !== text) badge.textContent = text;
   rebuildButton.classList.add('btn-default');
 }
 const SYNC_REASON = {
@@ -6895,13 +6969,13 @@ function updateSyncBadge(sync) {
   const badge = $('#meta-sync');
   if (!badge) return;
   if (!sync || sync.state === SYNC_STATE.DISABLED || sync.state === SYNC_STATE.CURRENT) {
-    badge.hidden = true;
+    setHidden(badge, true);
     return;
   }
-  badge.hidden = false;
+  setHidden(badge, false);
   badge.classList.toggle('badge-warning', sync.state === SYNC_STATE.BLOCKED || sync.state === SYNC_STATE.ERROR);
   const reason = translate(tableEntry(SYNC_REASON, sync.reason) || sync.reason || '');
-  badge.textContent = translate(
+  const text = translate(
     sync.state === SYNC_STATE.UPDATING
       ? '최신 main PDF 반영 중'
       : sync.state === SYNC_STATE.UPDATED
@@ -6912,7 +6986,10 @@ function updateSyncBadge(sync) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
+  const tip = reason ? text + ' · ' + reason + oldPdfNote() : text;
+  if (badge.textContent === text && badge.dataset.tip === tip) return;
+  badge.textContent = text;
+  badge.dataset.tip = tip;
 }
 function isAgentRole() {
   return !!(typeof META !== 'undefined' && META && META.me && META.me.role === ROLE.AGENT);
@@ -7504,7 +7581,7 @@ async function refreshDoc(meta) {
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-      findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
+      pageSurface().showPicture(pageElement, page);
     });
     pageSurface().reapplyScale();
   } else {
@@ -8086,9 +8163,9 @@ function goToNextChange(doc) {
   if (leaves.length) markdownSurface().showLines(leaves);
 }
 
-function noteNewPins(rows) {
+function noteNewPins(rows, dropped) {
   const me = (META && META.me && META.me.login) || '',
-    max = (rows || []).reduce((highest, pin) => Math.max(highest, pin.id), 0);
+    max = [...rows, ...dropped].reduce((highest, pin) => Math.max(highest, pin.id), 0);
   if (UPDATE_STATE.top === null) {
     const seen = seenPin();
     UPDATE_STATE.top = Math.max(max, seen === null ? 0 : seen);
@@ -8478,7 +8555,7 @@ function statusInput() {
     outdated: versionOutdated(),
     sync: STATUS_SYNC,
     stale: !$('#meta-stale').hidden,
-    png: !$('#vec-chip').hidden,
+    png: !$('#vec-chip').hidden && !isMarkdownDoc(),
     canRebuild: !!META && buildsFromSource(META.kind) && !isViewer(),
     unchanged: SHOWN_BUILD.unchanged,
   };
@@ -8772,10 +8849,7 @@ function processNextBuild() {
   BUILD.lastSeq = -1;
 }
 function resetBuildForDoc() {
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  }
+  stopBuildTimer();
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
@@ -8796,12 +8870,27 @@ function resetBuildForDoc() {
   else pollBuild();
 }
 function pollBuild() {
+  stopBuildTimer();
   if (document.hidden) return Promise.resolve();
   if (BUILD.inflight) return BUILD.inflight;
   BUILD.inflight = pollBuildOnce().finally(() => {
     BUILD.inflight = null;
   });
   return BUILD.inflight;
+}
+function stopBuildTimer() {
+  if (BUILD.timer) clearTimeout(BUILD.timer);
+  BUILD.timer = null;
+}
+const BUILD_POLL_MIN_MS = 250,
+  BUILD_POLL_MAX_MS = 1000;
+function buildPollGap(build) {
+  if (build.phase === 'render') return BUILD_POLL_MIN_MS;
+  return Math.min(BUILD_POLL_MAX_MS, Math.max(BUILD_POLL_MIN_MS, (build.elapsed_s || 0) * 50));
+}
+function pollBuildIn(gap) {
+  stopBuildTimer();
+  BUILD.timer = setTimeout(pollBuild, gap);
 }
 async function pollBuildOnce() {
   let build;
@@ -8816,11 +8905,12 @@ async function pollBuildOnce() {
         wait: API_WAIT.READ,
       })
     ).data;
-  } catch (error) {
+  } catch (error) {}
+  if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+  if (!build) {
+    if (SHOWN_BUILD.cur || BUILD.asked) pollBuildIn(BUILD_POLL_MAX_MS);
     return;
   }
-  if (!build) return;
-  if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
     if (BUILD.asked && !SHOWN_BUILD.cur && LAYOUT === LAYOUT_MODE.WIDE) quietNote('재빌드 중');
@@ -8829,23 +8919,20 @@ async function pollBuildOnce() {
     chip.hidden = false;
     chip.textContent = buildChipText(build);
     $('#btn-rebuild').ariaDisabled = 'true';
-    if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
+    pollBuildIn(buildPollGap(build));
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
   $('#btn-rebuild').ariaDisabled = null;
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  }
   const seq = typeof build.seq === 'number' ? build.seq : 0;
   const booted = BUILD.booted;
   BUILD.booted = true;
   if (BUILD.lastSeq === null) BUILD.lastSeq = seq;
-  if (seq === BUILD.lastSeq && BUILD.asked && build.unchanged === true) {
-    BUILD.asked = false;
+  const isAskOver = BUILD.asked && seq === BUILD.lastSeq;
+  if (isAskOver) BUILD.asked = false;
+  if (isAskOver && build.unchanged === true) {
     buildUnchanged(build);
   } else if (seq !== BUILD.lastSeq) {
     const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),
@@ -9726,7 +9813,10 @@ function searchFold(text) {
       : match[0]
           .normalize('NFKC')
           .toLowerCase()
-          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/\u03C2/g, '\u03C3')
+          .replace(/\u00DF/g, 'ss')
+          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF\uFFFD]/g, '')
+          .replace(/[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u0640\u064B-\u065F\u0670]/g, '')
           .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
           .replace(/[\u2010-\u2015\u2212]/g, '-')
           .replace(/\s+/g, ' ');
@@ -9875,6 +9965,8 @@ function searchLines(items) {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines = [];
+  const isNewWord = (box, next) =>
+    box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
   rows.forEach((written) => {
     const rowItems = searchReading(written);
     const mine = [];
@@ -9923,6 +10015,8 @@ function searchLines(items) {
                 (rightToLeft ? pieceBox.size : 0)))
         )
           end();
+        if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
+          raw += ' ';
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
@@ -10306,16 +10400,23 @@ function searchSpaced(text) {
   const letters = text.split(' ');
   if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
     return letters.join(SEARCH_BREAK.CJK);
-  return text.replace(
-    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
-    (_run, head, word) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
-  );
+  const run = /(^| )((?:\p{L}|\p{Script=Latin}{2})(?: (?:\p{L}|\p{Script=Latin}{2})){2,})(?= |$)/gu;
+  return text.replace(run, (whole, head, word) => {
+    const parts = word.split(' '),
+      pairs = parts.filter((part) => /../u.test(part)).length;
+    return pairs * 3 > parts.length || (pairs && parts.length < 5) ? whole : head + parts.join(SEARCH_BREAK.CJK);
+  });
 }
 function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    page = text.map((index) => lines[index]),
+    letters = text.map((index) => lines[index].t).join(''),
+    leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
+    page = text.map((index) => {
+      const { box } = lines[index];
+      return leftward && box ? { ...lines[index], box: { ...box, x0: -box.x1, x1: -box.x0 } } : lines[index];
+    }),
     edges = searchEdges(page),
     wide = searchWide(page),
     rows = new Array(lines.length);
@@ -10326,7 +10427,9 @@ function searchFlow(lines) {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
+          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
+              searchRagged(page, place),
+            )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
@@ -16290,7 +16393,7 @@ async function lacksPicture(canvas, picture) {
   }
 }
 function isPictureThere(picture) {
-  return picture.complete && picture.naturalWidth > 0;
+  return picture.complete && picture.naturalWidth > 0 && !picture.dataset.picture;
 }
 
 function closeVectorDocument(doc) {
@@ -16375,7 +16478,7 @@ function cancelVectorDraw() {
   }
 }
 function observeVectorPages() {
-  if (VECTOR_PDF.io) VECTOR_PDF.io.disconnect();
+  if (VECTOR_PDF.io) stopWatching(VECTOR_PDF.io);
   releaseAllVectorPages();
   VECTOR_PDF.near.clear();
   if (!window.IntersectionObserver) return;
@@ -16831,7 +16934,9 @@ function askAgain(work) {
 }
 const missing = new Set();
 const pictures = askAgain(() => {
-  const asked = [...missing].filter((picture) => picture.isConnected);
+  const asked = [...missing].filter(
+    (picture) => picture.isConnected && picture.hasAttribute('src') && picture.complete && !picture.naturalWidth,
+  );
   missing.clear();
   for (const picture of asked) picture.src = picture.src;
 });
@@ -16860,6 +16965,129 @@ function keepPicturesComing(column) {
 }
 
 
+const onScreen = new Set(),
+  near = new Set();
+let watching = [];
+let waiting$2 = [],
+  shownAt = 0;
+const askedAt = new WeakMap();
+const TURN_MS$1 = 60_000;
+function pictureIn(pageBox) {
+  return findMaybe(pageBox, ':scope>img', HTMLImageElement);
+}
+function askFor(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.dataset.picture;
+  if (!picture || !address) return;
+  delete picture.dataset.picture;
+  picture.loading = 'eager';
+  picture.src = address;
+  askedAt.set(pageBox, performance.now());
+  setTimeout(askInTurn, TURN_MS$1 + 1);
+}
+function letGo(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.getAttribute('src');
+  if (!picture || !address || picture.complete) return;
+  picture.dataset.picture = address;
+  picture.removeAttribute('src');
+}
+function isOnItsWay(pageBox) {
+  return pictureIn(pageBox)?.complete === false;
+}
+function holdsTurn(pageBox) {
+  return isOnItsWay(pageBox) && performance.now() - (askedAt.get(pageBox) || 0) < TURN_MS$1;
+}
+function isSettled(pageBox) {
+  return !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture;
+}
+const numberOf = (pageBox) => Number(pageBox.dataset.page);
+function stillToAsk(pages) {
+  return [...pages]
+    .filter((pageBox) => pictureIn(pageBox)?.dataset.picture)
+    .sort((one, other) => numberOf(one) - numberOf(other));
+}
+function nextNear() {
+  const left = stillToAsk(near).filter((pageBox) => !pageBox.classList.contains('drawn')),
+    top = Math.min(...[...onScreen].map(numberOf));
+  return left.find((pageBox) => numberOf(pageBox) > top) || left.at(-1);
+}
+function askInTurn() {
+  const shown = [...onScreen];
+  if (shown.some(isSettled)) {
+    waiting$2.forEach((go) => go());
+    waiting$2 = [];
+  }
+  if (!shown.length || shown.some(holdsTurn)) return;
+  const next = stillToAsk(onScreen)[0] || ([...near].some(holdsTurn) ? undefined : nextNear());
+  if (next) askFor(next);
+}
+function watchPictures() {
+  watching.forEach(stopWatching);
+  onScreen.clear();
+  near.clear();
+  shownAt = performance.now();
+  const pages = findAll($('#doc'), '.pg', HTMLElement);
+  if (!window.IntersectionObserver) {
+    pages.forEach((pageBox) => {
+      askFor(pageBox);
+    });
+    return;
+  }
+  const see = (pagesIn, entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!(target instanceof HTMLElement)) continue;
+      if (isIntersecting) pagesIn.add(target);
+      else pagesIn.delete(target);
+    }
+  };
+  const watch = (pagesIn, rootMargin) =>
+    new IntersectionObserver(
+      (entries) => {
+        see(pagesIn, entries);
+        [onScreen, near].forEach((other, index) => {
+          if (other !== pagesIn) see(other, watching[index].takeRecords());
+        });
+        pages.forEach((pageBox) => {
+          if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
+        });
+        askInTurn();
+      },
+      { root: $('#left'), rootMargin },
+    );
+  watching = [watch(onScreen, '0px'), watch(near, VECTOR_KEEP_MARGIN)];
+  for (const observer of watching) pages.forEach((pageBox) => observer.observe(pageBox));
+}
+function renewPicture(pageBox, address) {
+  const picture = pictureIn(pageBox);
+  if (!picture) return;
+  shownAt = performance.now();
+  const isKept = onScreen.has(pageBox) && picture.complete && picture.naturalWidth > 0;
+  picture.dataset.picture = address;
+  if (!isKept) picture.removeAttribute('src');
+  if (!watching.length) askFor(pageBox);
+  else if (onScreen.has(pageBox)) queueMicrotask(askInTurn);
+}
+const PICTURE_FIRST_MS = 15_000;
+function firstPicture() {
+  const isLookedAt = !document.hidden && $('#left').getClientRects().length > 0;
+  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement) || [...onScreen].some(isSettled))
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    waiting$2.push(resolve);
+    setTimeout(resolve, shownAt + PICTURE_FIRST_MS - performance.now());
+  });
+}
+function askAsTheyCome(column) {
+  const settled = (event) => {
+    if (!(event.target instanceof HTMLImageElement) || !event.target.parentElement?.classList.contains('pg')) return;
+    askInTurn();
+  };
+  column.addEventListener('load', settled, { capture: true });
+  column.addEventListener('error', settled, { capture: true });
+}
+
+
 function drawnWidths(pages, figure) {
   const widths = pages.map((page) => page.pt_w),
     upright = pages.filter((page) => !(page.pt_w > page.pt_h));
@@ -16877,6 +17105,9 @@ function pageSrc(page) {
       ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
       : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
   );
+}
+function showNewPicture(pageBox, page) {
+  renewPicture(pageBox, pageSrc(page));
 }
 const POINT_PX = 96 / 72;
 function drawnPoints() {
@@ -16937,7 +17168,7 @@ function buildDoc() {
     pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" data-picture="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
@@ -16949,6 +17180,7 @@ function buildDoc() {
   pageMarks().draw();
   noticeRefocus(focusedNotice);
   badgeRefocus(focusedBadge);
+  watchPictures();
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -17156,6 +17388,7 @@ new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
 keepPicturesComing($('#doc'));
+askAsTheyCome($('#doc'));
 function goSheetPage() {
   const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
   if (page === null) return;
@@ -17507,13 +17740,24 @@ async function importPdfLibrary() {
 }
 class PdfUnanswered extends Error {}
 async function fetchPdf(url, signal) {
+  const silence = new AbortController(),
+    end = () => silence.abort(),
+    standing = patience(API_WAIT.FILE, end);
+  if (signal?.aborted) end();
+  else signal?.addEventListener('abort', end, { once: true });
   try {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal: silence.signal });
+    standing.came();
     if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
     if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-    return new Uint8Array(await response.arrayBuffer());
+    const whole = response.body ? await readBody(response.body, standing.came) : response;
+    return new Uint8Array(await whole.arrayBuffer());
   } catch (error) {
+    if (silence.signal.aborted && !signal?.aborted) throw new PdfUnanswered('PDF');
     throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  } finally {
+    standing.over();
+    signal?.removeEventListener('abort', end);
   }
 }
 async function loadPdfBuild(
@@ -17551,10 +17795,22 @@ async function loadPdfBuild(
     throw error;
   }
 }
+let onItsWay = null;
+function startOpening(key) {
+  if (onItsWay?.key === key) return onItsWay;
+  onItsWay?.leave.abort();
+  onItsWay = key ? { key, leave: new AbortController() } : null;
+  return onItsWay;
+}
+const isPdfDue = () => !!VECTOR_PDF.failed && !(VECTOR_PDF.lib && isMarkdownDoc());
 const reopening = askAgain(() => {
-  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  if (!isPdfDue()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
-    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => {
+      if (!isPdfDue()) return;
+      if (VECTOR_PDF.lib) openVectorDocument();
+      else bootVector();
+    },
     () => reopening.later(),
   );
 });
@@ -17564,11 +17820,12 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await trackVectorOpening(importPdfLibrary());
+    const library = await trackVectorOpening(firstPicture().then(importPdfLibrary));
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
+    if (error instanceof TypeError) reopening.later();
     return;
   }
   await openVectorDocument();
@@ -17582,6 +17839,7 @@ function showNoPdf() {
 async function openVectorDocument() {
   if (isMarkdownDoc()) {
     advanceVectorGeneration();
+    startOpening('');
     cancelVectorDraw();
     return;
   }
@@ -17590,10 +17848,12 @@ async function openVectorDocument() {
     return;
   }
   const gen = advanceVectorGeneration(),
+    current = () => gen === VECTOR_PDF.gen,
     build = META.pages_build || '',
     pageCount = META.pages.length,
     key = vectorCacheKey(DOC, build);
   let doc = VECTOR_PDF.cache.get(key);
+  const opening = startOpening(doc ? '' : key);
   cancelVectorDraw();
   searchClear();
   outlineForget();
@@ -17607,8 +17867,13 @@ async function openVectorDocument() {
       return;
     }
     try {
+      const library = VECTOR_PDF.lib,
+        docKey = DOC,
+        builtAt = META.built_at || '';
       const opened = await trackVectorOpening(
-        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+        firstPicture().then(() =>
+          current() ? loadPdfBuild(library, docKey, build, builtAt, current, opening?.leave.signal) : null,
+        ),
       );
       if (!opened) return;
       doc = opened;
@@ -17618,6 +17883,8 @@ async function openVectorDocument() {
         if (error instanceof PdfUnanswered) reopening.later();
       }
       return;
+    } finally {
+      if (opening === onItsWay && current()) onItsWay = null;
     }
     if (gen !== VECTOR_PDF.gen) {
       closeVectorDocument(doc);
@@ -20913,6 +21180,7 @@ function readSpot(force) {
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
+  if (!force && spot && spot.off !== null && Math.abs(pane.scrollTop - spot.top) < 1) return;
   const top = pane.getBoundingClientRect().top,
     element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
@@ -20931,6 +21199,33 @@ function readSpot(force) {
     sel: isChosenSeen(),
     again: false,
   });
+}
+function holdPlace(place) {
+  const column = $('#md'),
+    line = lineNow(place),
+    element = line ? elementForLine(line, place.key) : null;
+  if (!column || !element || !isColumnShown() || !carriesLine(element, line)) return false;
+  const pane = $('#left'),
+    rect = element.getBoundingClientRect(),
+    into = pane.getBoundingClientRect().top - rect.top;
+  const isThere = Math.abs(into - place.off) < 1,
+    isAtEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  if (isThere ? place.off <= rect.height : place.off < into || !isAtEnd) return false;
+  setReadingSpot({
+    doc: DOC,
+    w: column.getBoundingClientRect().width,
+    top: pane.scrollTop,
+    el: element,
+    line,
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: lineKey(element),
+    frac: 1,
+    past: place.off - rect.height,
+    off: place.off,
+    sel: isChosenSeen(),
+    again: false,
+  });
+  return true;
 }
 function spotElement(spot, line) {
   if (spot.el && spot.el.isConnected) return spot.el;
@@ -20978,13 +21273,14 @@ function keepReadingSpot() {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
-      into =
-        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0;
+      isPx = spot.off !== null && (!spot.w || spot.w === width),
+      into = !line || carriesLine(element, line) ? (isPx ? spot.off || 0 : spot.frac * rect.height + spot.past) : 0;
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
   if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
-  readSpot(true);
+  if (spot.off === null || !holdPlace({ line: spot.line, off: spot.off, key: spot.key, lines: spot.lines }))
+    readSpot(true);
 }
 function putSpotBack() {
   const spot = MARKDOWN_VIEW.spot;
@@ -21222,11 +21518,11 @@ function showDiagram(pre, code, body, isRead) {
   tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
-  pre.prepend(tools);
   const program = code.textContent || '';
   function change(drawn, isRead = true) {
     const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
+    if (!tools.parentNode) pre.prepend(tools);
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
     source.setAttribute('aria-pressed', String(!drawn));
@@ -21353,7 +21649,8 @@ function scrollerOf(element) {
 const observers = new Map();
 function prepareDiagrams(root, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
-  observers.get(surface)?.disconnect();
+  const before = observers.get(surface);
+  if (before) stopWatching(before);
   observers.delete(surface);
   const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
@@ -26587,6 +26884,10 @@ let LAST_PINS_REVISION = null,
   LIGHT_TIMER = undefined,
   LIGHT_INFLIGHT = null;
 const EDIT_POLL_MS = 60_000;
+const LIGHT_MS = 5000,
+  LIVE_MS = 1500,
+  LIVE_FOR_MS = 120_000;
+let liveUntil = -Infinity;
 let lastDraftInput = -Infinity,
   lastEditPoll = -Infinity;
 
@@ -26601,8 +26902,25 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+function restAfter(took) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+function pollLightLater() {
+  const now = performance.now();
+  LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
+}
+function pollInTurn() {
+  const left = restUntil - performance.now();
+  if (document.hidden) LIGHT_TIMER = undefined;
+  else if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
+  else void pollLight().finally(pollLightLater);
 }
 let NOTIFY_HIDDEN_TIMER = undefined,
   NOTIFY_HIDDEN_INFLIGHT = null;
@@ -26678,7 +26996,7 @@ async function pollLightOnce(editing = false) {
     return;
   }
   setPollFails(0);
-  $('#conn-lost').hidden = true;
+  if (!$('#conn-lost').hidden) $('#conn-lost').hidden = true;
   if (was >= 2) refreshPair();
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
@@ -26691,6 +27009,11 @@ async function pollLightOnce(editing = false) {
   retryLag();
   const sig = meta.src_sig || meta.src_mtime;
   const needsPins = LAST_PINS_REVISION === null || meta.pins_rev !== LAST_PINS_REVISION || sig !== LAST_SRC_MTIME;
+  if (
+    (LAST_SRC_MTIME !== null && sig !== LAST_SRC_MTIME) ||
+    (BUILD.lastSeq !== null && typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq)
+  )
+    liveUntil = performance.now() + LIVE_FOR_MS;
   if (sig !== LAST_SRC_MTIME || meta.building || (meta.sync && meta.sync.state === SYNC_STATE.UPDATING))
     expectUpdate(sig !== LAST_SRC_MTIME);
   const applied = !needsPins || (await documentPins().load());
@@ -26765,11 +27088,14 @@ function noteOtherDocs(list) {
   return pairMoved;
 }
 function startLightPolling() {
-  clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  clearTimeout(LIGHT_TIMER);
+  pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) pollLight();
+    if (!document.hidden) {
+      pollLight();
+      if (LIGHT_TIMER === undefined) pollLightLater();
+    }
     syncHiddenNotifyTimer();
   });
   window.addEventListener('focus', () => pollLight());
@@ -31876,7 +32202,7 @@ async function followRewrites(pin, rows, base, current) {
     const { data } = await api('GET /api/revision-diff', {
       query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
       silent: true,
-      wait: remaining,
+      within: remaining,
     });
     if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
       return null;
@@ -31888,7 +32214,11 @@ async function followRewrites(pin, rows, base, current) {
 async function readHistory(pin, current) {
   const doc = pdoc(pin);
   if (API_OUT || !pin.file || !pin.lo || !pin.hi || !pinHasComparison(pin) || doc !== DOC || !current()) return null;
-  const { data } = await api('GET /api/revisions', { query: withDocQuery('?limit=50', doc), silent: true, wait: 2500 });
+  const { data } = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    within: 2500,
+  });
   if (!current()) return null;
   const rows = data.revisions || [];
   const head = rows[0],
@@ -31901,7 +32231,7 @@ async function readHistory(pin, current) {
       doc,
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
   });
   if (
     !current() ||
@@ -31937,7 +32267,7 @@ async function readHistory(pin, current) {
       const { data: close } = await api('GET /api/revision-diff', {
         query: withDocQuery('?commit=' + encodeURIComponent(base.id), doc),
         silent: true,
-        wait: 1800,
+        within: 1800,
       });
       if (!current()) return null;
       if (close.id === base.id && !close.base && close.truncated === false) {
@@ -32047,7 +32377,7 @@ async function snippet(file, firstLine, lastLine, boxes = false) {
         (boxes ? '&levels=1&boxes=1' : ''),
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
     expect: [400],
   });
   if (status !== 200 || isRefusal(data) || data.lo !== firstLine || data.hi !== lastLine) return null;
@@ -32070,7 +32400,7 @@ async function previousFrame(pin) {
       y1: (y + height) * info.pt_h,
     },
     silent: true,
-    wait: 2000,
+    within: 2000,
   });
   if (isRefusal(data) || data.pdf_build !== pin.pdf_build || data.page !== pin.page || data.file !== pin.file)
     return null;
@@ -32329,7 +32659,7 @@ async function readFigureElement(pin, current) {
           y1: (y + height) * heightPoints,
         },
         silent: true,
-        wait: 2000,
+        within: 2000,
       });
       if (!valid()) return null;
       if (!isRefusal(data) && data.pdf_build === build && data.page === page && (!data.doc || data.doc === DOC)) {
@@ -32924,7 +33254,7 @@ function lazyWatch() {
   if (!window.IntersectionObserver) return;
   const scroller = listScroller(),
     height = scroller.clientHeight;
-  if (LAZY_IO) LAZY_IO.disconnect();
+  if (LAZY_IO) stopWatching(LAZY_IO);
   if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
     LAZY_ROOT = scroller;
     LAZY_HEIGHT = height;
@@ -34709,7 +35039,7 @@ function applyPinLists(rows, dropped, lists) {
     reviewBefore = REVIEW_ALL;
   notePinChanges(openBefore, rows, dropped, gotoReview, (id) => restoreDroppedPin(id, loadPins));
   noteReviewChanges(reviewBefore, rows);
-  noteNewPins(rows);
+  noteNewPins(rows, dropped);
   setOpenAll(lists.openAll);
   setReviewAll(lists.reviewAll);
   setDoneAll(lists.doneAll);
@@ -34759,39 +35089,61 @@ const LIST_READERS = [];
 function afterPins(read) {
   LIST_READERS.push(read);
 }
+const LIST_READS = new Map();
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
+  const overtaken = new AbortController();
+  LIST_READS.set(seq, overtaken);
+  try {
+    return await readPins(seq, overtaken.signal);
+  } finally {
+    LIST_READS.delete(seq);
+  }
+}
+async function readPins(seq, signal) {
   const identified = (pin) => Number.isSafeInteger(pin?.id);
   let rows, dropped;
   let lists, serverIds;
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE,
+      signal,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
       what: '핀 읽기',
       where: NOTICE_HOST.LIST,
+      signal,
       retry: () => {
         loadPins();
+      },
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {});
       },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
     const listed = rows.filter((pin) => !DELETING.has(pin.id));
     lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();
   PINS_APPLIED_SEQ = seq;
+  for (const [older, read] of LIST_READS) if (older < seq) read.abort();
   SERVER_ACTIVE_PIN_IDS = serverIds;
   for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
@@ -36315,7 +36667,7 @@ function takeLinkHash() {
     );
   return link;
 }
-async function openPinFromLink(doc, pin, restore) {
+async function openPinFromLink(doc, pin, restore, isRead = false) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
     const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
@@ -36325,7 +36677,7 @@ async function openPinFromLink(doc, pin, restore) {
   }
   const visit = SWITCHSEQ,
     visitDoc = DOC;
-  const now = await loadPinsNow();
+  const now = (isRead && !!findAnyPin(pin)) || (await loadPinsNow());
   if (!now || DOC !== visitDoc || visit !== SWITCHSEQ) return;
   if (restore && !isViewer() && !findAnyPin(pin) && DROPPED.some((x) => x.id === pin)) {
     await restorePin(pin);
@@ -37259,7 +37611,7 @@ function letFarLinesGo(lines) {
 }
 function watchFarLines(lines, viewHeight) {
   if (!FAR_OBSERVER || FAR_HEIGHT !== viewHeight) {
-    if (FAR_OBSERVER) FAR_OBSERVER.disconnect();
+    if (FAR_OBSERVER) stopWatching(FAR_OBSERVER);
     FAR_WATCHED.clear();
     FAR_HEIGHT = viewHeight;
     FAR_OBSERVER = new IntersectionObserver(sortFarLines, { root: $('#left'), rootMargin: viewHeight + 'px 0px' });
@@ -40325,7 +40677,7 @@ function showDocumentNode(node) {
   markChosenLines(shownChoice());
   linePick().movePopover(findMaybe(document, '#md .md-sel', HTMLElement));
   updateMarkdownStrip();
-  readSpot(true);
+  if (!want || !holdPlace(want)) readSpot(true);
   tintChangedLines();
   finishPendingPinJump();
   finishPendingHeading();
@@ -49286,7 +49638,7 @@ setPageSurface({
   widestPoints: widestPagePoints,
   startScale,
   reapplyScale,
-  pageSource: pageSrc,
+  showPicture: showNewPicture,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
@@ -50526,7 +50878,7 @@ async function boot() {
   if (DIGEST) pollLight().finally(() => digestSoon(DIGEST_TAIL_MS));
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
-  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore, pinsLoaded);
   dropLeftLayer();
   void offerUnsentReplies();
 }

@@ -47,7 +47,7 @@ from limn.platform.files import tex_lines
 from limn.runtime.documents import Doc, doc_by_key, document_authority_target
 from limn.security.access import PostAuthority, require_authority
 
-_SavedPin = TypeVar("_SavedPin", OpenPin, ReviewPin, DonePin)
+_SavedPin = TypeVar("_SavedPin", bound=Pin)
 
 
 def located(loc: PinLocation | None) -> Located | None:
@@ -372,7 +372,7 @@ def edit_pin(
             evs.append(ctx.make_event("assigned", rec, actor, [request.assignee], text=rec.get("note")))
         if counted is None:
             return edited, True
-        return _saved_edit(edited, counted), True
+        return _saved(edited, counted.place, counted.mtime), True
 
     with ctx.store.lock:
         out = ctx.store.transact(fn)[1]
@@ -409,17 +409,6 @@ def _edit_on_lines_now(
                     return replace(request, place=now), _CountedRead(lines, mtime, now), None
         case RegionPlace() | UnreadLoc() | None:
             return request, None, None
-
-
-def _saved_edit(pin: Pin, read: _CountedRead) -> Pin | MovedPin:
-    """An edited pin of any state as its answer (_saved), for an edit that placed counted lines."""
-    match pin:
-        case OpenPin():
-            return _saved(pin, read.place, read.mtime)
-        case ReviewPin():
-            return _saved(pin, read.place, read.mtime)
-        case DonePin():
-            return _saved(pin, read.place, read.mtime)
 
 
 def _with_edit(

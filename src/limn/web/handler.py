@@ -23,7 +23,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer, TCPServer
-from typing import Any, ClassVar, final
+from typing import ClassVar, final
 from urllib.parse import urlparse
 
 from limn.platform.diagnostics import diagnostics
@@ -31,9 +31,10 @@ from limn.platform.effects import Changes, observing_changes, reading
 from limn.platform.readiness import Readiness
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import APP_NAME, app_version
+from limn.security.values import PIN_ACTION_PATH
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
-from limn.web.app import Document, Json, Principal, WebApplication
+from limn.web.app import Actor, Document, Json, Principal, WebApplication
 from limn.web.compression import accepts_gzip, gzip_body
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
 from limn.web.pace import Pace
@@ -73,10 +74,10 @@ def internal_error_body(principal: Principal | None, error: BaseException) -> Js
 class Server(ThreadingHTTPServer):
     """The IPv4 listener: daemon request threads, a burst-sized backlog and no reverse DNS during binding."""
 
-    daemon_threads = True
+    daemon_threads: bool = True
     readiness: Readiness | None = None
     report_activity: Callable[[], None] | None = None
-    request_queue_size = 128  # so dozens of concurrent requests don't stall a second at a time on SYN retransmits
+    request_queue_size: int = 128  # so dozens of concurrent requests don't stall a second at a time on SYN retransmits
 
     def server_bind(self) -> None:
         """Bind the real socket and retain its address without HTTPServer's blocking reverse lookup.
@@ -115,7 +116,7 @@ class Server(ThreadingHTTPServer):
 class Server6(Server):
     """The same server on an IPv6 --bind address."""
 
-    address_family = socket.AF_INET6
+    address_family: int = socket.AF_INET6
 
 
 @final
@@ -125,7 +126,7 @@ class _KeptLines(io.BufferedIOBase):
     def __init__(self, stream: io.BufferedIOBase) -> None:
         """Read from stream, with nothing kept yet."""
         super().__init__()
-        self._stream = stream
+        self._stream: io.BufferedIOBase = stream
         self.lines: list[bytes] = []
 
     def readline(self, size: int | None = -1, /) -> bytes:
@@ -138,9 +139,13 @@ class _KeptLines(io.BufferedIOBase):
 class Handler(BaseHTTPRequestHandler):
     """One connection's requests. Unbound: a subclass sets `app` (server.Handler) before it serves anything."""
 
-    protocol_version = "HTTP/1.1"
+    protocol_version: str = "HTTP/1.1"
+    # The version of a request until its line has been read. The library's own is HTTP/0.9, to which it answers with a bare
+    # body: before Python 3.14 also when it refuses a version, so that the client gets no status.
+    default_request_version: str = ""
+    raw_requestline: bytes = b""
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
-    timeout = 30
+    timeout: ClassVar[float | None] = 30
     # The slowest client served, in bytes per second: a body or an answer of n bytes has timeout + n / slowest_rate
     # seconds to arrive or to leave, a request's line and headers have timeout (limn.web.pace). At 64 KiB/s a 20 MB PDF
     # has about five and a half minutes.
@@ -149,10 +154,11 @@ class Handler(BaseHTTPRequestHandler):
     connection: socket.socket
     rfile: io.BufferedIOBase
     request_version: str
+    path: str = ""  # the request target; still empty in the refusal of a request line that names none
     app: ClassVar[WebApplication]
     principal: Principal
     _admitted: Principal | None  # this request's principal once _guard admits it; None before (reset per request)
-    _raw: bytes
+    _raw: bytes = b""  # the body, once _read_raw has it
     # the HTML page's Content-Security-Policy for the response being sent (_send); end_headers uses it once
     _page_policy: str | None = None
     # whether the request may still have body bytes nobody read: _read_raw refused it (reset per request)
@@ -165,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
         self._pace: Pace = Pace(request, self.timeout or 0, self.slowest_rate)
         super().__init__(request, client_address, server)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
 
     def setup(self) -> None:
@@ -191,10 +197,12 @@ class Handler(BaseHTTPRequestHandler):
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
         http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
-        headers, so none of the checks here could apply, and its answer would be a bare body without a status. A header
-        block that is not whole (request_input.header_block) hides headers from every check: the body's length would go
-        unread and a request a proxy forwarded would look local. A target that is no URL (unpaired brackets) names no
-        path to answer for."""
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status; nor is
+        a line read that ends with that version. A header block that is not whole (request_input.header_block)
+        hides headers from every check: the body's length would go unread and a request a proxy forwarded would look
+        local. A target that is no URL (unpaired brackets) names no path to answer for."""
+        if str(self.raw_requestline, "iso-8859-1").split()[-1:] == ["HTTP/0.9"]:
+            self.raw_requestline = b"HTTP/0.9"  # without a method and a path the parse refuses it, with a whole page
         stream, block = self.rfile, _KeptLines(self.rfile)
         self.rfile = block
         try:
@@ -203,8 +211,7 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile = stream
         if not parsed:
             return False
-        if self.request_version == "HTTP/0.9":
-            self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
+        if not self.request_version:
             self.send_error(400, "Bad request syntax (no HTTP version)")
             return False
         if not request_input.header_block(b"".join(block.lines)):
@@ -311,9 +318,8 @@ class Handler(BaseHTTPRequestHandler):
     def _path_policy(self) -> PathPolicy | None:
         """The fixed policies the request's path registered, or None (no path read yet, a target that is no URL, or
         none registered)."""
-        raw = getattr(self, "path", None)
         try:
-            return self.app.policies.get(urlparse(raw).path) if isinstance(raw, str) else None
+            return self.app.policies.get(urlparse(self.path).path)
         except ValueError:
             return None
 
@@ -461,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return "host" not in expected
 
-    def _guard(self) -> Json | None:
+    def _guard(self) -> Actor | None:
         """Read the body, check Host/Origin and admit the actor. Only a verified version check has no actor."""
         self._read_raw()
         if len(self.path) > 4096:
@@ -471,14 +477,13 @@ class Handler(BaseHTTPRequestHandler):
             if not self._accept_readiness(proof):
                 raise HTTPError(401, "서버 준비 확인을 인증할 수 없습니다.", reason="unauthenticated")
             return None
-        peer = self.client_address[0] if isinstance(self.client_address, tuple) and self.client_address else ""
-        p = self.app.guards.identify(self.headers, peer)
+        p = self.app.guards.identify(self.headers, self.client_address[0])
         self.app.guards.admit(p, self.headers.get("Host"), self.headers)
         self.principal = p
         self._admitted = p
         return p.actor
 
-    def _record(self, actor: Json) -> None:
+    def _record(self, actor: Actor) -> None:
         """Record a human after a real authorized change (agents never); the local owner retains owner role."""
         self.app.recorder.record(actor, role="owner" if self.principal.via == "local-owner" else None)
 
@@ -634,10 +639,10 @@ class Handler(BaseHTTPRequestHandler):
         wins over ?doc= when it names another (as it always has). 404 unknown_doc for a key this instance does not
         serve (answers.found_doc)."""
         app = self.app
-        D = answers.found_doc(app.selector.select(choice.key, choice.file_hint), app.header_text)
-        if choice.body_key is not None and choice.body_key != D.key:
-            D = answers.found_doc(app.selector.select(choice.body_key, None), app.header_text)
-        return D
+        doc = answers.found_doc(app.selector.select(choice.key, choice.file_hint), app.header_text)
+        if choice.body_key is not None and choice.body_key != doc.key:
+            return answers.found_doc(app.selector.select(choice.body_key, None), app.header_text)
+        return doc
 
     @staticmethod
     def _first_answer(routes: tuple[GetRoute, ...], request: GetRequest) -> Reply | None:
@@ -685,12 +690,12 @@ class Handler(BaseHTTPRequestHandler):
             D = self._request_doc(accepted(parse.parse_doc_choice(q, d, new_pin=registered.new_pin)))
             authority = self.app.guards.authorize_post(self.principal, path, D)
             return registered.action(PostDocRequest(q, d, D, authority, authority.principal))
-        return self._post_other(actor, path, d)
+        return self._post_other(path, d)
 
-    def _post_other(self, actor: Json, path: str, d: Json) -> tuple[object, int]:
+    def _post_other(self, path: str, d: Json) -> tuple[object, int]:
         """Dispatch guarded POSTs by pin action or exact path; anything else is 404."""
         authority = self.app.guards.authorize_post(self.principal, path)
-        m = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
+        m = PIN_ACTION_PATH.fullmatch(path)
         if m:
             action = self.app.routes.bundle.pin_actions.get(m.group(2))
             if action is not None:

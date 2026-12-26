@@ -39,6 +39,7 @@ import {
   readSpot,
   refreshMovedSpot,
   keepReadingSpot,
+  holdPlace,
 } from './view-reading.ts';
 import { drawOutline, updateMarkdownStrip } from './view-outline.ts';
 import { relevelForLineView } from './flow-pick.ts';
@@ -236,7 +237,7 @@ function showDocumentNode(node: HTMLElement) {
   markChosenLines(shownChoice());
   linePick().movePopover(findMaybe(document, '#md .md-sel', HTMLElement));
   updateMarkdownStrip();
-  readSpot(true);
+  if (!want || !holdPlace(want)) readSpot(true);
   tintChangedLines();
   finishPendingPinJump();
   finishPendingHeading();

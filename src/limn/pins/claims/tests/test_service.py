@@ -9,13 +9,13 @@ from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, NotClaimed
 from limn.pins.claims.service import PinClaims
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.model import OpenPin, PinNotFound
-from limn.pins.store import find_pin
 from limn.pins.thread import CLAIM_FIELDS, claim_holds
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
 from helpers import (
     Base,
+    find_pin,
     find_record,
     ps,
     record_of,

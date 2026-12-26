@@ -4,7 +4,7 @@ import contextlib
 import re
 import unicodedata
 from collections.abc import Iterable
-from typing import NewType, TypeAlias
+from typing import NewType, TypeAlias, TypeGuard
 
 SourceLine = NewType("SourceLine", int)
 PageNumber = NewType("PageNumber", int)
@@ -53,6 +53,12 @@ def is_utf8(name: str) -> bool:
     return True
 
 
+def is_text(v: object) -> TypeGuard[str]:
+    """A JSON string that an answer and a file can hold (is_utf8): json.loads lets half of a surrogate pair through
+    ("\\ud800"), which is no character."""
+    return type(v) is str and is_utf8(v)
+
+
 def name_fault(name: str) -> str | None:
     """What about a path keeps Limn from telling it to the viewer and to agents, None for nothing: every JSON answer is
     UTF-8, and a reader of pins.md, one line for a pin, may end a line wherever str.splitlines does. Pure."""
@@ -93,6 +99,12 @@ def manuscript_text(raw: bytes) -> str | None:
                 return korean
     named = b"" if declared is None else declared[1] or declared[2]
     return raw.decode(_ENCODINGS.get(named, "cp1252"), errors="replace")
+
+
+def without_mark(line: str) -> str:
+    """The line without the byte order mark that an editor may write at the head of a file: the mark says how the file is
+    encoded and is no text of its first line, though split_lines keeps it there. Pure."""
+    return line.removeprefix("\ufeff")
 
 
 def split_lines(text: str) -> list[str]:
@@ -154,3 +166,10 @@ def one_reason(error: Exception) -> str:
             return "%s: %s" % (file, why)
         case Exception():
             return str(error)
+
+
+def is_canonical_path(path: str) -> bool:
+    """Whether path is a canonical relative POSIX path, the only form of a source or implementation path that a figure
+    map may give and a pin stores: no leading or trailing '/', no empty, '.' or '..' part, and no backslash or NUL.
+    It says nothing of where the path leads and grants no permission to read it."""
+    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))

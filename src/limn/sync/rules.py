@@ -13,9 +13,9 @@ threads are limn.sync.run's.
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, NewType, TypeAlias
+from typing import Literal, NewType, TypeAlias
 
-Json: TypeAlias = dict[str, Any]
+Status: TypeAlias = dict[str, str | None]  # a pull's record or the watch's status: words, commits and a time
 GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
 NO_WORDS = GitWords("")
 
@@ -69,7 +69,7 @@ PullRefusal: TypeAlias = PullSkipped | PullFailed
 PullOutcome: TypeAlias = Pulled | UpToDate | PullRefusal
 
 
-def pull_record(outcome: PullOutcome) -> Json:
+def pull_record(outcome: PullOutcome) -> Status:
     """The outcome as the agent contract shows it in a build's `pull` and in the watch status: state ok, up_to_date,
     skipped or error, the reason (None unless refused), and HEAD before and after (the same commit unless Pulled)."""
     match outcome:
@@ -128,7 +128,7 @@ def is_dirty(porcelain: str) -> bool:
 def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
     """The outcome of a fast-forward that succeeded, from `git rev-parse HEAD` after it: Pulled when HEAD moved,
     UpToDate when it did not or can no longer be read."""
-    after = head_of(rc, out) or before
+    after = head_of(rc, out)
     if after is None or after == before:
         return UpToDate(before)
     return Pulled(before, after)
@@ -137,12 +137,12 @@ def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
 # ---------------------------------------------------------------- the remote-main watch
 
 
-def initial_status() -> Json:
+def initial_status() -> Status:
     """The status before the first round has checked: "checking", nothing known yet. A new object each call."""
     return {"state": "checking", "reason": None, "checked_at": None, "head_before": None, "head_after": None}
 
 
-def disabled() -> Json:
+def disabled() -> Status:
     """The status without --git-pull: there is no watch. A new object each call."""
     return {"state": "disabled"}
 
@@ -176,19 +176,19 @@ def concerns_builds(outcome: PullOutcome, in_budget: bool) -> bool:
             return not in_budget
 
 
-def after_pull(outcome: PullOutcome, checked_at: str) -> Json:
+def after_pull(outcome: PullOutcome, checked_at: str) -> Status:
     """The status a watch round records for its pull: the pull's record with the watch state and the check time. It
     replaces the previous status whole."""
     return dict(pull_record(outcome), state=sync_state(outcome), checked_at=checked_at)
 
 
-def deferred(checked_at: str) -> Json:
+def deferred(checked_at: str) -> Status:
     """The fields a round sets when a document was building, so nothing was pulled; merged into the previous status
     (its heads stay)."""
     return {"state": "deferred", "reason": "building", "checked_at": checked_at}
 
 
-def unexpected(checked_at: str) -> Json:
+def unexpected(checked_at: str) -> Status:
     """The fields a round sets when it crashed; merged into the previous status (its heads stay)."""
     return {"state": "error", "reason": "unexpected", "checked_at": checked_at}
 
@@ -242,7 +242,7 @@ class Built:
 DocProgress: TypeAlias = Building | Built
 
 
-def settled(head: str, docs: Sequence[DocProgress]) -> Json | None:
+def settled(head: str, docs: Sequence[DocProgress]) -> Status | None:
     """Whether an "updating" status for commit `head` is over, and how: {"state": "current"} once every rebuildable
     document (LaTeX, or a figure document with a build command) was built from it, {"state": "error", "reason": "build_failed"} when a document still behind it has a failed
     build, else None (still updating). A running build counts as still behind."""

@@ -13,7 +13,6 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_paragraph_ends.py
 import re
 import subprocess
 import tempfile
-import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -35,7 +34,7 @@ from limn.pins.location import (
 )
 
 from helpers import needs_tex
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 ENVS = ("figure", "table", "algorithm", "equation", "align", "itemize", "enumerate", "minipage")
 
@@ -779,19 +778,17 @@ def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that
         assert trace(lines, (n, n + 1), [("Rareword", 0.5)], {"Rareword": 1})[:2] == (n, n + kept), extra
     n = 4_000_000
     lines = ["\\relax"] * n + ["Body text.", "\\medskip"]
-    start = time.process_time()
-    assert drag_edges.drop_closing_lines([], {"Body": 1, "text": 1}, lines, n + 1, n + 2) == (n + 1, n + 1)
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        assert drag_edges.drop_closing_lines([], {"Body": 1, "text": 1}, lines, n + 1, n + 2) == (n + 1, n + 1)
     lines = ["\\relax $x$"] * (tex_lines.MATH_REACH - 1) + [
         "Rareword ends here.",
         "\\begin{itemize}",
         "\\item Other text.",
     ]
     n = tex_lines.MATH_REACH
-    start = time.process_time()
-    for _ in range(4_000):
-        assert drag_edges.drop_closing_lines([], {"Rareword": 1, "ends": 1, "here": 1}, lines, n, n + 1) == (n, n)
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        for _ in range(4_000):
+            assert drag_edges.drop_closing_lines([], {"Rareword": 1, "ends": 1, "here": 1}, lines, n, n + 1) == (n, n)
 
 
 def test_a_long_last_line_kept_in_math_is_read_once_while_the_lines_above_it_go():
@@ -800,9 +797,8 @@ def test_a_long_last_line_kept_in_math_is_read_once_while_the_lines_above_it_go(
     under a second of CPU (review round 20: reading it again for each line above took 1.1 s at a twentieth of the size;
     reading again only whether it is blank or draws a picture took 2.3 s here)."""
     lines = ["\\begin{equation*}"] + ["\\relax"] * 4_000 + [" ".join(["\\alpha"] * 16_000), "\\end{equation*}"]
-    start = time.process_time()
-    assert drag_edges.drop_closing_lines([], {}, lines, 1, 4_002) == (4_002, 4_002)
-    assert time.process_time() - start < cpu_budget(1.0)
+    with within_cpu(1.0):
+        assert drag_edges.drop_closing_lines([], {}, lines, 1, 4_002) == (4_002, 4_002)
 
 
 def test_a_one_word_caption_ending_in_a_period_is_printed_text():
@@ -1714,9 +1710,8 @@ def test_a_long_line_of_brackets_and_braces_is_read_in_linear_time():
         "\\section[" + "{" * 20_000 + "x]",
         "\\section[" + "{]}" * 20_000,
     ):
-        start = time.process_time()  # the CPU it took: a backtracking search has no count to read
-        assert drag_edges.sure_words("Body.", above) == {"Body": 1}
-        assert time.process_time() - start < cpu_budget(0.5)
+        with within_cpu(0.5):
+            assert drag_edges.sure_words("Body.", above) == {"Body": 1}
 
 
 def test_a_block_of_comment_lines_is_read_once_for_the_lines_below_it():
@@ -1725,15 +1720,13 @@ def test_a_block_of_comment_lines_is_read_once_for_the_lines_below_it():
     second of CPU (stop-time review of commit 15: every line of the range walked back over the block, 2.2 s for 4,000;
     review round 22: a lighter walk back took 0.5 s for 5,000 lines, the budget, and takes 7.6 s for 20,000)."""
     lines = ["\\section[Short", *["% note"] * 20_000, "Body."]
-    start = time.process_time()
-    found = tex_lines.lines_above(lines, 1, len(lines))
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        found = tex_lines.lines_above(lines, 1, len(lines))
     assert found == [0, *[1] * (len(lines) - 1)]
     assert tex_lines.lines_above(("A.", "% c", "B.", "C."), 2, 4) == [1, 1, 3]
     lines = ["\\section[" + "\\a [" * 12_500 + "]", *["% note"] * 200, "Body text here."]
-    start = time.process_time()
-    assert trace(lines, (2, 202), [], {"Body": 1}) == (202, 202, "para", 202, 202)
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        assert trace(lines, (2, 202), [], {"Body": 1}) == (202, 202, "para", 202, 202)
 
 
 def test_a_long_line_above_with_no_bracket_is_searched_for_one_and_not_read_further():
@@ -1742,9 +1735,8 @@ def test_a_long_line_above_with_no_bracket_is_searched_for_one_and_not_read_furt
     line's braces and read it character by character before looking for one, 1.1 s for the groups); escaped reads the
     run of backslashes before a character."""
     for above in (" " * 10_000_000, "{a}" * 3_000_000, "errors [range] " * 700_000):
-        start = time.process_time()
-        assert drag_edges.sure_words("Body.", above) == {"Body": 1}
-        assert time.process_time() - start < cpu_budget(0.5)
+        with within_cpu(0.5):
+            assert drag_edges.sure_words("Body.", above) == {"Body": 1}
     assert tex_lines.escaped("a\\]", 2)
     assert not tex_lines.escaped("a\\\\]", 3)
     assert not tex_lines.escaped("]", 0)
@@ -1764,13 +1756,11 @@ def test_a_pick_reads_no_line_above_the_range_it_does_not_need_and_no_opener_pas
     opener's escape, 0.4 s for 2,000 runs)."""
     n = 4_000_000
     lines = ["% note"] * n + ["\\textbf{", "Body text.}"]
-    start = time.process_time()
-    assert drag_edges.drop_closing_lines([], {"Body": 1}, lines, n + 2, n + 2) == (n + 2, n + 2)
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        assert drag_edges.drop_closing_lines([], {"Body": 1}, lines, n + 2, n + 2) == (n + 2, n + 2)
     line = "\\section[{\\detokenize{" + ("\\" * 1001 + "[") * 5_000 + "}}"
-    start = time.process_time()
-    assert tex_math.open_half(line) == 0
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        assert tex_math.open_half(line) == 0
 
 
 def test_a_group_opened_above_the_range_is_read_below_the_line_above_it():

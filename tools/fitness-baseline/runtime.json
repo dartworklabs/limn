@@ -12,7 +12,6 @@
     "role-imports": 1
   },
   "runtime/startup.py": {
-    "role-imports": 1,
-    "isinstance": 1
+    "role-imports": 1
   }
 }

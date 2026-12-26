@@ -4,7 +4,7 @@ people.json = people recorded after an authorized changing POST in this viewer {
 plus the role `limn member` sets. Local/agent is never recorded. The file is written to a temp file under a lock and
 then os.replace'd (atomic) - readers only ever see the old file or the new one.
 
-What lives here: the record check of a people.json entry (valid_people, is_actor), its stored text (people_text), its
+What lives here: the stored text of people.json (people_text; its rows are limn.security.people_parse's), its
 read (load_people: the rows, or PeopleUnreadable for a file that exists but cannot be used - fail closed, never "no
 one"), the warning about such a file (UnreadableWarning), the running server's write (record_person, through a
 PeopleBook; never over an unusable file, and never creating a row while the instance's access flag says the file
@@ -26,40 +26,33 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeAlias, TypeVar, final
+from typing import TypeAlias, TypeVar, final
 
 from limn.platform.files import atomic_write, store_lock, text_if_there
+from limn.platform.text import is_text
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
+from limn.security.people_parse import PersonRow, is_shown, people_rows
 from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, ManagedAccess, is_role, role_value, valid_login
 
-# One people.json entry, pin record or actor dict as read from JSON.
-Row: TypeAlias = dict[str, Any]
+# One person GET /api/people and the @-tags know: {login, name, pic?, last_seen?}, and their role once it is looked up.
+Candidate: TypeAlias = dict[str, str]
 # (people.json path, login) -> (name, pic, epoch last written): the running server's memo of what it last wrote.
-SeenMemo: TypeAlias = dict[tuple[str, str], tuple[str, Any, float]]
+SeenMemo: TypeAlias = dict[tuple[str, str], tuple[str, str | None, float]]
 
 # Where a membership change is recorded: (action, details). The CLI's and the server's audit sinks both fit.
-PeopleAudit: TypeAlias = Callable[[str, Row], object]
+PeopleAudit: TypeAlias = Callable[[str, dict[str, object]], object]
 T = TypeVar("T")
 
 # Coalesce identical profile updates across real changing POSTs, never across visits.
 PEOPLE_TOUCH_S = 600
 
 
+_loads: Callable[[str], object] = json.loads
+
+
 def is_actor(v: object) -> bool:
     """author/*_by must be a {login,name,pic?} string dict - the UI calls name.trim()."""
     return isinstance(v, dict) and all(v.get(k) is None or isinstance(v[k], str) for k in ("login", "name", "pic"))
-
-
-def valid_people(d: object) -> list[Row]:
-    """The entries of a parsed people.json document that name a person: dicts with a non-empty string login whose
-    login/name/pic are strings or absent (is_actor). Anything else - a document of another shape, a bad entry - is
-    dropped, never raised."""
-    rows = d.get("people") if isinstance(d, dict) else None
-    return [
-        x
-        for x in (rows or [])
-        if isinstance(x, dict) and isinstance(x.get("login"), str) and x["login"] and is_actor(x)
-    ]
 
 
 @final
@@ -73,23 +66,21 @@ class PeopleUnreadable:
     reason: str
 
 
-def load_people(path: Path) -> list[Row] | PeopleUnreadable:
-    """The valid entries of the people.json at path (valid_people); [] when the file does not exist (nobody recorded
+def load_people(path: Path) -> list[PersonRow] | PeopleUnreadable:
+    """The rows of the people.json at path (limn.security.people_parse); [] when the file does not exist (nobody recorded
     yet); PeopleUnreadable when it exists but cannot be used - it cannot be read (a link to a file that is away
-    included), is not UTF-8 JSON, is nested past the parser's depth, or is not a people file. An entry that is not a
-    person is dropped as before; only a file that is not a people file as a whole is unreadable."""
+    included), is not UTF-8 JSON, is nested past the parser's depth, or is not a people file. An entry that names
+    nobody is left out; only a file that is not a people file as a whole is unreadable."""
     try:
         text = text_if_there(path)
         if text is None:
             return []
-        d = json.loads(text)
+        rows = people_rows(_loads(text))
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:
         return PeopleUnreadable("cannot read %s: %s" % (path, e))
-    if not isinstance(d, dict) or not isinstance(d.get("people"), list):
-        return PeopleUnreadable("%s is not a Limn people file" % path)
-    return valid_people(d)
+    return PeopleUnreadable("%s is not a Limn people file" % path) if rows is None else rows
 
 
 class UnreadableWarning:
@@ -100,10 +91,10 @@ class UnreadableWarning:
 
     def __init__(self) -> None:
         """No file is known to be broken yet."""
-        self._lock = threading.Lock()
+        self._lock: threading.Lock = threading.Lock()
         self._broken: set[str] = set()
 
-    def note(self, path: Path, read: list[Row] | PeopleUnreadable) -> None:
+    def note(self, path: Path, read: list[PersonRow] | PeopleUnreadable) -> None:
         """Record what a read of path gave: warn for PeopleUnreadable unless this breakage was warned about already;
         forget the breakage after a good read."""
         key = str(path)
@@ -121,11 +112,15 @@ class UnreadableWarning:
         )
 
 
-def people_text(rows: list[Row]) -> str:
+def people_text(rows: list[PersonRow]) -> str:
     """The stored text of people.json for rows: {"version": 1, "people": rows} sorted by login, one-space indent,
-    non-ASCII kept, ending in a newline. Sorts rows in place (callers pass the list they are about to write)."""
+    non-ASCII kept, ending in a newline. Sorts rows in place (callers pass the list they are about to write). A field
+    this version does not read may hold what UTF-8 cannot (limn.platform.text.is_text): the text is then all ASCII,
+    which says the same."""
     rows.sort(key=lambda x: x["login"])
-    return json.dumps({"version": 1, "people": rows}, ensure_ascii=False, indent=1) + "\n"
+    document = {"version": 1, "people": rows}
+    text = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+    return text if is_text(text) else json.dumps(document, indent=1) + "\n"
 
 
 @dataclass(frozen=True)
@@ -147,7 +142,7 @@ class PeopleBook:
 
 def record_person(
     book: PeopleBook,
-    actor: Mapping[str, Any],
+    actor: Mapping[str, str],
     now: float,
     role: str | None,
     default_role: str,
@@ -197,7 +192,7 @@ def record_person(
                     if managed() != "not-managed":  # a row would be a membership; see the docstring
                         book.seen[key] = (name, pic, now)  # memoised: nothing to write for PEOPLE_TOUCH_S
                         return False
-                    cur = {"login": login, "first_seen": stamp}
+                    cur = PersonRow(login=login, first_seen=stamp)
                     if role and role != default_role:
                         cur["role"] = role
                     rows.append(cur)
@@ -218,7 +213,7 @@ class MemberChange:
     """One membership change as its audit line records it: the action name and its details."""
 
     action: str
-    details: Row
+    details: dict[str, object]
 
 
 class LastOwner(Exception):
@@ -250,12 +245,12 @@ class AlreadyMember(ValueError):
         self.login = login
 
 
-def row_login(row: Mapping[str, object]) -> str:
-    """The login of a people.json row (valid_people guarantees a non-empty string)."""
-    return str(row["login"])
+def row_login(row: PersonRow) -> str:
+    """The login of a people.json row."""
+    return row["login"]
 
 
-def _is_owner(row: Row) -> bool:
+def _is_owner(row: PersonRow) -> bool:
     """Does the people.json row hold the owner role (a missing role is the default role, an unknown one a viewer)?"""
     return role_value(row.get("role")) == "owner"
 
@@ -269,24 +264,24 @@ def current_owner(path: Path, login: str) -> bool:
     return len(matches) == 1 and _is_owner(matches[0])
 
 
-def deciding_rows(rows: Iterable[Row]) -> dict[str, Row]:
+def deciding_rows(rows: Iterable[PersonRow]) -> dict[str, PersonRow]:
     """{login: the row that says what they may do}. A file edited by hand may hold several rows of one login; every
     reader goes by the last (limn.security.access.roles_of), so an edit judges by it too."""
     return {row_login(x): x for x in rows}
 
 
-def _owners(rows: Iterable[Row]) -> list[str]:
+def _owners(rows: Iterable[PersonRow]) -> list[str]:
     """The logins that are owners, each once, in the order of their first rows."""
     return [login for login, row in deciding_rows(rows).items() if _is_owner(row)]
 
 
-def _guard_last_owner(rows: list[Row], login: str) -> None:
+def _guard_last_owner(rows: list[PersonRow], login: str) -> None:
     """Raises LastOwner for login when they are the only owner in rows."""
     if _owners(rows) == [login]:
         raise LastOwner(login)
 
 
-def add_member(rows: list[Row], login: str, role: str, name: str | None) -> tuple[Row, MemberChange]:
+def add_member(rows: list[PersonRow], login: str, role: str, name: str | None) -> tuple[PersonRow, MemberChange]:
     """Appends login to rows with role (name defaults to the part of the login before @) -> the new entry and its
     `member_added` {login, role} change. Edits rows in place and takes no lock - people_transaction holds it. Raises
     ValueError for an invalid login or role, or a login already in rows."""
@@ -300,12 +295,12 @@ def add_member(rows: list[Row], login: str, role: str, name: str | None) -> tupl
     shown = " ".join((name or login.split("@")[0]).split())[:NAME_MAX] or login
     if any(x["login"] == login for x in rows):
         raise AlreadyMember(login)
-    entry: Row = {"login": login, "name": shown, "role": role}
+    entry: PersonRow = {"login": login, "name": shown, "role": role}
     rows.append(entry)
     return entry, MemberChange("member_added", {"login": login, "role": role})
 
 
-def set_member_role(rows: list[Row], login: str, role: str) -> tuple[Row | None, MemberChange | None]:
+def set_member_role(rows: list[PersonRow], login: str, role: str) -> tuple[PersonRow | None, MemberChange | None]:
     """Sets login's role in every row they have -> the entry that decides (deciding_rows), or None if login is not in
     rows. The change is `member_role` {login, role, previous_role}, or None when the effective role stays the same (the
     field is still written). Edits rows in place and takes no lock. Raises ValueError for an unknown role and LastOwner
@@ -326,7 +321,7 @@ def set_member_role(rows: list[Row], login: str, role: str) -> tuple[Row | None,
     return hit, MemberChange("member_role", {"login": login, "role": role, "previous_role": before})
 
 
-def remove_member(rows: list[Row], login: str) -> tuple[Row | None, MemberChange | None]:
+def remove_member(rows: list[PersonRow], login: str) -> tuple[PersonRow | None, MemberChange | None]:
     """Removes every row of login from rows -> the entry that decided (deciding_rows) and its `member_removed` {login,
     previous_role} change, or (None, None) if login is not in rows. Edits rows in place and takes no lock. Raises
     LastOwner when login is the only owner."""
@@ -351,8 +346,8 @@ class SecondFile:
 
 def _write_both(
     people: Path,
-    before: list[Row],
-    after: list[Row],
+    before: list[PersonRow],
+    after: list[PersonRow],
     second: SecondFile,
     audit: PeopleAudit,
     changes: Sequence[MemberChange],
@@ -387,7 +382,7 @@ def _write_both(
 
 def people_transaction(
     state: Path,
-    step: Callable[[list[Row]], tuple[T, Sequence[MemberChange]]],
+    step: Callable[[list[PersonRow]], tuple[T, Sequence[MemberChange]]],
     audit: PeopleAudit,
     second: SecondFile | None = None,
 ) -> T:
@@ -414,7 +409,7 @@ def people_transaction(
         rows = load_people(state / PEOPLE_FILE)
         if type(rows) is PeopleUnreadable:
             raise PeopleUnusable(rows.reason)
-        before = [dict(row) for row in rows]
+        before = [row.copy() for row in rows]
         owners = _owners(rows)
         out, changes = step(rows)
         if owners and not _owners(rows):
@@ -428,35 +423,39 @@ def people_transaction(
     return out
 
 
-def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callable[[Row], bool]) -> dict[str, Row]:
+def known_people(
+    people: Iterable[PersonRow],
+    actors: Iterable[Mapping[str, object]],
+    is_agent: Callable[[Mapping[str, object]], bool],
+) -> dict[str, Candidate]:
     """@-tag candidates {login: {login,name,pic?,last_seen?}} - from people.json rows plus flat actor facts.
-    The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it is not a dict with a
-    non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
+    The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it has
+    no non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
     later one only fills a missing pic, and a people.json last_seen is kept. A name comes with its letters composed
     (NFC), whatever form it is stored in, so that what is typed after an '@' matches it. Pure: the caller reads the
     rows."""
-    out: dict[str, Row] = {}
+    out: dict[str, Candidate] = {}
 
-    def add(a: object, seen: object = None) -> None:
-        """Adds actor a to out as described above (seen: its people.json last_seen, if any)."""
-        if not isinstance(a, dict) or not isinstance(a.get("login"), str) or not a["login"] or is_agent(a):
-            return
-        cur = out.setdefault(a["login"], {"login": a["login"], "name": a.get("name") or a["login"]})
-        if a.get("pic") and not cur.get("pic"):
-            cur["pic"] = a["pic"]
+    def add(login: str, name: object, pic: object, seen: str | None) -> None:
+        """Adds a person to out as described above (seen: their people.json last_seen, if any)."""
+        shown = unicodedata.normalize("NFC", name if is_shown(name) else login)
+        cur = out.setdefault(login, {"login": login, "name": shown})
+        if is_shown(pic) and not cur.get("pic"):
+            cur["pic"] = pic
         if seen:
             cur["last_seen"] = seen
 
-    for x in people:
-        add(x, x.get("last_seen"))
+    for row in people:
+        if not is_agent({"login": row["login"]}):
+            add(row["login"], row.get("name"), row.get("pic"), row.get("last_seen"))
     for actor in actors:
-        add(actor)
-    for person in out.values():
-        person["name"] = unicodedata.normalize("NFC", f"{person['name']}")
+        login = actor.get("login")
+        if is_shown(login) and not is_agent(actor):
+            add(login, actor.get("name"), actor.get("pic"), None)
     return out
 
 
-def candidates(known: Mapping[str, Row], role_of: Callable[[str], str]) -> list[Row]:
+def candidates(known: Mapping[str, Candidate], role_of: Callable[[str], str]) -> list[Candidate]:
     """GET /api/people's list: the known people (known_people) ordered with everyone who has opened the viewer (a
     last_seen) first, then by name ignoring case, each a copy carrying its role (role_of: the login's role, which the
     caller reads from people.json - limn.security.access.person_role). Pure."""

@@ -48,14 +48,12 @@ def _entry(value: object) -> LinkEntry | None:
     linked = value.get("linked")
     if not isinstance(linked, bool):
         return None
-    ts = value.get("ts")
     by = value.get("by")
     person = None
     login = _text(by.get("login")) if _is_object(by) else None
     if _is_object(by) and login is not None:
         person = By(login, _text(by.get("name")) or login)
-    number = float(ts) if isinstance(ts, int | float) and not isinstance(ts, bool) else None
-    return LinkEntry(linked, _text(value.get("at")), number, person)
+    return LinkEntry(linked, _text(value.get("at")), person)
 
 
 def _loaded(data: bytes) -> tuple[dict[str, object], dict[str, object], dict[PairKey, LinkEntry]] | None:

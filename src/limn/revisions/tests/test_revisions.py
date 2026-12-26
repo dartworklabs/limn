@@ -28,7 +28,6 @@ from limn.documents import reads as limn_meta
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location.line_anchors import anchor_of
-from limn.pins.store import find_pin
 from limn.revisions import (
     close_ref_service,
     commit_scope,
@@ -47,6 +46,8 @@ from limn.revisions import (
     window_service,
 )
 from limn.revisions.answer import scope_http_error
+from limn.revisions.scope import ScopeMeta
+from limn.revisions.status_parse import FailedComparison, IdleComparison, ReadyComparison
 from limn.revisions.window_service import revision_history
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
@@ -56,6 +57,7 @@ from helpers import (
     TEX,
     Base,
     extract_js_fn,
+    find_pin,
     minimal_pdf,
     needs_tex,
     ps,
@@ -695,12 +697,16 @@ class ManuscriptRevisions(Base):
 
     def test_corrupt_revision_cache_is_a_miss(self):
         """A status file that holds anything but a finished comparison is as good as none: the PDF can be made again. The
-        deep one is what json refuses with RecursionError up to Python 3.13, within the size that is read at all."""
+        deep one is what json refuses with RecursionError up to Python 3.13, within the size that is read at all; the
+        last ones hold what no answer can, half a surrogate pair and a number that is not JSON."""
         spec = revision_spec(self.latest)
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         jobdir = root / spec.key
         jobdir.mkdir()
-        for content in ("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}', "[" * 30000):
+        for content in (
+            *("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}', "[" * 30000),
+            *('{"state":"error","error":"\\ud83d"}', '{"state":"error","error":NaN}'),
+        ):
             (jobdir / "status.json").write_text(content)
             self.assertEqual(ps.APP.revision_requests.status(ps.APP.docs[0], self.latest)["state"], "idle")
 
@@ -2671,9 +2677,9 @@ class ScopedPdf(ScopedRepo):
         for path in ("/api/revision-build?commit=%s" % self.solo,):
             code, d = self.call("GET", path)
             self.assertEqual(d["state"], "ready")
-            self.assertFalse(set(d) & set(comparison.SCOPE_META), d)
+            self.assertFalse(d.keys() & ScopeMeta.__annotations__.keys(), d)
         code, d = self.call("POST", "/api/revision-build", {"commit": self.solo})
-        self.assertFalse(set(d) & set(comparison.SCOPE_META), d)
+        self.assertFalse(d.keys() & ScopeMeta.__annotations__.keys(), d)
         code, d = self.call("GET", "/api/revision-build?commit=%s&pin=%d" % (self.solo, self.p4))
         self.assertEqual((d["scope"], d["pin"]), ("commit", self.p4))
 
@@ -3096,16 +3102,14 @@ class ComparisonStatusRules(unittest.TestCase):
         """A finished PDF is answered from the cache for any spec; no entry always builds."""
         for scoped in (False, True):
             with self.subTest(scoped=scoped):
-                self.assertTrue(
-                    revision_jobs.answered_from_cache(revision_jobs.ReadyComparison({"state": "ready"}), scoped)
-                )
-                self.assertFalse(revision_jobs.answered_from_cache(revision_jobs.IdleComparison(), scoped))
+                self.assertTrue(revision_jobs.answered_from_cache(ReadyComparison((), "pdflatex"), scoped))
+                self.assertFalse(revision_jobs.answered_from_cache(IdleComparison(), scoped))
 
     def test_only_a_pin_subsets_deterministic_failure_is_answered_from_the_cache(self):
         """compile_failed, diff_failed and scope_failed of a pin subset would fail again, so they are answered; the
         same failures of a whole commit, and any other failure of either, build again."""
         for reason in ("compile_failed", "diff_failed", "scope_failed", "timeout", "build_failed", None):
-            failed = revision_jobs.FailedComparison({"state": "error", "reason": reason})
+            failed = FailedComparison("text", reason)
             with self.subTest(reason=reason):
                 self.assertFalse(revision_jobs.answered_from_cache(failed, scoped=False))
                 self.assertEqual(
@@ -3113,38 +3117,39 @@ class ComparisonStatusRules(unittest.TestCase):
                     reason in revision_jobs.DETERMINISTIC_FAILURES,
                 )
 
-    def test_a_stored_status_is_answered_as_stored_with_the_specs_identity_over_it(self):
-        """A finished status keeps its stored fields and their order; the spec's identity replaces what the file says
-        and the request's pin fields come last."""
-        stored = {"z": 1, "state": "error", "job_id": "old", "reason": "timeout", "warnings": []}
-        body = revision_jobs.status_body(revision_jobs.FailedComparison(stored), self.SPEC._replace(meta=self.META))
-        self.assertEqual(
-            list(body.items()),
-            [("z", 1), ("state", "error"), ("job_id", "k" * 64), ("reason", "timeout"), ("warnings", [])]
-            + [("base", "b" * 40), ("head", "c" * 40), ("engine", "pdflatex")]
-            + list(self.META.items()),
-        )
+    def test_a_status_is_the_specs_identity_then_how_it_stands_then_what_the_request_asked(self):
+        """The text of every status, in its order: the identity, the state with its warnings, error and reason, and the
+        request's pin fields last - in an idle one before the state. engine is what set a finished PDF."""
+        identity = '{"job_id": "%s", "base": "%s", "head": "%s", ' % ("k" * 64, "b" * 40, "c" * 40)
+        pin = ', "scope": "pin", "pin": 7, "source": "changes", "hunks": 1, "other": 2'
+        for status, rest in (
+            (
+                ReadyComparison(("w",), "xelatex"),
+                '"engine": "xelatex", "state": "ready", "warnings": ["w"], "error": null, "reason": null%s}',
+            ),
+            (
+                FailedComparison("m", "timeout"),
+                '"engine": "pdflatex", "state": "error", "warnings": [], "error": "m", "reason": "timeout"%s}',
+            ),
+            (
+                revision_jobs.RunningComparison(),
+                '"engine": "pdflatex", "state": "running", "warnings": [], "error": null, "reason": null%s}',
+            ),
+            (
+                IdleComparison(),
+                '"engine": "pdflatex"%s, "state": "idle", "warnings": [], "error": null, "reason": null}',
+            ),
+        ):
+            with self.subTest(status=status):
+                body = revision_jobs.status_body(status, self.SPEC._replace(meta=self.META))
+                self.assertEqual(json.dumps(body), identity + rest % pin)
+                self.assertEqual(json.dumps(revision_jobs.status_body(status, self.SPEC)), identity + rest % "")
 
-    def test_a_finished_pdf_is_answered_with_the_engine_that_set_it(self):
-        """engine is xelatex for a PDF XeLaTeX set. A stored value that names no engine of a comparison is not passed on."""
-        for stored, engine in (("xelatex", "xelatex"), ("pdflatex", "pdflatex"), (None, "pdflatex"), ("x", "pdflatex")):
-            with self.subTest(stored=stored):
-                ready = revision_jobs.ReadyComparison({"state": "ready", "engine": stored})
-                self.assertEqual(revision_jobs.status_body(ready, self.SPEC)["engine"], engine)
-
-    def test_a_miss_and_a_running_job_have_their_own_bodies(self):
-        """A miss is "idle" with the spec's identity; a running job's stored fields get only the request's pin
-        fields (a running status never carries another request's)."""
-        self.assertEqual(
-            revision_jobs.status_body(revision_jobs.IdleComparison(), self.SPEC),
-            {"job_id": "k" * 64, "base": "b" * 40, "head": "c" * 40, "engine": "pdflatex"}
-            | {"state": "idle", "warnings": [], "error": None, "reason": None},
-        )
-        running = revision_jobs.RunningComparison({"job_id": "k" * 64, "state": "running", "pin": 3})
-        self.assertEqual(
-            revision_jobs.status_body(running, self.SPEC._replace(meta=self.META)),
-            {"job_id": "k" * 64, "state": "running"} | self.META,
-        )
+    def test_a_range_from_the_merge_base_says_so_and_does_not_store_it(self):
+        """merge_base is of the request, not of the comparison, which other requests share."""
+        done, spec = ReadyComparison((), "pdflatex"), self.SPEC._replace(merge_base="d" * 40)
+        self.assertEqual(revision_jobs.status_body(done, spec)["merge_base"], "d" * 40)
+        self.assertEqual(revision_jobs.stored_status(done, spec), revision_jobs.status_body(done, self.SPEC))
 
 
 if __name__ == "__main__":

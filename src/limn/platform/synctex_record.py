@@ -16,7 +16,7 @@ from pathlib import Path
 
 from limn.platform.page_nodes import Kind, Node, PageRecord
 from limn.platform.synctex import whole_lines
-from limn.platform.synctex_pieces import piece_of_page
+from limn.platform.synctex_pieces import INPUT, piece_of_page
 
 _KINDS: dict[bytes, Kind] = {
     b"[": "[",
@@ -36,7 +36,6 @@ _RECORD = re.compile(
     re.MULTILINE,
 )
 _HEAD = re.compile(rb"^(Magnification|Unit|X Offset|Y Offset):(-?\d+)$", re.MULTILINE)
-_INPUT = re.compile(rb"^Input:(\d+):(.+)$", re.MULTILINE)
 _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}\d+)$", re.MULTILINE)
 _OUTER_BOX = re.compile(rb"^[\[(](\d+),(\d+)", re.MULTILINE)
 # A kern of input 0 or of line 0: its input and line were never set. LuaTeX 1.17 and 1.18 set those of no kern between two
@@ -71,7 +70,7 @@ def _read(path: Path, page: int) -> _Read:
     waits = 0  # the page whose first box is still to come
     for block in whole_lines(path):
         read.unset = read.unset or _UNSET_KERN.search(block) is not None
-        read.names.update((int(given[1]), os.fsdecode(given[2])) for given in _INPUT.finditer(block))
+        read.names.update((int(given[1]), os.fsdecode(given[2])) for given in INPUT.finditer(block))
         at = 0
         for edge in _SHEET_EDGE.finditer(block):
             if here is None:

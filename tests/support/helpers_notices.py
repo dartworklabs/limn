@@ -36,8 +36,9 @@ WATCH_TOASTS = (
 )
 # Records the viewer's POST /api/pins/<id>/confirm requests in window.CONFIRMS, before they are sent.
 COUNT_CONFIRMS = (
-    "(()=>{window.CONFIRMS=[];const f=window.fetch;window.fetch=function(u,o){"
-    "if(/\\/api\\/pins\\/\\d+\\/confirm/.test(String(u)))window.CONFIRMS.push(String(u));return f.call(this,u,o);};})()"
+    "(()=>{window.CONFIRMS=[];window.CONFIRMED_AT=[];const f=window.fetch;window.fetch=function(u,o){"
+    "if(/\\/api\\/pins\\/\\d+\\/confirm/.test(String(u))){window.CONFIRMS.push(String(u));window.CONFIRMED_AT.push(performance.now());}"
+    "return f.call(this,u,o);};})()"
 )
 # Records every text the alert region (#sr-alert) is given, in window.ALERTS_SAID, once the page has it.
 WATCH_ALERTS = (

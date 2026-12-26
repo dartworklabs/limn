@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from limn.paragraph_edit.edit_values import NO_LOOKS, CannotChange, Looks, Reason, Splice, StyleNumber, Wording
+from limn.paragraph_edit.edit_values import INSIDE, NO_LOOKS, CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.paragraph_parts import Box
 from limn.platform.xml_paragraphs import Fixed, Run, Written, XmlParagraph
 
@@ -38,7 +38,6 @@ _CHAR_SHAPE = re.compile(rb"""\bcharPrIDRef\s*=\s*["'](\d{1,9})["']""")
 _STYLE = re.compile(rb"""\bstyleIDRef\s*=\s*["'](\d{1,9})["']""")
 BETWEEN = "a table, a picture, a note, a field, a tab or a line break lies within the changed words"
 NEAR = 4000  # the bytes around a paragraph in which its neighbours are looked for
-INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 HOLDS_MORE = "the paragraph holds more than text (%s), which would go with it"
 
 Change = tuple[int, int, bytes]  # the bytes from start to end of the part give way to these

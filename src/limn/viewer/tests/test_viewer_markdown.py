@@ -612,6 +612,7 @@ class FromAnotherDocument(MarkdownBase):
         held = self.hold_routes(page, "/pdf?")
         page.evaluate("switchDoc('ms')")
         page.wait_for_function("DOC==='ms'&&document.querySelectorAll('#doc .pg').length===2", timeout=10000)
+        self.wait_held(page, held)  # it is asked for once a page's picture is there (pdf/flow-pictures.ts)
         self.assertEqual(len(held), 1)
         page.evaluate("switchDoc('nt')")
         page.wait_for_function(SHOWN + "&&DOC==='nt'", timeout=10000)

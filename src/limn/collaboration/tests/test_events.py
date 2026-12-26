@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.collaboration import events
+from limn.collaboration.event_parse import event_line
 from limn.collaboration.events import EventLog, events_since, make_event
 from limn.platform.text import flat
 
@@ -66,7 +67,7 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_imports_only_the_standard_library_files_and_the_pure_text_rule(self):
         """No server, HTTP or subprocess import; of limn only limn.platform.files (atomic_write), limn.platform.text (flat, the one-line
-        rule the excerpt shares with pins.md), limn.platform.values (is_int), and fixed state paths."""
+        rule the excerpt shares with pins.md) and the slice's own contracts and line parser."""
         tree = ast.parse(EVENTS_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
@@ -75,9 +76,8 @@ class ModuleBoundary(unittest.TestCase):
             {
                 "limn.platform.files",
                 "limn.platform.text",
-                "limn.platform.values",
-                "limn.runtime.paths",
                 "limn.collaboration.contracts",
+                "limn.collaboration.event_parse",
             },
         )
         self.assertFalse({"http", "http.server", "urllib", "subprocess", "time"} & modules)
@@ -231,7 +231,7 @@ class Log(unittest.TestCase):
     def test_the_notice_just_written_is_not_parsed_again(self):
         """Every open viewer polls the notices, and the first poll after each one parsed the whole file again."""
         self.log.emit([{"type": "t%d" % i} for i in range(50)])
-        with mock.patch("limn.collaboration.events.json.loads", side_effect=json.loads) as parsed:
+        with mock.patch("limn.collaboration.events.event_line", side_effect=event_line) as parsed:
             self.log.emit([{"type": "new", "excerpt": "한글"}])
             rows, _ = self.log.read()
         self.assertEqual(parsed.call_count, 0)

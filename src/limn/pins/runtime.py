@@ -30,6 +30,7 @@ from limn.pins.location.lookup import (
     Locator as locate_Locator,
     LostFile,
     PinLocation,
+    TextElsewhere,
     est_context,
     located_file,
     overlaps_by_id as locate_overlaps_by_id,
@@ -40,6 +41,7 @@ from limn.pins.location.lookup import (
 )
 from limn.pins.location.missing_rules import Gone, MovedTo
 from limn.pins.location.missing_service import MissingFiles, PinnedFile
+from limn.pins.location.moved_service import MovedTexts, PinnedText, ReadDocument
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -59,7 +61,7 @@ from limn.pins.location.synced_rules import Stood
 from limn.pins.location.synced_service import MatchedPin, recall
 from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, TrashedPin
-from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys, VersionBuilt
+from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.block_rules import FLOAT_ENVS
@@ -115,7 +117,8 @@ class PinPlaces:
     doc_by_key: Callable[[object], Doc | None]
     est_context: Callable[[str], EstContext | None]
     missing: MissingFiles
-    built_versions: Callable[[Doc, Path], Sequence[VersionBuilt]]
+    moved: MovedTexts
+    builds: BuildAnswers
 
     def pin_location(self, r: Record) -> PinLocation | None:
         """Where line pin r's file is under the manuscript root on this machine now (Locations.record, the tail guess
@@ -151,17 +154,41 @@ class PinPlaces:
         re-sync could not follow it from there: a lost pin, or one without an anchor or never matched, or one of a
         document this run does not serve."""
         doc = self.doc_by_key(self.doc_key(pin.record))
-        match pin.core:
-            case PinCore(place=LineSpan(lo=lo, hi=hi), anchor={"head": str(head), "tail": str(tail)} as anchor) as core:
-                head_at = SourceLine(lo + line_anchors.anchor_offset(anchor.get("head_off")))
-                tail_at = SourceLine(hi - line_anchors.anchor_offset(anchor.get("tail_off")))
-                if doc is not None and not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
-                    stood = Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
-                    built = partial(self.built_versions, doc, file.path)
-                    return MatchedPin(file.path, file.root, core.synced_at, stood, built)
-            case PinCore():
-                pass
-        return None
+        stood, core = _stood(pin), pin.core
+        if doc is None or stood is None or core.stale or core.synced_at is None:
+            return None
+        built = partial(self.builds.built_versions, doc, file.path)
+        return MatchedPin(file.path, file.root, core.synced_at, stood, built)
+
+    def pinned_text(self, pin: Pin, file: PinnedFile) -> PinnedText | None:
+        """The text of pin, whose file is file (missing_file), to be looked for in the other files of its document when it
+        left that one, or in the file its document is now. None for a pin of a figure, and for one without an anchor."""
+        doc = self.doc_by_key(self.doc_key(pin.record))
+        stood, core = _stood(pin), pin.core
+        if doc is None or doc.has_element_map or stood is None or core.id is None:
+            return None
+        document = ReadDocument(
+            main=doc.main,
+            folder=doc.src,
+            root=self.at.root,
+            state=self.at.state,
+            alone=file.only is not None,
+            built=partial(self.builds.built_documents, doc),
+        )
+        return PinnedText(core.id, document, file.path, stood, core.synced_at, bool(core.stale))
+
+    def elsewhere(self, pin: Pin) -> TextElsewhere | None:
+        """The other file of its document where the upkeep's last look found the text of open line pin pin (MovedTexts.
+        place), or None."""
+        doc = self.doc_by_key(self.doc_key(pin.record))
+        there = self.at.pin(pin, doc)
+        path = self.at.missing(pin, doc) if there is None else there.path
+        stood, core = _stood(pin), pin.core
+        if path is None or stood is None or core.id is None:
+            return None
+        found = self.moved.place(core.id, path, stood, core.synced_at)
+        location = None if found is None else self.at.file(str(found.path), None, doc)
+        return None if found is None or location is None else TextElsewhere(location, found.text, found.left_behind)
 
     def lost_file(self, pin: Pin) -> LostFile | None:
         """What the upkeep's last look found out about the file of a pin that pin_file() does not find (MissingFiles.
@@ -236,6 +263,19 @@ class PinPlaces:
         return superseded_by(pins, placement)
 
 
+def _stood(pin: Pin) -> Stood | None:
+    """The lines of a line pin with the first and last line of its text; None for a pin without lines or anchor."""
+    match pin.core:
+        case PinCore(place=LineSpan(lo=lo, hi=hi), anchor={"head": str(head), "tail": str(tail)} as anchor):
+            head_at = SourceLine(lo + line_anchors.anchor_offset(anchor.get("head_off")))
+            tail_at = SourceLine(hi - line_anchors.anchor_offset(anchor.get("tail_off")))
+            if min(lo, tail_at) >= 1:
+                return Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
+        case PinCore():
+            pass
+    return None
+
+
 @dataclass
 class PinCommands:
     """Bind pin transactions, source placement and HTTP adapters to what the run supplies."""
@@ -289,6 +329,8 @@ class PinCommands:
     pairs: PairService = field(init=False)
     # What the upkeep knows of the pinned files that are gone (limn.pins.location.missing_service), made once per run.
     missing: MissingFiles = field(init=False)
+    # Where the upkeep found the texts that left their file (limn.pins.location.moved_service), made once per run.
+    moved: MovedTexts = field(init=False)
 
     @property
     def C(self) -> RunConfig:
@@ -321,6 +363,7 @@ class PinCommands:
             self.public,
         )
         self.missing = MissingFiles(lambda: self.RT.pin_copies)
+        self.moved = MovedTexts(lambda: self.RT.pin_copies)
         self.pin_listing = PinListing(self, TRASH_DAYS)
         self.pin_markdown = PinMarkdown(self, self.known_pin_people, self.build_view, self.identity_source)
         self.pairs = PairService(
@@ -444,7 +487,7 @@ class PinCommands:
         one judges the tree as it is then."""
         at = Locations(self.C.src, self.C.state)
         return PinPlaces(
-            at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing, self.build_view.built_versions
+            at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing, self.moved, self.build_view
         )
 
     def pin_locator(self) -> locate_Locator:
@@ -461,19 +504,23 @@ class PinCommands:
     def sync_all(self, pins: list[Pin]) -> bool:
         """The store's re-sync (PinStore.sync): stored pins' lines follow their anchors in the .tex files as this instance
         finds them now (limn.pins.location.lookup.sync_all), a re-matched pin of a document without pages written
-        without page fields (has_pages). A pin whose file is gone goes where the last look_for_files() found it."""
+        without page fields (has_pages). A pin whose file is gone goes where the last look_for_files() found it, and
+        a pin whose text is gone from its file where that found the text."""
         places = self.places()
-        return locate_sync_all(pins, places.pin_file, self.has_pages, self.RT.pin_copies, places.lost_file)
+        copies = self.RT.pin_copies
+        return locate_sync_all(pins, places.pin_file, self.has_pages, copies, places.lost_file, places.elsewhere)
 
     def look_for_files(self) -> None:
         """Get ready what the re-sync that follows cannot look for itself: the version each open line pin was matched on,
-        when this run did not keep it (limn.pins.location.synced_service), and where the files that are gone went
-        (limn.pins.location.missing_service). The upkeep calls it before it takes the pin lock: it may run git and read
+        when this run did not keep it (limn.pins.location.synced_service), where the files that are gone went
+        (limn.pins.location.missing_service), and where the texts went that left their file
+        (limn.pins.location.moved_service). The upkeep calls it before it takes the pin lock: it may run git and read
         files."""
         places = self.places()
         files = [(pin, file) for pin in self.read_pins()[0] if (file := places.missing_file(pin)) is not None]
         recall((at for pin, file in files if (at := places.matched_pin(pin, file)) is not None), self.RT.pin_copies)
         self.missing.look(file for _, file in files)
+        self.moved.look(text for pin, file in files if (text := places.pinned_text(pin, file)) is not None)
 
     def maintenance_files(self) -> set[Path]:
         """Find sources of pins in served documents and their main files using metadata only.
@@ -582,11 +629,6 @@ class PinCommands:
         """The relationship of every pair of open line pins on the same file, judged now (PinPlaces.overlaps_by_id
         over a fresh view), never stored."""
         return self.places().overlaps_by_id(pins)
-
-    def superseded_by_id(self, pins: Sequence[Pin]) -> dict[int, int]:
-        """Which verdict pins of `pins` (the full live set) a newer verdict pin supersedes, judged now
-        (PinPlaces.superseded_by_id over a fresh view), never stored."""
-        return self.places().superseded_by_id(pins)
 
     def overlaps_for_range(self, file: str, lo: int, hi: int) -> list[Json]:
         """The overlap relationships between a not-yet-saved range of file and that file's open pins at their saved positions

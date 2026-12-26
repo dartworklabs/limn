@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, TypeAlias
 
-from limn.platform.values import is_finite_num
-
 # One stored pin record as JSON gives it (estimation still reads the record).
 Row: TypeAlias = Mapping[str, Any]
 
@@ -27,17 +25,13 @@ def epoch(s: object) -> float | None:
 
     Accepts 'YYYY-MM-DD HH:MM:SS' (server local time, the shape now_str writes) and ISO 8601 with an offset. A time
     without an offset is read in this process's local time zone - it was written by this server, on this machine.
-    Platform conversion bounds and non-finite results are unreadable times, returned as None."""
-    if not isinstance(s, str) or not s.strip():
+    A time past what the platform converts is unreadable too."""
+    if not isinstance(s, str):
         return None
     try:
-        dt = datetime.fromisoformat(s.strip().replace(" ", "T", 1))
-        if dt.tzinfo is None:
-            dt = dt.astimezone()  # this value was written in server local time - read back on the same machine
-        result = dt.timestamp()
+        return datetime.fromisoformat(s.strip()).timestamp()
     except (ValueError, OverflowError, OSError):
         return None
-    return result if is_finite_num(result) else None
 
 
 def pin_build(r: Row) -> str | None:

@@ -2,7 +2,7 @@
 
 While the flag is on, people.json is the source of truth for who is admitted and the owner manages members from the
 viewer. This module holds only the file: its read (read_access), its stored text (access_text) and its write
-(write_access). It knows no run arguments, no HTTP and no admission rule; the caller decides what the flag means.
+(staged_access). It knows no run arguments, no HTTP and no admission rule; the caller decides what the flag means.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.platform.files import settle_folder, staged_write, text_if_there
+from limn.platform.text import is_text
 from limn.security.values import ManagedAccess
 
 
@@ -35,8 +36,8 @@ def _unusable(reason: str) -> AccessFile:
 
 
 def _text_or_none(value: object) -> str | None:
-    """value when it is a string, else None (a stamp or actor that is not text is left out, not an error)."""
-    return value if type(value) is str else None
+    """value when it is a text (limn.platform.text.is_text), else None (a stamp or actor that no answer can hold is left out, not an error)."""
+    return value if is_text(value) else None
 
 
 class _Object(dict[str, object]):
@@ -93,19 +94,12 @@ def access_text(managed: bool, at: str, by: str) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
 
 
-def write_access(path: Path, managed: bool, at: str, by: str) -> None:
-    """Writes the access file at path (RunConfig.access_file) atomically with mode 0600. Takes no lock: the caller
-    holds store_lock(state, "people"), the cross-process lock that serialises the flag against people.json.
-    Raises OSError when the write fails."""
-    with staged_access(path, managed, at, by) as put:
-        put()
-
-
 @contextlib.contextmanager
 def staged_access(path: Path, managed: bool, at: str, by: str) -> Generator[Callable[[], None], None, None]:
-    """The access file written beside path, as write_access would write it, and the step that puts it in place and makes
-    it outlive a loss of power. What needs room on the disk has then succeeded before the caller changes another file
-    (limn.platform.files.staged_write). The caller holds the lock write_access names. OSError when it cannot be written."""
+    """The access file (RunConfig.access_file) written beside path with mode 0600, and the step that puts it in place in
+    one piece and makes it outlive a loss of power. What needs room on the disk has then succeeded before the caller
+    changes another file (limn.platform.files.staged_write). Takes no lock: the caller holds store_lock(state,
+    "people"), the cross-process lock that serialises the flag against people.json. OSError when it cannot be written."""
     with staged_write(path, access_text(managed, at, by), mode=0o600) as put_in_place:
 
         def put() -> None:

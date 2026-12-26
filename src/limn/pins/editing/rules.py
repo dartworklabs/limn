@@ -10,6 +10,8 @@ from typing import Any, Literal, TypeAlias
 
 from limn.pins.editing.values import (
     ASSIGNEE_AGENT,
+    KIND_MAX,
+    NOTE_APPEND_MAX,
     NOTE_MAX,
     PDF_QUOTE_MAX,
     SUGGEST_LINES_MAX,
@@ -22,7 +24,7 @@ from limn.pins.idem import IDEM_FIELD, is_idem
 from limn.pins.location.range_choice import VIAS
 from limn.pins.model import Actor, DonePin, KindReq, LineSpan, OpenPin, Pin, Record, ReviewPin, is_kind_req
 from limn.pins.pages import PAGE_FIELDS, page_fields_kept
-from limn.pins.suggestion import Suggestion, lines_text
+from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
 from limn.pins.verdict import verdict_of
 from limn.platform.values import is_finite_num, is_int
@@ -172,7 +174,7 @@ class LinePlace:
         for key in ("raw_lo", "raw_hi"):
             if key in fields and not is_int(fields[key]):
                 raise ValueError(f"line place {key} must be an integer")
-        if "kind" in fields and (not isinstance(fields["kind"], str) or len(fields["kind"]) > 80):
+        if "kind" in fields and (not isinstance(fields["kind"], str) or len(fields["kind"]) > KIND_MAX):
             raise ValueError("line place kind must be a short string")
         if "via" in fields and fields["via"] not in VIAS:
             raise ValueError("line place via must name a location method")
@@ -336,7 +338,9 @@ class EditRequest:
         if self.note is not None and (not isinstance(self.note, str) or len(self.note) > NOTE_MAX):
             raise ValueError("note must be a short string")
         if self.note_append is not None and (
-            not isinstance(self.note_append, str) or not self.note_append.strip() or len(self.note_append) > 2000
+            not isinstance(self.note_append, str)
+            or not self.note_append.strip()
+            or len(self.note_append) > NOTE_APPEND_MAX
         ):
             raise ValueError("note_append must be a short nonblank string")
         if self.place is not None and not isinstance(self.place, (LinePlace, RegionPlace, UnreadLoc)):
@@ -345,7 +349,7 @@ class EditRequest:
             raise ValueError("lo and hi must be integers")
         if self.scope is not None and not is_scope(self.scope):
             raise ValueError("scope must name a range level")
-        if self.kind is not None and (not isinstance(self.kind, str) or len(self.kind) > 80):
+        if self.kind is not None and (not isinstance(self.kind, str) or len(self.kind) > KIND_MAX):
             raise ValueError("kind must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
@@ -707,7 +711,7 @@ def decide_edit(
         if suggest_facts.lines is None:
             return PinOutsideTree()
         current = lines_text(suggest_facts.lines, *after)
-        if current != request.suggest.base:
+        if not reads_as(request.suggest, current):
             return EditBaseChanged(pin, current or "")
     return PinEdited(
         by,
@@ -773,7 +777,7 @@ def decide_new_suggestion(
         return refused
     assert span is not None  # check_suggestion refuses a place without lines
     current = lines_text(lines, *span)
-    if current != suggestion.base:
+    if not reads_as(suggestion, current):
         return SuggestBaseChanged(current or "")
     return suggestion
 

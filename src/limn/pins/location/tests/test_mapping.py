@@ -6,6 +6,8 @@ text at all (line_anchors.anchor_stands) - the gate a stored pin's mark passes b
 Run: uv run pytest -q src/limn/pins/location/tests/test_mapping.py
 """
 
+from dataclasses import replace
+
 from limn.pins.location.drag_edges import said_once, whole_blocks
 from limn.pins.location.line_anchors import anchor_stands
 from limn.pins.location.mark_boxes import (
@@ -18,8 +20,9 @@ from limn.pins.location.mark_boxes import (
     range_pad,
 )
 from limn.pins.location.range_choice import known_range, trace_range
-from limn.pins.location.tex_blocks import expand_block, rung_ladder
+from limn.pins.location.tex_blocks import end_document_at, expand_block, rung_ladder
 from limn.pins.location.tex_lines import strip_comment
+from limn.pins.location.tex_macros import NO_CALLS
 
 PAGE_W, PAGE_H = 595.28, 841.89
 
@@ -194,6 +197,12 @@ def test_built_range_is_none_when_a_line_of_the_range_is_gone():
     assert built_range(["a", "b", "c"], ["a", "B", "c"], 1, 3) is None
 
 
+def test_built_range_is_none_when_a_line_was_taken_out_of_the_range():
+    """Its lines are next to one another today, but not in the build, whose box would show the line that went as well."""
+    assert built_range(["a", "b", "c", "d"], ["a", "c", "d"], 1, 2) is None
+    assert built_range(["a", "b", "c", "d"], ["a", "c", "d"], 2, 3) == (3, 4)
+
+
 def test_built_range_is_none_when_a_line_was_added_inside_the_range():
     # the range's lines pair, but not next to one another in the build
     assert built_range(["a", "b"], ["a", "new", "b"], 1, 3) is None
@@ -293,7 +302,13 @@ def test_anchor_does_not_stand_without_a_usable_anchor():
 
 
 def test_anchor_does_not_stand_on_lines_outside_the_file():
-    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare."""
+    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare: the
+    line right after the last is none, and line 0 is not the last. An empty anchor line stands on no blank line."""
+    short = ["Voles.", "", "Amber."]
+    amber, empty = {"head": "Amber.", "tail": "Amber."}, {"head": "", "tail": "Amber."}
+    assert anchor_stands(amber, 3, 3, short)
+    assert not any(anchor_stands(amber, lo, hi, short) for lo, hi in ((0, 3), (4, 3), (3, 4)))
+    assert not anchor_stands(empty, 2, 3, short)
     assert not anchor_stands(ALPHA, 2, 9, STAND)
     assert not anchor_stands(dict(ALPHA, head_off=0), 0, 4, ["Alpha head sentence starts here."] + STAND)
 
@@ -317,6 +332,122 @@ def test_an_end_in_a_comment_does_not_close_the_table_around_a_drag():
             lines.insert(at, note)
             row = lines.index(r"Valve & 4 \\") + 1
             assert expand_block([*lines, "", "Text."], row, row, ("table",)) == (1, 6, "float"), (note, at)
+
+
+def split_of(weights, lines, synctex):
+    """The two places trace_range names for a drag that SyncTeX puts on one line, or None."""
+    traced = trace_range(weights, lines, (synctex, synctex), ("table",))
+    assert traced is not None
+    return traced.split
+
+
+def test_synctex_answer_is_unsure_when_its_line_lacks_a_word_printed_in_capitals():
+    """The page prints a heading in capitals that the source writes otherwise, so the rest of its words decide, and
+    another line may hold them as well. A lower-case word missing from the line says nothing of the kind, nor does a
+    word in capitals that the line holds."""
+    lines = ["Voles live here.", "", "Voles sleep here."]
+    assert split_of([("Voles", 9.0), ("AMBER", 1.0)], lines, 1) == (1, 3)
+    assert split_of([("Voles", 9.0), ("amber", 1.0)], lines, 1) is None
+    assert split_of([("VOLES", 1.0)], ["VOLES live here.", "", "VOLES sleep here."], 1) is None
+
+
+def test_the_words_said_again_in_the_answers_own_paragraph_are_no_second_place():
+    """The answer is the paragraph, so only a line outside it can be another place."""
+    twice = ["Amber Voles sleep.", "Nothing more.", "Amber Voles eat.", "", "Something else."]
+    assert split_of([("Amber", 1.0), ("Voles", 1.0)], twice, 5) is None
+    apart = [twice[0], "", *twice[2:]]
+    assert split_of([("Amber", 1.0), ("Voles", 1.0)], apart, 5) == (3, 1)
+
+
+def test_an_answer_leans_on_a_macro_only_when_its_own_words_say_less():
+    """by_macro asks the caller to look for the words around: needless where the line writes the dragged words too."""
+    calls = replace(NO_CALLS, prose={1: "Heron Marsh"})
+    for line, leans in ((r"The \plant{} started.", True), (r"The \plant{} at Heron Marsh started.", False)):
+        traced = trace_range([("Heron", 1.0), ("Marsh", 1.0)], [line], (1, 1), ("table",), called=calls)
+        assert traced is not None
+        assert (traced.score, traced.by_macro) == (1.0, leans), line
+
+
+def test_only_a_figure_a_table_or_an_algorithm_is_a_float():
+    """Another environment that --float-envs names is taken whole as well, but its kind is a block."""
+    for name, kind in (("figure", "float"), ("table*", "float"), ("algorithm", "float"), ("lemma", "block")):
+        lines = [rf"\begin{{{name}}}", "Voles.", rf"\end{{{name}}}"]
+        envs = ("figure", "table", "algorithm", "lemma")
+        assert expand_block(lines, 2, 2, envs) == (1, 3, kind), name
+
+
+def test_the_three_innermost_environments_are_rungs_named_from_the_inside():
+    """The ladder names the environments around a line innermost first, up to three, and says which are the outer ones.
+    One that holds nothing but the next inner one is that one's rung, under the outer name."""
+    names = ("figure", "center", "minipage", "quote")
+    opened = [line for name in names for line in (rf"\begin{{{name}}}", "x")]
+    closed = [line for name in reversed(names) for line in ("x", rf"\end{{{name}}}")]
+    levels, _default, _kind = rung_ladder([*opened, "", "Voles.", "", *closed], 10, 10, ("table",))
+    assert [(rung["level"], rung["lo"], rung["hi"], rung["label"]) for rung in levels] == [
+        ("para", 10, 10, "문단"),
+        ("env", 7, 13, "환경 quote"),
+        ("env2", 5, 15, "환경 minipage (바깥)"),
+        ("env3", 3, 17, "환경 center (바깥 2)"),
+    ]
+    wrapped = [r"\begin{minipage}", r"\begin{tabular}{l}", "Voles", r"\end{tabular}", r"\end{minipage}"]
+    levels, _default, _kind = rung_ladder(wrapped, 3, 3, ("table",))
+    assert [(rung["lo"], rung["hi"], rung["label"]) for rung in levels[1:]] == [(1, 5, "환경 minipage")]
+    levels, _default, _kind = rung_ladder([*wrapped[:4], "A note.", wrapped[4]], 3, 3, ("table",))
+    assert [(rung["lo"], rung["hi"]) for rung in levels[1:]] == [(2, 4), (1, 6)]
+
+
+def test_a_float_around_another_of_its_name_ends_at_its_own_end():
+    """An environment opened again inside itself ends first: the outer one's range goes on to the outer \\end."""
+    begin, end = r"\begin{table}", r"\end{table}"
+    assert expand_block([begin, begin, "Valve", end, begin, end, "Pump", end, end], 1, 1, ("table",)) == (1, 8, "float")
+
+
+def test_an_end_of_the_document_counts_where_it_is_code():
+    """An \\end{document} shown by \\verb, in a comment or after a doubled backslash ends nothing, and one after any of
+    these on its line does, unless the comment or a \\verb that never closes holds it."""
+    end = r"\end{document}"
+    for before in (
+        "",
+        "Voles. ",
+        r"\% ",
+        r"\end{table}",
+        r"\begin{document}",
+        r"\verb|%| ",
+        r"\verb||",
+        r"\verbatimx ",
+        r"\verb*|%|",
+        r"\verb|\end{document}|",
+    ):
+        assert end_document_at(before + end + " % done") == len(before), before
+    for line in (
+        "% " + end,
+        "\\" + end,
+        rf"\verb|{end}|",
+        rf"\verb*x{end}x",
+        rf"\verb|{end}",
+        r"\verb",
+        r"\verb*",
+        r"\end{table}",
+        rf"\verbatimx|%|{end}",
+    ):
+        assert end_document_at(line) == -1, line
+
+
+def test_a_run_in_heading_wins_a_tie_only_over_a_body_with_fewer_of_the_words():
+    """TeX sets a \\paragraph's heading in the line SyncTeX names by its body, so words of the heading alone are the
+    heading's. When the body holds as many of them, SyncTeX's answer stands, and so it does below a heading of its own
+    line or beside a heading that does not end right above it."""
+    weights = [("Amber", 1.0), ("Voles", 1.0)]
+    for lines, synctex, line in (
+        ((r"\paragraph{Amber Voles}", "They live here."), 2, 1),
+        (("Before.", "", r"\subparagraph{Amber Voles}", "They live here."), 4, 3),
+        ((r"\paragraph{Amber Voles}", "Amber Voles live here."), 2, 2),
+        ((r"\paragraph{Amber}", "Voles live here."), 2, 2),
+        ((r"\section{Amber Voles}", "They live here."), 2, 2),
+    ):
+        traced = trace_range(weights, lines, (synctex, synctex), ("table",))
+        assert traced is not None
+        assert traced.raw_lo == line, lines
 
 
 def test_a_comment_after_a_row_end_is_no_text_of_the_row():
@@ -429,6 +560,12 @@ def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
     )
     assert said_once(lines, [(1, 5)], "Amber Vole 1 and Bram Heron 2") == (2, 4)
     assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None
+
+
+def test_a_run_of_the_drags_words_is_followed_as_far_as_the_block_writes_it():
+    """ "stone marten" stands on two lines and tells no place; with the word behind it, it stands on one."""
+    lines = (r"\author{stone marten}", r"\author{stone marten hall}", r"\maketitle")
+    assert said_once(lines, [(1, 3)], "1 stone marten hall 2") == (2, 2)
 
 
 PARAGRAPHS = ["Heat is lost.", "", "The wall is warm.", "", "The roof is cold."]

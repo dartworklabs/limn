@@ -3,7 +3,6 @@ line in one block at most, blank and comment lines in none."""
 
 import random
 import re
-import time
 from dataclasses import replace
 
 from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, BlockLines, blocks_of, overlapping
@@ -20,7 +19,7 @@ from limn.pins.pairing.model import (
     Span,
 )
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 FILE = FileRel("paper.tex")
 LEVELS = {"section": 2, "subsection": 3}
@@ -138,6 +137,24 @@ def test_body_text_on_a_wrapper_or_list_line_is_kept():
     assert shape(split(text)) == [("item", 2, 3)]
 
 
+def test_a_wrapper_written_on_one_line_is_text_of_its_paragraph():
+    """It parts nothing: the lines around it and it are one paragraph."""
+    assert shape(split("Before.\n\\begin{center}Text.\\end{center}\nAfter.")) == [("para", 1, 3)]
+
+
+def test_an_item_counts_inside_a_wrapper_in_a_list_and_nowhere_else_in_a_wrapper():
+    """Outside a list, \\item on a wrapper's own line is text like the lines beside it."""
+    text = "\\begin{itemize}\n\\begin{center}\n\\item a\n\\item b\n\\end{center}\n\\end{itemize}"
+    assert shape(split(text)) == [("item", 3, 3), ("item", 4, 4)]
+    assert shape(split("\\begin{center}\\item a\nb\n\\end{center}")) == [("para", 1, 2)]
+    assert shape(split("\\begin{center}\na\n\\item b\\end{center}")) == [("para", 2, 3)]
+
+
+def test_the_document_itself_is_no_block():
+    """A body that shares its lines with the document's \\begin and \\end is split all the same."""
+    assert shape(split("\\begin{document} One.\n\nTwo.\n\\end{document}")) == [("para", 1, 1), ("para", 3, 4)]
+
+
 def test_only_a_list_takes_options_and_reading_a_file_is_no_body_text():
     """A bracket after a wrapper's \\begin is printed text; a list's option may hold a bracket in braces; a wrapper's
     own line that only reads files stays out of every block, so the file read there is spliced where the line stands
@@ -156,7 +173,7 @@ def test_list_options_end_at_their_own_bracket():
     options; an option left open is text (PR #605 stop-time review)."""
     text = "\\begin{enumerate}[label={\\textbf{\\arabic*.}}]\n\\item First.\n\\end{enumerate}"
     assert shape(split(text)) == [("item", 2, 2)]
-    for options in ("[label={\\textbf{[\\arabic*]}}]", " [a] [b={\\x{]}}] ", "[label=\\]x]"):
+    for options in ("[label={\\textbf{[\\arabic*]}}]", " [a] [b={\\x{]}}] ", "[label=\\]x]", "[a}]"):
         text = "\\begin{itemize}%s\\item First.\n\\item Second.\n\\end{itemize}" % options
         assert shape(split(text)) == [("item", 1, 1), ("item", 2, 2)], options
     text = "\\begin{itemize}[open {x}\n\\item First.\n\\end{itemize}"
@@ -314,10 +331,9 @@ def test_many_ranges_in_a_long_document_are_looked_up_in_time():
     """300 pins in a file of 20,000 paragraphs: only the blocks a range reaches are read, not a line test set up for
     each of them."""
     blocks = split("text\n\n" * 20_000)
-    started = time.process_time()  # a busy machine lengthens the wait, not the work
-    by_line = BlockLines(blocks)
-    found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
-    assert time.process_time() - started < cpu_budget(0.9)
+    with within_cpu(0.9):
+        by_line = BlockLines(blocks)
+        found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
     assert found[1] == (67, 68)
 
 

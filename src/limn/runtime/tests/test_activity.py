@@ -82,7 +82,7 @@ def test_builds_without_a_live_http_request_report_busy(server_args, tmp_path, r
             if comparison:
                 jobs = started.runtime.revision_jobs
                 with jobs.lock:
-                    jobs.active["private"] = RunningComparison({})
+                    jobs.active["private"] = RunningComparison()
             else:
                 assert compiling.wait(timeout=3)
             started.server.service_actions()

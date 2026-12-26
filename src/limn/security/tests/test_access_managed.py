@@ -34,12 +34,12 @@ from limn.security.access_service import (
     set_settable_role,
     transition_view,
 )
-from limn.security.access_store import read_access, write_access
+from limn.security.access_store import read_access
 from limn.security.people_store import LastOwner
 from limn.security.values import role_value
 
 from helpers import ps, set_config
-from helpers_access import ALICE, BOB, CAROL, AccessBase
+from helpers_access import ALICE, BOB, CAROL, AccessBase, write_access
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -176,6 +176,14 @@ class TransitionScreen(unittest.TestCase):
     def test_on_an_open_instance_every_fixed_row_is_admitted_today(self):
         view = transition_view(frozenset(), False, self.ROWS)
         self.assertTrue(all(f.admitted_today for f in view.fixed))
+
+    def test_an_open_instance_admits_a_fixed_row_whose_login_no_list_can_name(self):
+        """An owner row named `local` (--auth local) is no login a list may hold, but on an open instance it is not
+        somebody the switch would newly let in. Under --members-only without --allow the lists decide, so an agent
+        row nobody could hold is not admitted."""
+        rows = [row("local", "owner")]
+        self.assertEqual([f.admitted_today for f in transition_view(frozenset(), False, rows).fixed], [True])
+        self.assertEqual([f.admitted_today for f in transition_view(frozenset(), True, rows).fixed], [False])
 
     def test_an_allow_login_with_no_row_is_a_settable_row(self):
         """The co-author only --allow names: no line in people.json, so the screen must offer a row of its own, with

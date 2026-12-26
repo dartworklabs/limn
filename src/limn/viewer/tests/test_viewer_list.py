@@ -4,7 +4,16 @@ import json
 import shutil
 import unittest
 
-from helpers import JS_OFFLINE_STUBS, JS_UPDATE_STUBS, extract_js_fn, js_esc, js_markup, js_seams_wired, run_node
+from helpers import (
+    JS_OFFLINE_STUBS,
+    JS_UPDATE_STUBS,
+    extract_js_fn,
+    js_esc,
+    js_load_pins,
+    js_markup,
+    js_seams_wired,
+    run_node,
+)
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
 
@@ -69,7 +78,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("pinState"),
                 extract_js_fn("derivePinLists"),
                 JS_UPDATE_STUBS + extract_js_fn("applyPinLists"),
-                extract_js_fn("loadPins"),
+                js_load_pins(),
                 extract_js_fn("setSectionSeen"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -115,7 +124,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("pinState"),
                 extract_js_fn("derivePinLists"),
                 JS_UPDATE_STUBS + extract_js_fn("applyPinLists"),
-                extract_js_fn("loadPins"),
+                js_load_pins(),
                 extract_js_fn("setSectionSeen"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -189,12 +198,16 @@ class PinListLoading(unittest.TestCase):
         """Run scenario (an async body that prints JSON) against the served pinState, derivePinLists, applyPinLists,
         loadPins and loadPinsNow, and the named functions besides, under PINS_HARNESS; return what it prints, parsed."""
         names = (
-            "endpointUrl", "pinState", "derivePinLists", "applyPinLists", "loadPins", "loadPinsNow", "setSectionSeen",
+            "endpointUrl", "pinState", "derivePinLists", "applyPinLists", "loadPinsNow", "setSectionSeen",
             *functions,
         )  # fmt: skip
         body = "(async()=>{%s})();" % scenario
         return json.loads(
-            run_node("\n".join([JS_UPDATE_STUBS, *(extract_js_fn(n) for n in names), self.PINS_HARNESS, body]))
+            run_node(
+                "\n".join(
+                    [JS_UPDATE_STUBS, js_load_pins(), *(extract_js_fn(n) for n in names), self.PINS_HARNESS, body]
+                )
+            )
         )
 
     def test_reading_now_answers_whether_the_list_shows_a_snapshot_asked_since_the_call(self):
@@ -323,7 +336,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("pinState"),
                 extract_js_fn("derivePinLists"),
                 JS_UPDATE_STUBS + extract_js_fn("applyPinLists"),
-                extract_js_fn("loadPins"),
+                js_load_pins(),
                 extract_js_fn("setSectionSeen"),
                 extract_js_fn("endpointUrl"),
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -366,7 +379,7 @@ class PinListLoading(unittest.TestCase):
         )
         self.assertEqual(
             json.loads(run_node(js)),
-            {"open": [1], "rev": "old", "src": "old-src", "drawn": [[1]]},
+            {"open": [1], "rev": None, "src": "old-src", "drawn": [[1]]},
         )
 
     def test_failed_trash_read_preserves_snapshot_and_retries_revision(self):
@@ -376,7 +389,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("pinState"),
                 extract_js_fn("derivePinLists"),
                 JS_UPDATE_STUBS + extract_js_fn("applyPinLists"),
-                extract_js_fn("loadPins"),
+                js_load_pins(),
                 extract_js_fn("setSectionSeen"),
                 extract_js_fn("endpointUrl"),
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -420,7 +433,7 @@ class PinListLoading(unittest.TestCase):
         self.assertEqual(
             json.loads(run_node(js)),
             {
-                "first": {"open": [1], "dropped": [9], "rev": "old", "src": "old-src", "drawn": []},
+                "first": {"open": [1], "dropped": [9], "rev": None, "src": "old-src", "drawn": []},
                 "after": {"open": [2], "dropped": [10], "rev": "new", "src": "new-src", "drawn": [[2]]},
                 "pinReads": 2,
                 "trashReads": 2,
@@ -434,7 +447,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("pinState"),
                 extract_js_fn("derivePinLists"),
                 JS_UPDATE_STUBS + extract_js_fn("applyPinLists"),
-                extract_js_fn("loadPins"),
+                js_load_pins(),
                 extract_js_fn("setSectionSeen"),
                 extract_js_fn("endpointUrl"),
                 js_esc(),
@@ -554,6 +567,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("showDoc"),
                 js_seams_wired(DOCUMENT_SEAMS),  # what documents asks the features above it, wired as js/main.ts does
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("stopBuildTimer"),
                 extract_js_fn("buildFailureSource"),
                 "function sourceOk(){}",
                 """
@@ -811,6 +825,7 @@ class ViewerPollingVisits(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("stopBuildTimer"),
                 extract_js_fn("buildFailureSource"),
                 "function sourceOk(){}",
                 """

@@ -24,7 +24,7 @@ import { drawMeta } from './view-meta.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
-import { $, badgeFocus, badgeRefocus, findAll, findElement } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findAll } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
 import { docInfo, noPdfYet, withDocQuery } from './state.ts';
 import { drawDocTabs } from './view-tabs.ts';
@@ -124,7 +124,7 @@ async function refreshDoc(meta?: Meta) {
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-      findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
+      pageSurface().showPicture(pageElement, page);
     });
     pageSurface().reapplyScale();
   } else {

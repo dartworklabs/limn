@@ -21,6 +21,7 @@ self.addEventListener('activate', (e) =>
       await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
       try {
         await inTurn(async () => dropOldScripts(await caches.open(CACHE)));
+        await dropOldBuilds(await caches.open(CACHE));
       } catch (_) {}
       await self.clients.claim();
     })(),
@@ -38,6 +39,12 @@ function cacheable(url) {
 // one ('drop'). The page and the static files serve every document and are never dropped that way.
 function docFile(url) {
   return url.pathname === '/pdf' || url.pathname.startsWith('/pages/');
+}
+// The document and the build this file is of, or null for one whose address names no build.
+function buildOf(url) {
+  const build =
+    url.pathname === '/pdf' ? url.searchParams.get('build') : /^\/pages\/([^/]+)\/./.exec(url.pathname)?.[1];
+  return build ? { doc: url.searchParams.get('doc') || '', build: decodeURIComponent(build) } : null;
 }
 // Whether this URL is the viewer page itself: '/', whatever its query, for the page is the same HTML for every document.
 // A file opened in a tab of its own (a page image, the PDF) is a navigation too, and is that file.
@@ -124,6 +131,93 @@ async function dropOldScripts(c) {
     const url = new URL(request.url);
     if (isScript(url) && url.pathname + url.search !== script) await c.delete(request);
   }
+}
+// How many builds of a document keep their copies besides the newest, by when they were copied last: what a changes view
+// lays over each other, and the build before, which a tab left on it opens again with.
+const BUILDS_KEPT = 2;
+// The build each document's last copy was of, so the copies are looked through once per build and not at every page.
+const lastBuild = new Map();
+// Drop the copies of a document's older builds. A page left open all day meets a new PDF at every rebuild, and what no
+// address asks for any more would stay until the browser, out of room, clears this whole site - the pins waiting to be
+// sent among it. The newest build stays - older ones looked at since do not take its place - with the builds copied last
+// (BUILDS_KEPT), and whatever their age those the page wrote down: the ones kept for offline use, which it drops itself,
+// and the ones a waiting pin was drawn on. Without that record nothing goes. A build is named for the time it was made
+// (pages-<time>, then -1, -2 within a second). only is the one document to look at, or undefined for all.
+async function dropOldBuilds(c, only) {
+  const builds = new Map(); // document -> build -> its copies, the build copied last at the end
+  for (const request of await c.keys()) {
+    const url = new URL(request.url),
+      of = docFile(url) ? buildOf(url) : null;
+    if (!of || (only !== undefined && of.doc !== only)) continue;
+    const held = builds.get(of.doc) || new Map(),
+      copies = held.get(of.build) || [];
+    held.delete(of.build);
+    builds.set(of.doc, held.set(of.build, [...copies, request]));
+  }
+  const going = Array.from(builds).flatMap(([doc, held]) => {
+    const newest = Array.from(held.keys()).reduce((a, b) => (newer(a, b) ? a : b)),
+      others = Array.from(held).filter(([build]) => build !== newest);
+    return others.slice(0, -BUILDS_KEPT).map(([build, copies]) => ({ doc, build, copies }));
+  });
+  if (!going.length) return;
+  const wanted = await recordedBuilds();
+  if (!wanted) return;
+  for (const { doc, build, copies } of going) {
+    if (wanted.some((one) => one.build === build && (!one.doc || one.doc === doc))) continue;
+    for (const request of copies) await c.delete(request);
+  }
+}
+// Whether build a was made after build b.
+function newer(a, b) {
+  return a.localeCompare(b, 'en', { numeric: true }) > 0;
+}
+// The builds the page's store names (offline/flow.ts), as {doc, build}: those kept for offline use with the older ones
+// it has not dropped yet, and those a waiting pin was drawn on - of any document where the pin names none. None for a
+// browser with no such store; null when it cannot be read. A record that is not of that shape is an error.
+async function recordedBuilds() {
+  const records = await pageRecords();
+  if (!records) return null;
+  const { docs, old } = records.kept || {};
+  return [
+    ...Object.entries(docs || {}).map(([doc, entry]) => ({ doc, build: entry.build })),
+    ...(old || []),
+    ...records.pins,
+  ];
+}
+// What the page's store holds of builds, as it is written: {kept, pins}. No pins for a browser with no such store; null
+// when it cannot be read.
+function pageRecords() {
+  return new Promise((resolve) => {
+    let opening,
+      absent = false;
+    try {
+      opening = indexedDB.open('limnOffline');
+    } catch (_) {
+      resolve(null);
+      return;
+    }
+    opening.onupgradeneeded = () => {
+      absent = true;
+      opening.transaction.abort(); // it is the page's to make
+    };
+    opening.onerror = () => resolve(absent ? { pins: [] } : null);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const done = (records) => {
+        db.close();
+        resolve(records);
+      };
+      try {
+        const read = db.transaction(['pins', 'state'], 'readonly'),
+          pins = read.objectStore('pins').getAll(),
+          kept = read.objectStore('state').get('kept');
+        read.oncomplete = () => done({ kept: kept.result, pins: pins.result });
+        read.onabort = () => done(null);
+      } catch (_) {
+        done(null);
+      }
+    };
+  });
 }
 // Whether the server refused the person: 401, it does not know them, or 403, it does not let them in. A redirect's answer
 // is another address's, and a server that is broken (5xx) or does not answer says nothing about the person. Neither does
@@ -212,6 +306,11 @@ async function keep(url, response, since) {
     const c = await caches.open(CACHE);
     if (forgotten !== since) return false; // a cache dropped from here on takes what is written to it along
     await c.put(cacheKey(url), copy);
+    const of = docFile(url) ? buildOf(url) : null;
+    if (of && lastBuild.get(of.doc) !== of.build) {
+      lastBuild.set(of.doc, of.build);
+      await dropOldBuilds(c, of.doc).catch(() => {}); // the copy is written all the same
+    }
     return true;
   } catch (_) {
     return false;
@@ -262,6 +361,20 @@ async function whole(r, ms) {
   }
   return new Response(new Blob(parts), { status: r.status, statusText: r.statusText, headers: r.headers });
 }
+// Response r for the page, of whose body a copy is being kept. A page that gives it up - it has gone to another document -
+// calls left: reading the copy to its end by itself would hold a thin line for what nobody looks at.
+function handedOn(r, left) {
+  const reader = r.body.getReader(),
+    body = new ReadableStream({
+      async pull(page) {
+        const piece = await reader.read();
+        if (piece.done) page.close();
+        else page.enqueue(piece.value);
+      },
+      cancel: left,
+    });
+  return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+}
 self.addEventListener('fetch', (e) => {
   const request = e.request;
   if (request.method !== 'GET') return;
@@ -291,8 +404,9 @@ self.addEventListener('fetch', (e) => {
         written();
         return copy;
       }
-      // Only a request that has a copy is ever ended: its signal is what lets go of a connection that stopped answering.
-      const ctl = copy ? new AbortController() : null;
+      // What ends the request: a connection that stopped answering, where there is a copy to answer with, or a page that
+      // wants a document's file no longer (handedOn).
+      const ctl = copy || docFile(url) ? new AbortController() : null;
       const ask = (req, init) => fetch(req, ctl ? Object.assign({ signal: ctl.signal }, init) : init);
       const down = () => {
         downUntil = Date.now() + DOWN_MS;
@@ -325,7 +439,7 @@ self.addEventListener('fetch', (e) => {
         }
         downUntil = 0;
         keep(url, r, since).then(written, written);
-        return r;
+        return !copy && docFile(url) && r.ok && r.body ? handedOn(r, () => ctl.abort()) : r;
       } catch (err) {
         written();
         if (copy) return copy;

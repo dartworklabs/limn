@@ -99,6 +99,7 @@ def resync(
     weigh: Callable[[str], TokenWeights] = no_weights,
     earlier: EarlierCount | None = None,
     *,
+    rel: str | None = None,
     renamed: bool = False,
     stood: Previous | None = None,
 ) -> OpenPin | None:
@@ -124,7 +125,8 @@ def resync(
       of lo/hi drops via and keeps a quote of the old place. An anchor not found is looked up once more by the count of
       an earlier release (earlier), whose lines may be pieces of today's. The anchor is taken again there only on an
       exact match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
-      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here.
+      `file`, and rel, the same file below the manuscript root, into a stored `file_rel`, so lines, synced_at and file
+      describe one file again. `file_rel` is never added here.
 
     renamed says that path is the file the pin's file became (sync_all): prev is then the text the old file had, it is
     followed although the paths differ, the new file name alone bumps rev, and `name` becomes the new file's. A pin that lost
@@ -184,6 +186,8 @@ def resync(
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file
+        if rel is not None and "file_rel" in out:
+            out["file_rel"] = rel
     if renamed:
         out["name"] = path.rpartition("/")[2]  # what a card shows
     out["synced_at"] = mtime
@@ -203,6 +207,23 @@ def _returned(stood: Previous, span: LineSpan, lines: Sequence[str], nlines: Seq
         return None
     place = follow_by_diff(stood.lines, lines, span.lo, span.hi, stood.diff)
     return Found(*place, True) if place is not None and list(nlines[place[0] - 1 : place[1]]) == was else None
+
+
+def settle(
+    pin: OpenPin, was: LineSpan, path: str, rel: str, lo: int, hi: int, lines: Sequence[str], mtime: float
+) -> OpenPin:
+    """pin, placed at was, on lines lo..hi of the file at path (rel below the manuscript root), read as lines at mtime, where
+    its text went from another file: found, by a change of place like any (sync, rev), with the anchor taken from there.
+    A stored `file_rel` becomes rel; none is added. Pure."""
+    out = dict(pin.record)
+    out.pop("stale", None)
+    out["file"], out["name"], out["lo"], out["hi"] = path, path.rpartition("/")[2], lo, hi
+    if "file_rel" in out:
+        out["file_rel"] = rel
+    out["anchor"] = anchor_of(lines, lo, hi, comment_marker(path))
+    out["sync"] = "ok" if lo == was.lo else "moved %+d" % (lo - was.lo)
+    out["synced_at"], out["rev"] = mtime, rev_after(pin.core.rev)
+    return OpenPin.from_record(out)
 
 
 def lose_file(pin: OpenPin) -> OpenPin | None:

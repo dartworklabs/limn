@@ -251,16 +251,35 @@ class VersionMatched(unittest.TestCase):
 
     def test_every_pin_must_stand_on_the_version(self):
         """One pin of three stands in the first version, all of them in the second."""
-        newer = ["A new opening.", *LINES]
-        pins = [self.stood(newer, k, k) for k in (1, 5, 9)]
-        self.assertEqual(version_matched([LINES, newer], pins), newer)
-        self.assertIsNone(version_matched([LINES], pins))
+        older = [*LINES[:3], "A sentence that went.", *LINES[3:]]
+        pins = [self.stood(LINES, k, k) for k in (1, 5, 9)]
+        self.assertEqual(version_matched([older, LINES], pins), LINES)
+        self.assertIsNone(version_matched([older], pins))
+        self.assertIsNone(version_matched([older], []))
 
     def test_lines_that_every_figure_has_tell_no_version(self):
         """A figure's first and last line stand in many versions, whatever figure it was."""
         text = [LINES[0], *self.FIGURE, LINES[1]]
         self.assertIsNone(version_matched([text], [self.stood(text, 2, 4)]))
         self.assertEqual(version_matched([text], [self.stood(text, 2, 4), self.stood(text, 5, 5)]), text)
+
+    def test_a_line_tells_its_version_when_it_is_long_and_stands_once(self):
+        """Twelve letters and digits, whatever stands between them, on one line of the file."""
+        for line, tells in (("Pump 12, valve 3.", True), ("Pump 1, valve 3.", False)):
+            text = ["One.", line, "Two."]
+            self.assertEqual(version_matched([text], [self.stood(text, 2, 2)]), text if tells else None)
+        twice = [LINES[0], "One.", LINES[0]]
+        self.assertIsNone(version_matched([twice], [self.stood(twice, 1, 1)]))
+
+    def test_a_version_has_the_first_and_the_last_line_at_their_own_numbers(self):
+        """They need not be the ends of the pin's lines, and a version too short for any of the lines has no such pin."""
+        pin = Stood(*map(SourceLine, (2, 5)), LINES[2], SourceLine(3), LINES[3], SourceLine(4))
+        self.assertEqual(version_matched([LINES], [pin]), LINES)
+        self.assertEqual(version_matched([LINES[:5]], [pin]), LINES[:5])
+        for other in (LINES[:4], [*LINES[:2], "x", *LINES[3:]], [*LINES[:3], "x", *LINES[4:]]):
+            self.assertIsNone(version_matched([other], [pin]))
+        for lines in (LINES[:2], LINES[:3]):
+            self.assertIsNone(version_matched([lines], [self.stood(LINES, 3, 4)]))
 
     def test_two_versions_that_differ_inside_a_pin_tell_nothing(self):
         """Both hold the pin's first and last line where it stood, with another figure between them."""

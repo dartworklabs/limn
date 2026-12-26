@@ -227,45 +227,52 @@ def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
 
 @dataclass(frozen=True)
 class PinReopened:
-    """The fact that a pin was reopened: by whom, when, why, whom the reason tags, and whether it had been closed."""
+    """The fact that a closed pin was reopened: which one, by whom, when, why, and whom the reason tags."""
 
+    pin: ReviewPin | DonePin
     by: Actor
     at: str
     reason: str | None
     mentions: tuple[str, ...]
-    was_closed: bool
 
 
-def decide_reopen(pin: Pin, by: Actor, at: str, reason: str | None, mentions: tuple[str, ...]) -> PinReopened:
-    """What reopening does. Reopening is always allowed; only a pin that was closed gets a thread entry and notices."""
-    return PinReopened(by, at, reason, mentions, was_closed=not isinstance(pin, OpenPin))
+@dataclass(frozen=True)
+class AlreadyOpen:
+    """The pin is open; reopening it changes nothing, so whoever did reopen it stays on record."""
+
+    pin: OpenPin
 
 
-def evolve_reopen(pin: Pin, event: PinReopened) -> OpenPin:
-    """Apply a reopen: done false, who and when, the last close and its review/confirmation forgotten, and - if the pin
-    had been closed - an ev=reopen thread entry carrying the reason and its mentions. rev is the caller's: a reopen
-    request bumps it here via reopen_request(), a reopening reply bumps it once for the reply."""
+def decide_reopen(
+    pin: Pin, by: Actor, at: str, reason: str | None, mentions: tuple[str, ...]
+) -> PinReopened | AlreadyOpen:
+    """What reopening does. A closed pin is always reopened; an open one stays as it is, as a closed one does under a
+    second close."""
+    match pin:
+        case OpenPin():
+            return AlreadyOpen(pin)
+        case ReviewPin() | DonePin():
+            return PinReopened(pin, by, at, reason, mentions)
+
+
+def evolve_reopen(event: PinReopened) -> OpenPin:
+    """Reopen the closed pin of the event: done false, who and when, the last close and its review/confirmation
+    forgotten, an ev=reopen thread entry carrying the reason and its mentions, and rev bumped."""
+    pin = event.pin
     record = dict(pin.record)
     record["done"] = False
     record["reopened_at"] = event.at
     record["reopened_by"] = signature(event.by)
     for key in CLOSE_FIELDS:
         record.pop(key, None)
-    if event.was_closed:
-        record["thread"] = with_entry(
-            pin.core.thread,
-            thread_message(
-                pin.core.thread, author(event.by), event.at, event.reason or "", ev="reopen", mentions=event.mentions
-            ),
-        )
+    record["thread"] = with_entry(
+        pin.core.thread,
+        thread_message(
+            pin.core.thread, author(event.by), event.at, event.reason or "", ev="reopen", mentions=event.mentions
+        ),
+    )
+    record["rev"] = rev_after(pin.core.rev)
     return OpenPin.from_record(record)
-
-
-def reopen_request(pin: Pin, event: PinReopened) -> OpenPin:
-    """POST /reopen: apply the reopen and bump rev - also for a pin that was already open, which a reopen request
-    rewrites all the same."""
-    opened = evolve_reopen(pin, event)
-    return OpenPin.from_record({**opened.record, "rev": rev_after(pin.core.rev)})
 
 
 @dataclass(frozen=True)
@@ -310,10 +317,14 @@ def decide_reply(
 ) -> PinReopened | Replied | ThreadFull:
     """What a reply does: reopen the pin with the reply as the reason, refuse when the thread is full, or add a reply.
 
-    A reopening reply is not counted against the limit - it is recorded as a state-transition entry, like a close.
+    A reopening reply is not counted against the limit - it is recorded as a state-transition entry, like a close. An
+    open pin takes every reply as a plain one: reopens_on_reply() never says otherwise.
     """
-    if reopens:
-        return decide_reopen(pin, by, at, text, mentions)
+    match pin:
+        case ReviewPin() | DonePin() if reopens:
+            return PinReopened(pin, by, at, text, mentions)
+        case OpenPin() | ReviewPin() | DonePin():
+            pass
     if len(replies(pin.core.thread)) >= limit:
         return ThreadFull(limit)
     return Replied(by, at, text, mentions)

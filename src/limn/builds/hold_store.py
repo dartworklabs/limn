@@ -169,12 +169,6 @@ def retention(D: BuildDoc, now: datetime | None = None) -> Iterator[set[str]]:
         yield set(live)
 
 
-def held_builds(D: BuildDoc, now: datetime | None = None) -> set[str]:
-    """The names of D's builds held and unexpired at `now` (retention, without keeping the lock)."""
-    with retention(D, now) as held:
-        return held
-
-
 class HoldBuildGone(Exception):
     """set_hold found the build directory gone (a commit removed it after the request was checked)."""
 

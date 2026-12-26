@@ -7,6 +7,7 @@ from limn.pins.location.cells_rules import (
     ends_row,
     frame_of,
     goes_on,
+    is_number,
     is_worded,
     label_of,
 )
@@ -45,10 +46,24 @@ class Texts(unittest.TestCase):
             "\\multirow{2}{*}{Seoul} & day \\\\": ["Seoul", "day"],
             "\\multicolumn{2}{c}{Winter} & 3.4 \\\\": ["Winter", "", "3.4"],
             "  [Seoul], table.cell(fill: red)[3.4],": ["Seoul", "3.4"],
+            "\\multirow{2}{*}{Seoul} north & {day} \\\\": ["{Seoul} north", "{day}"],
         }
         for line, cells in rows.items():
             with self.subTest(line=line):
                 self.assertEqual([cell.strip() for cell in cells_of(LineText(line))], [cell.strip() for cell in cells])
+
+    def test_rows_that_look_like_part_of_an_equation(self):
+        """A sign before a number, an arrow in the first cell and a third column are of a table; the end of the row says
+        that every mark parts two cells."""
+        for line, count in {
+            " & 3.4 \\\\": 2,
+            "Loss & + x \\\\": 2,
+            " & + x & 3 \\\\": 3,
+            "\\to & 3.4 \\\\": 2,
+            "R&D & 3.4 \\\\": 3,
+        }.items():
+            with self.subTest(line=line):
+                self.assertEqual(len(cells_of(LineText(line))), count)
 
     def test_lines_with_the_marks_of_a_row_that_are_none(self):
         """The rule under the head of a Markdown table, an equation set on its relation or its next term, two rows in one
@@ -57,6 +72,7 @@ class Texts(unittest.TestCase):
             "|:---|---:|",
             "f(x) &= a + b \\\\",
             "  & + c \\\\",
+            "f(x) &= a & b",
             "A & 1 \\\\ B & 2 \\\\",
             "The R&D of AT&T",
         ):
@@ -65,8 +81,10 @@ class Texts(unittest.TestCase):
 
     def test_a_cell_broken_into_lines_is_one_cell(self):
         """The mark that ends a row ends none within a group."""
-        cells = cells_of(LineText("\\makecell{Seoul \\\\ north} & 3.4 \\\\"))
-        self.assertEqual(len(cells), 2)
+        for name in ("\\makecell{Seoul \\\\ north}", "\\makecell{\\textbf{Seoul} \\\\ north}"):
+            for end in (" \\\\", ""):  # the last row of a table needs no end
+                with self.subTest(name=name, end=end):
+                    self.assertEqual(len(cells_of(LineText(name + " & 3.4" + end))), 2)
 
     def test_what_is_written_as_a_name(self):
         """A word, a letter as a command, an ordinal with its word; not a measurement, a number or a mark."""
@@ -91,6 +109,25 @@ class Texts(unittest.TestCase):
         """The share of a colour is a number, and none of the row's."""
         self.assertEqual(frame_of(LineText("\\cellcolor{red!20} 3.4")), frame_of(LineText("3.4")))
         self.assertEqual(frame_of(LineText("\\rowcolor[gray]{0.9} Seoul")), frame_of(LineText("Seoul")))
+
+    def test_what_marks_the_best_value_is_no_part_of_its_cell(self):
+        """Up to three of them, one in another: a group, a command and a colour in it."""
+        for held in ("{3.4}", "{\\bf 3.4}", "\\textbf{3.4}", "{\\textbf{\\underline{3.4}}}"):
+            with self.subTest(held=held):
+                self.assertEqual(frame_of(LineText(held)), frame_of(LineText("3.4")))
+
+    def test_a_whole_number_alone_in_its_cell(self):
+        """It may count the rows; one of thousands of digits, which Python reads as no number, counts none."""
+        for held, answer in {"7": True, "3.4": False, "7 8": False, "7 kW": False, "7" * 5000: False}.items():
+            with self.subTest(held=held[:9]):
+                self.assertIs(is_number(frame_of(LineText(held))), answer)
+
+    def test_the_stars_around_a_value_of_a_markdown_table_are_its_look(self):
+        """Bold and italic numbers are the numbers; the star of a significance level, on one side, belongs to the text."""
+        for held in ("*3.4*", "**3.4**", "***3.4***", "Seoul ** 3.4**"):
+            with self.subTest(held=held):
+                self.assertEqual(frame_of(LineText(held)), frame_of(LineText(held.replace("*", ""))))
+        self.assertNotEqual(frame_of(LineText("3.4*")), frame_of(LineText("3.4")))
 
     def test_an_index_and_an_argument_are_no_values(self):
         """x_{1} and f(1) are names, and x_{2} and f(2) others."""
@@ -117,6 +154,8 @@ class Texts(unittest.TestCase):
             "Seoul & 1.5": True,
             "Seoul": True,
             "Seoul & 1.5 \\\\": False,
+            "Seoul \\\\": False,
+            "The R&D of AT&T": False,
             "| Seoul | R & D |": False,
             "\\midrule": False,
             "% the sites": False,

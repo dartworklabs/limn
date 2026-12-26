@@ -30,7 +30,10 @@ function askAgain(work: () => void) {
 // The page pictures that did not arrive; one leaves the set as it is asked for again.
 const missing = new Set<HTMLImageElement>();
 const pictures = askAgain(() => {
-  const asked = [...missing].filter((picture) => picture.isConnected);
+  // not one that has another build's address by now: that one is on its way, or waits for its turn (flow-pictures.ts)
+  const asked = [...missing].filter(
+    (picture) => picture.isConnected && picture.hasAttribute('src') && picture.complete && !picture.naturalWidth,
+  );
   missing.clear();
   for (const picture of asked) picture.src = picture.src;
 });

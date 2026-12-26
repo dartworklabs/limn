@@ -1,5 +1,5 @@
 /** Draw visible Mermaid fences one at a time. Source lines remain the authority for picks and diffs. */
-import { findAll, findMaybe } from '../platform/dom.ts';
+import { findAll, findMaybe, stopWatching } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { figureButton, pairFigures, enlargeButton } from './view-figures.ts';
 import { diagramSvg } from './view-diagram-svg.ts';
@@ -118,11 +118,11 @@ function showDiagram(pre: HTMLElement, code: HTMLElement, body: HTMLElement, isR
   tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
-  pre.prepend(tools);
   const program = code.textContent || '';
   function change(drawn: boolean, isRead = true) {
     const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
+    if (!tools.parentNode) pre.prepend(tools); // after the spot is made sure of: they make the block taller
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
     source.setAttribute('aria-pressed', String(!drawn));
@@ -266,7 +266,8 @@ const observers = new Map<string, IntersectionObserver>();
 // line: the source line the reader will stand at, 0 for the top.
 function prepareDiagrams(root: HTMLElement, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
-  observers.get(surface)?.disconnect();
+  const before = observers.get(surface);
+  if (before) stopWatching(before);
   observers.delete(surface);
   const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;

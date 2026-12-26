@@ -28,6 +28,7 @@ from limn.administration import member_state, token_state
 from limn.platform import files
 from limn.security import access, guidance, people_store as people
 from limn.security.access import AccessLookups, AccessSettings, Principal
+from limn.security.values import is_role
 from limn.web.answers import CONFIRM_BY_HUMAN
 from limn.web.errors import HTTPError
 
@@ -129,11 +130,17 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_the_people_format_member_state_imports_brings_no_server_store_or_notices(self):
         """member_state.py takes people.json's entry check and text from limn.security.people_store; that module imports only the standard
-        library, limn.platform.files and the leaf limn.security.values - never the server, the pin store, notices or HTTP."""
+        library, limn.platform.files, its own parser and leaf modules - never the server, the pin store, notices or HTTP."""
         self.assertIn("limn.security.people_store", self.imported(ACCESS_PY))
         self.assertEqual(
             {n for n in self.imported(PEOPLE_PY) if n.startswith("limn")},
-            {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
+            {
+                "limn.platform.files",
+                "limn.platform.text",
+                "limn.runtime.paths",
+                "limn.security.people_parse",
+                "limn.security.values",
+            },
         )
         # access.py only reads: of the file helpers it takes the one that tells a missing file from one that is away.
         names = {
@@ -158,7 +165,8 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_limn_member_writes_people_json_in_the_people_stores_format(self):
         """`limn member` and the running server write one format: what member_add writes is people_text of its rows,
-        and an entry people.valid_people drops is dropped by the CLI's read too."""
+        and a row that names nobody is left out by the CLI's read too, while one with an unusable name keeps its login
+        (limn.security.people_parse)."""
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "people.json").write_text(
@@ -174,10 +182,12 @@ class ModuleBoundary(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(member_state.load_people_file(state), [{"login": "zed@example.com", "name": "Zed"}])
+            kept = [{"login": "zed@example.com", "name": "Zed"}, {"login": "x@example.com"}]
+            self.assertEqual(member_state.load_people_file(state), kept)
             member_state.member_add(state, "amy@example.com", "viewer", None, lambda action, details: None)
             rows = [
                 {"login": "amy@example.com", "name": "amy", "role": "viewer"},
+                {"login": "x@example.com"},
                 {"login": "zed@example.com", "name": "Zed"},
             ]
             self.assertEqual((state / "people.json").read_text(encoding="utf-8"), people.people_text(rows))
@@ -335,6 +345,22 @@ class Identify(RefusalCase):
         """'local', 'agent:...' and a login with a space cannot be claimed through a header."""
         for login in ("local", "agent:ci", "bad login"):
             self.refused(self.identify, {"Tailscale-User-Login": login}, code=401, reason="unauthenticated")
+
+    def test_an_encoded_login_is_read_whole_or_refused(self):
+        """An RFC 2047 login is decoded; one that only looks encoded stays as it was sent, and one whose encoding
+        cannot be read is 401."""
+
+        def sent(login):
+            """The headers a provider sends for this login."""
+            return dict(ALICE, **{"Tailscale-User-Login": login})
+
+        for login, read in (
+            ("=?utf-8?q?alice=40example.com?=", "alice@example.com"),
+            ("a=?b@example.com", "a=?b@example.com"),
+        ):
+            self.assertEqual(self.identify(sent(login)).actor["login"], read)
+        for login in ("=?no-such-charset?q?alice?=", "=?utf-8?b?a?=", "=?ascii?q?=ff?="):
+            self.refused(self.identify, sent(login), code=401, reason="unauthenticated")
 
     def test_a_person_gets_the_people_json_role_and_editor_by_default(self):
         """The role comes from the roles lookup; someone people.json does not list is an editor."""
@@ -505,6 +531,14 @@ class Admit(RefusalCase):
         ):
             self.admit(p, members_only=True, allow=frozenset({"x@example.com"}))
 
+    def test_a_token_is_admitted_over_the_tailnet_and_through_a_proxy_beside_a_list(self):
+        """The refusal of a request without an identity is about the loopback agent: a token names who asks, so a remote
+        agent keeps its way in when the instance has a list of people."""
+        token = Principal({"login": "agent:ci", "name": "ci"}, "agent", "token")
+        for host, hdrs in (("box.tail1.ts.net", {}), ("localhost", {"X-Forwarded-For": "1.2.3.4"})):
+            with self.subTest(host=host):
+                self.admit(token, host, hdrs, members_only=True, allow=frozenset({"x@example.com"}))
+
 
 class CheckRole(RefusalCase):
     """The role rule for a POST, before dispatch."""
@@ -536,6 +570,28 @@ class CheckRole(RefusalCase):
         access.check_role(self.who("owner"), "/api/clear", 30)
         access.check_role(self.who("owner"), "/api/pins/3/purge", 30)
 
+    def test_only_a_person_asks_for_an_update(self):
+        """A viewer may ask for the latest release; an agent, whatever its role, may not even ask, and only an owner
+        may apply one."""
+        access.check_role(self.who("viewer"), "/api/update/check", 30)
+        access.check_role(self.who("owner"), "/api/update/apply", 30)
+        agent = Principal({"login": "agent:ci", "name": "ci"}, "agent", "token")
+        for who, path in ((agent, "/api/update/check"), (self.who("editor"), "/api/update/apply")):
+            self.refused(access.check_role, who, path, 30, code=403, reason="owner_only")
+
+    def test_the_state_of_an_update_is_read_by_an_owner_in_person(self):
+        """No other role reads it, and neither does the machine's agent, whatever role it is given."""
+        access.check_read("/api/update/status", self.who("owner"))
+        agent = Principal({"login": "agent:ci", "name": "ci"}, "owner", "token")
+        for who in (self.who("editor"), self.who("viewer"), agent):
+            self.refused(access.check_read, "/api/update/status", who, code=403, reason="owner_only")
+
+    def test_the_owner_only_refusal_names_what_was_refused(self):
+        """Changing members and clearing the pins are refused to an editor with a sentence each."""
+        for path, says in (("/api/members/add", access.MEMBER_OWNER_ONLY), ("/api/clear", "모든 핀을 지우는 일은")):
+            error = self.refused(access.check_role, self.who("editor"), path, 30, code=403, reason="owner_only")
+            self.assertIn(says, error.body["error"])
+
     def test_an_unknown_role_in_people_json_is_a_viewer(self):
         """Fail closed: a role value Limn does not know grants the least."""
         self.assertEqual(
@@ -558,9 +614,9 @@ class ClosedValues(unittest.TestCase):
 
     def test_only_the_exact_names_parse(self):
         """No case folding, padding or non-string passes: 'Owner', ' owner', b'owner' and None are not roles."""
-        self.assertTrue(all(access.is_role(r) for r in access.ROLES))
+        self.assertTrue(all(is_role(r) for r in access.ROLES))
         for bad in ("Owner", " owner", "admin", b"owner", None, 1, ["owner"]):
-            self.assertFalse(access.is_role(bad), bad)
+            self.assertFalse(is_role(bad), bad)
         self.assertTrue(all(access.is_auth_provider(a) for a in access.AUTH_PROVIDERS))
         for bad in ("Tailscale", "trusted_proxy", "", None):
             self.assertFalse(access.is_auth_provider(bad), bad)
@@ -683,6 +739,22 @@ class Hosts(unittest.TestCase):
         )
         self.assertEqual(access.remote_base_for("alt.example.com", self.PUBLIC, 18300), "https://alt.example.com:8443")
         self.assertEqual(access.remote_base_for("evil.example.com", self.PUBLIC, 18300), "http://127.0.0.1:18300")
+
+    def test_the_pins_md_base_leaves_out_the_port_https_has_anyway(self):
+        """--public-host NAME:443 and NAME alone are one address."""
+        for port in (443, None):
+            public = (("limn.example.com", port),)
+            self.assertEqual(access.remote_base_for("limn.example.com", public, 18300), "https://limn.example.com")
+
+    def test_public_host_values_are_names_with_a_port_a_server_can_have(self):
+        """Empty items of a comma list are skipped, the first entry of a name counts, and the port is 1 to 65535."""
+        self.assertEqual(
+            access.parse_public_hosts([",a.example.com:1, ,b.example.com:65535,", "a.example.com:2"]),
+            (("a.example.com", 1), ("b.example.com", 65535)),
+        )
+        for bad in ("a.example.com:0", "a.example.com:65536", "a.example.com:x", "localhost", "a_b.example.com"):
+            with self.assertRaisesRegex(ValueError, "--public-host takes a DNS name"):
+                access.parse_public_hosts([bad])
 
 
 class UnreadableRoles(RefusalCase):
@@ -944,6 +1016,9 @@ class Guidance(unittest.TestCase):
         self.assertIn("limn token create paper --save", text)
         self.assertNotIn("--save", guidance.loopback_refused_text(PurePath("/home/u/p.token"), True, home))
         self.assertIn(guidance.TOKEN_FILE_EXAMPLE, guidance.loopback_refused_text(None, False, home))
+        # `--save` writes <instance>.token, so a file of another name says nothing about the instance's
+        other = guidance.loopback_refused_text(PurePath("/home/u/secrets/token.txt"), False, home)
+        self.assertIn("limn token create <인스턴스> --save", other)
 
 
 if __name__ == "__main__":

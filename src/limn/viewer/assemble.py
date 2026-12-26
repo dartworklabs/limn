@@ -81,10 +81,9 @@ def default_pretendard_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "vendor" / "pretendard"
 
 
-def read_brand(directory: Path | None = None) -> Brand:
+def read_brand() -> Brand:
     """Read packaged logo files; missing or malformed assets refuse startup."""
-    directory = directory or BRAND_DIR
-    return brand({name: (directory / name).read_bytes() for name in sorted(BRAND_FILES)})
+    return brand({name: (BRAND_DIR / name).read_bytes() for name in sorted(BRAND_FILES)})
 
 
 def read_viewer() -> "ViewerFiles":
@@ -149,11 +148,11 @@ SERVICE_WORKER = "sw.js"
 MD_WORKER = "md-parse.mjs"
 
 # PDF.js renders the PDF as vectors in the viewer (vendor/pdfjs/README.md). The version is also the ?v= value that busts the browser cache.
-PDFJS_VERSION = "6.3.289"
+PDFJS_VERSION = "6.5.438"
 
 # markdown-it parses a Markdown document in the parse worker (vendor/markdown-it/README.md). The version is the ?v= the
 # worker imports it with, which busts the browser cache.
-MARKDOWN_IT_VERSION = "15.0.3"
+MARKDOWN_IT_VERSION = "15.2.1"
 
 # KaTeX draws a Markdown document's math in the page (vendor/katex/README.md, ADR-0036 D1). The version is the ?v= of
 # the module the page imports, of the stylesheet it links and of every font that stylesheet names, so a cached copy never

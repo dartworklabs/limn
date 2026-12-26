@@ -555,7 +555,7 @@ class PdfRoute(Base):
             d = ps.APP.C.state / name
             d.mkdir()
             (d / "main.pdf").write_bytes(body)
-        files.atomic_write(ps.APP.C.pages_ptr, self.new)
+        files.atomic_write(ps.APP.C.state / "pages.cur", self.new)
         ps.APP.C.build.mkdir(parents=True, exist_ok=True)
         (ps.APP.C.build / "main.pdf").write_bytes(b"%PDF-build-dir")
 
@@ -915,7 +915,8 @@ class ImportReadsNoFile(unittest.TestCase):
             "spec.loader.exec_module(mod)\n"
             "print('\\n'.join(p for p in seen if p.startswith(%r) and not p.endswith(('.py', '.pyc'))))\n"
         ) % (str(PKG / "server.py"), str(PKG))
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
+        # -B: bytecode older than its source would be written anew, by way of a file with another ending.
+        r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.split(), [])
 

@@ -9,7 +9,6 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 
 import re
 import struct
-import time
 import zipfile
 import zlib
 from io import BytesIO
@@ -33,6 +32,7 @@ from limn.platform.ole import Ole
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.paragraphs import read_paragraphs
 
+from helpers_cpu import within_cpu
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph, ole, record
 
 KINDS = {".hwp": hwp, ".hwpx": hwpx, ".docx": lambda body: docx(*body)}
@@ -231,6 +231,14 @@ def test_a_hwp_paragraph_without_a_character_has_no_text_record():
     header, *rest = section(new)
     assert struct.unpack_from("<I", header[2])[0] == 1 | 1 << 31
     assert [tag for tag, _, _ in rest] == [68]
+
+
+def test_a_hwp_paragraph_too_long_for_a_short_record_can_be_changed():
+    """A record of 4,095 bytes or more, 2,047 characters here, has its length in a word of its own."""
+    for count in (2045, 2046, 2047, 5000):
+        long = "가" * count
+        new, _ = changed("a.hwp", hwp(["앞", "짧다", "뒤"]), SetWording(2, "짧다", long))
+        assert texts("a.hwp", new) == ["앞", long, "뒤"], count
 
 
 def test_a_new_hwp_paragraph_looks_as_the_one_before_it():
@@ -574,6 +582,13 @@ def in_hwpx(*texts):
     return hwpx_body("".join(form % text for text in texts))
 
 
+def link_in_hwpx(text, before, after):
+    """A .hwpx file with a link that reads text between two texts; no text element stands where one of them is empty: a
+    paragraph may begin or end with the control itself."""
+    run = "<hp:t>%s</hp:t>" % (before + hwpx_field("HYPERLINK") + text + HWPX_END + after)
+    return hwpx_body('<hp:p id="1"><hp:run charPrIDRef="0">%s</hp:run></hp:p>' % run.replace("<hp:t></hp:t>", ""))
+
+
 def in_word(*bodies):
     """A .docx file with one paragraph for each body; {글} stands for a run that reads 글."""
     made = "".join("<w:p>%s</w:p>" % body for body in bodies)
@@ -651,11 +666,7 @@ LINKS = {
             before + hwp_field("%hlk") + text + hwp_end("%hlk") + after,
         )
     ),
-    "a.hwpx": (
-        lambda text, before, after: in_hwpx(
-            (before + hwpx_field("HYPERLINK") + text + HWPX_END + after).replace("<hp:t></hp:t>", "")
-        )
-    ),
+    "a.hwpx": link_in_hwpx,
     "a.docx": (
         lambda text, before, after: in_word(
             "%s<w:hyperlink w:anchor='a'>%s</w:hyperlink>%s"
@@ -984,11 +995,10 @@ def test_a_comment_of_unfinished_tags_in_a_word_paragraph_is_read_in_one_pass():
     """It takes some hundred bytes in the file, and the person at the terminal would wait for minutes."""
     comment = "<!--%s-->" % ("<" * 40_000)
     raw = word_body("<w:p><w:pPr>%s</w:pPr></w:p>" % comment * 2)
-    began = time.process_time()
-    raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
-    raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
-    assert texts("a.docx", raw) == ["", "새 글"]
-    assert time.process_time() - began < 3
+    with within_cpu(3):
+        raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
+        raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
+        assert texts("a.docx", raw) == ["", "새 글"]
 
 
 @pytest.mark.parametrize(("value", "copies"), [("0", 2), ("false", 2), ("off", 2), ("1", 1), ("true", 1), ("on", 1)])

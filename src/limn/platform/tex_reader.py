@@ -821,7 +821,8 @@ class Reader:
         call: _Call | None = None,
         elsewhere: bool = False,
     ) -> _Open:
-        """Open something; math as around it when None. elsewhere: what it holds may be printed elsewhere, or not."""
+        """Open something; math as around it when None. mute: it holds no text, wherever the text around it is printed too.
+        elsewhere: what it holds may be printed elsewhere, or not."""
         above = self._stack.top
         entry = _Open(
             closes,
@@ -829,7 +830,7 @@ class Reader:
             mute or (above is not None and above.mute),
             (above is not None and above.math) if math is None else math,
             call,
-            () if above is None else above.also,
+            () if above is None or mute else above.also,
             self.printed.way_in() if elsewhere else None,
             first=len(self.printed.texts),
             home=0 if above is None else above.home,

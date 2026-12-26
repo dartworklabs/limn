@@ -48,6 +48,7 @@ from limn.builds import (
     manuscript_copy_service,
     mapped_build,
     mark_store,
+    mistake_parse,
     page_drawing_service,
     page_folder_store,
     page_publication_service,
@@ -59,6 +60,7 @@ from limn.builds import (
     source_list_queries,
     source_mtime_store,
     source_scan_queries,
+    tex_log_parse,
 )
 from limn.builds.answer import (
     BUILD_FAILURES,
@@ -86,7 +88,17 @@ from limn.builds.values import (
 from limn.documents import reads as limn_meta
 from limn.platform import files
 from limn.platform.process import run_logged
-from limn.runtime.documents import NO_APART, ApartPaths, Doc, FreshnessMemo, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import (
+    NO_APART,
+    ApartPaths,
+    Doc,
+    DrawnMemo,
+    FreshnessMemo,
+    GoodMemo,
+    InputSetCache,
+    MemoClock,
+    RunPaths,
+)
 from limn.web.errors import HTTPError
 
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req, set_config
@@ -94,6 +106,7 @@ from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
 from helpers_odd_names import odd_names
 from helpers_process import process_gone
+from helpers_time import longer_limits
 
 BUILD_PYS = tuple(
     Path(module.__file__)
@@ -186,6 +199,8 @@ class PlainDoc:
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
     freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
+    drawn: DrawnMemo = field(default_factory=DrawnMemo)
+    good: GoodMemo = field(default_factory=GoodMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property
@@ -281,32 +296,37 @@ class DocumentMemoOwnership(unittest.TestCase):
         self.assertIsNot(a.mcache_lock, b.mcache_lock)
 
 
+def latex_errors(lines):
+    """The errors in a TeX log's lines, in a build that knows no manuscript file and no file TeX read."""
+    return mistake_parse.mistakes(tex_log_parse.tex_errors(lines, lambda name: False), mistake_parse.Manuscript({}))
+
+
 class LatexErrors(unittest.TestCase):
-    """latex_errors turns a TeX log into the error list the viewer's error panel shows."""
+    """The lines of a TeX log become the error list the viewer's error panel shows."""
 
     def test_error_line_and_its_line_number(self):
         """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            latex_errors_queries.latex_errors(log.splitlines()),
+            latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(latex_errors_queries.latex_errors(["! e"] * 9)), 5)
+        self.assertEqual(len(latex_errors(["! e"] * 9)), 5)
 
     def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
         """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
         log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
-        self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
         self.assertEqual(next(log), "not even asked for")
 
     def test_the_line_number_belongs_to_the_error_right_before_it(self):
         """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
         for between, line in ((38, 5), (39, None)):
             log = ["! e", *[""] * between, "l.5 x"]
-            self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": line, "msg": "e"}])
+            self.assertEqual(latex_errors(log), [{"line": line, "msg": "e"}])
 
     def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
         """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
@@ -329,8 +349,8 @@ class LatexErrors(unittest.TestCase):
             log = Path(tmp) / "main.log"
             log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
             self.assertEqual(
-                latex_errors_queries.latex_errors(latex_errors_queries.error_lines(log)),
-                latex_errors_queries.latex_errors(lines),
+                latex_errors(latex_errors_queries.error_lines(log)),
+                latex_errors(lines),
             )
 
 
@@ -366,13 +386,18 @@ class CompileTimeout(unittest.TestCase):
         """TeX names the line it is at, and writes the errors it still held, when it is interrupted and not when it is
         killed: the interrupt comes first, and what the command says to it is in the output, above the limit's line."""
         code = (
-            "import time\nprint('started', flush=True)\ntry:\n    time.sleep(60)\n"
+            "import time\ntry:\n    print('started', flush=True)\n    time.sleep(600)\n"
             "except KeyboardInterrupt:\n    print('stood at line 11')\n"
         )
-        rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
-        self.assertEqual((rc, timed_out), (None, True))
+        for limit in longer_limits(1):
+            # Its answer is waited for as long as a machine that stands still needs; the answer ends the wait.
+            with mock.patch("limn.platform.process.INTERRUPT_S", 30):
+                rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), limit)
+            self.assertEqual((rc, timed_out), (None, True))
+            if out.startswith("started\n"):
+                break
         self.assertEqual(out.splitlines()[:2], ["started", "stood at line 11"])
-        self.assertIn("시간 초과 1초", out.splitlines()[-1])
+        self.assertIn("시간 초과 %d초" % limit, out.splitlines()[-1])
 
     def test_a_command_that_does_not_heed_the_interrupt_is_killed(self):
         """The interrupt is a courtesy: whatever ignores it ends soon after its time all the same."""
@@ -1273,6 +1298,26 @@ class HistoryRestore(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertEqual(kept[0].read_bytes(), broken)
             self.assertEqual(list(build_history_store.load_builds(doc)["by"]), ["pages-20260101000002"])
+
+    def test_two_histories_broken_in_one_second_are_both_kept(self):
+        """The copy kept aside is named by the second; a second one in that second gets a name of its own and the first
+        stays as it was."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            with mock.patch("sys.stderr"), mock.patch("time.strftime", return_value="20260101-000000"):
+                for broken in (b"{first", b"{second"):
+                    history.write_bytes(broken)
+                    build_history_store.record_build(
+                        doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0}
+                    )
+            kept = {path.name: path.read_bytes() for path in history.parent.glob("builds.json.corrupt-*")}
+            self.assertEqual(
+                kept,
+                {
+                    "builds.json.corrupt-20260101-000000.bak": b"{first",
+                    "builds.json.corrupt-20260101-000000-1.bak": b"{second",
+                },
+            )
 
     def test_a_history_that_cannot_be_read_is_not_written_over(self):
         """A read that fails (an I/O error, no permission) may be passing: the build records nothing this time, keeps

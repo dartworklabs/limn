@@ -111,6 +111,34 @@ def state_folder(meta: str) -> Path | None:
     return Path(folder) if isinstance(folder, str) and folder.startswith("/") else None
 
 
+@dataclass(frozen=True)
+class LeftPin:
+    """A pin on lines as its record tells of it: the key of its document, the manuscript folder it was left in, its file
+    below that folder, and the first line of its text."""
+
+    key: DocKey
+    root: Path
+    below: Path
+    head: str
+
+
+def pins_left(pins_jsonl: str) -> tuple[LeftPin, ...]:
+    """The pins on lines in a pins.jsonl; a pin without its file's name below the manuscript folder is left out, and so
+    is a damaged line."""
+    found: list[LeftPin] = []
+    for row in map(_decoded, pins_jsonl.splitlines()):
+        key, file, rel = row.get("doc", "main"), row.get("file"), row.get("file_rel")
+        head = _object(row.get("anchor")).get("head")
+        if not (isinstance(key, str) and isinstance(file, str) and isinstance(rel, str)):
+            continue
+        below = Path(rel)
+        at, size = Path(file), len(below.parts)
+        if at.is_absolute() and size and ".." not in below.parts and at.parts[-size:] == below.parts:
+            root = Path(*at.parts[:-size])
+            found.append(LeftPin(DocKey(key), root, below, head if isinstance(head, str) else ""))
+    return tuple(found)
+
+
 def pins_kept(pins_jsonl: str) -> tuple[tuple[DocKey, Path], ...]:
     """The document key and the file of every pin in a pins.jsonl; a damaged line is left out. A pin older than
     documents has no key and is one of `main`."""

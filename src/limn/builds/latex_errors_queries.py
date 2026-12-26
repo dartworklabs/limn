@@ -1,28 +1,16 @@
 """The errors in TeX's own log, each at the place in the manuscript it comes from. The log is read line by line."""
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
 
-from limn.builds import mistake_parse, tex_log_parse
-from limn.builds.values import LatexError
+from limn.builds import tex_log_parse
 
 
 def _reads_none(_name: str) -> bool:
     """IsRead of a log whose TeX is not known to have read any file."""
     return False
-
-
-def latex_errors(
-    lines: Iterable[str],
-    is_read: tex_log_parse.IsRead = _reads_none,
-    manuscript: mistake_parse.Manuscript | None = None,
-) -> list[LatexError]:
-    """The first 5 errors of a TeX log's lines, each at the place in the manuscript it comes from (limn.builds.mistake_parse).
-    Takes no more of lines than that needs."""
-    errors = tex_log_parse.tex_errors(lines, is_read)
-    return mistake_parse.mistakes(errors, manuscript or mistake_parse.Manuscript({}))
 
 
 LOG_LINE = 1024  # bytes read of one line of TeX's log: an error keeps 200 characters

@@ -465,7 +465,7 @@ class CommentCards(TimelineFixture):
         self.assertLess(card.locator(".note-h").bounding_box()["y"], card.locator(".edit").bounding_box()["y"])
 
     HEADS = """c => {const R = e => e.getBoundingClientRect(), C = R(c), L = document.querySelector('#list');
-      return {doc: document.documentElement.scrollWidth - innerWidth, list: L.scrollWidth - L.clientWidth, heads: [...c.querySelectorAll('.tl .msg-h')].map(h => {
+      return {doc: (d=>d.scrollWidth-d.clientWidth)(document.documentElement), list: L.scrollWidth - L.clientWidth, heads: [...c.querySelectorAll('.tl .msg-h')].map(h => {
         const n = h.querySelector('.nm'), t = h.querySelector('.who .rt'), N = R(n), T = R(t);
         return {name: n.textContent, tip: n.closest('b').dataset.tip, cut: n.scrollWidth > n.clientWidth, shown: N.width,
           time: t.textContent, visible: t.checkVisibility(), inside: T.right <= C.right - 12.5 + 0.5, beside: T.left >= N.right && Math.abs(T.bottom - N.bottom) < 2};})};}"""
@@ -1055,7 +1055,7 @@ class OrderControl(TimelineFixture):
                             return [...c.querySelectorAll('*')].filter(e => e.getClientRects().length && !clipped(e) && e.getBoundingClientRect().right > C.right + 0.5).map(e => c.dataset.id + ' ' + e.className);});
                           const bs = [...t.querySelectorAll('button,select')].filter(b => b.getClientRects().length).map(b => {const r = b.getBoundingClientRect(), mid = r.left + r.width / 2, y = r.top + r.height / 2;
                             const at = d => document.elementFromPoint(mid, y + d), hit = d => at(d) === b; return {right: r.right, h: r.height, up: hit(-21), down: hit(21), over: String((at(-21) || {}).className || (at(-21) || {}).id)};});
-                          return {doc: document.documentElement.scrollWidth - innerWidth, list: L.scrollWidth - L.clientWidth, track: [T.left - R.left, R.right - T.right], last: Math.max(...bs.map(b => b.right)) - T.right, bs, overflow};}"""
+                          return {doc: (d=>d.scrollWidth-d.clientWidth)(document.documentElement), list: L.scrollWidth - L.clientWidth, track: [T.left - R.left, R.right - T.right], last: Math.max(...bs.map(b => b.right)) - T.right, bs, overflow};}"""
                     )
                     self.assertLessEqual(got["doc"], 0)
                     self.assertLessEqual(got["list"], 0)

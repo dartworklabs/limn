@@ -31,7 +31,7 @@ from limn.builds.document_store import BuildConfig
 from limn.builds.latex_build import compile_tex
 from limn.builds.values import BuildOk
 from limn.runtime.args import pair_values, serve_parser
-from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, PairDecl, RunPaths, pair_of
+from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, PairDecl, RunPaths
 from limn.runtime.startup import StartupRefused
 
 from helpers import DEFAULT_ACCESS, needs_tex
@@ -801,17 +801,9 @@ class PairsAtStartup(unittest.TestCase):
                 self.assertTrue(said.isascii(), said)
 
     def test_no_pair_argument_gives_no_pairs(self):
-        """A command line without --pair gives no pairs (pair_values, RunConfig.pairs), and pair_of finds nothing."""
+        """A command line without --pair gives no pairs (pair_values, RunConfig.pairs)."""
         parsed = serve_parser("d", "v", "figure").parse_args(["--manuscript", str(self.ms)])
         self.assertEqual(pair_values(parsed), [])
-        self.assertIsNone(pair_of((), "ms"))
-
-    def test_pair_of_finds_the_pair_of_either_side(self):
-        """pair_of answers the pair a key is in, from either side, or None."""
-        pairs = (PairDecl("ms", "en"),)
-        self.assertEqual(pair_of(pairs, "ms"), pairs[0])
-        self.assertEqual(pair_of(pairs, "en"), pairs[0])
-        self.assertIsNone(pair_of(pairs, "ja"))
 
     def test_configure_run_carries_the_pairs_and_stops_on_a_refused_one(self):
         """configure_run puts the declared pairs into the run settings; a refused value is a StartupRefused."""

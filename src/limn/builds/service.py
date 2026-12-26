@@ -8,7 +8,6 @@ import traceback
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from limn.builds import (
     build_history_store,
@@ -50,8 +49,6 @@ from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc, document_authority_target
 from limn.security.access import AuthorityScope, PostAuthority, require_authority
 
-Json = dict[str, Any]
-
 
 def _signed(doc: Doc, files: bytes) -> bytes:
     """The commit checked out now and the signature of doc's files, as one."""
@@ -89,6 +86,7 @@ class BuildRequests:
         told of every rebuild somebody asks for, before it starts: its pull must then be one that begins from now on,
         not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing."""
         self.watched_attempts: dict[str, bytes] = {}
+        self.watched_folders: source_list_queries.KeptFolders = source_list_queries.KeptFolders()
         self.settings = settings
         self.failures: FailedInputs = FailedInputs(
             self._taken, _tools
@@ -182,7 +180,9 @@ class BuildRequests:
         skip); for a document with an element map, its build command and then the import of what it left when the
         instance owner gave it one and no verified pair was handed in (figure.command_build; force: import even an
         unchanged pair), else the import of its map and PDF (figure.import_now, with ready when given); otherwise the
-        render of its view-only PDF."""
+        render of its view-only PDF. force also has every page drawn again."""
+        if force:
+            doc.drawn.forget()
         if doc.builds_from_source:
             return self.compile(doc, force)
         if doc.has_element_map:
@@ -326,6 +326,8 @@ class BuildRequests:
         redraw = (doc.builds_from_source or doc.watches_files) and page_validity.shows_whole_papers(doc, self.config())
         if redraw and not doc.has_element_map:
             page_validity.forget_drawing(doc)
+        if redraw:
+            doc.drawn.forget()
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:
@@ -388,22 +390,29 @@ class BuildRequests:
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
             self._report_watch_failure("the run", error)
             return
-        listings: dict[Path, source_list_queries.SourceListing] = {}
+        watch = source_mtime_store.WatchRound(self.watched_folders)
         for doc in docs:
             if stop.is_set():
                 return
             try:
-                if doc.has_line_map and not doc.lock.locked():
-                    seen = mapped_build.mapped_signature(doc, state)
+                if doc.has_line_map and not doc.lock.locked() and self._may_need_building(doc):
+                    seen = mapped_build.mapped_signature(doc, state, watch.folders)
                     changed = self.watched_attempts.setdefault(doc.key, seen) != seen
                     if changed and not self._reaches_the_pages(doc):
                         self.watched_attempts[doc.key], changed = seen, False
                     if changed or self.failures.due(doc):
                         self.build_async(doc)
-                if source_mtime_store.watch_src_mtime(doc, state, listings):
+                if source_mtime_store.watch_src_mtime(doc, state, watch):
                     freshness_queries.watch_outdated(doc, page_validity.outdated)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)
+
+    def _may_need_building(self, doc: Doc) -> bool:
+        """Whether the folder of a document with a line map has to be walked for a change this round. Not when the pages
+        of a Typst document are made from files that are as they were: whatever else the walk found, nothing would be
+        built. Its answer costs a look at those files, a walk one at every file there is, each second and for as long as
+        the server runs. A HWP or Word document has no folder to walk."""
+        return doc.numbers_paragraphs or doc.key not in self.watched_attempts or self._reaches_the_pages(doc)
 
     def _reaches_the_pages(self, doc: Doc) -> bool:
         """Can a change in the folder of a document with a line map have changed its pages? Not when all they were made

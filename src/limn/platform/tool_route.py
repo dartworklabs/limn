@@ -27,6 +27,11 @@ def drop_route(route: Route) -> None:
         del _routes[tool]
 
 
+def route_of(tool: str) -> Route | None:
+    """The route that tool is sent through now; None when it is started from PATH."""
+    return _routes.get(tool)
+
+
 def run_tool(command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
     """What command prints and its exit status, within timeout seconds. Raises as a Route does."""
     if (route := _routes.get(command[0])) is not None:

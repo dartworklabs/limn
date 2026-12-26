@@ -15,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -33,6 +33,8 @@ from limn.administration.tailnet_helper_service import (
     Published,
     TailnetPort,
 )
+
+from helpers_time import least_seconds
 
 SOURCE = Path(helper.__file__)
 PAIR = Pair(18011, 18111)
@@ -73,6 +75,7 @@ class Tailscaled(socketserver.ThreadingUnixStreamServer):
         self.gives_etag = True
         self.refusal: tuple[int, str] | None = None
         self.silent = False
+        self.release, self.gave_up = threading.Event(), threading.Event()
         self.asked: list[str] = []
         self.before_reading: list[Callable[[], None]] = []
         self.after_reading: list[Callable[[], None]] = []
@@ -111,7 +114,8 @@ class _LocalApi(http.server.BaseHTTPRequestHandler):
         """The configuration with its ETag, or the status."""
         self.daemon.asked.append(f"GET {self.path}")
         if self.daemon.silent:
-            time.sleep(3)
+            self.daemon.release.wait(30)
+            self.daemon.gave_up.set()
         elif self.path == "/localapi/v0/status?peers=false":
             self.answer(200, json.dumps(self.daemon.status))
         elif self.path == "/localapi/v0/serve-config":
@@ -147,7 +151,7 @@ class Machine:
 
     def __init__(self, root: Path) -> None:
         """Set up a machine that serves nothing and on which nothing listens."""
-        self.host = Host(root / "tailscaled.sock", root / "net", patience=0.3)
+        self.host = Host(root / "tailscaled.sock", root / "net", patience=30)
         self.host.proc_net.mkdir()
         self.tailscaled = Tailscaled(self.host.tailscaled)
         self.listen()
@@ -528,14 +532,22 @@ def test_off_needs_no_certificate(machine: Machine) -> None:
 def test_a_tailscaled_that_does_not_answer_ends_the_command(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Silent, or not there at all: one line and a failure, after the time the helper gives it and no later."""
+    """Silent, or not there at all: one line and a failure, after the time the helper gives it and not when tailscaled
+    has had enough."""
+    machine.host = replace(machine.host, patience=0.3)
     machine.tailscaled.silent = True
-    began = time.monotonic()
-    assert machine.run(ANN, "on") == 1
-    assert time.monotonic() - began < 2
+
+    def ask() -> bool:
+        """One command that tailscaled leaves without an answer."""
+        assert machine.run(ANN, "on") == 1
+        assert not machine.tailscaled.gave_up.is_set()
+        return capsys.readouterr().err.count("tailscaled did not answer") == 1
+
+    assert least_seconds(ask, 0.3 * 2) < 0.3 * 2
+    machine.tailscaled.release.set()
     machine.host.tailscaled.unlink()
     assert machine.run(ANN, "on") == 1
-    assert capsys.readouterr().err.count("tailscaled did not answer") == 2
+    assert capsys.readouterr().err.count("tailscaled did not answer") == 1
 
 
 @pytest.mark.parametrize(

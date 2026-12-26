@@ -134,7 +134,8 @@ cmd_snippet() {
     \`limn token create $n --save\`. Never print that file or copy it into a repository.
   - from another machine: \`-H "Authorization: Bearer \$LIMN_TOKEN"\` with a token the owner creates (\`limn token create $n\`)
     and hands over. Through the tailnet address it is required unless the machine is signed in as a person: a request with neither gets 403.
-- Pin list: \`curl -s -H "Authorization: Bearer \$(cat $tokfile)" http://127.0.0.1:$C_PORT/pins.md\` on the serving machine,
+- Pin list: \`curl -s --noproxy '*' -H "Authorization: Bearer \$(cat $tokfile)" http://127.0.0.1:$C_PORT/pins.md\` on the serving machine
+  (\`--noproxy '*'\` keeps the token from a proxy that the shell names),
   \`curl -s -H "Authorization: Bearer \$LIMN_TOKEN" $url/pins.md\` from elsewhere.
 - **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout,
   leaving out its user info (\`user@\` or \`user:password@\`; an ssh user name stays)? If not, this is the viewer for a different paper — don't act on it.

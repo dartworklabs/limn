@@ -81,7 +81,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.4
 limn version
 ```
 
@@ -89,7 +89,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.4
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -170,6 +170,22 @@ This address opens only on your own computer. To let co-authors in, continue wit
 [Share a manuscript](#share-a-manuscript).
 
 If the port is busy, omit `--port 18300` to pick a free one. [Troubleshoot startup or missing source lines](docs/README.md#troubleshooting).
+
+### Move or rename a manuscript
+
+Limn keeps pins outside the manuscript, in the folder on the `state` line, and names that folder after the
+manuscript's path. Open the moved manuscript with its old state folder, and every pin is back in its place.
+
+- **You renamed or moved the folder.** `limn serve` starts without pins and prints where they are. Stop it and
+  start it again with the `--state-dir` it names. `limn doctor` puts that option into its command.
+- **You keep the server running with `limn add`.** Write the new path after `MANUSCRIPT` in
+  `~/.config/limn/<name>.env`, then run `limn start <name>`.
+- **You changed computers.** Stop the server, copy the whole state folder to the new computer, and start with
+  `--state-dir` and the path of the copy. The manuscript may be at another path there.
+- **You cloned the repository again or made a worktree.** That is a second manuscript with pins of its own.
+
+Inside the manuscript, rename, split and join files as you like: pins follow their text. When Limn cannot
+tell for certain where a text went, it marks the pin as lost instead of moving it to a guess.
 
 ### Review a Typst manuscript
 

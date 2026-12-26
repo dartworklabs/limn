@@ -37,8 +37,10 @@ class Instance:
     server: subprocess.Popen[bytes] | None = None
 
     def environment(self) -> dict[str, str]:
-        """The environment of every process here, without the LIMN_* and XDG_* settings of the testing machine."""
+        """The environment of every process here, without the LIMN_* and XDG_* settings of the testing machine and
+        without the TZ of the testing shell, which a unit does not get either."""
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LIMN_", "XDG_"))}
+        env.pop("TZ", None)
         return env | {"PYTHONPATH": str(SRC), "HOME": str(self.home), "USER": "alice"}
 
     def run(self, *args: str, **environment: str) -> subprocess.CompletedProcess[str]:

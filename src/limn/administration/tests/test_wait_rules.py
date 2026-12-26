@@ -1,5 +1,7 @@
 """When `limn wait` calls an agent back: whose turn a pin is, and whether the person has stopped writing."""
 
+import math
+
 import pytest
 from hypothesis import given, strategies as st
 
@@ -17,6 +19,7 @@ from limn.administration.wait_values import (
     Stamp,
     StillWriting,
 )
+from limn.pins.model import claim_unexpired
 
 NOW = Epoch(1000.0)
 
@@ -38,6 +41,12 @@ def pin(number=1, *, created=0, changed=(), posts=(), people=(), claimed_until=N
         pytest.param(pin(people=[Login("bob@example.com")]), False, id="handed to a person"),
         pytest.param(pin(claimed_until=Epoch(1001.0)), False, id="claimed"),
         pytest.param(pin(claimed_until=Epoch(1000.0)), True, id="claim ran out"),
+        pytest.param(
+            pin(claimed_until=Epoch(1000.0 + 4 * 3600)), False, id="claimed before the clock went back a little"
+        ),
+        pytest.param(pin(claimed_until=Epoch(1001.0 + 4 * 3600)), True, id="claimed by a clock that ran far ahead"),
+        pytest.param(pin(claimed_until=Epoch(math.inf)), False, id="claimed without an end"),
+        pytest.param(pin(claimed_until=Epoch(10**400)), True, id="claimed until a number no clock can say"),
         pytest.param(pin(posts=[AgentPost(at(5))]), False, id="agent asked back"),
         pytest.param(pin(posts=[AgentPost(at(5)), PersonPost(at(9))]), True, id="person answered"),
         pytest.param(pin(posts=[PersonPost(at(5)), AgentPost(at(9))]), False, id="agent answered last"),
@@ -50,6 +59,12 @@ def pin(number=1, *, created=0, changed=(), posts=(), people=(), claimed_until=N
 def test_the_last_word_decides_whose_turn_a_pin_is(subject, expected):
     """An agent's answer hands the pin to a person; a person's word, edit or an expired claim hands it back."""
     assert waits_for_agent(subject, NOW) is expected
+
+
+@given(st.floats(allow_nan=False) | st.integers(min_value=0, max_value=10**6).map(lambda s: NOW + s))
+def test_a_claim_holds_here_exactly_as_long_as_the_server_says(until):
+    """The command judges a claim from the list's own field, as POST /claim and pins.md do from the record."""
+    assert waits_for_agent(pin(claimed_until=Epoch(until)), NOW) is not claim_unexpired(until, NOW)
 
 
 def test_ready_lists_only_the_agents_pins_once_nobody_touched_a_pin_for_the_quiet_time():

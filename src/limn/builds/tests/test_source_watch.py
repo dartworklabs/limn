@@ -15,6 +15,7 @@ import contextlib
 import functools
 import io
 import os
+import random
 import shutil
 import tempfile
 import threading
@@ -606,24 +607,170 @@ class WatchLoop(Watched):
                 folders = 1 + sum(p.is_dir() and p.name != "build" for p in self.src.rglob("*"))
                 self.assertEqual(counts["scandir"], folders)
 
+    def test_a_round_over_folders_where_nothing_came_or_went_reads_none_of_them(self):
+        """A paper beside data: the first round lists the folders, the next ones ask each folder and each manuscript file
+        for its times and leave the 300 others alone. An edit is seen all the same, and a file that came has its folder
+        alone listed again."""
+        (self.src / "sec").mkdir(exist_ok=True)
+        requests = self.requests([self.doc])
+
+        def round_calls() -> tuple[int, int]:
+            """The folders one round lists, and the files and folders it asks for their times."""
+            self.doc.mcache_asked = 100
+            counts, _ = fs_calls(functools.partial(requests.watch_sources_round, threading.Event()))
+            return counts["scandir"], counts["stat"] + counts["lstat"] + counts["entry_stat"]
+
+        with self.at(100), mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 0):
+            folders, _ = round_calls()
+            self.assertEqual(folders, 1 + sum(p.is_dir() for p in self.src.rglob("*")))
+            alone = round_calls()
+            for k in range(300):
+                (self.src / "sec" / ("run%d.dat" % k)).touch()
+            self.assertEqual(round_calls()[0], 1)
+            self.assertEqual(alone[0], 0)
+            self.assertEqual(round_calls(), alone)
+            os.utime(self.doc.main, (self.old + 700, self.old + 700))
+            self.assertEqual(round_calls()[0], 0)
+            self.assertEqual(self.doc.mcache[1], self.old + 700)
+            (self.src / "sec" / "new.tex").touch()
+            os.utime(self.src / "sec" / "new.tex", (self.old + 800, self.old + 800))
+            self.assertEqual(round_calls()[0], 1)
+            self.assertEqual(self.doc.mcache[1], self.old + 800)
+
+    def test_what_is_kept_of_the_folders_never_differs_from_a_walk(self):
+        """Files and folders that come, go, are renamed, replaced or become links in any order: after each step a walk
+        with what earlier ones kept finds the files that iter_sources does, for LaTeX and for Typst."""
+        rows = random.Random(1226)
+        kept = source_list_queries.KeptFolders()
+        folder = self.state / "ty"
+        typst = Doc("ty", "Typst", "typst", self.src, self.doc.main, paths=RunPaths(self.src, self.doc.main, folder))
+        places = [
+            self.src / a / b for a in ("", "sec", "figs", "figs/deep", "out") for b in ("a.tex", "b.png", "c.dat")
+        ]
+
+        def step(path: Path, other: Path) -> None:
+            """One change at path."""
+            path.parent.mkdir(parents=True, exist_ok=True)
+            other.parent.mkdir(parents=True, exist_ok=True)
+            match rows.randrange(6):
+                case 0 | 1:
+                    path.unlink(missing_ok=True)
+                    path.write_text(str(rows.random()), encoding="utf-8")
+                case 2:
+                    path.unlink(missing_ok=True)
+                case 3:
+                    other.touch()
+                    other.replace(path)
+                case 4:
+                    path.unlink(missing_ok=True)
+                    path.symlink_to(self.doc.main)
+                case _:
+                    if path.parent != self.src:
+                        shutil.rmtree(path.parent)
+
+        with mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 20_000_000):
+            for turn in range(150):
+                step(rows.choice(places), rows.choice(places))
+                if turn % 3 == 0:
+                    time.sleep(0.025)  # the folders settle, so that what is kept of them is used
+                kept.next_round()
+                for doc, suffixes in (
+                    (self.doc, source_list_queries.SRC_MTIME_EXTS),
+                    (typst, source_list_queries.TYPST_EXTS),
+                ):
+                    found = source_list_queries.list_sources(self.src, self.state, 0.0, suffixes, kept).files
+                    want = {
+                        (e.stat().st_mtime, tuple(rel.split("/")))
+                        for rel, e in source_list_queries.iter_sources(doc, self.src, self.state)
+                    }
+                    self.assertEqual((set(found), len(found)), (want, len(want)))
+
+    def test_a_folder_is_read_again_after_a_while_whatever_its_times_say(self):
+        """Some network disks do not move them when a file comes. Nor does any for a second file within one tick of its
+        clock, so what was listed right after a change is not kept at all."""
+        kept = source_list_queries.KeptFolders()
+        said = os.stat(self.src)
+        real = os.stat
+        with (
+            mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 0),
+            mock.patch.object(
+                source_list_queries.os, "stat", lambda f, **k: said if f == str(self.src) else real(f, **k)
+            ),
+        ):
+            with mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 60 * 10**9):
+                kept.names(str(self.src))
+                (self.src / "soon.tex").touch()
+                self.assertIn("soon.tex", kept.names(str(self.src)).files)
+            before = kept.names(str(self.src)).files
+            (self.src / "came.tex").touch()
+            self.assertEqual(kept.names(str(self.src)).files, before)
+            with mock.patch.object(source_list_queries, "time", mock.Mock(monotonic=lambda: time.monotonic() + 61)):
+                source_list_queries.time.time_ns = time.time_ns
+                self.assertIn("came.tex", kept.names(str(self.src)).files)
+
     def test_a_shared_walk_does_not_take_a_newer_answer_back(self):
         """The first document's walk saw the folder; then a summary measured the second one after an edit. The round
         leaves that newer answer. One dated in the future, by a clock set back since, is measured again."""
         first, second, _third = self.twins()
         began = time.time()
-        listings = {self.src: source_list_queries.list_sources(self.src, self.state, began)}
         newest = self.old + 500
         for dated, want in ((began + 1, 777.0), (began + 9000, newest)):
             with self.subTest(dated=dated - began), self.at(100):
                 os.utime(first.main, (newest, newest))
                 os.utime(second.main, (newest, newest))
-                listings[self.src] = source_list_queries.list_sources(self.src, self.state, began)
+                walks = source_mtime_store.WatchRound(source_list_queries.KeptFolders())
+                self.clock.wall_at = began
+                walks.listing(first, self.state)
                 second.mcache_asked = 100
                 second.mcache[:] = [(str(self.src), None), 777.0, dated]
                 self.clock.wall_at = began + 2
-                source_mtime_store.watch_src_mtime(second, self.state, listings)
+                source_mtime_store.watch_src_mtime(second, self.state, walks)
                 self.clock.wall_at = None
                 self.assertEqual(second.mcache[1], want)
+
+    def test_an_answer_kept_as_the_watchs_is_as_old_as_it_is(self):
+        """A round that takes long comes to the second document eight seconds after a summary measured it. An edit made in
+        between shows when the answer's own ten seconds are over, not ten seconds after the round came by."""
+        first, second, _third = self.twins()
+        newest, began = self.old + 500, time.time()
+        walks = source_mtime_store.WatchRound(source_list_queries.KeptFolders())
+
+        @contextlib.contextmanager
+        def after(seconds: float):
+            """Hold both clocks at so many seconds after the round began."""
+            self.clock.wall_at = began + seconds
+            with self.at(100 + seconds):
+                yield
+
+        with after(0):
+            walks.listing(first, self.state)
+            self.read(second)
+        os.utime(second.main, (newest, newest))
+        with after(8):
+            self.assertTrue(source_mtime_store.watch_src_mtime(second, self.state, walks))
+        with after(12):
+            self.assertEqual(self.read(second), newest)
+
+    def test_a_newer_answer_than_the_shared_walk_is_kept_as_the_watchs(self):
+        """After the first document's walk began, a summary or a pick measured the second one. Its turn leaves the
+        summaries an answer about the build on screen that is no older, so the next one, five seconds on, asks the
+        file system nothing: not when the memo was a pick's, about the build it was made on, and not when it was a
+        summary's, which alone is good for two seconds."""
+        first, second, _third = self.twins()
+        newest = self.old + 500
+        for whose, build in (("a summary's", None), ("a pick's", B1)):
+            with self.subTest(whose), self.at(100):
+                second.mcache_asked, second.mcache_watched = 100, source_mtime_store.NEVER
+                walks = source_mtime_store.WatchRound(source_list_queries.KeptFolders())
+                walks.listing(first, self.state)
+                os.utime(second.main, (newest, newest))  # the walk of the first did not see this edit
+                source_mtime_store.src_mtime(second, self.state, force=True, build=build)
+                self.assertTrue(source_mtime_store.watch_src_mtime(second, self.state, walks))
+                forget_memo_age(second)
+                self.clock.steady_at = 105
+                counts, answer = fs_calls(functools.partial(self.read, second))
+                self.assertEqual((answer, sum(counts.values())), (newest, 0))
+                newest += 10
 
     def test_a_document_that_raises_does_not_stop_the_round(self):
         """A measurement that raises is reported on standard error and the documents after it are still measured."""

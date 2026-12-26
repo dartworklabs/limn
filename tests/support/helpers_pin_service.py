@@ -144,6 +144,11 @@ class ServiceBase(unittest.TestCase):
         f = self.store.files.pins_jsonl
         return f.read_bytes() if f.exists() else b""
 
+    def written(self):
+        """Which file each name in the state folder is now: a write puts a new file in place, one with the same bytes
+        too, so an equal answer before and after says that nothing was written."""
+        return {path.name: (path.stat().st_ino, path.stat().st_mtime_ns) for path in self.state.iterdir()}
+
     def pin(self, pid):
         """The stored record of pin pid."""
         return find_record(self.store.read_pins()[0], pid)

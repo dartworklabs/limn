@@ -11,7 +11,6 @@ Run: uv run pytest -q src/limn/pins/tests/test_mapping.py
 """
 
 import ast
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +32,7 @@ from limn.pins.location import (
 from limn.pins.location.tex_blocks import find_level
 
 from helpers import TEX, Base, ps
+from helpers_cpu import within_cpu
 
 PURE_MODULES = (
     tex_lines,
@@ -184,6 +184,29 @@ class FloatEnvironments(unittest.TestCase):
         self.assertEqual((with_table["default_level"], with_table["lo"], with_table["hi"]), ("env", 3, 7))
         self.assertEqual((without["default_level"], without["lo"], without["hi"]), ("para", 5, 5))
 
+    def test_an_item_of_a_list_in_a_table_is_the_default_and_not_the_table(self):
+        """The rungs above it are the list and the table."""
+        lines = [
+            "\\begin{table}",
+            "\\caption{c}",
+            "\\begin{itemize}",
+            "\\item one",
+            "\\item two",
+            "\\end{itemize}",
+            "\\end{table}",
+        ]
+        got = tex_blocks.compute_levels(lines, 4, 4, ("table",))
+        self.assertEqual((got["default_level"], got["lo"], got["hi"], got["kind"]), ("para", 4, 4, "paragraph"))
+        self.assertEqual(
+            [(r["lo"], r["hi"], r.get("env")) for r in got["levels"][1:]], [(3, 6, "itemize"), (1, 7, "table")]
+        )
+
+    def test_a_figure_that_another_environment_wraps_by_a_line_is_chosen_as_that_environment(self):
+        """The ladder has one rung for the two, and a drag on the picture still means the whole figure."""
+        lines = ["\\begin{center}", "\\begin{figure}", "\\includegraphics{a}", "\\caption{c}", "\\end{figure}"]
+        got = tex_blocks.compute_levels([*lines, "\\end{center}"], 3, 3, ("figure",))
+        self.assertEqual((got["default_level"], got["lo"], got["hi"], got["kind"]), ("env", 1, 6, "float"))
+
 
 class TraceRange(unittest.TestCase):
     """trace_range: SyncTeX's range and the text's range compete on score; the winner is expanded into the ladder and
@@ -269,6 +292,33 @@ class TraceRange(unittest.TestCase):
             "Also visible",
         )
         self.assertEqual([code for _, code, _ in tex_words.text_candidate_lines(lines)], list(lines[3:]))
+
+    def test_what_tex_skips_is_told_from_what_only_looks_like_it(self):
+        """The lines left to match are the ones TeX reads: an environment that hides its text ends at a line of its own,
+        a conditional's operands are no conditionals, an \\iffalse or \\endinput counts at the head of its line outside
+        every other conditional, and nothing inside skipped text opens or closes anything but a conditional."""
+        for lines, left in (
+            ((r"\begin{comment}", r"\end{comment} text", "Hidden", r"\end{comment}", "Visible"), ["Visible"]),
+            ((r"\begin{verbatim}", "100% sure", r"\iffalse", r"\end{verbatim}", "Visible"), None),
+            (
+                (r"\ifx", "", r"\a", r"\iffalse", "Hidden", r"\fi\fi", "Visible"),
+                [r"\ifx", "", r"\a", r"\fi", "Visible"],
+            ),
+            ((r"\ifdefined\x", r"\iffalse", "Hidden", r"\fi\fi", "Visible"), [r"\ifdefined\x", r"\fi", "Visible"]),
+            ((r"\ifx\x", r"\iffalse", "Printed", r"\fi", "Visible"), None),
+            ((r"Text \iffalse", "Printed", r"\fi", "Visible"), None),
+            ((r"\iffalse a\fi\iffalse", "Hidden", r"\fi", "Visible"), ["Visible"]),
+            ((r"Text \endinput", "Printed"), None),
+            ((r"\ifnum 1=2", r"\endinput", r"\fi", "Printed"), None),
+            ((r"\begin{figure}", r"\endinput", r"\end{figure}", "Printed"), None),
+            ((r"\end{figure}", r"\begin{figure}", r"\endinput", r"\end{figure}", "Printed"), None),
+            ((r"\begin{figure}", r"\end{figure}", r"\endinput", "Hidden"), [r"\begin{figure}", r"\end{figure}"]),
+            ((r"\iffalse \begin{comment}", r"\fi", "Visible", r"\end{comment}"), ["Visible", r"\end{comment}"]),
+            ((r"\iffalse", r"\endinput", r"\fi", "Visible"), ["Visible"]),
+        ):
+            with self.subTest(lines=lines):
+                codes = [code for _, code, _ in tex_words.text_candidate_lines(lines)]
+                self.assertEqual(codes, list(lines) if left is None else left)
 
     def test_printed_comment_opener_hides_no_prose(self):
         """A comment opener printed inside an argument opens nothing; the directive on its own line still does."""
@@ -380,6 +430,16 @@ class TraceRange(unittest.TestCase):
             with self.subTest(comparison=comparison):
                 lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Hidden duplicate")
                 self.assertIsNone(range_choice.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_a_space_or_the_end_of_the_line_is_an_operand_of_ifx_behind_a_character(self):
+        """TeX skips blanks behind a control word alone, so in these the \\ifdraft is no operand: it opens a condition
+        that is still open at \\endinput, which therefore ends no file."""
+        for comparison in ((r"\ifx A \ifdraft",), (r"\ifx A", r"\ifdraft")):
+            with self.subTest(comparison=comparison):
+                lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Visible wombat", r"\fi")
+                self.assertIsNotNone(
+                    range_choice.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                )
 
     def test_filecontents_needs_a_directive_opener_and_closes_before_trailing_code(self):
         """A literal mention never starts a body, a real closer can carry a suffix, and an unclosed body is uncertain."""
@@ -965,9 +1025,8 @@ class Ladder(Base):
             with self.subTest(line):
                 self.assertEqual(tex_blocks.end_document_at(line), -1)
         long = "\\verb" * 20_000 + "\\end{document}"
-        started = time.process_time()
-        tex_blocks.end_document_at(long)
-        self.assertLess(time.process_time() - started, 1.0)
+        with within_cpu(1.0):
+            tex_blocks.end_document_at(long)
 
     def test_an_item_is_the_default_and_its_list_one_rung_up(self):
         """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate

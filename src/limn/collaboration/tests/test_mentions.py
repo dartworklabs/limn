@@ -8,7 +8,6 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_mentions.py
 """
 
 import ast
-import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -32,7 +31,7 @@ from limn.pins.mentions import (
 from limn.pins.model import ThreadEntry, parse_pin
 from limn.security.people_store import known_people
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 MENTIONS_PY = Path(mentions.__file__)
 PEOPLE = {
@@ -60,6 +59,7 @@ class ModuleBoundary(unittest.TestCase):
                 "__future__",
                 "collections",
                 "collections.abc",
+                "itertools",
                 "typing",
                 "unicodedata",
                 "limn.pins.editing.values",
@@ -100,6 +100,52 @@ class Resolve(unittest.TestCase):
         """A self-tag never resolves to the author (exclude)."""
         self.assertEqual(resolve_mentions("@Alice Kim @Bob Park", PEOPLE, exclude=A), [B])
 
+    def test_a_name_counts_only_right_after_an_at_sign_that_begins_a_word(self):
+        """A name written without '@' beside a tag, and an '@' inside a word, as in an address, tag nobody."""
+        for text, tagged in (
+            ("@Alice Kim, Bob Park", [A]),
+            ("a@Bob Park", []),
+            ("x.@Bob Park", []),
+            ("(@Bob Park)", [B]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(mention_hits(text, PEOPLE), tagged)
+
+    def test_a_name_ends_where_no_letter_of_its_own_script_follows(self):
+        """A Latin letter, a digit or '_' after a Latin name makes another word. A Korean particle after it does not,
+        nor does a Latin letter after a Korean name or after a name that ends in a mark."""
+        people = {
+            **PEOPLE,
+            "rae@example.com": {"login": "rae@example.com", "name": "R.(Rae)"},
+            "mix@example.com": {"login": "mix@example.com", "name": "J서준"},
+        }
+        for text, tagged in (
+            ("@Bob Parker", []),
+            ("@Bob Park2", []),
+            ("@Bob Park_x", []),
+            ("@Bob Park은", [B]),
+            ("@Bob Park-x", [B]),
+            ("@김서준a", [S]),
+            ("@R.(Rae)a", ["rae@example.com"]),
+            ("@J서준a", ["mix@example.com"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(mention_hits(text, people), tagged)
+
+    def test_the_longest_name_of_all_ends_there_too(self):
+        """The letter after the longest name anybody has is read as after a shorter one."""
+        people = {"local": {"login": "local", "name": "Alexandra"}}
+        self.assertEqual(mention_hits("@Alexandra", people), ["local"])
+        self.assertEqual(mention_hits("@Alexandras", people), [])
+
+    def test_a_person_without_a_name_is_tagged_by_the_address(self):
+        """No name or an empty one leaves the address and its part before '@'."""
+        for name in (None, ""):
+            with self.subTest(name=name):
+                people = {"carol@example.com": {"login": "carol@example.com", "name": name}}
+                self.assertEqual(resolve_mentions("@carol and @carol@example.com", people), ["carol@example.com"])
+                self.assertEqual(resolve_mentions("@none", people), [])
+
     def test_hits_keep_repeats_and_resolve_deduplicates(self):
         """mention_hits counts every occurrence; resolve_mentions keeps first-seen order without repeats."""
         self.assertEqual(mention_hits("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A, B])
@@ -122,9 +168,8 @@ class Resolve(unittest.TestCase):
     def test_a_long_text_full_of_at_signs_is_read_in_time_in_proportion_to_its_length(self):
         """200,000 '@' signs, a fifth of what one request may carry, are read quickly: each one looks at no more text
         than the longest candidate needs, not at everything after it."""
-        started = time.process_time()  # a busy machine lengthens the wait, not the work
-        self.assertEqual(mention_hits("@" * 200_000, PEOPLE), [])
-        self.assertLess(time.process_time() - started, cpu_budget(1.2))
+        with within_cpu(1.2):
+            self.assertEqual(mention_hits("@" * 200_000, PEOPLE), [])
 
     def test_a_name_and_its_tag_match_however_their_letters_are_composed(self):
         """macOS hands out some Hangul and accented letters decomposed (NFD: a copied file name, a shell argument). A
@@ -225,9 +270,173 @@ class NoteTagging(unittest.TestCase):
         self.assertEqual(tag_note("@Bob Park fix this!", "@Bob Park fix this", PEOPLE, None, None), NoteTags((B,), []))
         self.assertEqual(tag_note("@Bob Park again @Bob Park", "@Bob Park", PEOPLE, None, None), NoteTags((B,), [B]))
 
+    def test_someone_nobody_knows_any_more_stays_called_while_their_tag_stands(self):
+        """Seojun was taken off the list and has acted on no pin: editing the rest of the note keeps the call, by any
+        spelling of the name, and taking the tag out ends it."""
+        left = {login: row for login, row in PEOPLE.items() if login != S}
+        for tag in ("@김서준님,", "@seojun", "@seojun@example.com"):
+            with self.subTest(tag=tag):
+                before = "Ask %s about this, @Alice Kim." % tag
+                self.assertEqual(tag_note(before + " And more.", before, left, None, BL, (S, A)), NoteTags((S, A), []))
+                self.assertEqual(tag_note("Ask @Alice Kim.", before, left, None, BL, (S, A)), NoteTags((A,), []))
+
+    def test_a_tag_of_someone_gone_calls_nobody_else_of_that_first_name(self):
+        """The note called Bob Park by '@Bob' when two people had that name; with him off the list the word alone would
+        name Bob Lee, whom nobody called. A tag that the edit adds is read as any other."""
+        left = {login: row for login, row in PEOPLE.items() if login != B}
+        self.assertEqual(tag_note("@Bob, shorten this", "@Bob, look", left, None, A, (B,)), NoteTags((B,), []))
+        self.assertEqual(
+            tag_note("@Bob, look @Bob Lee @seojun", "@Bob, look", left, None, A, (B,)), NoteTags((B, BL, S), [BL, S])
+        )
+        both = "@Bob, look with @nobody"  # a tag of nobody at all beside it changes nothing
+        self.assertEqual(tag_note(both + " now", both, left, None, A, (B,)), NoteTags((B,), []))
+
+    def test_a_tag_of_somebody_known_who_does_not_stand_is_not_taken_for_someone_gone(self):
+        """Alice added her own '@Alice Kim', which called nobody, to a note that called Seojun. With Seojun off the list
+        an edit by another person reads her tag as hers, and only the tag that names nobody now as Seojun's."""
+        left = {login: row for login, row in PEOPLE.items() if login != S}
+        for tag in ("@김서준님,", "@seojun"):
+            with self.subTest(tag=tag):
+                before = "Ask %s about this. @Alice Kim adds." % tag
+                self.assertEqual(tag_note(before + " More.", before, left, None, BL, (S,)), NoteTags((S, A), []))
+                self.assertEqual(tag_note("@Alice Kim adds.", before, left, None, BL, (S,)), NoteTags((A,), []))
+
+    def test_each_tag_of_several_people_gone_is_its_own_persons(self):
+        """Two people the note called are off the list. Taking one tag out ends that call and no other, whether the tags
+        say their logins, the first name a login begins with or names that nobody knows any more."""
+        left, carl = {A: PEOPLE[A]}, "carl.oh@example.com"
+        for one, other in (("@Bob", "@Carl"), ("@김서준", "@Carl"), ("@김서준", "@오칼"), ("@bob", "@오칼")):
+            first = S if one == "@김서준" else B
+            both = "%s and %s look" % (one, other)
+            with self.subTest(note=both):
+                self.assertEqual(tag_note(both + ".", both, left, None, A, (first, carl)), NoteTags((first, carl), []))
+                self.assertEqual(tag_note(one + " look", both, left, None, A, (first, carl)), NoteTags((first,), []))
+                self.assertEqual(tag_note(other + " look", both, left, None, A, (first, carl)), NoteTags((carl,), []))
+
+    def test_a_login_that_begins_with_another_tags_name_takes_only_its_own_tag(self):
+        """Min Park's login is alice.min and 김서준's is bob.lee: with them off the list, '@Alice', which the writer said of
+        herself, and '@Bob', which called Bob Park, are not theirs while '@Min' and '@김서준' stand there."""
+        minp, note, left = "alice.min@example.com", "@Alice @Min", {A: PEOPLE[A], B: PEOPLE[B]}
+        for text, called in ((note + ".", (A, minp)), ("@Alice", (A,)), ("@Min", (minp,))):
+            with self.subTest(note=note, text=text):
+                self.assertEqual(tag_note(text, note, left, None, B, (minp,)), NoteTags(called, []))
+        note, left = "@Bob @김서준", {A: PEOPLE[A]}
+        for text, called in ((note + ".", (B, BL)), ("@Bob", (B,)), ("@김서준", (BL,))):
+            with self.subTest(note=note, text=text):
+                self.assertEqual(tag_note(text, note, left, None, A, (B, BL)), NoteTags(called, []))
+
+    def test_a_tag_that_never_called_anybody_is_not_taken_for_someone_gone(self):
+        """Beside the tag of Bob, who is off the list, stand one that names two people and calls neither, one of nobody
+        at all and the writer's own: whom the editor picks for the first is called, and each of the others is read as
+        what it says."""
+        first, second = "alex1@example.com", "alex2@example.com"
+        left = {A: PEOPLE[A], first: {"name": "Alex One"}, second: {"name": "Alex Two"}}
+        for note in ("@Alex", "@Alex @TODO"):
+            with self.subTest(note=note):
+                self.assertEqual(tag_note(note, note + " @Bob", left, [first], A, (B,)), NoteTags((first,), [first]))
+        # Alex One is gone too, which leaves one Alex: nobody called him, nor by the writer's own tag.
+        left = {A: PEOPLE[A], B: PEOPLE[B], second: {"name": "Alex Two"}}
+        self.assertEqual(tag_note("@Alice", "@Alice @Alex", left, None, B, (first,)), NoteTags((A,), []))
+        self.assertEqual(tag_note("@Alice @Alex.", "@Alice @Alex", left, None, B, (first,)), NoteTags((A, first), []))
+
+    def test_two_people_of_one_first_name_keep_their_calls_whoever_of_them_is_gone(self):
+        """'@Bob Park' reads as the first name once he is off the list, and Bob Lee has it too. Taking out Bob Lee's tag
+        ends his call alone; with both off the list neither call ends while a Bob stands there."""
+        note, one, both = "@Bob Park and @Bob Lee", {**PEOPLE}, {A: PEOPLE[A]}
+        del one[B]
+        for text, called in ((note + ".", (B, BL)), ("@Bob Park", (B,)), ("@Bob Lee", (BL,)), ("nobody", ())):
+            with self.subTest(text=text):
+                self.assertEqual(tag_note(text, note, one, None, A, (B, BL)), NoteTags(called, []))
+        self.assertEqual(tag_note(note + ".", note, both, None, A, (B, BL)), NoteTags((B, BL), []))
+        self.assertEqual(tag_note("nobody", note, both, None, A, (B, BL)), NoteTags((), []))
+
+    def test_whom_the_editor_picks_takes_the_place_of_someone_gone(self):
+        """'@Bob' called Bob Park, who is off the list. An editor who picks Bob Lee for it calls Bob Lee; one who picked
+        him for a tag of his own beside it leaves '@Bob' as it was."""
+        left = {login: row for login, row in PEOPLE.items() if login != B}
+        self.assertEqual(tag_note("@Bob, look now", "@Bob, look", left, [BL], A, (B,)), NoteTags((BL,), [BL]))
+        for people in (left, PEOPLE):  # the same while Bob Park is on the list
+            self.assertEqual(
+                tag_note("@Bob, look with @Bob Lee", "@Bob, look", people, [BL], A, (B,)), NoteTags((B, BL), [BL])
+            )
+
+    @given(
+        names=st.permutations(["Bob Park", "Bob Lee", "Alex", "김서준", "Kim 서준"]),
+        note=st.lists(
+            st.sampled_from(
+                ["@Bob", "@Bob Park", "@bob", "@bob.lee", "@p2@example.com", "@Alex", "@김서준님", "@Kim", "@TODO"]
+            )
+        ),
+        picked=st.sets(st.integers(0, 4)),
+        gone=st.sets(st.integers(0, 4)),
+        writer=st.integers(0, 5),
+        editor=st.integers(0, 5),
+    )
+    def test_an_edit_of_the_other_words_ends_no_call_whoever_is_gone(self, names, note, picked, gone, writer, editor):
+        """Whatever a note's tags say and whoever of the people it called leaves the list: when its other words are edited
+        everyone it called stays called, and nobody hears of it."""
+        logins = ["bob", "bob.lee", "p2", "p3", "alex", "p5"]
+        logins = [name + "@example.com" for name in logins]
+        people = {login: {"name": name} for login, name in zip(logins, names, strict=False)}
+        old = " ".join(note)
+        hints = [logins[at] for at in sorted(picked)]
+        called = tag_note(old, "", people, hints, logins[writer], ()).mentions
+        left = {login: row for login, row in people.items() if login not in {logins[at] for at in gone}}
+        after = tag_note(old + " please", old, left, None, logins[editor], called)
+        self.assertLessEqual({*called}, {*after.mentions})
+        self.assertEqual(after.notify, [])
+
+    @given(
+        called=st.lists(st.integers(0, 6), min_size=1, unique=True),
+        gone=st.sets(st.integers(0, 6)),
+        out=st.integers(0, 6),
+        by_login=st.booleans(),
+    )
+    def test_taking_out_one_tag_ends_that_call_alone_whoever_is_gone(self, called, gone, out, by_login):
+        """Of people whose first names differ, each called once: whoever of them left the list, an edit that takes out one
+        tag ends the call of that person and nobody else's."""
+        rows = [
+            ("alice@example.com", "Alice Kim"),
+            ("alice.min@example.com", "Min Park"),
+            ("bob@example.com", "Bob Park"),
+            ("bob.lee@example.com", "김서준"),
+            ("dana1@example.com", "Dana Lee"),
+            ("oh@example.com", "오칼"),
+            ("p7@example.com", "Émile"),
+        ]
+        people = {login: {"name": name} for login, name in rows}
+        tags = ["@" + (rows[at][0] if by_login and at % 2 else rows[at][1].split()[0]) for at in called]
+        old, stays = " ".join(tags), [n for n, at in enumerate(called) if at != out]
+        logins = [rows[at][0] for at in called]
+        self.assertEqual(tag_note(old, "", people, None, None).mentions, tuple(logins))
+        left = {login: row for at, (login, row) in enumerate(people.items()) if at not in gone}
+        after = tag_note(" ".join(tags[n] for n in stays), old, left, None, None, logins)
+        self.assertEqual(after, NoteTags(tuple(logins[n] for n in stays), []))
+
     def test_the_editor_is_never_tagged(self):
         """me is left out of both the mentions and the newly tagged."""
         self.assertEqual(tag_note("@Alice Kim @Bob Park", "", PEOPLE, None, A), NoteTags((B,), [B]))
+
+    def test_a_name_two_people_share_is_whom_the_editor_picks_and_else_whom_it_called(self):
+        """Whom the pin calls already is what the old note says and what the new one says where the editor picks nobody.
+        One picked instead takes the place, and hears of it."""
+        old, longer = "@Bob look", "@Bob look here"
+        self.assertEqual(tag_note(longer, old, PEOPLE, None, A, [B]), NoteTags((B,), []))
+        self.assertEqual(tag_note(longer, old, PEOPLE, [BL], A, [B]), NoteTags((BL,), [BL]))
+        self.assertEqual(tag_note(longer, old, PEOPLE, [B, BL], A, [B]), NoteTags((BL, B), [BL]))
+        self.assertEqual(tag_note(old + " @Bob", old, PEOPLE, None, A, [B]), NoteTags((B,), [B]))
+
+    def test_a_shared_name_that_calls_somebody_already_is_not_read_as_a_shorter_one(self):
+        """Two people are called 김서준 and a third 김서: a second '@김서준' tells the one the first stands for."""
+        people = {
+            "p1@example.com": {"name": "김서준"},
+            "p2@example.com": {"name": "김서준"},
+            "p3@example.com": {"name": "김서"},
+        }
+        self.assertEqual(
+            tag_note("@김서준 확인. @김서준 다시", "@김서준 확인.", people, None, A, ["p1@example.com"]),
+            NoteTags(("p1@example.com",), ["p1@example.com"]),
+        )
 
     def test_the_cooldown_leaves_out_a_person_notified_moments_ago(self):
         """note_mention_targets drops a target the same editor's note notified about the same pin within the window."""
@@ -237,6 +446,8 @@ class NoteTagging(unittest.TestCase):
         self.assertEqual(note_mention_targets([B], recent, "someone-else", 3, 101.0), [B])
         self.assertEqual(note_mention_targets([B], [dict(recent[0], msg=1)], A, 3, 101.0), [B])  # a reply's mention
         self.assertEqual(note_mention_targets([B], [dict(recent[0], ts=True)], A, 3, 101.0), [B])  # not a number
+        self.assertEqual(note_mention_targets([B], [dict(recent[0], by=None)], A, 3, 101.0), [B])  # by nobody
+        self.assertEqual(note_mention_targets([B], [dict(recent[0], to=None)], A, 3, 101.0), [B])  # to nobody
 
 
 class MentionsOnPins(unittest.TestCase):

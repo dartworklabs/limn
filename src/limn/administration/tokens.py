@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
-from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
+from limn.administration.targets import CliError, Target, cli_audit, missing_note, split_target, unknown_command
 
 
 @contextmanager
@@ -21,19 +21,20 @@ def temporary_token(state: Path, name: str) -> Generator[str]:
         token_state.token_revoke(state, name, cli_audit(state))
 
 
-def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
+def create_saved_token(target: Target) -> int:
     """`limn token create <instance> --save`: check the target, create the token, write it to the token file.
 
     Every check runs before the token exists, and a failed write revokes the new token again, so a failure never
     leaves a valid token nobody holds. The token is printed only with --print."""
     from limn.security import access
 
-    if ns.instance is None:
+    state, _, instance, ns = target
+    if instance is None:
         raise CliError(
             "--save needs an instance name: the token file is <config dir>/<instance>.token "
             "(see limn token path <instance>)"
         )
-    path = token_files.token_file_path(ns.instance)
+    path = token_files.token_file_path(instance)
     previous = token_files.read_token_file(path) if ns.force else None
     refusal = token_files.save_refusal(token_files.inspect_save_target(path), path, ns.force)
     if refusal:
@@ -47,7 +48,7 @@ def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
         except (OSError, ValueError) as undo:
             raise CliError(
                 "could not write %s: %s - and could not revoke the new token (%s), so it is still valid; "
-                "revoke it: limn token revoke %s %s" % (path, e, undo, ns.instance, entry["id"])
+                "revoke it: limn token revoke %s %s" % (path, e, undo, instance, entry["id"])
             ) from e
         raise CliError("could not write %s: %s - the new token %s was revoked again" % (path, e, entry["id"])) from e
     if ns.print:
@@ -59,7 +60,7 @@ def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
     quoted = shlex.quote(str(path))
     print(
         "limn: saved it to %s (mode 0600)%s. Agents on this machine send it with\n"
-        '        curl -H "Authorization: Bearer $(cat %s)" <base>/pins.md\n'
+        "        curl --noproxy '*' -H \"Authorization: Bearer $(cat %s)\" <base>/pins.md\n"
         "      A running server accepts it on the next request." % (path, "" if ns.print else ", not printed", quoted),
         file=sys.stderr,
     )
@@ -68,7 +69,7 @@ def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
         if old:
             print(
                 "limn: the token that was in the file (id %s, name %s) is still valid - revoke it if nothing else "
-                "uses it: limn token revoke %s %s" % (old[0]["id"], old[0]["name"], ns.instance, old[0]["id"]),
+                "uses it: limn token revoke %s %s" % (old[0]["id"], old[0]["name"], instance, old[0]["id"]),
                 file=sys.stderr,
             )
     return 0
@@ -85,7 +86,7 @@ def cmd_token(argv: Sequence[str]) -> int:
     from limn.security import access
 
     if sub == "create":
-        state, _, ns = split_target(
+        target = split_target(
             "limn token create",
             "Create an API token for an agent. The server stores only its hash. The token itself is printed once, or "
             "with --save written to the token file of an instance, readable by this account alone.",
@@ -105,8 +106,9 @@ def cmd_token(argv: Sequence[str]) -> int:
                 (("--print",), {"action": "store_true", "help": "with --save: print the token as well"}),
             ],
         )
+        state, _, _, ns = target
         if ns.save:
-            return create_saved_token(state, ns)
+            return create_saved_token(target)
         if ns.force or ns.print:
             raise CliError("--force and --print only go with --save")
         entry, plain = token_state.token_create(state, ns.name, cli_audit(state))
@@ -133,7 +135,7 @@ def cmd_token(argv: Sequence[str]) -> int:
         print(token_files.token_file_path(ap.parse_args(rest).instance))
         return 0
     if sub == "list":
-        state, _, ns = split_target(
+        state, _, instance, _ = split_target(
             "limn token list", "List tokens: id, name and creation time, never the token itself.", rest
         )
         rows = access.load_tokens(state, strict=True) if state.is_dir() else []
@@ -143,16 +145,16 @@ def cmd_token(argv: Sequence[str]) -> int:
         print("%-10s %-24s %s" % ("ID", "NAME", "CREATED"))
         for t in rows:
             print("%-10s %-24s %s" % (t["id"], t["name"], t.get("created", "")))
-        saved = token_files.read_token_file(token_files.token_file_path(ns.instance)) if ns.instance else None
+        saved = token_files.read_token_file(token_files.token_file_path(instance)) if instance else None
         held = [t for t in rows if saved is not None and t["hash"] == access.token_hash(saved)]
-        if held:
+        if instance and held:
             print(
                 "token file %s holds %s (name %s)"
-                % (token_files.token_file_path(ns.instance), held[0]["id"], held[0]["name"])
+                % (token_files.token_file_path(instance), held[0]["id"], held[0]["name"])
             )
         return 0
     if sub in ("revoke", "rm"):
-        state, pos, ns = split_target(
+        state, pos, instance, _ = split_target(
             "limn token revoke",
             "Revoke a token. A running server refuses it from the next request.",
             rest,
@@ -166,8 +168,8 @@ def cmd_token(argv: Sequence[str]) -> int:
             % (revoked["id"], revoked["name"])
         )
         note = (
-            token_files.forget_saved_token(token_files.token_file_path(ns.instance), revoked, access.token_hash)
-            if ns.instance
+            token_files.forget_saved_token(token_files.token_file_path(instance), revoked, access.token_hash)
+            if instance
             else None
         )
         if note:

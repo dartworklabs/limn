@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from limn.runtime.documents import PairDecl, RunPaths
-from limn.runtime.paths import ACCESS_FILE, AUDIT_FILE, EVENTS_FILE, PEOPLE_FILE, PinFiles
+from limn.runtime.paths import ACCESS_FILE, EVENTS_FILE, PEOPLE_FILE, PinFiles
 from limn.security.access import AccessSettings, AuthProvider, HostEntry, IPNetwork
 
 # A high-saturation "700-level" palette with enough contrast on both the dark and light theme backgrounds
@@ -130,16 +130,6 @@ class RunConfig:
         return PinFiles(self.state).pairs_json
 
     @property
-    def pages_ptr(self) -> Path:
-        """The pointer to the current page-image directory of the single document."""
-        return self.state / "pages.cur"
-
-    @property
-    def builds_file(self) -> Path:
-        """The build history of the single document."""
-        return self.state / "builds.json"
-
-    @property
     def people_file(self) -> Path:
         """people.json: the logins, names and roles of the people who used this instance."""
         return self.state / PEOPLE_FILE
@@ -158,8 +148,3 @@ class RunConfig:
     def tokens_file(self) -> Path:
         """tokens.json: the hashed agent API tokens."""
         return self.state / "tokens.json"
-
-    @property
-    def audit_file(self) -> Path:
-        """The append-only audit log of destructive and owner actions (see append_audit)."""
-        return self.state / AUDIT_FILE

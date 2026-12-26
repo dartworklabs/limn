@@ -21,10 +21,9 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.listing import render as md_render
 from limn.pins.listing.projection import pin_state
 from limn.pins.model import OpenPin, ReviewPin
-from limn.pins.store import find_pin
 from limn.security.access import LOCAL_ACTOR
 
-from helpers import ROOT, add_pin, ps, records, set_config, write_records
+from helpers import ROOT, add_pin, find_pin, ps, records, set_config, write_records
 from helpers_access import ALICE, BOB, CAROL, AccessBase, actor, token_create
 from helpers_authority import post_authority
 

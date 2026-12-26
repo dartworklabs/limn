@@ -11,6 +11,7 @@ same rule through a real latexmk and the server is in src/limn/documents/tests/t
 Run: uv run pytest -q src/limn/builds/tests/test_apart_sources.py
 """
 
+import errno
 import hashlib
 import os
 import shutil
@@ -875,6 +876,19 @@ class Compile(Compiling):
         pages = document_store.cur_pages(self.D)
         self.assertIn("INPUT ./figs/a.pdf", (pages / "main.fls").read_text(encoding="utf-8"))
         self.assertEqual(build_inputs_queries.build_inputs(self.D), {"figs/a.pdf"})
+
+    def test_a_disk_without_hard_links_publishes_the_same_files(self):
+        """What latexmk left is taken by a second name, and by a copy where the disk refuses one: the pages hold the same
+        recorder file and PDF either way."""
+        published = []
+        for answer in (os.link, OSError(errno.EPERM, "Operation not permitted")):
+            with mock.patch("os.link", side_effect=answer) as link:
+                self.assertIsInstance(self.tracked("INPUT ./figs/a.pdf\n"), BuildOk)
+            self.assertTrue(link.called)
+            pages = document_store.cur_pages(self.D)
+            published.append([(pages / name).read_bytes() for name in ("main.fls", self.D.pdf_name)])
+        self.assertEqual(published[0], published[1])
+        self.assertIn(b"INPUT ./figs/a.pdf", published[1][0])
 
     def test_a_build_without_a_recorder_file_publishes_none_and_reads_nothing(self):
         """latexmk with its recorder switched off leaves no .fls: nothing is kept, the build reads no figure-set file."""

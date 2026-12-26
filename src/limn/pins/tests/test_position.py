@@ -30,12 +30,12 @@ from limn.pins.location import (
     rewordings,
 )
 from limn.pins.location.anchor_search import Found
-from limn.pins.location.line_anchors import anchor_of
+from limn.pins.location.line_anchors import anchor_of, anchor_stands
 from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 PURE_MODULES = (estimation, overlaps, likeness, line_diff, rewordings, followed_lines, anchor_search, anchor_resync)
 PURE_IMPORTS = {
@@ -64,6 +64,7 @@ PURE_IMPORTS = {
     "limn.pins.model",
     "limn.pins.suggestion",
     "limn.pins.location.rows_rules",
+    "limn.platform.script_words",  # the words of a line in any script; test_lifecycle holds it to the same rule
     "limn.pins.location.words_rules",
     "limn.platform.paragraph_parts",  # which files have paragraphs for lines; test_lifecycle holds it to the same rule
     "limn.platform.tex_code",  # how a manuscript writes an option
@@ -154,6 +155,8 @@ class Estimation(unittest.TestCase):
         self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed + 3600, bsm=placed - 600)))
         self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed - 1, bsm=placed + 600)))
         self.assertFalse(estimation.pin_est({"at": "not a time"}, c))
+        for unchanged in (None, placed):  # nothing says that the manuscript was saved after the pin
+            self.assertFalse(estimation.pin_est({"at": at}, ctx(built_at=placed + 3600, bsm=unchanged)))
 
     def test_epoch_reads_local_and_offset_times(self):
         """A local 'YYYY-MM-DD HH:MM:SS' is local time; an offset string is absolute; anything else is None."""
@@ -239,9 +242,8 @@ class Overlap(unittest.TestCase):
         """10,000 open pins of one file, each on lines of its own, are fifty million pairs: a pin is compared only with
         the pins that start before it ends, not with every other."""
         pins = parsed({"id": i, "file": "a", "lo": 3 * i, "hi": 3 * i + 1} for i in range(1, 10_001))
-        started = time.process_time()  # a busy machine lengthens the wait, not the work
-        rel = overlaps.overlaps_by_id(pins, stored_file)
-        self.assertLess(time.process_time() - started, cpu_budget(0.6))
+        with within_cpu(0.6):
+            rel = overlaps.overlaps_by_id(pins, stored_file)
         self.assertEqual(sum(map(len, rel.values())), 0)
 
     def test_selection_relation_names_equal_separately(self):
@@ -440,26 +442,23 @@ class DiffFollow(unittest.TestCase):
         now = ["%d other words stand here now." % k for k in range(n)]
         diff = line_diff.line_diff(prev, now)
         self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, 1, diff))
-        started = time.process_time()
-        for lo in range(2, n, n // 500):
-            self.assertIsNone(followed_lines.follow_by_diff(prev, now, lo, lo, diff))
-        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+        with within_cpu(1.0):
+            for lo in range(2, n, n // 500):
+                self.assertIsNone(followed_lines.follow_by_diff(prev, now, lo, lo, diff))
 
     def test_a_long_range_of_one_repeated_line_is_not_sought_at_every_line(self):
         """A lost pin on thousands of lines alike, in a file of nothing else: whether its text is back is not compared
         at each of the file's lines under the pin lock, and the pin stays lost."""
         lines = ["\\\\"] * 30_000
-        started = time.process_time()
-        self.assertFalse(line_diff.Previous(lines, lines).as_often(lines[:6_000]))
-        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertFalse(line_diff.Previous(lines, lines).as_often(lines[:6_000]))
 
     def test_a_long_line_of_brackets_is_compared_in_the_time_its_length_takes(self):
         """Data pasted into one line of the manuscript, every other sign of it a bracket that nothing closes, gets one
         sign more: the lines are compared under the pin lock."""
         line = "a[" * 50_000
-        started = time.process_time()
-        followed_lines.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
-        self.assertLess(time.process_time() - started, cpu_budget(1.5))
+        with within_cpu(1.5):
+            followed_lines.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
 
     def test_a_paragraph_of_one_long_line_is_followed_among_others_edited_with_it(self):
         """A manuscript that writes a paragraph on one line, as those edited in a browser do: three neighbours of six
@@ -662,9 +661,8 @@ class DiffFollow(unittest.TestCase):
         not rescanned for every line of it."""
         n = 20000
         prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
-        self.assertLess(time.process_time() - started, 2.0)
+        with within_cpu(2.0):
+            self.assertEqual(followed_lines.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
 
     def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
         """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
@@ -1182,9 +1180,8 @@ class DiffFollow(unittest.TestCase):
         for now, follows in ((in_place, (1, half)), (moved_in, None)):
             with self.subTest(follows=follows):
                 diff = line_diff.line_diff(prev, now)
-                started = time.process_time()  # a busy machine lengthens the wait, not the work
-                self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, half, diff), follows)
-                self.assertLess(time.process_time() - started, cpu_budget(1.8))
+                with within_cpu(1.8):
+                    self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, half, diff), follows)
 
     def test_a_row_edited_above_a_long_table_is_told_from_its_rows_quickly(self):
         """A pinned row takes a word of the rows of a long table below it, in the save that rewrites that table:
@@ -1197,9 +1194,8 @@ class DiffFollow(unittest.TestCase):
         prev = ["| heat pump test bench run once | 7 |", *FILLER[:2], *table("old")]
         now = ["| heat pump test bench run old | 99999 |", *FILLER[:2], *table("fresh")]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
-        self.assertLess(time.process_time() - started, cpu_budget(0.9))
+        with within_cpu(0.9):
+            self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
 
     def test_a_pin_is_lost_when_the_steps_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no steps left to tell it from them, the same
@@ -1520,9 +1516,8 @@ class DiffFollow(unittest.TestCase):
             ["Head", *["\\hline"] * n, "Foot"],
             ["New", "Head", *["\\hline"] * (n - 1), "Changed", "Foot", "End"],
         )
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, n + 2), (2, n + 3))
-        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, n + 2), (2, n + 3))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
@@ -1531,9 +1526,8 @@ class DiffFollow(unittest.TestCase):
         prev = ["Distinct line number %d." % i for i in range(n)]
         now = prev[:1] + [line for line in prev[1:] for _ in range(2)]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, n, diff))
-        self.assertLess(time.process_time() - started, 0.2)
+        with within_cpu(0.2):
+            self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, n, diff))
 
     def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
         """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
@@ -1544,9 +1538,8 @@ class DiffFollow(unittest.TestCase):
         prev += ["Line after %d." % i for i in range(n)]
         now = prev[:n] + prev[2 * n :]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertIsNone(followed_lines.follow_by_diff(prev, now, n + 1, 2 * n, diff))
-        self.assertLess(time.process_time() - started, 0.5)
+        with within_cpu(0.5):
+            self.assertIsNone(followed_lines.follow_by_diff(prev, now, n + 1, 2 * n, diff))
 
 
 def weigh(text, lines):
@@ -1590,6 +1583,25 @@ class AnchorSearch(unittest.TestCase):
         self.assertEqual(self.find(DOC, 12, 16, now), Found(12, 16, True))
         self.assertIsNone(self.find(DOC, 12, 16, DOC[:11] + DOC[17:]))
 
+    def test_a_byte_order_mark_is_no_part_of_the_first_line(self):
+        """A lost pin comes back to its first line when the file has a byte order mark now, when its anchor was stored
+        with one by an earlier release and the file has none, and when both have it."""
+        marked = ["\ufeff" + DOC[0], *DOC[1:]]
+        head = {"head": "\ufeff" + DOC[0], "tail": "\ufeff" + DOC[0], "head_off": 0, "tail_off": 0}
+        self.assertEqual(self.find(DOC, 1, 1, marked, stale=True), Found(1, 1, True))
+        for now in (DOC, marked):
+            with self.subTest(marked=now is marked):
+                nlines = [norm(line) for line in now]
+                self.assertEqual(anchor_search.find_anchor(head, 1, 1, nlines, now, (), True), Found(1, 1, True))
+                self.assertTrue(anchor_stands(head, 1, 1, now))
+
+    def test_an_anchor_is_taken_without_the_byte_order_mark(self):
+        """anchor_of a marked first line is the anchor of that line: its text, not a comment, and none for a line that
+        holds the mark alone."""
+        self.assertEqual(anchor_of(["\ufeffAlpha.", "Beta."], 1, 2), anchor_of(["Alpha.", "Beta."], 1, 2))
+        self.assertEqual(anchor_of(["\ufeff% note", "Beta."], 1, 2), anchor_of(["% note", "Beta."], 1, 2))
+        self.assertEqual(anchor_of(["\ufeff"], 1, 1), {})
+
     def test_a_strong_unique_head_is_taken_without_quote(self):
         """A paragraph whose head line occurs once is followed by its head alone."""
         self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC), Found(8, 9, True))
@@ -1601,6 +1613,38 @@ class AnchorSearch(unittest.TestCase):
         prev = para + FILLER
         now = para[:2] + ["See the tables below."] + FILLER + ["See the table below."]
         self.assertEqual(self.find(prev, 1, 3, now), Found(1, 3, False))
+
+    def test_the_window_for_the_tail_grows_with_the_passage(self):
+        """Ten lines put into a passage of three are looked past, eleven are not; into one of sixteen lines, fifteen.
+        The blank line that the drag took in below its last line stays with it."""
+        head, tail = "Opening line of the pinned paragraph.", "See the table below."
+        for between, added, found in ((1, 10, True), (1, 11, False), (14, 15, True), (14, 16, False)):
+            with self.subTest(between=between, added=added):
+                inner = ["inner line %d" % i for i in range(between)]
+                prev = [head, *inner, tail, "", FILLER[0]]
+                now = [head, *inner, *("new line %d" % i for i in range(added)), tail, "", FILLER[0]]
+                size = between + 3
+                want = Found(1, size + added, True) if found else Found(1, size, False)
+                self.assertEqual(self.find(prev, 1, size, now), want)
+
+    def test_a_last_line_reworded_past_its_first_40_characters_still_ends_the_range(self):
+        """A line was put in and the end of the last one changed: the range goes to it, and keeps the anchor it had."""
+        head, tail = "Opening line of the pinned paragraph.", "The closing sentence of this paragraph names the room."
+        now = [head, "a", "new", tail[:-5] + "building.", FILLER[0]]
+        self.assertEqual(self.find([head, "a", tail, FILLER[0]], 1, 3, now), Found(1, 4, False))
+
+    def test_the_nearest_of_several_tails_ends_the_range(self):
+        """The last line of the passage recurs: the one nearest to where the head puts it is the range's."""
+        head, tail = "Opening line of the pinned paragraph.", "\\end{proof}"
+        prev = [head, "a", "b", "c", tail]
+        now = [head, tail, "a", "b", "c", "d", tail, "e", "f", tail]
+        self.assertEqual(self.find(prev, 1, 5, now), Found(1, 7, True))
+
+    def test_a_range_found_by_its_last_line_keeps_the_blank_lines_at_its_edges(self):
+        """The first line is gone. The range is as long as it was around the last line, blank edges included."""
+        prev = [FILLER[0], "", "Opening line.", "Its middle line.", "See the table below.", "", FILLER[1]]
+        now = [FILLER[0], FILLER[2], *prev[1:2], "Another line.", *prev[3:]]
+        self.assertEqual(self.find(prev, 2, 6, now), Found(3, 7, False))
 
     def test_an_environment_pairs_its_own_end(self):
         """An itemize around another: the outer \\begin pairs with its own \\end, not the nearer inner one."""
@@ -1700,6 +1744,84 @@ class AnchorSearch(unittest.TestCase):
         now = [FILLER[0], "Heat pumps draw warmth from colder air.", *para[1:], FILLER[1], *copy, FILLER[2]]
         quote = " ".join(para)
         self.assertIsNone(self.find(prev, 2, 4, now, weigh(quote, now), stale=True))
+
+    def test_a_line_that_names_nothing_stays_where_it_stands_however_often_it_recurs(self):
+        """A pinned \\midrule, and a \\midrule with the \\endhead below it, occur twice and stand where they stood."""
+        rows = ["\\midrule", "\\endhead", "Air & 3 \\\\", "\\midrule", "\\endhead"]
+        self.assertEqual(self.find(rows, 4, 4, rows), Found(4, 4, True))
+        self.assertEqual(self.find(rows, 4, 5, rows), Found(4, 5, True))
+        self.assertEqual(self.find(rows, 1, 1, rows), Found(1, 1, True))
+        self.assertIsNone(self.find(rows, 5, 5, [rows[1], *rows[:4]][:4]))
+        self.assertIsNone(self.find(rows, 4, 4, ["Air & 4 \\\\", *rows]))
+        spaced = ["\\midrule", "", "\\midrule", "\\hline", "\\endhead", "", ""]
+        self.assertEqual(self.find(spaced, 2, 7, spaced), Found(2, 7, True))
+
+    def test_two_lines_whose_second_is_cut_off_with_the_rest_of_the_file(self):
+        """The first of two pinned lines ends the file now: the pin keeps it."""
+        prev = ["Intro.", "Heat pumps move heat from cold air.", "Their output falls."]
+        self.assertEqual(self.find(prev, 2, 3, prev[:2]), Found(2, 2, False))
+
+    # The pinned paragraph, whose last line names no place, with a blank line above it that the drag took in.
+    LONG = "Heat pumps move heat from the cold air outside, "
+    PINNED = ["", LONG + "as shown.", "a second line", "...."]
+
+    def test_a_head_reworded_past_its_first_40_characters_is_found_at_its_old_place(self):
+        """The anchor counts from the first line with text. One line further down the same words may begin another
+        paragraph, a lost pin is not found by them, and a file cut shorter has no such line."""
+        prev = [FILLER[0], *self.PINNED, FILLER[1]]
+        now = [FILLER[0], "", self.LONG + "in Table 2.", *self.PINNED[2:], FILLER[1]]
+        self.assertEqual(self.find(prev, 2, 5, now), Found(2, 5, False))
+        self.assertIsNone(self.find(prev, 2, 5, now, stale=True))
+        self.assertIsNone(self.find(prev, 2, 5, [FILLER[2], *now]))
+        self.assertIsNone(self.find(prev, 2, 5, now[1:]))
+        self.assertIsNone(self.find(prev, 2, 5, now[:1]))
+        first = [self.LONG + "as shown.", "a second line", "...."]
+        self.assertEqual(self.find(first, 1, 3, [self.LONG + "in Table 2.", *first[1:]]), Found(1, 3, False))
+
+    def test_a_quote_that_speaks_against_the_only_candidate_leaves_the_pin_lost(self):
+        """Half of a head at the old place, or a last line alone, is a guess. The drag's words, none of which stand
+        there, are not found by it; one whole head that names its place is taken all the same."""
+        words = (("condenser", 1.0), ("frost", 1.0))
+        prev = [FILLER[0], *self.PINNED, FILLER[1]]
+        now = [FILLER[0], "", self.LONG + "in Table 2.", *self.PINNED[2:], FILLER[1]]
+        self.assertIsNone(self.find(prev, 2, 5, now, words))
+        by_tail = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, by_tail, words))
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC, words), Found(8, 9, True))
+        self.assertIsNone(self.find(DOC, 1, 2, FILLER[:7], words))
+
+    def test_a_last_line_that_stands_twice_finds_nothing(self):
+        """The head is gone and two places end alike."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, [*now, "Gap.", TRIAL[40]]))
+
+    def test_a_quote_chooses_by_half_its_words_and_a_clear_lead(self):
+        """Among three figures that are alike but for their captions: the one that holds at least half of the words and a
+        fifth more of them than any other, wherever it stands, also when its last line was rewritten."""
+
+        def places(*captions, end="\\end{figure}"):
+            """Figures with these captions, five lines apart."""
+            return [t for c in captions for t in ("\\begin{figure}", "\\centering", c, "\\label{x}", end)]
+
+        words = tuple((w, 1.0) for w in ("alpha", "beta", "gamma", "delta"))
+        prev = places("gone", "gone", "gone")
+        for captions, chosen in (
+            (("alpha beta gamma delta", "alpha beta gamma", "x"), 1),
+            (("alpha beta gamma", "alpha beta gamma", "x"), None),
+            (("x", "alpha beta", "alpha"), 2),
+            (("x", "y", "alpha"), None),
+            (("x", "alpha", "alpha beta gamma"), 3),
+        ):
+            with self.subTest(captions=captions):
+                want = None if chosen is None else Found(5 * chosen - 4, 5 * chosen, True)
+                self.assertEqual(self.find(prev, 6, 10, places(*captions), words), want)
+        for stale in (False, True):
+            now = places("x", "y", "alpha beta")
+            self.assertEqual(self.find(prev, 6, 10, now, words[:2], stale), Found(11, 15, True))
+        plain = ["\\hline", "a", "b", "c", "\\bottomrule"]
+        rewritten = ["\\hline", "x", "\\hline", "alpha", "beta", "gamma", "\\toprule"]
+        self.assertEqual(self.find(plain, 1, 5, rewritten, words), Found(3, 7, False))
+        self.assertIsNone(self.find(plain, 1, 5, rewritten, words, stale=True))
 
 
 class ResyncPaths(unittest.TestCase):
@@ -1978,10 +2100,9 @@ class SuggestionApplied(unittest.TestCase):
         """A suggestion of thousands of equal lines, wrapped otherwise than the as many that the same save put in, is
         not compared line by line at each of them: the pin is judged as if it had none, and at once."""
         now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + ["x"] * 60_000
-        started = time.process_time()
-        new = self.after(now, "x\n" * 7_000 + "x x")
-        self.assertEqual(new[2], "lost")
-        self.assertLess(time.process_time() - started, 5)
+        with within_cpu(5):
+            new = self.after(now, "x\n" * 7_000 + "x x")
+            self.assertEqual(new[2], "lost")
 
     def test_a_text_of_one_word_is_followed_too(self):
         """A suggested line of one word that no line of the version before was is the pin's, however little it says."""

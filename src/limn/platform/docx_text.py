@@ -236,8 +236,6 @@ class _Part:
             held.runs.append(Run(at, past(self._part, at), prefix, marks=marks, inserted=inserted))
         elif own == "hyperlink":
             held.link = Link(at, len(held.atoms))
-        elif own == "sectPr" and parent == "pPr":
-            held.breaks_section = True
         elif own == "color" and parent == "rPr" and self._path[-3:-2] == ["r"]:
             held.runs[-1].colour = (at, at)
         elif own == "vertAlign" and parent == "rPr" and self._path[-3:-2] == ["r"]:

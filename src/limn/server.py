@@ -43,6 +43,7 @@ from limn.administration import (
     doc_awaiting_map_line,
     doc_start_line,
     docs_of,
+    earlier_lines,
     pick_documents,
     refresh_installed_skills,
     run_doc_builds,
@@ -95,7 +96,6 @@ from limn.runtime.resources import RuntimeResources
 from limn.runtime.startup import APP_NAME as APP_NAME, StartupRefused, app_version as app_version
 from limn.security import access, routes as access_routes
 from limn.security.access import (
-    DEFAULT_ROLE as DEFAULT_ROLE,
     file_present,
     hdr_text as hdr_text,
 )
@@ -326,7 +326,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         known_people=lambda records: collaboration.people.known(records),
         notice_sink=lambda notice: collaboration.notices.make_event(notice),
         emit_events=lambda events: collaboration.notices.emit_events(events),
-        recent_events=lambda: collaboration.notices.read()[0],
+        recent_events=lambda: [dict(row) for row in collaboration.notices.read()[0]],
         role_of=lambda login: security.role_of(login),
         audit=lambda action, by, details: security.http_audit(action, by, details),
         now=timestamp,
@@ -544,6 +544,8 @@ def report(app: ServerAssembly, documents: list[Doc] | None) -> None:
         config.allow,
     )
     for line in startup.summary_lines(config, bool(documents), access_lines, pdfjs_found):
+        print(line)
+    for line in earlier_lines(config.state, config.src, startup.data_home(os.environ)):
         print(line)
     sys.stdout.flush()
 

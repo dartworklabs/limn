@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from limn.platform.git import git
 from limn.revisions.history_access_service import old_side_text, window_base
-from limn.revisions.history_parse import REVISION_ID_RE, Json
+from limn.revisions.history_parse import REVISION_ID_RE, HistoryRow
 from limn.revisions.pathspec_service import RevisionDoc
 from limn.revisions.refusal_values import (
     BaseAfterHead,
@@ -70,7 +70,7 @@ def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead
 def window_range(
     repo: Path,
     paths: Sequence[str],
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     commit: str,
     base: str,
     windows: WindowCache | ImageWindow | None,

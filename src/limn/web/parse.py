@@ -13,7 +13,7 @@ no file itself apart from resolving a named path against the manuscript tree.
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, TypeAlias
+from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard
 
 from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
 from limn.platform.values import is_finite_num
@@ -104,7 +104,7 @@ class DocumentFacts(Protocol):
         ...
 
 
-def _is_str_list(v: object) -> bool:
+def _is_str_list(v: object) -> TypeGuard[list[str]]:
     """A JSON list of strings."""
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
@@ -139,7 +139,7 @@ def parse_mention_hints(v: object) -> list[str] | InputRejected:
     """The viewer's @-tag hints: at most MENTION_MAX login strings, used to pick among people who share a name."""
     if v is None:
         return []
-    if not isinstance(v, list) or not _is_str_list(v) or len(v) > MENTION_MAX:
+    if not _is_str_list(v) or len(v) > MENTION_MAX:
         return InputRejected("mentions 는 로그인 문자열 목록(%d개 이하)입니다." % MENTION_MAX, "bad_mentions")
     return v
 

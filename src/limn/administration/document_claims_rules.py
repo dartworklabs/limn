@@ -165,12 +165,6 @@ def here(verdict: Verdict) -> bool:
             assert_never(verdict)
 
 
-def blocking(judged: Sequence[Judged]) -> tuple[Judged, ...]:
-    """The documents whose verdict stops this start, in order. A start is refused when any is - all of it, never some
-    documents left out, so the documents people know an instance serves never change silently."""
-    return tuple(j for j in judged if blocks(j.verdict))
-
-
 def claimable(judged: Sequence[Judged]) -> tuple[DocumentPath, ...]:
     """The paths of the documents no claim names yet, in order - what this instance's claim entry would add. A
     document outside the repository has no path and cannot be claimed."""

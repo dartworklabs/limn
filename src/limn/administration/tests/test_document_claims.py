@@ -42,7 +42,7 @@ from limn.administration.document_claims_rules import (
     ServedDocument,
     Sibling,
     Unclaimed,
-    blocking,
+    blocks,
     claimable,
     here,
     judge,
@@ -233,7 +233,7 @@ class TestJudge:
         nobody = OwnAddresses(frozenset(), frozenset(), ())
         assert judge(CLAIMS, served("main", "paper/main.tex"), nobody) == ClaimedElsewhere(CLAIMS.instances[0])
 
-    def test_blocking_claimable_and_served_here(self):
+    def test_what_blocks_what_is_claimable_and_what_is_served_here(self):
         judged = judge_all(
             CLAIMS,
             [
@@ -245,7 +245,7 @@ class TestJudge:
             ],
             OWN,
         )
-        assert [j.document.key for j in blocking(judged)] == ["rr", "cl"]
+        assert [j.document.key for j in judged if blocks(j.verdict)] == ["rr", "cl"]
         assert claimable(judged) == ("paper/highlights.tex",)
         assert [j.document.key for j in judged if here(j.verdict)] == ["main"]
 

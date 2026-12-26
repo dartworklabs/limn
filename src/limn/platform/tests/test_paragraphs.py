@@ -19,10 +19,11 @@ from limn.platform.docx_colours import NO_PARAGRAPH, colour_of, number_of
 from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.docx_text import read_parts
 from limn.platform.hwp_text import record_text
-from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Place, Unreadable
+from limn.platform.paragraph_parts import Box, Caption, Cell, Elsewhere, Inside, Margin, Note, Place, Unreadable
 from limn.platform.paragraphs import paragraph_lines, read_paragraphs
 from limn.platform.xml_paragraphs import Written
 
+from helpers_cpu import within_cpu
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, ole, record, zipped
 
 INNER = Table([[["안쪽"]]])
@@ -118,6 +119,46 @@ def test_the_text_of_a_drawing_is_not_in_the_caption_before_it() -> None:
         (Inside(0, Caption(), 0),),
         (Inside(0, Box(0), 0),),
     ]
+
+
+def test_what_stands_in_a_margin_or_an_unknown_control_of_a_hwp_file_is_told_from_the_body() -> None:
+    """The text of a header and of a footer is printed on every page, and that of a control nobody knows anywhere."""
+    listing, text = struct.pack("<II", 1, 0), "가\r".encode("utf-16-le")
+    body = [(66, 0, b"\0" * 24)]
+    for name in (b"daeh", b"toof", b"zzzz"):
+        body += [(71, 1, name), (72, 2, listing), (66, 2, b"\0" * 24), (67, 3, text)]
+    raw = ole(
+        {
+            "FileHeader": (b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000300, 0)).ljust(256, b"\0"),
+            "BodyText/Section0": b"".join(record(tag, level, data) for tag, level, data in body),
+        }
+    )
+    assert [p.place.inside for p in read_paragraphs("a.hwp", raw)[1:]] == [
+        (Inside(0, Margin(), 0),),
+        (Inside(1, Margin(), 0),),
+        (Inside(2, Elsewhere(), 0),),
+    ]
+
+
+@pytest.mark.parametrize(("control", "part"), [("header", Margin()), ("footer", Margin()), ("caption", Caption())])
+def test_a_margin_and_a_caption_of_a_hwpx_file_are_told_from_the_body(control: str, part: Margin | Caption) -> None:
+    """The list of paragraphs in a header, a footer or a caption stands where that control prints it."""
+    with zipfile.ZipFile(io.BytesIO(hwpx([Para(("글",), (TextBox(["안"]),))]))) as archive:
+        entries: dict[str, str | bytes] = {name: archive.read(name) for name in archive.namelist()}
+    section = entries["Contents/section0.xml"]
+    assert isinstance(section, bytes)
+    entries["Contents/section0.xml"] = section.replace(b"drawText", control.encode())
+    assert [p.place.inside for p in read_paragraphs("a.hwpx", zipped(entries))[1:]] == [(Inside(0, part, 0),)]
+
+
+def test_a_hyphen_that_breaks_no_line_reads_as_a_hyphen() -> None:
+    """Word keeps it as an element, and the page prints it like any other."""
+    with zipfile.ZipFile(io.BytesIO(docx("R\tD"))) as archive:
+        entries: dict[str, str | bytes] = {name: archive.read(name) for name in archive.namelist()}
+    main = entries["word/document.xml"]
+    assert isinstance(main, bytes)
+    entries["word/document.xml"] = main.replace(b"<w:tab/>", b"<w:noBreakHyphen/>")
+    assert paragraph_lines("a.docx", zipped(entries)) == ["R-D"]
 
 
 @pytest.mark.parametrize("write_sections", [hwp, hwpx])
@@ -554,9 +595,8 @@ class TestMarkedCopy:
         start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
         body = b"<!--" + tags + b"-->" + start
         raw = replaced(docx("x"), "word/document.xml", start, body)
-        began = time.process_time()
-        assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
-        assert time.process_time() - began < 3
+        with within_cpu(3):
+            assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
 
     def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
         """A list's number or a chart in a colour of the author's must not name a paragraph."""

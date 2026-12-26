@@ -27,6 +27,7 @@ import { updateSectionStripSoon } from './view-outline.ts';
 import { clampPage, arrivePage } from './view-page-jump.ts';
 import { ZOOM_STEP } from './rules-zoom-step.ts';
 import { keepPicturesComing } from './flow-again.ts';
+import { askAsTheyCome, renewPicture, watchPictures } from './flow-pictures.ts';
 import { drawnWidths } from './rules-page-widths.ts';
 
 // The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
@@ -39,6 +40,10 @@ function pageSrc(page: PageImage) {
       ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
       : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
   );
+}
+/** Shows a page's picture of the build now on screen in its box, in place of an older build's (documents/flow-rebuild.ts). */
+function showNewPicture(pageBox: HTMLElement, page: PageImage) {
+  renewPicture(pageBox, pageSrc(page));
 }
 // Page sizes (docs/handbook/viewer.md §PDF 영역 전용 확대): every page box is its own paper width (pt_w, in points)
 // times one scale (PAGE_SCALE) for the document on screen (CSS px per point), so the pages keep the sizes they have on
@@ -120,7 +125,7 @@ function buildDoc() {
     pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" data-picture="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
@@ -132,6 +137,7 @@ function buildDoc() {
   pageMarks().draw();
   noticeRefocus(focusedNotice);
   badgeRefocus(focusedBadge);
+  watchPictures();
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -422,6 +428,7 @@ new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
 keepPicturesComing($('#doc'));
+askAsTheyCome($('#doc'));
 // The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
 // does nothing.
 function goSheetPage() {
@@ -453,12 +460,12 @@ export {
   openScale,
   goSheetPage,
   pageNoSides,
-  pageSrc,
   pageWidth,
   widestPagePoints,
   widthBounds,
   reapplyScale,
   setScale,
+  showNewPicture,
   startScale,
   zoom,
   zoomAnchor,

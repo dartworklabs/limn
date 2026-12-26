@@ -27,7 +27,6 @@ from limn.pins.verdict import (
     PagePlacement,
     figure_root,
     order_target,
-    same_lines,
     superseded_by,
     verdict_of,
     whole_figure,
@@ -157,6 +156,7 @@ class Supersession(unittest.TestCase):
     def test_the_order_is_the_number_not_the_listing_order(self):
         """Pins handed in any order give the same answer: the largest number is current."""
         self.assertEqual(self.figures(figure(3), figure(1), figure(2)), {1: 3, 2: 3})
+        self.assertEqual(placed([latex(3), latex(1), latex(2)]), {1: 3, 2: 3})
 
     def test_state_does_not_matter_and_a_closed_newer_verdict_supersedes(self):
         """A verdict awaiting review or done is still the target's current verdict (ADR-0021 D4): an open older one
@@ -300,11 +300,6 @@ class LinesOfLatex(unittest.TestCase):
         self.assertIsNone(order_target(stale, LinesPlacement("ms", file="/ms/main.tex")))
         self.assertEqual(placed([latex(1), pdf_page(2)]), {})
         self.assertIsNone(order_target(latex(1), LinesPlacement("ms")))
-
-    def test_same_lines_is_true_for_any_target_but_lines(self):
-        """The anchor and the open state decide only between two pins about lines."""
-        figure_target = order_target(figure(1), FIG_DOC)
-        self.assertTrue(same_lines(figure_target, figure_target))
 
 
 def legacy(pid, word="채택", **extra):

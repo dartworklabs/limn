@@ -12,12 +12,13 @@ from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import overlaps
-from limn.pins.location.anchor_resync import lose_file, resync
+from limn.pins.location.anchor_resync import lose_file, resync, settle
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.estimation import EstContext
 from limn.pins.location.followed_lines import follow_by_diff
 from limn.pins.location.line_anchors import pin_rel_path
 from limn.pins.location.line_diff import EarlierCount, NormedLines, Previous, line_diff
+from limn.pins.location.moved_rules import MovedText, written
 from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_words import TokenWeights
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
@@ -120,6 +121,18 @@ class LostFile(NamedTuple):
 
 
 LostFiles: TypeAlias = Callable[[Pin], LostFile | None]
+
+
+class TextElsewhere(NamedTuple):
+    """Another file of the document that holds the text of a pin now, as the upkeep found it (PinPlaces.elsewhere).
+    left_behind: the document is that file alone, and the pin's own is no part of it."""
+
+    location: PinLocation
+    text: MovedText
+    left_behind: bool
+
+
+Elsewhere: TypeAlias = Callable[[Pin], TextElsewhere | None]
 
 
 class BuildRoot(Protocol):
@@ -510,6 +523,7 @@ def sync_all(
     has_pages: Callable[[Record], bool] = lambda record: True,
     copies: SyncedCopies | None = None,
     lost: LostFiles = lambda pin: None,
+    elsewhere: Elsewhere = lambda pin: None,
 ) -> bool:
     """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.anchor_resync.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
@@ -519,8 +533,9 @@ def sync_all(
     Open line pins only (a view-only PDF's pin has no lines). The pin's file is the one locate finds (ADR-0006: a moved
     checkout is followed; outside the tree is never read); a pin whose file cannot be located or is not a file now is
     left alone, unless lost says what became of the file (ADR-0096): the pin goes on to the file it became when its text
-    is there, and is marked lost where it was when it is not, or when no file is certain. Each file is read once per
-    call. A located file read failure raises ManuscriptReadError; the store must discard this batch rather than persist
+    is there, and is marked lost where it was when it is not, or when no file is certain. A pin that would be lost, or is,
+    goes where elsewhere says its text is in another file (ADR-0154), once that file as read now has it there. Each file
+    is read once per call. A located file read failure raises ManuscriptReadError; the store must discard this batch rather than persist
     anchors inferred from empty text.
 
     copies is the run's (ADR-0064 D1): each pin gets the version of its file it was synced at, if kept, to follow
@@ -535,26 +550,51 @@ def sync_all(
     kept: dict[tuple[Path, Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
     stood_on: dict[tuple[Path, float], Previous] = {}  # each file version lost pins stood on last, the same way
     lost_from: dict[tuple[Path, float], tuple[Previous, set[int]]] = {}  # the versions pins are lost from in this call
+
+    def read(at: PinLocation) -> tuple[list[str], NormedLines, float, Callable[[str], TokenWeights], EarlierCount]:
+        """The file at a location, read once."""
+        if at.path not in cache:
+            ls, mtime = at.source.snapshot_checked()
+            cache[at.path] = (ls, NormedLines(ls), mtime, _weigher(ls, str(at.path)), EarlierCount(ls))
+        return cache[at.path]
+
+    def settled(pin: OpenPin, span: LineSpan, *, unasked: bool = False) -> OpenPin | None:
+        """pin where its text is in another file, None when that is not known or not so any more. unasked: only when the
+        document has left the pin's file behind."""
+        there = elsewhere(pin)
+        if there is None or (unasked and not there.left_behind):
+            return None
+        lines, _, mtime, _, _ = read(there.location)
+        lo, hi = there.text.lo, there.text.hi
+        if written(lines[lo - 1 : hi]) != there.text.text:
+            return None
+        return settle(pin, span, str(there.location.path), there.location.rel, lo, hi, lines, mtime)
+
     for i, pin in enumerate(pins):
         match pin:
             case OpenPin(core=PinCore(place=LineSpan() as span)):
                 pass
             case OpenPin() | ReviewPin() | DonePin():  # closed, or a view-only PDF's pin: no lines to re-match
                 continue
+        ahead = settled(pin, span, unasked=True)
+        if ahead is not None:
+            pins[i], changed = keep_pages(ahead, has_pages(ahead.record)), True
+            continue
         loc = locate(pin)
         gone = lost(pin) if loc is None else None
         if gone is not None:
             loc = gone.now
         if loc is None:
-            unfollowed = None if gone is None else lose_file(pin)
+            unfollowed = None if gone is None else settled(pin, span) or lose_file(pin)
             if unfollowed is not None:
                 pins[i], changed = keep_pages(unfollowed, has_pages(unfollowed.record)), True
+            if gone is not None and unfollowed is not None and unfollowed.core.stale and copies is not None:
+                text = copies.get(str(gone.was), pin.core.synced_at)
+                if text is not None and pin.core.id is not None and pin.core.synced_at is not None:
+                    copies.leave(str(gone.was), pin.core.synced_at, text, {pin.core.id})
             continue
         f = loc.path
-        if f not in cache:
-            ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, NormedLines(ls), mtime, _weigher(ls, str(f)), EarlierCount(ls))
-        lines, nlines, mtime, weigh, earlier = cache[f]
+        lines, nlines, mtime, weigh, earlier = read(loc)
         prev = None
         if copies is not None and pin.core.synced_at is not None:
             was = f if gone is None else gone.was
@@ -568,10 +608,22 @@ def sync_all(
             left = copies.left(str(f), pin.core.id)
         stood = None if left is None else stood_on.setdefault((f, left.mtime), Previous(left.lines, lines))
         new = resync(
-            pin, span, lines, nlines, mtime, str(f), prev, weigh, earlier, renamed=gone is not None, stood=stood
+            pin,
+            span,
+            lines,
+            nlines,
+            mtime,
+            str(f),
+            prev,
+            weigh,
+            earlier,
+            rel=loc.rel,
+            renamed=gone is not None,
+            stood=stood,
         )
-        if gone is not None and (new is None or new.core.stale):
-            new = lose_file(pin)  # its text did not go with the file
+        astray = pin.core.stale or gone is not None if new is None else new.core.stale
+        if astray:
+            new = settled(pin, span) or (new if gone is None else lose_file(pin))  # its text did not go with the file
         if new is not None:
             now_lost = new.core.stale and not pin.core.stale and gone is None
             if now_lost and prev is not None and pin.core.id is not None and pin.core.synced_at is not None:

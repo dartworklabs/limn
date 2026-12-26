@@ -11,10 +11,13 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_blank_page.py
 
 import base64
 import struct
+import time
 import zlib
 
 from limn.viewer.tests.test_viewer_search import PDF_READY, SearchBase, build_dir, long_pages, put_build, search_pdf
 
+import helpers_figure
+from helpers import ps
 from helpers_browser import booted, settle
 
 # Where the PDFs of this file put their picture: points from the page's lower left corner, on US Letter.
@@ -111,6 +114,14 @@ class BlankPage(SearchBase):
         finally:
             reader.close()
 
+    def assert_dark(self, page, below=20):
+        """The middle of page 1 comes to show its picture or square. Shown again, a picture may still be on its way, and
+        the browser puts one of this size on the screen some frames after it is there, once it has unpacked it."""
+        end = time.monotonic() + 10
+        while (seen := self.shade(page)) >= below and time.monotonic() < end:
+            page.wait_for_timeout(50)
+        self.assertLess(seen, below)
+
     def reload_holding(self, page, resource, answer):
         """Load the viewer again with every request for resource given to answer, up to the end of its boot."""
         page.route(resource, answer)
@@ -124,14 +135,14 @@ class UndecodablePicture(BlankPage):
     def test_the_servers_picture_of_the_page_stays(self):
         """The reader sees the picture on arrival, and again after the page was scrolled out of reach and back."""
         page = self.view()
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
         page.evaluate("$('#left').scrollTop = document.getElementById('p14').offsetTop")
         page.wait_for_function("!VECTOR_PDF.near.has(1)")
         page.evaluate("$('#left').scrollTop = 0")
         page.wait_for_function("VECTOR_PDF.near.has(1)")
         settle(page)
         page.wait_for_function(PDF_READY)
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
     def test_a_picture_that_comes_after_the_drawing_takes_its_place(self):
         """The page is drawn before the server's picture has arrived; the picture stands as soon as it is there."""
@@ -141,12 +152,12 @@ class UndecodablePicture(BlankPage):
         page.wait_for_function(DRAWN)
         self.forward(held.pop())
         page.wait_for_function("!(%s)" % DRAWN)
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
     def test_the_links_of_such_a_page_work(self):
         """The page is up as a picture, and its links are laid over it as over a drawn one."""
         page = self.view()
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
         page.locator("#p1 .pdf-ref").first.click()
         page.locator(".ref-preview canvas").wait_for()
 
@@ -166,7 +177,7 @@ class LostCanvas(BlankPage):
         page = self.view()
         self.assertTrue(page.evaluate("() => {(%s)(); return !(%s);}" % (LOSE, DRAWN)))
         page.wait_for_function(DRAWN)
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
     def test_a_browser_that_keeps_emptying_canvases_is_left_with_the_pictures(self):
         """Drawing the same page over and over would never end: after the fourth loss the pictures stand, and the
@@ -177,7 +188,7 @@ class LostCanvas(BlankPage):
             page.evaluate(LOSE)
         page.wait_for_function(CHIP)
         self.assertEqual(page.locator(".pg > canvas").count(), 0)
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
     def test_a_browser_that_gives_no_canvas_is_left_with_the_pictures(self):
         """Out of memory for canvases, getContext answers null: the pictures stand, with the same notice."""
@@ -186,7 +197,7 @@ class LostCanvas(BlankPage):
           HTMLCanvasElement.prototype.getContext = function (...of) {return this.width > 600 ? null : get.apply(this, of);};
           zoom(1);}""")
         page.wait_for_function(CHIP)
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
 
 class NetworkGone(BlankPage):
@@ -210,7 +221,7 @@ class NetworkGone(BlankPage):
         is_gone[0] = False
         page.evaluate("window.dispatchEvent(new Event('online'))")
         page.wait_for_function("document.querySelector('#p1 img').naturalWidth > 0")
-        self.assertLess(self.shade(page), 20)
+        self.assert_dark(page)
 
     def test_the_pdf_is_opened_once_the_server_answers_again(self):
         """A proxy says 502 while the server restarts: the viewer tries again by itself, draws, and takes its notice of a
@@ -221,6 +232,90 @@ class NetworkGone(BlankPage):
         page.wait_for_function(CHIP)
         page.wait_for_function(DRAWN)
         self.assertFalse(page.evaluate(CHIP))
+
+    def test_a_picture_that_failed_is_not_asked_for_after_the_page_has_another_build(self):
+        """The pictures of the old build failed, and a new build comes before they are asked for again. Page 1 asks for its
+        new picture once and goes on with that; the others have no address yet, and are given none that says nothing."""
+        page = self.view()
+        old, asked = "/%s/" % self.pages_dir.name, []
+
+        def answer(route):
+            """The old build's pictures are gone, the new one's are on their way."""
+            if old in route.request.url:
+                route.abort()
+            else:
+                asked.append(route)
+
+        page.route("**/pdf?*", lambda route: route.abort())
+        self.reload_holding(page, "**/pages/*/page-*.png*", answer)
+        page.wait_for_function("missing.size > 1")
+        put_build(self.doc, "pages-20270101000000", search_pdf(long_pages()), 14)
+        page.evaluate("refreshDoc()")
+        page.wait_for_function("document.querySelector('#p1 img').src.includes('pages-20270101000000')")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_timeout(300)
+        self.assertEqual(page.locator('.pg > img[src=""]').count(), 0)
+        self.assertEqual((len(asked), page.evaluate("missing.size")), (1, 0))
+        asked[0].abort()
+
+    def test_pdfjs_that_did_not_arrive_is_asked_for_again(self):
+        """The connection was lost while PDF.js itself was on its way: it is asked for once more, not left out for as long
+        as the page is open - no sharp page, no search, no outline."""
+        page = self.view()
+        asked = []
+
+        def answer(route):
+            """The first request loses its connection, the next one is the server's."""
+            asked.append(route.request.url)
+            return route.abort() if len(asked) == 1 else self.forward(route)
+
+        self.reload_holding(page, "**/vendor/pdfjs/pdf.min.mjs*", answer)
+        page.wait_for_function(CHIP)
+        page.wait_for_function(DRAWN)
+        self.assertEqual((len(asked), page.evaluate(CHIP)), (2, False))
+
+
+class MarkdownOnScreen(BlankPage):
+    """A Markdown document is on screen, which needs no PDF, while something that the others need did not arrive."""
+
+    DRAWING = SQUARE
+
+    def setUp(self):
+        """The manuscript and a note beside it."""
+        super().setUp()
+        src = self.main.parent
+        (src / "note.md").write_text("# Note\n\nA line.\n", encoding="utf-8")
+        docs = helpers_figure.startup_documents.make_docs(
+            ["ms=Manuscript:main.tex", "nt=Note:note.md"], src, ps.APP.C.paths
+        )
+        assert isinstance(docs, list), docs
+        ps.APP.set_docs(docs)
+        self.addCleanup(ps.APP.set_docs, None)
+        pdf = search_pdf(long_pages(), references=True, drawings={1: self.DRAWING})
+        put_build(docs[0], self.pages_dir.name, pdf, 14)
+
+    def test_pdfjs_that_did_not_arrive_comes_while_a_markdown_document_is_read(self):
+        """PDF.js lost its connection, and the note is on screen when it is asked for again. The manuscript opened after
+        that has its sharp pages, its search and its outline. It used to stay a picture for as long as the page was open."""
+        page = self.view()
+        asked = []
+
+        def answer(route):
+            """The first request loses its connection, the next one is the server's."""
+            asked.append(route.request.url)
+            return route.abort() if len(asked) == 1 else self.forward(route)
+
+        self.reload_holding(page, "**/vendor/pdfjs/pdf.min.mjs*", answer)
+        page.wait_for_function(CHIP)
+        page.evaluate("switchDoc('nt')")
+        page.wait_for_function("isMarkdownDoc() && !!document.querySelector('#md h1')")
+        # its chip belongs to the manuscript: the note is no picture of a PDF
+        self.assertNotIn("png", page.evaluate("statusList(statusInput()).map(item=>item.kind)"))
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function("!!VECTOR_PDF.lib", timeout=10000)
+        page.evaluate("switchDoc('ms')")
+        page.wait_for_function(DRAWN)
+        self.assertEqual((len(asked), page.evaluate(CHIP)), (2, False))
 
 
 class FirstPhotoWebKit(BlankPage):
@@ -242,7 +337,7 @@ class FirstPhotoWebKit(BlankPage):
         page.wait_for_function(booted(0), timeout=20000)
         self.assertEqual(page.evaluate("typeof ImageDecoder"), "function")
         page.wait_for_function(DRAWN)
-        self.assertLess(self.shade(page), 60)
+        self.assert_dark(page, 60)
 
 
 # Compares page 1's canvas with its picture as often as told, each time with the picture newly arrived and on screen;

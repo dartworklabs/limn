@@ -268,6 +268,13 @@ class Attribution(unittest.TestCase):
         # and a pin that was re-synced to the new side (line 12) lands on the same hunk
         self.assertEqual(self.blocks_for(anchored(12, 12, text=NEW)), ("inferred", [B_BLK]))
 
+    def test_a_range_ends_where_its_last_line_stands_now(self):
+        """Lines put into the range push its end down, so a change behind them is the pin's as well."""
+        old = "a\nThe first line of the pin.\nkept\nx = 1\nThe last line of the pin.\nb\n"
+        new = old.replace("kept\n", "one\ntwo\nthree\nkept\n").replace("x = 1", "x = 2")
+        self.files = [fc(old, new, b"@@ -2,0 +3,3 @@\n+one\n+two\n+three\n@@ -4 +7 @@\n-x = 1\n+x = 2\n")]
+        self.assertEqual(self.blocks_for(anchored(2, 5, text=old)), ("inferred", [(2, 0, 2, 3), (3, 1, 6, 1)]))
+
     def test_a_generic_anchor_is_placed_on_the_side_nearer_the_recorded_line(self):
         """Real-state incident: a generic anchor (\begin{equation}) must be placed by distance, not new-side-first."""
         # "\begin{equation}" is found on both sides. The pin kept old-side lines (closed before the server's checkout
@@ -279,6 +286,16 @@ class Attribution(unittest.TestCase):
         self.assertEqual(self.blocks_for(pin), ("inferred", [(8, 1, 13, 1)]))
         # recorded on the new side instead (line 13), the same anchor lands on the new side
         self.assertEqual(self.blocks_for(dict(pin, lo=13, hi=15)), ("inferred", [(8, 1, 13, 1)]))
+
+    def test_a_byte_order_mark_hides_no_anchor_on_the_first_line(self):
+        """A closed pin's text is the first line of a file with a byte order mark: the commit that rewrote it is the
+        pin's, whether its anchor was stored without the mark or, by an earlier release, with it."""
+        self.files = [fc("\ufeffTiny.\nb\nc\n", "\ufeffOther.\nb\nc\n", b"@@ -1 +1 @@\n-Tiny.\n+Other.\n")]
+        for mark in ("", "\ufeff"):
+            with self.subTest(stored=mark):
+                pin = anchored(3, 3, text="a\nb\nTiny.")
+                pin["anchor"].update(head=mark + "Tiny.", tail=mark + "Tiny.")
+                self.assertEqual(self.blocks_for(pin), ("inferred", [(0, 1, 0, 1)]))
 
     def test_pin_lines_are_mapped_to_git_numbering(self):
         """Review finding: a lone CR ends a pin's line and not git's; it must not shift attribution. A form feed ends

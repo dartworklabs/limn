@@ -81,7 +81,6 @@
 /* The status line's messages (statusList): its icon by kind, its action as the line's other actions, [x] square. */
 #status button.nt-act{background:var(--secondary);color:var(--secondary-foreground);border-color:transparent}
 #status button.nt-x{width:var(--control-h-sm);min-width:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
-#status-slot #status button.nt-x{width:var(--tb-h,var(--control-h));min-width:var(--tb-h,var(--control-h))}
 /* The desktop's status line: a 40px line under the status chips (#bar2), only while it has something to say - a message or a
    rebuild's 'no changes' (statusShown); its chips say the rest. A collapsed panel floats it with the chips. */
 #status-wide{display:none}

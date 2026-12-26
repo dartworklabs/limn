@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,10 +20,10 @@ from limn.pins.location.service import PinLocationService
 from limn.runtime.activity import RequestActivity
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.startup import StartupRefused
-from limn.web import handler as web_handler
+from limn.web import handler as web_handler, pace
 from limn.web.app import RouteRegistry
 from limn.web.handler import Server
-from limn.web.reply import json_reply
+from limn.web.reply import FileBody, Reply, json_reply
 from limn.web.routes import RouteBundle
 from limn.web.tests.connection_support import assert_transport_closed, running_listener, skip_unavailable_ipv6_bind
 
@@ -144,9 +145,14 @@ def test_open_tab_can_reach_the_update_window(http_app):
     assert not run.errors
 
 
-@pytest.mark.parametrize("path, busy", [("/api/docs", True), ("/api/meta?light=1&ev=0", False)])
-def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_app, monkeypatch, path, busy):
-    """An unfinished document read blocks a swap only in flight. A background poll cannot block even then."""
+@pytest.mark.parametrize(
+    "path, busy, status",
+    [("/api/docs", True, 200), ("/api/meta?light=1&ev=0", False, 200), ("/api/update/status", False, 403)],
+)
+def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_app, monkeypatch, path, busy, status):
+    """An unfinished document read blocks a swap only in flight. A background poll cannot block even then, nor can an
+    owner's question how the swap is going (answered 403 here, where nobody was given the right to update)."""
+    member_add(http_app.environment.C.state, ALICE["Tailscale-User-Login"], "owner")
     sending, release = threading.Event(), threading.Event()
 
     class HeldAnswer(composition.Handler):
@@ -173,8 +179,11 @@ def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_a
             now = 1000
         finally:
             release.set()
-        assert response(client, b"")[0] == 200
-        assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+        assert response(client, b"")[0] == status
+        if status == 200:  # a refusal closes its connection
+            assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+        else:
+            finished(client)
         now = 1020
         assert activity.snapshot() == (1020, 50, False)
     assert not run.errors
@@ -503,6 +512,28 @@ def patient_for(monkeypatch, seconds, rate):
     monkeypatch.setattr(composition, "Handler", Patience)
 
 
+def held_clock(monkeypatch):
+    """Let the server's time limits run on a clock that only the test moves: a call moves it on by so many seconds."""
+    now, looks, seen = [1000.0], [], [0]
+
+    def monotonic():
+        """The test's time; the server looks at it before each time it waits for the client."""
+        looks.append(now[0])
+        return now[0]
+
+    monkeypatch.setattr(pace, "time", SimpleNamespace(monotonic=monotonic))
+
+    def pass_seconds(seconds):
+        """So many seconds go by while the server, which has taken what was sent before, waits for more."""
+        until = time.monotonic() + 10
+        while len(looks) == seen[0] and time.monotonic() < until:
+            time.sleep(0.002)
+        seen[0] = len(looks)
+        now[0] += seconds
+
+    return pass_seconds
+
+
 @pytest.mark.parametrize("part", ["request line", "headers", "body"])
 def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
     """A client that sends a byte before each wait of the socket runs out does not keep its connection for as long as
@@ -528,23 +559,27 @@ def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
 def test_the_wait_for_the_next_request_does_not_count_against_it(http_app, monkeypatch):
     """A kept connection may be idle for the socket's time limit; the request that then begins has a limit of its own,
     although both together last longer than one."""
-    patient_for(monkeypatch, 5, 1 << 16)
+    patient_for(monkeypatch, 300, 1 << 16)
+    pass_seconds = held_clock(monkeypatch)
     asked = req("GET", "/api/version", headers=ALICE)
     listener = composition.listen(http_app.web)
     assert not isinstance(listener, StartupRefused)
     address = listener.server_address[:2]
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         assert response(client, asked)[0] == 200
-        time.sleep(2.8)
+        pass_seconds(200)
         client.sendall(asked[:20])
-        time.sleep(2.8)
-        assert response(client, asked[20:])[0] == 200
+        pass_seconds(200)
+        client.sendall(asked[20:30])
+        pass_seconds(0)
+        assert response(client, asked[30:])[0] == 200
     assert not run.errors
 
 
 def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
     """A body has the time the slowest rate served gives its size, beyond the socket's time limit."""
-    patient_for(monkeypatch, 2, 20)
+    patient_for(monkeypatch, 60, 1)
+    pass_seconds = held_clock(monkeypatch)
     whole = req("GET", "/api/version", b" " * 80, ALICE)
     listener = composition.listen(http_app.web)
     assert not isinstance(listener, StartupRefused)
@@ -552,7 +587,7 @@ def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         client.sendall(whole[:-80])
         for i in range(0, 80, 8):
-            time.sleep(0.3)
+            pass_seconds(10)
             client.sendall(whole[-80:][i : i + 8])
         assert response(client, b"")[0] == 200
     assert not run.errors
@@ -1023,3 +1058,52 @@ def test_no_packaged_read_runs_for_a_path_the_access_table_does_not_declare(http
             assert response(client, raw)[2] == {"served": "/api/version"}
         assert asked == ["/api/version"]
     assert not run.errors
+
+
+def whole_answer(address, headers):
+    """Every byte the server sends to one read of /api/version on a connection it closes."""
+    with socket.create_connection(address[:2], timeout=CLIENT_SECONDS) as client:
+        client.sendall(req("GET", "/api/version", headers={**ALICE, **headers, "Connection": "close"}))
+        with client.makefile("rb") as sent:
+            return sent.read()
+
+
+def test_the_headers_of_an_answer_follow_its_status(http_app, tmp_path):
+    """What a cache or a download would use goes out with a success alone, If-None-Match is about a success too, a
+    challenge comes with a 401 alone, a body is packed only where its route says so, and a file that breaks off once its
+    answer has begun ends the connection: no second answer, which would be read as the next request's."""
+    cut = tmp_path / "cut.pdf"
+    cut.write_bytes(b"%PDF" * 100)
+    broken = FileBody(cut)
+    cut.write_bytes(b"%PDF")
+    extras = {"cache": "private, max-age=9", "etag": '"a"', "disposition": "attachment"}
+    answers = [
+        Reply(200, b"x" * 2000, "image/png", **extras),
+        Reply(404, b"x" * 2000, "image/png", **extras),
+        Reply(404, b"x", "image/png"),
+        Reply(200, b"x", "image/png"),
+        Reply(200, b"", "application/pdf", file=broken),
+    ]
+    http_app.environment.C = replace(http_app.environment.C, max_connections=None)
+    routes = RouteRegistry(RouteBundle(get=(lambda _request: answers.pop(0),)))
+    listener = composition.listen(replace(http_app.web, routes=routes))
+    assert not isinstance(listener, StartupRefused)
+    with running_listener(listener) as run:
+        ask = {"Accept-Encoding": "gzip"}
+        found = whole_answer(listener.server_address, ask)
+        missing = whole_answer(listener.server_address, {**ask, "If-None-Match": '"a"'})
+        plain_missing, picture = (whole_answer(listener.server_address, ask) for _ in range(2))
+        cut_off = whole_answer(listener.server_address, ask)
+    assert not run.errors
+    assert found.startswith(b"HTTP/1.1 200 ") and found.endswith(b"\r\n\r\n" + b"x" * 2000)
+    for line in (b"Cache-Control: private, max-age=9", b'ETag: "a"', b"Content-Disposition: attachment"):
+        assert line in found and line not in missing
+    assert missing.startswith(b"HTTP/1.1 404 ")
+    assert b"Cache-Control: private, max-age=600" in picture
+    for refused in (missing, plain_missing):
+        assert b"Cache-Control: no-store" in refused
+    for sent in (found, missing, picture):
+        assert not any(name in sent for name in (b"WWW-Authenticate", b"Content-Encoding", b"Vary"))
+    assert cut_off.startswith(b"HTTP/1.1 200 ") and cut_off.count(b"HTTP/1.1") == 1
+    with pytest.raises(ValueError, match="closed file"):
+        next(broken.pieces(1))

@@ -18,6 +18,7 @@ next state at once.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
 from typing import Any, ClassVar, Literal, TypeAlias, TypeGuard, TypeVar, get_args
@@ -107,10 +108,17 @@ class Claim:
         return claim_unexpired(self.until, now)
 
 
+# Twice the longest claim (claims/input.py CLAIM_TTL_MAX). A claim that would last longer was timed by a clock that ran
+# ahead and was set right since.
+CLAIM_REACH_S = 4 * 3600
+
+
 def claim_unexpired(until: object, now: float) -> bool:
     """The one expiry rule of a claim: is `until` (a stored claim_until) a JSON number of epoch seconds after epoch
-    `now`? Epoch seconds are independent of timezone; a missing or non-numeric claim_until has lapsed."""
-    return is_num(until) and until > now
+    `now`, and no further ahead than CLAIM_REACH_S? Epoch seconds are independent of timezone; a missing or
+    non-numeric claim_until has lapsed, and one without a finite end holds."""
+    # Compared and not subtracted: a stored integer may be larger than any float.
+    return is_num(until) and until > now and (until <= now + CLAIM_REACH_S or until == math.inf)
 
 
 CLAIM_SHAPES: Shapes = {

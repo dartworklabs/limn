@@ -1,9 +1,10 @@
 """The boxes of a page that LaTeX's graphics made larger, smaller or turned, such as a \\resizebox and a \\rotatebox
-(docs/adr/0107-lines-by-reading-order.md). SyncTeX does not see the change: what such a box holds is recorded as it was
-before it. Only the size of the box around it is that of the page, and the two sizes tell the change."""
+(docs/adr/0107-lines-by-reading-order.md), and those that Japanese text is set down the page in. SyncTeX does not see the
+change: what such a box holds is recorded as it was before it. Only the size of the box around it is that of the page, and
+the two sizes tell the change."""
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from limn.platform.page_nodes import Node, PageRecord
 
@@ -13,6 +14,7 @@ NEAR = 1.0  # points two sizes that are the same differ at most
 SAME_SCALE = 0.03  # the scales told by the two sides of a box differ at most, as a share
 EXACT = 0.2  # points the sides that a turn tells differ from those of its box at most
 SQUARE = 0.01  # the squares of a turn's sine and cosine are together 1, more or less
+INCH = 72.0  # points TeX's zero stands from the page's left and top edges
 SINE_MIN = 0.08  # a turn by less moves no word off its row; the box may as well have been raised a little
 
 
@@ -30,7 +32,8 @@ class Area:
 class Turned:
     """A box whose text was changed. `box`: the box around it, as it stands on the page; `held`: the box that holds the
     text, whose start on its baseline is where the change leaves it; what stands (x, y) from there by the record, y down,
-    stands (xx * x + xy * y, yx * x + yy * y) from there on the page."""
+    stands (xx * x + xy * y, yx * x + yy * y) from there on the page. `begin`: where on the page that start is, None where it
+    is recorded."""
 
     box: Node
     held: Node
@@ -38,6 +41,7 @@ class Turned:
     xy: float
     yx: float
     yy: float
+    begin: tuple[float, float] | None = None
 
     @property
     def size(self) -> float:
@@ -53,10 +57,11 @@ class Turned:
     def undone(self, area: Area) -> Area:
         """Where area would be had the text not been changed."""
         size = self.xx * self.yy - self.xy * self.yx
+        left, top = self.begin or (self.held.h, self.held.v)
         corners: list[tuple[float, float]] = []
         for right in (area.left, area.right):
             for down in (area.top, area.bottom):
-                x, y = right - self.held.h, down - self.held.v
+                x, y = right - left, down - top
                 corners.append(((self.yy * x - self.xy * y) / size, (self.xx * y - self.yx * x) / size))
         across, along = [x for x, _ in corners], [y for _, y in corners]
         h, v = self.held.h, self.held.v
@@ -146,8 +151,37 @@ def _turned(box: Node, ends: Mapping[int, float]) -> Turned | None:
     return None
 
 
+def _lies_in(held: Node, box: Node) -> bool:
+    """Whether held is recorded where box is, wholly in it, as what an ordinary box holds."""
+    across = box.h - EXACT <= held.h and held.h + held.w <= box.h + box.w + EXACT
+    return across and box.v - box.up - EXACT <= held.v - held.up and held.v + held.down <= box.v + box.down + EXACT
+
+
+def _set_down(box: Node) -> Turned | None:
+    """The change of a column that is set from the top of the page down, the next one to the left of it, None for any other
+    box: what it holds is recorded as rows of a text as wide as the page is high. LuaTeX puts such a text in a box of the
+    other two sizes at one place, and records that place as high above the page as the box is wide; pTeX records it as it
+    turned the page, as far from its zero down as it is from there to the left. What lies in its box by the record was
+    not turned."""
+    if box.kind != "[" or box.w <= SIZE_MIN:
+        return None
+    for held in box.kids:
+        if held.kind != "[" or held.w <= SIZE_MIN or abs(held.up + held.down - box.w) > EXACT:
+            continue
+        alone = len(box.kids) == 1 and abs(held.w - box.up - box.down) <= EXACT and abs(held.h - box.h) <= EXACT
+        if alone and abs(held.v - box.v + box.w) <= EXACT:
+            begin = box.h + box.w, box.v
+        elif abs(held.v - INCH - (INCH - box.h)) <= EXACT and not _lies_in(held, box):
+            begin = box.h, held.h
+        else:
+            continue
+        page = replace(box, v=begin[1] + held.w, up=held.w, down=0.0, late=False)
+        return Turned(page, held, 0.0, -1.0, 1.0, 0.0, begin)
+    return None
+
+
 def turned_boxes(record: PageRecord) -> dict[int, Turned]:
     """The changed boxes of a page by the number (Node.at) of the box that holds the text of each."""
     ends = _ends(record)
-    found = (_turned(node, ends) for node in record.nodes)
+    found = (_turned(node, ends) or _set_down(node) for node in record.nodes)
     return {turned.held.at: turned for turned in found if turned is not None}

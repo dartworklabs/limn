@@ -482,6 +482,13 @@ class RealBuild(Base):
             self.assertEqual(gone["via"], "text", gone)
             self.assertNotEqual((gone["raw_lo"], gone["raw_hi"]), (before["raw_lo"], before["raw_hi"]))
 
+    def forget_the_source(self, build, text):
+        """Make build one from before builds kept what they read, of a manuscript that is text and older than it: SyncTeX
+        at the points of a box is then all there is to go by."""
+        (build / built_source.SOURCE_NAME).unlink()
+        self.main.write_text(text, encoding="utf-8")
+        os.utime(self.main, (1, 1))
+
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_one_word_on_the_last_printed_line_of_a_paragraph_is_found(self):
         """SyncTeX names a word alone on the last printed line of its paragraph by the line that ended the paragraph: in
@@ -501,6 +508,12 @@ class RealBuild(Base):
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
                     self.assertNotIn("error", answer)
                     self.assertEqual((self.raw_lines(answer), answer["warn"]), ([word], ""))
+        self.forget_the_source(build, ONE_WORD_ENDS)
+        for word in ("in.", "quagga.", "on.", "at"):
+            with self.subTest(word=word, record=False):
+                (at,) = [w for w in printed if w.text == word]
+                box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
+                self.assertEqual(self.raw_lines(pick({"page": 1, **box, "pdf_build": build.name})), [word])
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_box_over_two_items_holds_the_short_one_its_points_miss(self):
@@ -546,6 +559,10 @@ class RealBuild(Base):
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
                     self.assertNotIn("error", answer)
                     self.assertIn(answer["warn"], warnings, (answer["lo"], answer["hi"]))
+        self.forget_the_source(build, APART)
+        box = {"x0": first.left - 1, "y0": first.top - 1, "x1": last.right + 1, "y1": first.bottom + 1}
+        answer = pick({"page": 1, **box, "pdf_build": build.name})
+        self.assertIn(answer["warn"], {split % (left, right), split % (right, left)})
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):

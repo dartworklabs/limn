@@ -228,7 +228,6 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
         first = len(line) - len(line.lstrip())
         if operands is not None and first == len(line):
             operands.remaining -= 1  # A blank input line contributes the control token \par.
-            operands.skip_space = True
             if not operands.remaining:
                 operands = None
             continue
@@ -407,21 +406,16 @@ def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], 
 
     A place is a run of lines outside chosen that each hold a weighed word as a word of its own (holds_word), as
     by_text grows its answer; a run that reaches into chosen is cut where chosen starts and ends, so a heading right
-    below the answer's heading is a place of its own. It is about as good when its score, one line on each side outside
-    chosen included as score_range measures, is less than SPLIT_MARGIN below score. Of several, the best scoring and
-    then the first. Words inside longer words (Ambergris Voles) make no place: the warning would doubt a right answer on
-    a coincidence of letters. by_text breaks a tie by nearness to SyncTeX's line, which says little when that line
-    holds none of the words (\\maketitle): a name repeated in a sentence is then as good a place as the \\author
-    line."""
+    below the answer's heading is a place of its own. It is about as good when the share of the words' weight it holds
+    is less than SPLIT_MARGIN below score. Of several, the best scoring and then the first. Words inside longer words
+    (Ambergris Voles) make no place: the warning would doubt a right answer on a coincidence of letters. by_text breaks
+    a tie by nearness to SyncTeX's line, which says little when that line holds none of the words (\\maketitle): a name
+    repeated in a sentence is then as good a place as the \\author line."""
     if not tw:
         return None
     total = sum(w for _, w in tw)
 
-    def outside(number: int) -> bool:
-        """Whether line number (1-based) lies outside chosen."""
-        return number < chosen[0] or number > chosen[1]
-
-    held = [outside(n) and any(holds_word(t, ln) for t, _ in tw) for n, ln in enumerate(lines, 1)]
+    held = [not chosen[0] <= n <= chosen[1] and any(holds_word(t, ln) for t, _ in tw) for n, ln in enumerate(lines, 1)]
     best: tuple[float, int] | None = None
     start = 0
     while start < len(held):
@@ -431,11 +425,10 @@ def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], 
         end = start
         while end + 1 < len(held) and held[end + 1]:
             end += 1
-        lo, hi = start + 1, end + 1
-        blob = " ".join(lines[n - 1] for n in range(max(1, lo - 1), min(len(lines), hi + 1) + 1) if outside(n))
+        blob = " ".join(lines[start : end + 1])
         found = sum(w for t, w in tw if holds_word(t, blob)) / total
         if score - found < SPLIT_MARGIN and (best is None or found > best[0]):
-            best = (found, lo)
+            best = (found, start + 1)
         start = end + 1
     return None if best is None else best[1]
 
