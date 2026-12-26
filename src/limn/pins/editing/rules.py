@@ -39,6 +39,7 @@ from limn.pins.pages import PAGE_FIELDS, page_fields_kept
 from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
 from limn.pins.verdict import verdict_of
+from limn.platform.text import is_text
 from limn.platform.values import is_finite_num, is_int
 
 # A line re-placement replaces these fields as a whole; unnamed fields are dropped (a figure pin's el too).
@@ -158,8 +159,6 @@ class LinePlace:
             raise ValueError("line place contains fields outside its location")
         if "frac" in named and "frac" not in fields:
             raise ValueError("a named frac requires replacement coordinates")
-        if not isinstance(pages, bool):
-            raise ValueError("line place pages must be true or false")
         if counted_in is not None and not is_finite_num(counted_in):
             raise ValueError("line place counted_in must be a finite number")
         if not pages and fields.keys() & set(PAGE_FIELDS):
@@ -318,11 +317,7 @@ class EditRequest:
 
     def __post_init__(self) -> None:
         """Reject locally invalid edit fields even when a caller bypasses the HTTP parser."""
-        if self.suggest is not None and not isinstance(self.suggest, (Suggestion, RemoveSuggestion)):
-            raise ValueError("suggest must set or remove a suggested edit")
-        if not isinstance(self.verdict_sent, bool):
-            raise ValueError("verdict_sent must be a boolean")
-        if not isinstance(self.sent_null, frozenset) or not self.sent_null <= NULLABLE_TARGETS:
+        if not self.sent_null <= NULLABLE_TARGETS:
             raise ValueError("sent_null names target fields")
         values: dict[str, object] = {
             "loc": self.place,
@@ -336,27 +331,23 @@ class EditRequest:
             raise ValueError("a field sent as null carries no value")
         if self.base_rev is not None and not is_int(self.base_rev):
             raise ValueError("base_rev must be an integer")
-        if self.note is not None and (not isinstance(self.note, str) or len(self.note) > NOTE_MAX):
+        if self.note is not None and (not is_text(self.note) or len(self.note) > NOTE_MAX):
             raise ValueError("note must be a short string")
         if self.note_append is not None and (
-            not isinstance(self.note_append, str)
-            or not self.note_append.strip()
-            or len(self.note_append) > NOTE_APPEND_MAX
+            not is_text(self.note_append) or not self.note_append.strip() or len(self.note_append) > NOTE_APPEND_MAX
         ):
             raise ValueError("note_append must be a short nonblank string")
-        if self.place is not None and not isinstance(self.place, (LinePlace, RegionPlace, UnreadLoc)):
-            raise ValueError("place must be a pin location or an unread loc")
         if any(value is not None and not is_int(value) for value in (self.lo, self.hi)):
             raise ValueError("lo and hi must be integers")
         if self.scope is not None and not is_scope(self.scope):
             raise ValueError("scope must name a range level")
-        if self.kind is not None and (not isinstance(self.kind, str) or len(self.kind) > KIND_MAX):
+        if self.kind is not None and (not is_text(self.kind) or len(self.kind) > KIND_MAX):
             raise ValueError("kind must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
     def reshapes(self) -> bool:
@@ -902,19 +893,13 @@ class AddRequest:
         """Keep an internally constructed add's place and local fields in the same shapes as parsed input."""
         if self.idem is not None and not is_idem(self.idem):
             raise ValueError("idem must be an idempotency key")
-        if self.suggest is not None and not isinstance(self.suggest, Suggestion):
-            raise ValueError("suggest must be a suggested edit")
-        if self.verdict is not None and not isinstance(self.verdict, (str, NonStringVerdict)):
-            raise ValueError("verdict must be the string sent or NonStringVerdict")
-        if not isinstance(self.place, (LinePlace, RegionPlace)):
-            raise ValueError("place must be a pin location")
-        if not isinstance(self.note, str) or len(self.note) > NOTE_MAX:
+        if not is_text(self.note) or len(self.note) > NOTE_MAX:
             raise ValueError("note must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
 

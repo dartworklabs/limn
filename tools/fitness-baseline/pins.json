@@ -39,7 +39,7 @@
   },
   "pins/editing/rules.py": {
     "role-imports": 7,
-    "isinstance": 50,
+    "isinstance": 32,
     "primitive": 76
   },
   "pins/editing/service.py": {
@@ -62,7 +62,7 @@
   },
   "pins/lifecycle/rules.py": {
     "role-imports": 1,
-    "isinstance": 8,
+    "isinstance": 2,
     "primitive": 26
   },
   "pins/lifecycle/service.py": {
@@ -221,7 +221,7 @@
   },
   "pins/suggestion.py": {
     "role-unknown": 1,
-    "isinstance": 4
+    "isinstance": 2
   },
   "pins/thread.py": {
     "role-unknown": 1,

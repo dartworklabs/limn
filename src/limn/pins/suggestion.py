@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
-from limn.pins.model import is_object
+from limn.pins.model import is_object, is_texts
 from limn.platform.text import without_mark
 
 # What a stored suggestion's lines say now (GET /api/pins `suggest_state`): replace them (ready), leave them because
@@ -34,7 +34,7 @@ class Suggestion:
     def __post_init__(self) -> None:
         """Reject a value the stored form cannot mean: a base or text that is not a string, or that still holds a
         carriage return (the parsers remove every one)."""
-        if not (isinstance(self.base, str) and isinstance(self.text, str)):
+        if not is_texts([self.base, self.text]):
             raise ValueError("a suggestion's base and text are strings")
         if "\r" in self.base or "\r" in self.text:
             raise ValueError("a suggestion's base and text hold no carriage return")

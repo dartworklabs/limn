@@ -964,8 +964,9 @@ class FileAbsent:
 
 
 def tex_lines(file: ManuscriptFile) -> list[str]:
-    """Read checked manuscript lines; raw paths cannot reach this content sink."""
-    if not isinstance(file, ManuscriptFile):
+    """Read checked manuscript lines; raw paths, and anything that only looks like a ManuscriptFile, cannot reach this
+    content sink."""
+    if type(file) is not ManuscriptFile:
         raise TypeError("manuscript reads require file_in_tree capability")
     return file.snapshot()[0]
 
