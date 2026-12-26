@@ -115,7 +115,7 @@ curl -s -H "Authorization: Bearer $LIMN_TOKEN" <base>/pins.md
 curl -s -X POST -H "Authorization: Bearer $LIMN_TOKEN" -H 'Content-Type: application/json' \
   -d '{"reply": "…", "ref": "PR #12"}' <base>/api/pins/3/close
 # 서버 머신의 에이전트: 소유자가 limn token create <인스턴스> --save 로 둔 토큰 파일을 요청 때마다 읽는다
-curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" http://127.0.0.1:<port>/pins.md
+curl -s --noproxy '*' -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" http://127.0.0.1:<port>/pins.md
 ```
 
 ### 토큰

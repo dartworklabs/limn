@@ -592,8 +592,10 @@ limn member remove paper2 <로그인>
 ```bash
 limn token create paper2 --name local --save   # ~/.config/limn/paper2.token 에 쓴다(0600). 토큰은 찍지 않는다
 limn token path paper2                          # 경로만 찍는다
-curl -s -H "Authorization: Bearer $(cat ~/.config/limn/paper2.token)" http://127.0.0.1:<PORT>/pins.md   # 에이전트 쪽
+curl -s --noproxy '*' -H "Authorization: Bearer $(cat ~/.config/limn/paper2.token)" http://127.0.0.1:<PORT>/pins.md   # 에이전트 쪽
 ```
+
+`--noproxy '*'` 가 없으면 셸의 `http_proxy` 가 가리키는 프록시가 토큰이 든 요청을 받는다. `limn token create --save` 와 `limn snippet` 이 찍는 이 머신의 줄에도 들어 있다.
 
 | 규칙 | 내용 |
 | --- | --- |

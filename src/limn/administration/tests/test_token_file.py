@@ -16,6 +16,7 @@ Run: uv run pytest -q src/limn/administration/tests/test_token_file.py
 import errno
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -917,6 +918,28 @@ entry()
                     env=dict(os.environ, HOME=str(self.box.home)),
                 )
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
+
+    def test_the_printed_lines_for_this_machine_give_no_proxy_the_token(self):
+        """An agent copies them into a shell whose http_proxy names a company's proxy: curl would send it the request with
+        the token in it, also one to 127.0.0.1."""
+        if not shutil.which("git") or not shutil.which("curl"):
+            self.skipTest("git or curl is not installed")
+        saved = self.limn("token", "create", "paper", "--save").stderr
+        snippet = self.limn("snippet", "paper").stdout
+        lines = [line for text in (saved, snippet) for line in re.findall(r"curl [^`\n]*pins\.md", text)]
+        local = [line.replace("<base>", "http://127.0.0.1:9") for line in lines if "Bearer $(cat " in line]
+        self.assertEqual(len(local), 2, lines)
+        for line in local:
+            with self.subTest(line=line), socket.create_server(("127.0.0.1", 0)) as proxy:
+                env = dict(os.environ, http_proxy="http://127.0.0.1:%d" % proxy.getsockname()[1], no_proxy="")
+                env.pop("NO_PROXY", None)
+                command = line.replace("curl ", "curl -m 2 ", 1)
+                subprocess.run(
+                    ["bash", "-c", command], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False
+                )
+                proxy.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    proxy.accept()
 
     def test_start_stops_waiting_at_a_401(self):
         """`limn start` with AGENT_LOOPBACK=0 and no token: warns at the 401 instead of waiting out LIMN_WAIT, which asks the
