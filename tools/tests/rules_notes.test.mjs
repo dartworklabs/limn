@@ -6,7 +6,13 @@ import { findTerms, pinHits, unfinishedTerms } from '../../src/limn/viewer/js/pi
 import { searchFold } from '../../src/limn/viewer/js/platform/text-fold.ts';
 import { holds, pulled } from './viewer_rules.mjs';
 
-const { keptRegion, mentionResolve, mentionShift } = pulled(['keptRegion', 'mentionResolve', 'mentionShift']);
+const { keptRegion, kindFor, mentionResolve, mentionShift, quoteDrag } = pulled([
+  'keptRegion',
+  'kindFor',
+  'mentionResolve',
+  'mentionShift',
+  'quoteDrag',
+]);
 const PEOPLE = [
   { login: 'alice@example.com', name: 'Alice Kim' },
   { login: 'al@example.com', name: 'Alice Lee' },
@@ -186,4 +192,57 @@ test('a drag over lines of one column keeps the box of those lines, and one over
   assert.equal(keptRegion(region, choice(columns[0])), region);
   assert.equal(keptRegion(region, { mode: 'box', text: choice(...columns).text }), region);
   assert.equal(keptRegion(region, undefined), region);
+});
+test('the range a person picks names the kind the pin is stored with', () => {
+  const KINDS = [
+    [null, 'figure', null],
+    ['env', 'figure', 'env:figure'],
+    ['env2', 'table*', 'env:table*'],
+    ['env', null, 'env:?'],
+    ['block', 'code', 'md:code'],
+    ['block', null, 'md:paragraph'],
+    ['section', null, 'md:section'],
+    ['indent', null, 'indent'],
+    ['para', null, 'paragraph'],
+    ['exact', null, 'lines'],
+  ];
+  for (const [scope, env, kind] of KINDS) assert.equal(kindFor(scope, env), kind, `${scope} ${env}`);
+});
+test('the words a pin was drawn over are shown again only on its own build and where its mark still is', () => {
+  const pin = {
+      via: 'synctex',
+      kind: 'paragraph',
+      lo: 1,
+      hi: 2,
+      quote: 'some words',
+      page: 3,
+      frac: [0.4, 0.4, 0.2, 0.1],
+      pdf_build: 'b1',
+    },
+    mark = (x, y, page = 3) => [{ page, frac: [x, y, 0.1, 0.1] }],
+    drag = { page: 3, frac: pin.frac };
+  assert.deepEqual(quoteDrag(pin, [], 'b1'), drag);
+  for (const [x, y] of [
+    [0.4, 0.4],
+    [0.31, 0.4],
+    [0.59, 0.4],
+    [0.4, 0.31],
+    [0.4, 0.49],
+  ])
+    assert.deepEqual(quoteDrag(pin, mark(x, y), 'b1'), drag, `a mark at ${x}, ${y}`);
+  for (const [x, y] of [
+    [0.29, 0.4],
+    [0.61, 0.4],
+    [0.4, 0.29],
+    [0.4, 0.51],
+  ])
+    assert.equal(quoteDrag(pin, mark(x, y), 'b1'), null, `a mark at ${x}, ${y}`);
+  assert.equal(quoteDrag(pin, mark(0.4, 0.4, 2), 'b1'), null);
+  assert.equal(quoteDrag(pin, [], 'b2'), null);
+  assert.equal(quoteDrag({ ...pin, pdf_build: '' }, [], ''), null);
+  assert.equal(quoteDrag({ ...pin, page: 0 }, [], 'b1'), null);
+  for (const other of [{ quote: ' ' }, { via: '' }, { el: 'fig1' }, { kind: 'section' }])
+    assert.equal(quoteDrag({ ...pin, ...other }, [], 'b1'), null, JSON.stringify(other));
+  for (const frac of [null, [0.4, 0.4, 0, 0.1], [0.4, 0.4, 0.2, 0]])
+    assert.equal(quoteDrag({ ...pin, frac }, [], 'b1'), null);
 });
