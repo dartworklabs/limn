@@ -1,7 +1,7 @@
 {
   "revisions/answer.py": {
     "role-imports": 2,
-    "isinstance": 5
+    "isinstance": 4
   },
   "revisions/core.py": {
     "role-unknown": 1,
@@ -9,7 +9,7 @@
   },
   "revisions/execution.py": {
     "role-unknown": 1,
-    "isinstance": 17
+    "isinstance": 16
   },
   "revisions/http.py": {
     "role-imports": 1

@@ -23,6 +23,7 @@ from typing import BinaryIO, NamedTuple, TypeAlias, final
 from limn.builds import (
     artifacts as build,
     built_source,
+    engine_ask_parse,
     holds,
     mistake_parse,
     png,
@@ -54,6 +55,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.engine_ask_parse import EngineName, magic_pdf_mode
 from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex, synctex_pieces
@@ -256,14 +258,9 @@ PLAIN_SWITCHES = ("-pdf", "-synctex=1", "-interaction=nonstopmode")
 # recorder file where the build does not look for them.
 PDF_UNLESS_CHOSEN = "unless ($pdf_mode) { $pdf_mode = %d; } $dvi_mode = $hnt_mode = $postscript_mode = $xdv_mode = 0;"
 OUTPUT_HERE = "$out_dir = $aux_dir = $out2_dir = $jobname = '';"
-# An editor's engine line among the main file's first MAGIC_LINES lines - "% !TEX program = xelatex" (TeXShop, TeXworks,
-# TeXstudio, LaTeX Workshop; "TS-program" too) - and the $pdf_mode and latexmk switch each engine it names means.
-# The line names the engine by its whole value, up to a % comment: "xelatex-dev" is not "xelatex". Only the first
-# MAGIC_HEAD bytes of the file are read, whatever its size.
-MAGIC_LINES = 20
+# Only the first MAGIC_HEAD bytes of the main file are read for its engine line (magic_pdf_mode), whatever its size, and the
+# latexmk switches of each $pdf_mode it can name.
 MAGIC_HEAD = 64 * 1024
-_MAGIC_PROGRAM = re.compile(r"\s*%\s*!\s*TeX\s+(?:TS-)?program\s*=(.*)", re.IGNORECASE)
-MAGIC_MODES = {"pdflatex": 1, "lualatex": 4, "xelatex": 5}
 # -pdfxe leaves an $xdv_mode a machine's rc set; -xdv- turns it off, as -pdf and -pdflua do themselves.
 MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-xdv-")}
 # The system rc such a build runs latexmk with (latexmk_env): it reads the machine's and the manuscript's rc files as
@@ -294,15 +291,6 @@ def _project_rc(D: BuildDoc) -> Path | None:
     return dict(_rc_paths(D)).get("project")
 
 
-def magic_pdf_mode(text: str) -> int | None:
-    """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
-    line, or an engine Limn does not build with."""
-    for line in split_lines(text.removeprefix("\ufeff"))[:MAGIC_LINES]:
-        if (found := _MAGIC_PROGRAM.match(line)) is not None:
-            return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
-    return None
-
-
 def _head_text(f: Path, size: int) -> str | None:
     """f's whole lines within its first size bytes as text (bytes that are not UTF-8 replaced) when it is a plain file
     - a link to one counts, a folder, FIFO or device does not and is never read - else None. A line the limit cuts is
@@ -331,6 +319,14 @@ def magic_mode(D: BuildDoc) -> int | None:
     same engine."""
     text = _head_text(D.out / D.main.name, MAGIC_HEAD)
     return magic_pdf_mode(text) if text is not None else None
+
+
+def asked_engine(main: str, rc: str) -> EngineName | None:
+    """The engine a manuscript asks for by the text of its main file and of the latexmkrc latexmk reads in that file's
+    folder ("" without one), as its build here would choose it but for what only Perl can read in the rc
+    (engine_ask_parse). None when neither says anything; the build is pdfLaTeX's then. Pure."""
+    runs = warm.tool_names([rc])["pdflatex"]
+    return engine_ask_parse.asked_engine(magic_pdf_mode(main), engine_ask_parse.rc_pdf_mode(rc), runs)
 
 
 def after_rc(mode: int) -> str:

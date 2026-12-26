@@ -1,6 +1,7 @@
 """Comparison snapshot, sandbox, and PDF execution for one revision spec."""
 
 import filecmp
+import math
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
+from typing import Literal
 
 from limn.platform.files import atomic_write
 from limn.revisions import core
@@ -22,6 +24,9 @@ from limn.revisions.core import (
     REVISION_TREE_MAX,
     BuildFailure,
     ComparisonBuilt,
+    ComparisonEngine,
+    FontsMissing,
+    LuaNeeded,
     RevisionSpec,
     StepFailed,
 )
@@ -36,7 +41,7 @@ from limn.revisions.listing_parse import (
 )
 from limn.revisions.macros import text_macros
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
-from limn.revisions.tex_error_parse import tex_errors
+from limn.revisions.tex_error_parse import MISSING_LETTER, missing_fonts, stopped_early, tex_errors, wanted_engine
 from limn.revisions.unmarked_parse import unmarked_text
 
 SNAPSHOT_READ_MAX = 16 * 1024 * 1024  # bytes of files one git process reads for a snapshot; a larger file is read alone
@@ -117,7 +122,7 @@ INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\(input|include)\{"
 )
 TEX_LACKS_FILE = "LaTeX Error: File `"
-BUILD_SWITCHES = ("-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode")  # latexmk's, for every build here
+ENGINE_SWITCHES: dict[ComparisonEngine, str] = {"pdflatex": "-pdf", "xelatex": "-pdfxe"}  # latexmk's
 UNSETTLED = "needed too many passes"  # latexmk, of a document whose page numbers or index change with every pass
 TEX_LOG_MAX = 8 * 1024 * 1024  # bytes of an engine log read
 
@@ -456,13 +461,12 @@ def revision_compile(
     """Builds the comparison PDF of spec into jobdir/revision.pdf (and jobdir/build.log) inside the bwrap sandbox:
     snapshots of both sides - for a pin scope, old + only its blocks (revision_apply_scope) - with every \\input written
     as latexdiff expands it (spell_inputs), then latexdiff, told the commands text_commands_of finds in the new side's
-    main file (revision_text_commands; the parameter is the seam tests use to force a list), then latexmk with timeout
-    seconds (_diff_and_build). When a run with a list ends in
+    main file (revision_text_commands; the parameter is the seam tests use to force a list), then latexmk with the
+    manuscript's engine, all engine runs within timeout seconds (_diff_and_build). When a run with a list ends in
     diff_failed or compile_failed, it is built once more with plain latexdiff, and a success says so in its warnings
     (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Changed files whose text latexdiff did not
     compare are named in a warning (unmarked_changes). Returns ComparisonBuilt with the warnings
-    to show, or the first step that failed (a StepFailed as before 0.3 - after a fallback, the plain run's - or a
-    ScopeRefusal from the scope step); the worker records either."""
+    to show and the engine, or what failed (after a fallback, the plain run's failure); the worker records either."""
     with tempfile.TemporaryDirectory(prefix="work-", dir=jobdir) as tmp:
         work = Path(tmp)
         failed: BuildFailure | None = revision_snapshot(spec, spec.base, work / "old")
@@ -481,7 +485,7 @@ def revision_compile(
         written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
-        if text_commands and isinstance(built, StepFailed) and built.kind in ("diff_failed", "compile_failed"):
+        if text_commands and built in (StepFailed("diff_failed"), StepFailed("compile_failed")):
             # A comparison that built before issue #162 must not stop building because of the list: a macro judged
             # text whose argument is not costs only the markup inside macros. Once, and only after a run with a list
             # (without one the run was already plain). The answer is cached like any other: a ready one is served
@@ -489,14 +493,15 @@ def revision_compile(
             # failure stored, and a whole commit's failure is built again on the next POST by design (it may be
             # transient); that repeats one extra run for a comparison that does not build either way.
             built = _diff_and_build(spec, work, jobdir, timeout, [], TEXT_COMMANDS_FALLBACK_LOG)
-            if not isinstance(built, StepFailed):
-                built.insert(0, TEXT_COMMANDS_FALLBACK_NOTE)
-        if isinstance(built, StepFailed):
+            if isinstance(built, ComparisonBuilt):
+                built.warnings.insert(0, TEXT_COMMANDS_FALLBACK_NOTE)
+        if not isinstance(built, ComparisonBuilt):
             return built
         unmarked = unmarked_changes(work, spec.main.parent, written)
+    notes = built.warnings
     if unmarked:
-        built = [UNMARKED_FILES_NOTE % shown_names(unmarked), *(note for note in built if note != NO_MARKS_NOTE)]
-    return ComparisonBuilt([COMPARISON_NOTE, *built])
+        notes = [UNMARKED_FILES_NOTE % shown_names(unmarked), *(note for note in notes if note != NO_MARKS_NOTE)]
+    return ComparisonBuilt([COMPARISON_NOTE, *notes], built.engine)
 
 
 def shown_names(names: list[str]) -> str:
@@ -696,11 +701,16 @@ def engine_log(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _latexmk_ran(spec: RevisionSpec, work: Path, args: list[str], deadline: float) -> bool:
-    """Whether latexmk with BUILD_SWITCHES and args came to an end in the comparison's sandbox before deadline
+def build_switches(engine: ComparisonEngine) -> list[str]:
+    """The latexmk switches of every build here: no latexmkrc, no program a manuscript names, no question."""
+    return ["-norc", ENGINE_SWITCHES[engine], "-no-shell-escape", "-interaction=nonstopmode"]
+
+
+def _latexmk_ran(spec: RevisionSpec, work: Path, engine: ComparisonEngine, args: list[str], deadline: float) -> bool:
+    """Whether latexmk with build_switches and args came to an end in the comparison's sandbox before deadline
     (time.monotonic), with or without errors."""
     left = deadline - time.monotonic()
-    match revision_sandbox(work, spec.main.parent, "latexmk", [*BUILD_SWITCHES, *args]):
+    match revision_sandbox(work, spec.main.parent, "latexmk", [*build_switches(engine), *args]):
         case StepFailed():
             return False
         case list() as cmd:
@@ -711,22 +721,24 @@ def _latexmk_ran(spec: RevisionSpec, work: Path, args: list[str], deadline: floa
                     return True
 
 
-def _side_errors(spec: RevisionSpec, work: Path, side: str, passes: int, deadline: float) -> list[str]:
+def _side_errors(
+    spec: RevisionSpec, work: Path, engine: ComparisonEngine, side: str, passes: int, deadline: float
+) -> list[str]:
     """The TeX errors of one side of the comparison (old or new) set alone in the comparison's sandbox. One pass is
     without the bibliography and the contents, which the second one reads. [] also when it cannot be set before
     deadline."""
     main = Path("/work") / side / spec.main
     args = ["-cd", "-g", "-f", "-e", "$max_repeat=%d" % passes, "-jobname=pin_own", main.as_posix()]
-    if not _latexmk_ran(spec, work, args, deadline):
+    if not _latexmk_ran(spec, work, engine, args, deadline):
         return []
     return tex_errors(engine_log(work / side / spec.main.parent / "pin_own.log"))
 
 
-def _build_past_own_errors(spec: RevisionSpec, work: Path, deadline: float) -> list[str]:
+def _build_past_own_errors(spec: RevisionSpec, work: Path, engine: ComparisonEngine, deadline: float) -> list[str]:
     """After a build that stopped at its first error: the errors of the comparison built past them, when the manuscript has
-    every one of them by itself; [] when it has not, or there is no PDF. The new side is asked first (_side_errors); the
-    old side, whose words the comparison shows too, and the second passes only while one is not found. Every build ends
-    before deadline (time.monotonic)."""
+    every one of them by itself; [] when it has not, or there is no whole PDF. The new side is asked first (_side_errors);
+    the old side, whose words the comparison shows too, and the second passes only while one is not found. Every build
+    ends before deadline (time.monotonic)."""
     log = work / "new" / spec.main.parent / "pin_revision.log"
     own: set[str] = set()
     asks = iter((("new", 1), ("old", 1), ("new", 2), ("old", 2)))
@@ -736,27 +748,139 @@ def _build_past_own_errors(spec: RevisionSpec, work: Path, deadline: float) -> l
             side, passes = next(asks, ("", 0))
             if not side:
                 return False
-            own.update(_side_errors(spec, work, side, passes, deadline))
+            own.update(_side_errors(spec, work, engine, side, passes, deadline))
         return True
 
     first = tex_errors(engine_log(log))[:1]
-    if not first or not are_own(first) or not _latexmk_ran(spec, work, ["-g", "-f", "pin_revision.tex"], deadline):
+    past = ["-g", "-f", "pin_revision.tex"]
+    if not first or not are_own(first) or not _latexmk_ran(spec, work, engine, past, deadline):
         return []
-    errors = tex_errors(engine_log(log))
-    return errors if are_own(errors) else []
+    text = engine_log(log)
+    errors = tex_errors(text)
+    # XeTeX leaves the pages before such an end as a PDF, where pdfTeX leaves none.
+    return errors if not stopped_early(text) and are_own(errors) else []
+
+
+@dataclass(frozen=True)
+class _Typeset:
+    """The comparison's PDF stands beside its pin_revision.tex, set by engine, with what latexmk printed and the notes of
+    how it was set."""
+
+    engine: ComparisonEngine
+    printed: str
+    notes: list[str]
+
+
+@dataclass(frozen=True)
+class _NotTypeset:
+    """An engine gave no comparison to show: why, what latexmk printed, and the engine its first error asks for instead
+    (wanted_engine)."""
+
+    failure: BuildFailure
+    printed: str
+    wants: Literal["xelatex", "lualatex"] | None = None
+
+
+def _clear_outputs(spec: RevisionSpec, work: Path) -> None:
+    """Remove what a run may have left, or a commit may hold, under the names of the comparison's own files, all but its
+    source: it must never pass for a fresh PDF or influence latexmk."""
+    folder = spec.main.parent
+    for stale in chain(
+        (work / "new" / folder).glob("pin_revision.*"),
+        *((work / side / folder).glob("pin_own.*") for side in ("old", "new")),
+    ):
+        if stale.is_file() and stale.name != "pin_revision.tex":
+            stale.unlink()
+
+
+def _typeset(
+    spec: RevisionSpec, work: Path, engine: ComparisonEngine, left_to_tex: bool, deadline: float
+) -> _Typeset | _NotTypeset:
+    """latexmk with engine over the pin_revision.tex in work/new, before deadline (time.monotonic). A build that stops at a
+    TeX error counts when the manuscript has the same errors by itself (_build_past_own_errors), which a note names, as
+    does one whose numbers never settle. Not one that lacks letters for want of a font. left_to_tex: latexdiff left a file
+    to TeX that it did not find."""
+    out = work / "new" / spec.main.parent
+    _clear_outputs(spec, work)
+    cmd = revision_sandbox(
+        work, spec.main.parent, "latexmk", [*build_switches(engine), "-halt-on-error", "pin_revision.tex"]
+    )
+    if isinstance(cmd, StepFailed):
+        return _NotTypeset(cmd, "")
+    ran = core.revision_exec(cmd, work, max(1, math.ceil(deadline - time.monotonic())))
+    if isinstance(ran, StepFailed):
+        return _NotTypeset(ran, "")
+    rc, stdout, stderr = ran
+    printed = (stdout + stderr).decode("utf-8", errors="replace")
+    halted = engine_log(out / "pin_revision.log")
+    notes: list[str] = []
+    if rc != 0:
+        fonts, wants = missing_fonts(halted), wanted_engine(halted)
+        if left_to_tex and TEX_LACKS_FILE in printed:
+            return _NotTypeset(StepFailed("diff_failed"), printed)
+        if UNSETTLED in printed and not tex_errors(halted):
+            notes.append(UNSETTLED_NOTE)
+        elif (
+            wants in (None, engine, "lualatex")
+            and not has_blank_files(work)
+            and (errors := _build_past_own_errors(spec, work, engine, deadline))
+        ):
+            past = engine_log(out / "pin_revision.log")
+            fonts = missing_fonts(past)
+            if fonts and MISSING_LETTER in past:
+                return _NotTypeset(FontsMissing(fonts), printed)
+            more = " …" if len(errors) > OWN_ERRORS_SHOWN else ""
+            notes.append(OWN_ERRORS_NOTE % " / ".join(errors[:OWN_ERRORS_SHOWN]) + more)
+        else:
+            return _NotTypeset(FontsMissing(fonts) if fonts else StepFailed("compile_failed"), printed, wants)
+    pdf = out / "pin_revision.pdf"
+    if not pdf.is_file() or pdf.stat().st_size > REVISION_PDF_MAX:
+        return _NotTypeset(StepFailed("compile_failed"), printed)
+    if not pdf.read_bytes().startswith(b"%PDF-"):
+        return _NotTypeset(StepFailed("invalid_pdf"), printed)
+    return _Typeset(engine, printed, notes)
+
+
+def _typeset_with_its_engine(
+    spec: RevisionSpec, work: Path, left_to_tex: bool, deadline: float
+) -> _Typeset | _NotTypeset:
+    """_typeset with the engine the manuscript is set with.
+
+    A manuscript that asks for XeLaTeX (spec.asked_engine) gets it, and pdfLaTeX when that does not compile. Any other
+    gets pdfLaTeX, and XeLaTeX only when the first error asks for it (wanted_engine): the packages that need it say so
+    themselves, where their names in the source do not tell whether an engine loads them. Of two failures XeLaTeX's is
+    told. A manuscript that asks for
+    LuaLaTeX and that neither sets ends in LuaNeeded. Both runs end before deadline."""
+    asked = spec.asked_engine == "xelatex"
+    tried = _typeset(spec, work, "xelatex" if asked else "pdflatex", left_to_tex, deadline)
+    match tried:
+        case _NotTypeset(failure=StepFailed(kind="compile_failed") | FontsMissing(), wants=wants) if (
+            asked or wants == "xelatex"
+        ):
+            again = _typeset(spec, work, "pdflatex" if asked else "xelatex", left_to_tex, deadline)
+        case _Typeset() | _NotTypeset():
+            again = tried
+    match tried if asked else again, again:
+        case (_, _Typeset() as made):
+            return made
+        case (_NotTypeset(failure=StepFailed(kind="compile_failed"), wants=wants) as told, _) if "lualatex" in (
+            spec.asked_engine,
+            wants,
+        ):
+            return _NotTypeset(LuaNeeded(), told.printed)
+        case (told, _):
+            return told
 
 
 def _diff_and_build(
     spec: RevisionSpec, work: Path, jobdir: Path, timeout: int, text_commands: list[str], log_note: str
-) -> list[str] | StepFailed:
-    """One latexdiff + latexmk run over the snapshots in work, with the extra latexdiff arguments text_commands. On
-    success the PDF is moved to jobdir/revision.pdf and the notes to show after COMPARISON_NOTE are returned (no
-    marked difference, the commands and listings whose change has no mark, then up to 12 warning lines of the final
-    engine log). A build that stops at a TeX error counts when the manuscript has the same errors by itself
-    (_build_past_own_errors), which a note names, as does one whose numbers never settle; otherwise the step that failed,
-    which is diff_failed (its text names a missing file) also when TeX lacks a file after latexdiff did. Either way a run
-    that got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous run's
-    pin_revision.* files first, so a second run starts clean."""
+) -> ComparisonBuilt | BuildFailure:
+    """One latexdiff run over the snapshots in work, with the extra latexdiff arguments text_commands, set by the
+    manuscript's engine (_typeset_with_its_engine). On success the PDF is moved to jobdir/revision.pdf and the notes to
+    show after COMPARISON_NOTE are returned with the engine: no marked difference, the commands and listings whose change
+    has no mark, how it was set, then up to 12 warning lines of the final engine log. Otherwise what failed, which is
+    diff_failed (its text names a missing file) also when TeX lacks a file after latexdiff did. Either way a run that got
+    to latexdiff leaves its log tail, after log_note, in jobdir/build.log."""
     main = spec.main.as_posix()
     head_label = spec.head[:8] + ("+scoped" if spec.scope else "")
     listings = verbatim_environments(tex_sources(work))
@@ -805,41 +929,15 @@ def _diff_and_build(
     if unmarked:
         notes.append(UNMARKED_TEXT_NOTE % shown_names(unmarked))
     out = work / "new" / spec.main.parent
-    # Tracked artifacts (and a previous run's) must never satisfy the fresh-PDF check or influence latexmk.
-    for stale in chain(
-        out.glob("pin_revision.*"), *((work / side / spec.main.parent).glob("pin_own.*") for side in ("old", "new"))
-    ):
-        if stale.is_file():
-            stale.unlink()
     (out / "pin_revision.tex").write_bytes(diff)
-    args = [*BUILD_SWITCHES, "-halt-on-error", "pin_revision.tex"]
-    cmd = revision_sandbox(work, spec.main.parent, "latexmk", args)
-    if isinstance(cmd, StepFailed):
-        return cmd
-    deadline = time.monotonic() + timeout
-    ran = core.revision_exec(cmd, work, timeout)
-    if isinstance(ran, StepFailed):
-        return ran
-    rc, stdout, stderr = ran
-    left_to_tex = "Could not find" in log
-    tex_log = (stdout + stderr).decode("utf-8", errors="replace")
-    log += tex_log
+    made = _typeset_with_its_engine(spec, work, "Could not find" in log, time.monotonic() + timeout)
+    log += made.printed
     atomic_write(jobdir / "build.log", log_note + log[-keep:])
-    pdf = out / "pin_revision.pdf"
-    if rc != 0:
-        if left_to_tex and TEX_LACKS_FILE in tex_log:
-            return StepFailed("diff_failed")
-        if UNSETTLED in tex_log and not tex_errors(engine_log(out / "pin_revision.log")):
-            notes.append(UNSETTLED_NOTE)
-        elif not has_blank_files(work) and (errors := _build_past_own_errors(spec, work, deadline)):
-            more = " …" if len(errors) > OWN_ERRORS_SHOWN else ""
-            notes.append(OWN_ERRORS_NOTE % " / ".join(errors[:OWN_ERRORS_SHOWN]) + more)
-        else:
-            return StepFailed("compile_failed")
-    if not pdf.is_file() or pdf.stat().st_size > REVISION_PDF_MAX:
-        return StepFailed("compile_failed")
-    if not pdf.read_bytes().startswith(b"%PDF-"):
-        return StepFailed("invalid_pdf")
+    match made:
+        case _NotTypeset(failure=failure):
+            return failure
+        case _Typeset(engine=engine, notes=how):
+            notes += how
     # Earlier latexmk passes normally contain unresolved citations. Report the final
     # engine log only, otherwise a successful BibTeX pass looks like a broken PDF.
     final_text = engine_log(out / "pin_revision.log") or log
@@ -848,5 +946,5 @@ def _diff_and_build(
         for line in final_text.splitlines()
         if "Warning:" in line or "undefined" in line or "Missing character:" in line
     ]
-    os.replace(pdf, jobdir / "revision.pdf")
-    return notes + list(dict.fromkeys(warning_lines))[:12]
+    os.replace(out / "pin_revision.pdf", jobdir / "revision.pdf")
+    return ComparisonBuilt(notes + list(dict.fromkeys(warning_lines))[:12], engine)

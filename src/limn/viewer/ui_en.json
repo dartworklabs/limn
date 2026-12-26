@@ -328,7 +328,7 @@
  "reason:change_outside_manuscript": "A file in changes is outside the manuscript folder.",
  "reason:claimed": "Someone else is already working on this pin.",
  "reason:commit_not_recent": "That commit is not one of this document's recent commits.",
- "reason:compile_failed": "The comparison PDF didn't compile (this viewer uses pdfLaTeX). Check the source diff.",
+ "reason:compile_failed": "The comparison PDF didn't compile (this viewer uses pdfLaTeX and XeLaTeX). Check the source diff.",
  "reason:confirm_by_human": "Only a person can confirm. Open the viewer with your tailnet identity and press [Confirm].",
  "reason:confirm_required": "Removing every pin needs the confirmation value in the request body.",
  "reason:conflict": "Someone else changed this pin first. Reload it and try again.",

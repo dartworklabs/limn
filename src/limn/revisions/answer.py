@@ -17,6 +17,8 @@ from limn.revisions.core import (
     DocumentBusy,
     EmptyRange,
     FailureKind,
+    FontsMissing,
+    LuaNeeded,
     NoHistory,
     NoMergeBase,
     NoParent,
@@ -136,20 +138,34 @@ REVISION_FAILURES: dict[FailureKind, tuple[str, str]] = {
         "diff_failed",
     ),
     "compile_failed": (
-        "비교 PDF 컴파일에 실패했습니다. 이 뷰어는 pdfLaTeX를 사용합니다. 소스 변경사항을 확인하세요.",
+        "비교 PDF 컴파일에 실패했습니다. 이 뷰어는 pdfLaTeX와 XeLaTeX를 사용합니다. 소스 변경사항을 확인하세요.",
         "compile_failed",
     ),
     "invalid_pdf": ("비교 PDF 결과가 올바르지 않습니다.", "invalid_pdf"),
 }
 
 
+FONTS_MISSING = "비교 PDF에 쓸 글꼴이 서버에 없습니다: %s. 서버에 글꼴을 설치하거나 소스 변경사항을 확인하세요."
+FONTS_SHOWN = 3  # names in the text; a longer list ends in an ellipsis
+LUA_NEEDED = (
+    "이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요."
+)
+
+
 def revision_failure_text(failure: BuildFailure) -> tuple[str, str]:
-    """(message, API reason) a failed comparison build records: a step's from REVISION_FAILURES, a pin-scoping
-    refusal's from SCOPE_REJECTIONS (the same text its HTTP answer has)."""
-    if isinstance(failure, StepFailed):
-        return REVISION_FAILURES[failure.kind]
-    _, msg, reason = SCOPE_REJECTIONS[type(failure)]
-    return msg, reason
+    """(message, API reason) a failed comparison build records: a step's from REVISION_FAILURES, a missing
+    font by its name, a pin-scoping refusal's from SCOPE_REJECTIONS (the same text its HTTP answer has)."""
+    match failure:
+        case StepFailed(kind=kind):
+            return REVISION_FAILURES[kind]
+        case FontsMissing(fonts=fonts):
+            more = ", …" if len(fonts) > FONTS_SHOWN else ""
+            return FONTS_MISSING % (", ".join(fonts[:FONTS_SHOWN]) + more), "compile_failed"
+        case LuaNeeded():
+            return LUA_NEEDED, "compile_failed"
+        case PinNotInDoc() | ScopeUnreadable() | ScopeMismatch() | UnsafePath() | ScopeUnwritable():
+            _, msg, reason = SCOPE_REJECTIONS[type(failure)]
+            return msg, reason
 
 
 SCOPE_REJECTIONS: dict[type[ScopeRefusal], tuple[int, str, str]] = {
