@@ -208,21 +208,31 @@ def tag_note(
     (none for a new pin): such a tag stays as long as its words do, whoever edits the rest - also `me`, who was called
     by somebody else, and the one of two people of the same first name who was picked then. A tag of `me` that did not
     stand is left out. Someone standing whom people no longer has (taken off the list, with no act on a pin) has no name
-    to look for: every tag of the old note that names nobody standing was theirs, and what it says goes on calling them,
-    and nobody else who has that first name. notify is everyone whose '@name' occurs more
-    often in the new note than in old_note (the note before this edit; empty for a new pin). A typo fix next to an
-    existing '@Bob' tags nobody new, while an edit or note_append that writes '@Bob' again does, even though the note
-    already tagged him. The caller narrows notify with note_mention_targets() - reading the recent events only when
-    notify is not empty."""
+    to look for: what _said_of_gone() finds in the old note goes on calling them, and nobody else who has that first
+    name. notify is everyone whose '@name' occurs more often in the new note than in old_note (the note before this edit;
+    empty for a new pin). A typo fix next to an existing '@Bob' tags nobody new, while an edit or note_append that writes
+    '@Bob' again does, even though the note already tagged him. The caller narrows notify with note_mention_targets() -
+    reading the recent events only when notify is not empty."""
     gone = [lg for lg in standing if lg not in people]
-    theirs = {
-        said for said, pick in _tags(old_note or "", people, standing) if gone and said and not {*pick} & {*standing}
-    }
+    theirs = _said_of_gone(old_note, people, standing, gone)
     named = _tags(note or "", people, (*(hints or ()), *standing))
     called = [lg for said, pick in named for lg in (gone if said in theirs else pick) if lg != me or me in standing]
     counts = Counter(mention_hits(note or "", people, hints, exclude=me))
     before = Counter(mention_hits(old_note or "", people, hints, exclude=me))
     return NoteTags(tuple(dict.fromkeys(called)), [lg for lg in counts if counts[lg] > before[lg] and lg in called])
+
+
+def _said_of_gone(note: str, people: Mapping[str, Row], standing: Sequence[str], gone: Sequence[str]) -> set[str]:
+    """What the tags of a note say that called gone, the people of standing whom people no longer has; empty without any.
+
+    Those are the tags that name nobody now, or say the login of one of gone or its part before the @. Only where there
+    is no such tag is it one that names somebody else who does not stand: a first name that the one gone shared. Beside
+    such a tag it is a call of the person it names (the writer's own name, which calls nobody while they write it)."""
+    if not gone:
+        return set()
+    logins = {word.lower() for login in gone for word in (login, login.split("@")[0])}
+    loose = [(said, pick) for said, pick in _tags(note or "", people, standing) if said and not {*pick} & {*standing}]
+    return {said for said, pick in loose if not pick or said in logins} or {said for said, _ in loose}
 
 
 def note_tags(
