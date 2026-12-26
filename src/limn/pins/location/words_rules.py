@@ -263,6 +263,8 @@ class SureStretch:
         text = self._texts_before(end)
         missing = sum(1 for line in lost if self._texts_before(line) == text)
         for line in range(at + way, at + way * (len(lost) + REACH + 1), way):
+            if not 0 <= line < self._sizes[1]:
+                break
             words = [self._new[j] for j in self._after.get(line, ())]
             if any(word.said and j in self._from for word, j in zip(words, self._after.get(line, ()), strict=True)):
                 break

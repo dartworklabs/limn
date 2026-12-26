@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from limn.builds.queries import position_basis
 from limn.pins.location import position
@@ -372,6 +372,12 @@ def align(rows, first):
     )
 
 
+# Lines of which a small file soon holds several alike: blank, a comment, a structure, one word apart.
+FEW_LINES = st.sampled_from(
+    ["", "a", "b c", "% a", r"\begin{x}", r"\end{x}", "a b c d", "a b x d", "  a", "one two three", "one two six"]
+)
+
+
 class DiffFollow(unittest.TestCase):
     """follow_by_diff: a range of the previous copy carried to the file now, only when the diff can vouch for it."""
 
@@ -403,6 +409,27 @@ class DiffFollow(unittest.TestCase):
         for lo in range(2, n, n // 500):
             self.assertIsNone(position.follow_by_diff(prev, now, lo, lo, diff))
         self.assertLess(time.process_time() - started, cpu_budget(1.0))
+
+    def test_blank_lines_with_nothing_kept_around_them_are_lost(self):
+        """A range that says nothing, in a file of which no line is left, is on no line - whatever is there now."""
+        for prev, now, line in (([""], [], 1), (["", ""], ["b"], 1), (["a", "", "c"], ["x", "y"], 2)):
+            with self.subTest(prev=prev, now=now):
+                self.assertIsNone(position.follow_by_diff(prev, now, line, line))
+
+    def test_a_range_that_begins_with_a_blank_line_is_not_followed_past_the_top(self):
+        """The blank line went from the top of the file: the range begins at the first line now."""
+        prev = ["", "one two six four five", "one two six four five", "a b x d", "b c"]
+        self.assertEqual(position.follow_by_diff(prev, prev[1:], 1, 3), (1, 2))
+
+    @given(st.lists(FEW_LINES, min_size=1, max_size=9), st.lists(FEW_LINES, max_size=9), st.booleans(), st.data())
+    @settings(max_examples=1500, deadline=None)
+    def test_a_range_goes_to_lines_the_file_has(self, prev, other, rewritten, data):
+        """Whatever a file of few and repeated lines became, a range is on lines of it or lost."""
+        now = other if rewritten else [line for line in prev if data.draw(st.integers(0, 4))]
+        lo = data.draw(st.integers(1, len(prev)))
+        found = position.follow_by_diff(prev, now, lo, data.draw(st.integers(lo, len(prev))))
+        if found is not None:
+            self.assertTrue(1 <= found[0] <= found[1] <= len(now), found)
 
     def test_a_long_range_is_followed_by_its_ends(self):
         """A chapter of many reworded paragraphs is pinned, and its last two lines become four, of which the last is the

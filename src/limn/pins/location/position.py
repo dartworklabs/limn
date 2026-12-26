@@ -565,14 +565,13 @@ class _Stretches:
 
     def _by_ends(self, first: int, last: int) -> tuple[int, int] | None:
         """Where a range too long to be read as a whole is, by its lines before its first certain line and after its last
-        alone, when at least half of its lines are certain. An end that is no certain line is where its own lines are carried, or,
+        alone, when one of its lines and at least half of them are certain. An end that is no certain line is where its own lines are carried, or,
         with none there now, at the certain line. When its words do not tell and no line outside the range stands before
         the next certain one, all that is new there took the place of the range's lines."""
         diff, certain = self._diff, self._diff.certain
         a, b = bisect_left(certain, first), bisect_right(certain, last) - 1
-        if self._read_whole(first, last) or 2 * (b - a + 1) < sum(
-            map(bool, map(str.strip, diff.prev[first : last + 1]))
-        ):
+        written = sum(1 for line in diff.prev[first : last + 1] if line.strip())
+        if a > b or 2 * (b - a + 1) < written or self._read_whole(first, last):
             return None
         top, bottom = diff.pairs[certain[a]] or 0, diff.pairs[certain[b]] or 0
         if first < certain[a]:
