@@ -365,7 +365,6 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         row_admits=lambda login: security.row_admits(login),
         events_path=lambda: settings().events_file,
         events_lock=lambda: resources().events_lock,
-        cache=lambda: resources().events_cache,
         clock=lambda: time.time(),
         stamp=lambda: pins.commands.now_str(),
         docs=lambda: docs,

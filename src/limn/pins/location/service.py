@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.location import range as source_range
 from limn.pins.location.figure import PickedElement
@@ -101,6 +100,6 @@ class PinLocationService:
             boxes_build=None if on_screen is None else on_screen.build,
         )
 
-    def overlaps(self, rng: SourceRange) -> dict[str, Any]:
+    def overlaps(self, rng: SourceRange) -> dict[str, object]:
         """Find open pins that intersect a validated source range."""
         return source_range.overlaps_api(rng, self.context().overlaps)

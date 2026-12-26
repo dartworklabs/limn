@@ -24,12 +24,11 @@ from unittest import mock
 from limn.pins.application import people_facts
 from limn.security import people_store as people
 from limn.security.access import LOCAL_ACTOR
-from limn.security.people_parse import people_rows
+from limn.security.people_parse import is_actor, people_rows
 from limn.security.people_store import (
     PeopleBook,
     PeopleUnreadable,
     UnreadableWarning,
-    is_actor,
     known_people,
     load_people,
     people_text,

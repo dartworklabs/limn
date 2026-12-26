@@ -155,13 +155,13 @@ def test_production_authority_issuance_stays_at_the_boundary():
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
-            if name in ("_AUTHORITY_KEY", "_authorize_post") and not (
-                path.relative_to(root).as_posix() == "security/application.py" and name == "_authorize_post"
+            if name in ("_AUTHORITY_KEY", "issue_post_authority") and not (
+                path.relative_to(root).as_posix() == "security/application.py" and name == "issue_post_authority"
             ):
                 violations.append((str(path.relative_to(root)), node.lineno, name))
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    if alias.name in ("_AUTHORITY_KEY", "_authorize_post"):
+                    if alias.name in ("_AUTHORITY_KEY", "issue_post_authority"):
                         violations.append((str(path.relative_to(root)), node.lineno, alias.name))
             if isinstance(node, ast.Call):
                 called = (

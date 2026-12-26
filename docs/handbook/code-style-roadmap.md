@@ -55,7 +55,8 @@ basedpyright는 `all`에서 네 규칙만 끈다. `reportImplicitOverride`는 `@
 - **빠짐없는 `match`.** 닫힌 합 타입·`Literal`·enum 위의 `match`가 경우를 빠뜨리면 실패한다(`reportMatchNotExhaustive`). 와일드카드 `case _`는 몸이 `assert_never(...)` 하나일 때만 쓴다(§R11). `typing.assert_never`는 3.11부터 있으므로 같은 서명의 [`limn.platform.never.assert_never`](../../src/limn/platform/never.py)를 쓴다. 검사기가 이미 빠짐없음을 증명하면 그 팔을 더하지 않는다.
 - **닫힌 값과의 비교.** 닫힌 `Literal`(`Role`·`Via`·`AuthProvider`) 밖의 값과 `==`·`!=`·`in`으로 비교하면 실패한다(`reportUnnecessaryComparison`·`reportUnnecessaryContains`).
 - **타입 검사를 피하는 길이 없다.** `# type: ignore`는 아무것도 막지 않고(`enableTypeIgnoreComments = false`), `# pyright:` 주석과 `typing.cast`는 적합성 검사가 거부한다. `Any`는 쓰지 않는다(`reportExplicitAny`·`reportAny`). 밖의 값은 경계에서 파싱한다(§R3).
-- **기준선은 줄기만 한다.** 게이트가 들어올 때 있던 오류는 `.basedpyright/baseline.json`에 있다. 새 오류는 실패하고, 기준선의 오류를 고치면 기준선을 내려 커밋할 때까지 실패한다. 한 플랫폼에서만 나는 오류는 기준선에 둘 수 없다.
+- **타입 오류는 하나도 없다.** 오류를 적어 두고 넘어가는 기준선 파일이 없고, `tools/check_types.py`는 그런 파일(`.basedpyright/baseline.json`)이 있으면 실패한다.
+- **실행 시점의 검사는 타입보다 더 말할 때만 둔다.** 매개변수의 타입이 이미 말하는 것을 `isinstance`로 다시 묻지 않는다. 생성자는 타입이 말하지 못하는 것을 묻는다. 파일이 담을 수 있는 글인지(`is_text`), 길이와 범위, 허락된 값인지 따위다.
 
 검사 명령과 보장 범위는 [verification.md](verification.md) §9에 있다. 결정의 경위는 [ADR-0041](../adr/0041-strict-backend-fitness-gates.md) D1–D4다.
 

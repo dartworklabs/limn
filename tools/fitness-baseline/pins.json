@@ -23,7 +23,7 @@
   "pins/editing/fields.py": {
     "role-unknown": 1,
     "web-import": 1,
-    "isinstance": 6
+    "isinstance": 5
   },
   "pins/editing/http.py": {
     "role-imports": 1
@@ -40,9 +40,9 @@
   },
   "pins/editing/rules.py": {
     "role-imports": 7,
-    "isinstance": 47,
+    "isinstance": 29,
     "primitive": 76,
-    "branches": 6
+    "branches": 2
   },
   "pins/editing/service.py": {
     "role-imports": 8,
@@ -60,11 +60,11 @@
     "role-imports": 1
   },
   "pins/lifecycle/input.py": {
-    "io": 3
+    "io": 2
   },
   "pins/lifecycle/rules.py": {
     "role-imports": 1,
-    "isinstance": 8,
+    "isinstance": 2,
     "primitive": 26
   },
   "pins/lifecycle/service.py": {
@@ -136,7 +136,7 @@
   },
   "pins/location/lookup.py": {
     "role-unknown": 1,
-    "isinstance": 7,
+    "isinstance": 5,
     "branches": 17
   },
   "pins/location/mark_boxes.py": {
@@ -207,7 +207,7 @@
     "branches": 5
   },
   "pins/model.py": {
-    "isinstance": 8,
+    "isinstance": 7,
     "primitive": 75
   },
   "pins/needs.py": {
@@ -244,7 +244,7 @@
   },
   "pins/suggestion.py": {
     "role-unknown": 1,
-    "isinstance": 4
+    "isinstance": 2
   },
   "pins/thread.py": {
     "role-unknown": 1,

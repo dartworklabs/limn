@@ -2,7 +2,6 @@
 path of its file (docs/adr/0006-relative-pin-paths.md)."""
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
 
 from limn.pins.location.tex_lines import is_comment, norm
 from limn.platform.paragraph_parts import holds_paragraphs
@@ -44,7 +43,7 @@ def anchor_of(lines: Sequence[str], lo: int, hi: int, marker: str = "%") -> dict
     }
 
 
-def anchor_holds(anchor: Mapping[str, Any], lo: int, nlines: Sequence[str]) -> bool:
+def anchor_holds(anchor: Mapping[str, object], lo: int, nlines: Sequence[str]) -> bool:
     """Is the anchor's head line still where the pin's lo says (line lo + head_off, 1-based), by an anchor line's
     matching (_line_is: the whole norm()-ed line, or its first 40 characters for a head of 12 or more)? head_off that is not an integer in
     0..9999 counts as 0, like a legacy anchor. False for a missing head or a line outside nlines."""

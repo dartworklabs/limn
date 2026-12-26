@@ -34,7 +34,7 @@ from limn.runtime.startup import APP_NAME, app_version
 from limn.security.values import PIN_ACTION_PATH
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
-from limn.web.app import Actor, Document, Json, Principal, WebApplication
+from limn.web.app import Document, Json, Principal, WebApplication
 from limn.web.compression import accepts_gzip, gzip_body
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
 from limn.web.pace import Pace
@@ -86,8 +86,9 @@ class Server(ThreadingHTTPServer):
         Propagate binding errors unchanged so startup can report an occupied or unavailable address.
         """
         TCPServer.server_bind(self)
-        host, self.server_port = self.server_address[:2]
-        self.server_name = str(host)
+        host, port = self.server_address[:2]
+        self.server_port: int = port
+        self.server_name: str = str(host)
 
     def get_request(self) -> tuple[socket.socket, object]:
         """Accept a connection whose answers leave as they are written (TCP_NODELAY).
@@ -156,8 +157,10 @@ class Handler(BaseHTTPRequestHandler):
     request_version: str
     path: str = ""  # the request target; still empty in the refusal of a request line that names none
     app: ClassVar[WebApplication]
-    principal: Principal
-    _admitted: Principal | None  # this request's principal once _guard admits it; None before (reset per request)
+    close_connection: bool = True  # whether the connection ends with this request; the library decides it per request
+    _admitted: Principal | None = (
+        None  # this request's principal once _guard admits it; None before (reset per request)
+    )
     _raw: bytes = b""  # the body, once _read_raw has it
     # the HTML page's Content-Security-Policy for the response being sent (_send); end_headers uses it once
     _page_policy: str | None = None
@@ -467,8 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return "host" not in expected
 
-    def _guard(self) -> Actor | None:
-        """Read the body, check Host/Origin and admit the actor. Only a verified version check has no actor."""
+    def _guard(self) -> Principal | None:
+        """Read the body, check Host/Origin and admit who asks. Only a verified version check is nobody's."""
         self._read_raw()
         if len(self.path) > 4096:
             raise HTTPError(414, "경로가 너무 깁니다.", reason="bad_file")
@@ -479,13 +482,12 @@ class Handler(BaseHTTPRequestHandler):
             return None
         p = self.app.guards.identify(self.headers, self.client_address[0])
         self.app.guards.admit(p, self.headers.get("Host"), self.headers)
-        self.principal = p
         self._admitted = p
-        return p.actor
+        return p
 
-    def _record(self, actor: Actor) -> None:
+    def _record(self, principal: Principal) -> None:
         """Record a human after a real authorized change (agents never); the local owner retains owner role."""
-        self.app.recorder.record(actor, role="owner" if self.principal.via == "local-owner" else None)
+        self.app.recorder.record(dict(principal.actor), role="owner" if principal.via == "local-owner" else None)
 
     def _wants_page(self) -> bool:
         """A browser opening the viewer itself (GET / for HTML) - it gets a readable page on a refusal, not JSON."""
@@ -561,14 +563,15 @@ class Handler(BaseHTTPRequestHandler):
             """Answer the POST, then record a person if a successful route actually changed something - although the
             answer could not be sent."""
             with observing_changes() as changes:
-                answer = self._post(work, changes)
-                if answer is None:
-                    return
+                principal = self._guard()
+                if principal is None:
+                    return  # A version probe can never reach a document operation.
+                answer = self._post(work, changes, principal)
                 try:
                     self._json(*answer)
                 finally:
                     if changes.changed:
-                        self._record(dict(self.principal.actor))
+                        self._record(principal)
 
         self._run(dispatch)
 
@@ -590,8 +593,8 @@ class Handler(BaseHTTPRequestHandler):
         A refusal raised by a route is sent after both are released (_run); its body is a short JSON object.
         Version probes and light polls can be retried across a restart. Protect other reads until sent,
         extending the idle window only on the full metadata read used for document visits and edits."""
-        actor = self._guard()
-        if actor is None:
+        principal = self._guard()
+        if principal is None:
             self.close_connection = True
             with ExitStack() as held:
                 with READ_SLOTS:
@@ -601,18 +604,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         u = urlparse(self.path)
         path, q = u.path, accepted(request_input.query_values(u.query))
-        self.app.guards.check_read(path, self.principal)
+        self.app.guards.check_read(path, principal)
         metadata = path == "/api/meta"
         if path not in ("/api/version", "/api/update/status") and not (metadata and parse.parse_flag(q, "light")):
-            work.enter_context(self.app.activity.request(renew=metadata, login=self.principal.update_login()))
+            work.enter_context(self.app.activity.request(renew=metadata, login=principal.update_login()))
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(
             path,
             q,
             D,
-            actor,
-            self.principal,
+            principal.actor,
+            principal,
             self.headers.get("Host") or "",
             self.headers.get("If-None-Match"),
             time.monotonic_ns(),
@@ -667,34 +670,31 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(415, "본문은 Content-Type: application/json 으로 보내세요.", reason="bad_content_type")
         return accepted(request_input.json_object(raw))
 
-    def _post(self, work: ExitStack, changes: Changes) -> tuple[object, int] | None:
-        """A POST's answer, as a JSON value and its status: the guard, the role check before counting activity, the
+    def _post(self, work: ExitStack, changes: Changes, principal: Principal) -> tuple[object, int]:
+        """The answer to principal's POST, as a JSON value and its status: the role check before counting activity, the
         body/query, scoped authority, then the route (the caller answers and records real changes) - for the request's
         document when the route acts on one. What the route changes is noted in changes; until work ends, a stop of the
         server waits for the answer to it (RequestActivity.answering)."""
-        actor = self._guard()
-        if actor is None:
-            return None  # A version probe can never reach a document operation.
         u = urlparse(self.path)
         path = u.path
-        self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change
+        self.app.guards.check_role(principal, path)  # the one place roles are enforced, before any state change
         updating = path in ("/api/update/check", "/api/update/apply")
         if updating and u.query:
             accepted(InputRejected("쿼리 문자열이 올바르지 않습니다.", "bad_query"))
-        work.enter_context(self.app.activity.request(renew=not updating, login=self.principal.update_login()))
+        work.enter_context(self.app.activity.request(renew=not updating, login=principal.update_login()))
         work.enter_context(self.app.activity.answering(changes))
         d = self._body()
         q = accepted(request_input.query_values(u.query))
         registered = next((route for route in self.app.routes.bundle.post_documents if route.path == path), None)
         if registered is not None:
             D = self._request_doc(accepted(parse.parse_doc_choice(q, d, new_pin=registered.new_pin)))
-            authority = self.app.guards.authorize_post(self.principal, path, D)
+            authority = self.app.guards.authorize_post(principal, path, D)
             return registered.action(PostDocRequest(q, d, D, authority, authority.principal))
-        return self._post_other(path, d)
+        return self._post_other(path, d, principal)
 
-    def _post_other(self, path: str, d: Json) -> tuple[object, int]:
+    def _post_other(self, path: str, d: Json, principal: Principal) -> tuple[object, int]:
         """Dispatch guarded POSTs by pin action or exact path; anything else is 404."""
-        authority = self.app.guards.authorize_post(self.principal, path)
+        authority = self.app.guards.authorize_post(principal, path)
         m = PIN_ACTION_PATH.fullmatch(path)
         if m:
             action = self.app.routes.bundle.pin_actions.get(m.group(2))

@@ -206,6 +206,12 @@ class Close(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 CloseRequest(**fields)
 
+    def test_close_request_takes_no_text_that_no_file_can_hold(self):
+        """Half of a surrogate pair in a reply or a reference would fail the write of the closed pin."""
+        for fields in ({"reply": "a\ud800"}, {"ref": "a\ud800"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                CloseRequest(**fields)
+
     def test_close_request_keeps_validated_changes_after_source_mutation(self):
         """Mutating the caller's range after validation cannot turn an accepted close into a broken stored pin."""
         source = {"file": "/ms/a.tex", "lo": 1, "hi": 3}

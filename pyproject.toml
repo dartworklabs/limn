@@ -98,15 +98,14 @@ known-local-folder = ["helpers", "helpers_*", "test_*"]   # the tests' shared mo
 [tool.basedpyright]
 # Coding rule R8 (docs/handbook/code-style-roadmap.md §R8): every production module under src/limn is checked in
 # basedpyright's strictest mode, as Linux here and as macOS with --pythonplatform Darwin (tools/check_types.py runs
-# both). Colocated tests and vendored code are not checked. Errors that existed when the gate came in are recorded in
-# .basedpyright/baseline.json, which may only shrink (docs/handbook/verification.md §9); a new error fails.
+# both). Colocated tests and vendored code are not checked. No error is allowed (docs/handbook/verification.md §9).
 include = ["src/limn"]
 exclude = ["src/limn/vendor", "**/tests", "**/test_*.py", "**/__pycache__"]
 pythonVersion = "3.10"
 pythonPlatform = "Linux"
 typeCheckingMode = "all"
-# A `# type: ignore` comment silences nothing: the only escape is the reviewed baseline (`# pyright: ignore` is
-# rejected by tools/check_fitness.py).
+# A `# type: ignore` comment silences nothing: there is no escape (`# pyright: ignore` is rejected by
+# tools/check_fitness.py, a file of recorded errors by tools/check_types.py).
 enableTypeIgnoreComments = false
 # Rules "all" turns on that this project turns off, one reason each:
 # @override is typing.override (Python 3.12) or typing_extensions; the runtime is Python 3.10 and the standard library.

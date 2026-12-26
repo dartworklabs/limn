@@ -18,6 +18,7 @@ from limn.pins.element import (
     EL_LINE_MAX as MAP_MAX_LINE,
     element_of,
 )
+from limn.pins.location.overlaps import PinOverlap
 from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_frac, is_object, is_region_pin, state_of
 from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPlace, Place
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
@@ -302,7 +303,7 @@ def josa_ro(n: int) -> str:
     return "으로" if n % 10 in (0, 3, 6) else "로"
 
 
-def rel_badge(rel: Sequence[Record], by_id: Mapping[int, Record], me: Record | None = None) -> str:
+def rel_badge(rel: Sequence[PinOverlap], by_id: Mapping[int, Record], me: Record | None = None) -> str:
     """Picks one representative relationship for pins.md / card tags, as a short label that says what to do.
 
     1. If there's a pin with the exact same range (the same spot marked twice), the one with the smallest id: '#N과 같은 범위'
@@ -311,7 +312,7 @@ def rel_badge(rel: Sequence[Record], by_id: Mapping[int, Record], me: Record | N
     contains (wraps) is never shown. Since the rel entries from GET /api/pins are only {id,rel} (the
     contract), ranges are looked up from by_id (the full rows). Without me (this pin), same-range pins
     can't be singled out, so only inside and partial are considered. The viewer's relBadge() is the same rule."""
-    others = [(pid, x["rel"]) for x in rel if is_int(pid := x["id"])]
+    others = [(x["id"], x["rel"]) for x in rel]
     same = [pid for pid, _ in others if me is not None and _lines_of(by_id.get(pid)) == _lines_of(me)]
     if same:
         return "#%d%s 같은 범위" % (min(same), josa(min(same), "과", "와"))

@@ -2,7 +2,8 @@
 
 A row says what one person may do, so a row that names a person counts whatever else it holds: leaving a listed viewer
 out because their name is no text would make them someone nobody has listed, who is an editor on an open instance. A
-field of the row that this version reads and cannot use is what is left out.
+field of the row that this version reads and cannot use is what is left out. The person a pin names as its author or
+closer (is_actor) is judged here too.
 """
 
 from typing import TypedDict, TypeGuard
@@ -39,6 +40,11 @@ def is_shown(v: object) -> TypeGuard[str]:
 def _is_row(v: dict[str, object]) -> TypeGuard[PersonRow]:
     """Does v name a person, with each text field a text, null or absent?"""
     return is_shown(v.get("login")) and all(v.get(key) is None or is_text(v[key]) for key in _TEXTS)
+
+
+def is_actor(v: object) -> bool:
+    """author/*_by must be a {login,name,pic?} string dict - the UI calls name.trim()."""
+    return is_object(v) and all(v.get(k) is None or isinstance(v[k], str) for k in ("login", "name", "pic"))
 
 
 def person_row(entry: object) -> PersonRow | None:

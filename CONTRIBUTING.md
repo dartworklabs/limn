@@ -14,7 +14,7 @@ uv run ruff format --check                # formatting; `uv run ruff format` app
 uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
 uv run python tools/check_boundaries.py    # public feature exports and import graph
 uv run python tools/check_fitness.py      # module roles from file names; per-slice baseline may only go down
-uv run python tools/check_types.py        # basedpyright as Linux and macOS; its baseline may only go down
+uv run python tools/check_types.py        # basedpyright as Linux and macOS; no error is allowed
 npm ci --ignore-scripts && npm run typecheck   # type check of the viewer's TypeScript modules (tsconfig.json; dev only, Node 22)
 npm run build                             # after changing src/limn/viewer/js: rebuild src/limn/viewer/dist/viewer.js and commit it
 npm run build:check                       # the committed built script is what the modules build (CI runs this)

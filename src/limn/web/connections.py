@@ -19,7 +19,7 @@ from limn.web.connection_policy import (
     reserve,
     stop,
 )
-from limn.web.handler import Server, Server6
+from limn.web.handler import Server
 
 ClientAddress = tuple[str, int] | tuple[str, int, int, int]
 
@@ -209,5 +209,7 @@ class BoundedServer(Server):
         super().server_close()
 
 
-class BoundedServer6(BoundedServer, Server6):
-    """The same bounded ownership on the existing IPv6 listener's binding and backlog policy."""
+class BoundedServer6(BoundedServer):
+    """The same bounded listener on an IPv6 --bind address."""
+
+    address_family: int = socket.AF_INET6

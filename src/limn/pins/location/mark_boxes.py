@@ -1,7 +1,7 @@
 """The boxes a range of source lines takes on the pages of the PDF, padded and merged into the mark of a pin."""
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TypeAlias
+from typing import TypeAlias, TypedDict
 
 from limn.pins.location.pick_values import MarkPiece
 from limn.pins.location.synctex_lines import paired_lines
@@ -258,7 +258,14 @@ def without_text_above(first: Sequence[Box], above: Sequence[Box], rest: Sequenc
     return [row for row in first if row not in theirs]
 
 
-def mark_wire(pieces: Sequence[MarkPiece]) -> list[dict[str, int | list[float]]]:
+class PieceWire(TypedDict):
+    """One piece of a mark as an answer carries it: the page (1-based) and the box as [x, y, w, h], fractions of it."""
+
+    page: int
+    frac: list[float]
+
+
+def mark_wire(pieces: Sequence[MarkPiece]) -> list[PieceWire]:
     """A mark on the wire: [{"page": <1-based>, "frac": [x, y, w, h]}, ...] in the order the pieces came.
 
     Every answer that carries a mark sends this one shape - a pick's default rung (limn.pins.location.http) and each

@@ -6,8 +6,8 @@ from dataclasses import dataclass, replace
 from typing import Literal, TypeAlias, get_args
 
 from limn.pins.location.drag_edges import dragged_body, drop_closing_lines
-from limn.pins.location.pick_values import WEAK_SCORE, Level
-from limn.pins.location.tex_blocks import compute_levels, env_spans, find_level, holding_default, rung_ladder
+from limn.pins.location.pick_values import WEAK_SCORE
+from limn.pins.location.tex_blocks import Level, compute_levels, env_spans, find_level, holding_default, rung_ladder
 from limn.pins.location.tex_lines import (
     BODY_END_RE,
     COMMAND_RE,
@@ -28,7 +28,6 @@ from limn.pins.location.tex_words import (
     text_candidate_lines,
     text_rival,
 )
-from limn.platform.values import is_int
 
 # How a selection's range was found: SyncTeX's answer for the box, the rendered text's tokens (by_text), or - on a
 # figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py). bib: the printed text of
@@ -125,25 +124,13 @@ def known_range(
     that these lines hold all of it, unless a line of this file is named already."""
     levels, _, _ = rung_ladder(lines, lo, hi, envs)
     for level in levels:
-        level["score"] = round(held(*_ends(level)), 2)
+        level["score"] = round(held(level["lo"], level["hi"]), 2)
     default, kind = holding_default(lines, lo, hi, envs)
-    first, last = _ends(default)
+    first, last = default["lo"], default["hi"]
     split = None if also is None or first <= also <= last else (lo, also)
     weak = is_part and split is None
     score = min(held(first, last), PART_SCORE_MAX) if weak else held(first, last)
-    return Traced("synctex", lo, hi, score, first, last, kind, levels, _name(default), weak, split)
-
-
-def _ends(level: Mapping[str, object]) -> tuple[int, int]:
-    """The first and the last line of a rung, which rung_ladder always puts in."""
-    first, last = level["lo"], level["hi"]
-    assert is_int(first) and is_int(last)
-    return first, last
-
-
-def _name(level: Mapping[str, object]) -> str:
-    """What a rung is called, which rung_ladder always puts in."""
-    return str(level["level"])
+    return Traced("synctex", lo, hi, score, first, last, kind, levels, default["level"], weak, split)
 
 
 def trace_range(
@@ -239,15 +226,14 @@ def trace_range(
         > score_range(tw, texts, *synctex, include_neighbors=False)
     ):
         cands.reverse()
-    via, raw_lo, raw_hi, best = cands[0]
+    via, raw_lo, raw_hi, _ = cands[0]
     lad = compute_levels(lines, raw_lo, raw_hi, envs)
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
     # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
     # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
     # line of the range, is the default, as on main. So it is where the box goes on out of the environment its range begins
     # in (goes_beyond).
-    rung: tuple[int, int] = (lad["lo"], lad["hi"])
-    beyond = goes_beyond(tw, texts, [line for line in named if raw_lo <= line <= raw_hi], rung)
+    beyond = goes_beyond(tw, texts, [line for line in named if raw_lo <= line <= raw_hi], (lad["lo"], lad["hi"]))
     if via == "synctex" and synctex and (raw_lo < synctex[0] or beyond):
         default, kind = holding_default(lines, raw_lo, raw_hi, envs)
         lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind

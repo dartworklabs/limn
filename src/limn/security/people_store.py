@@ -50,11 +50,6 @@ PEOPLE_TOUCH_S = 600
 _loads: Callable[[str], object] = json.loads
 
 
-def is_actor(v: object) -> bool:
-    """author/*_by must be a {login,name,pic?} string dict - the UI calls name.trim()."""
-    return isinstance(v, dict) and all(v.get(k) is None or isinstance(v[k], str) for k in ("login", "name", "pic"))
-
-
 @final
 @dataclass(frozen=True)
 class PeopleUnreadable:

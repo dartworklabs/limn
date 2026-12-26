@@ -68,7 +68,7 @@ jobs:
       - name: ShellCheck
         run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
       # basedpyright as Linux and as macOS, where the standard library declares fewer names (os.sched_getaffinity),
-      # so a checkout is clean on both. A recorded error that is gone fails too until the lowered baseline is committed.
+      # so a checkout is clean on both. No error may be recorded instead of repaired.
       - name: Types
         run: uv run python tools/check_types.py
       - name: Feature boundaries
