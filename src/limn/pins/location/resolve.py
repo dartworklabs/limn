@@ -43,6 +43,7 @@ from limn.pins.location.pick_values import WEAK_SCORE, MarkPiece
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.range_choice import Traced, known_range, stands_beside, trace_range
 from limn.pins.location.rotation_values import TurnedPage
+from limn.pins.location.row_ends import joined_rows
 from limn.pins.location.source import TokenCache
 from limn.pins.location.synctex_lines import carry_range, reaching, synctex_range
 from limn.pins.location.tex_blocks import snippet
@@ -537,7 +538,7 @@ def _picked(placed: "_Placed", rtext: str, request: Selection, publication: Buil
         n_lines=len(placed.lines),
         snippet=snippet(placed.lines, traced.lo, traced.hi),
         frac=request.frac,
-        quote=truncate_quote(norm(rtext), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(rtext, placed.lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(placed.file), traced.lo, traced.hi),
         pdf_build=request.pdir.name,
         stale=publication.stale and not (placed.stands and traced.via == "synctex"),
@@ -896,7 +897,7 @@ def _line_map_pick(
         n_lines=len(lines),
         snippet=snippet(lines, lo, hi),
         frac=request.frac,
-        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(text, lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(found), lo, hi),
         pdf_build=request.pdir.name,
         stale=False,
@@ -955,7 +956,7 @@ def _entry_pick(
         n_lines=len(entry.lines),
         snippet=snippet(entry.lines, lo, hi),
         frac=request.frac,
-        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(text, entry.lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(entry.file), lo, hi),
         pdf_build=request.pdir.name,
         stale=False,
