@@ -30,7 +30,7 @@ class FatalConnectionStart(SystemExit):
     def __init__(self, original: BaseException) -> None:
         """Keep the initiating failure independently of later listener-cleanup faults."""
         super().__init__(1)
-        self.original = original
+        self.original: BaseException = original
 
 
 class BoundedServer(Server):
@@ -44,10 +44,10 @@ class BoundedServer(Server):
         max_connections: int,
     ) -> None:
         """Validate capacity before binding; own admission even if stdlib startup closes a partial listener."""
-        self._admission_lock = threading.Lock()
-        self._admission = AdmissionState(max_connections, object())
+        self._admission_lock: threading.Lock = threading.Lock()
+        self._admission: AdmissionState = AdmissionState(max_connections, object())
         self._fatal: BaseException | None = None
-        self._fatal_reported = False
+        self._fatal_reported: bool = False
         super().__init__(server_address, handler)
 
     def process_request(
