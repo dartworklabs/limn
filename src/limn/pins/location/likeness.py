@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import final
 
-from limn.pins.location.tex_words import TOKEN_RE
+from limn.pins.location.script_words import script_pieces, script_words
 from limn.pins.location.words_rules import CUT_LEAST, CUT_WORDS
 from limn.platform.tex_code import OPTION
 
@@ -26,8 +26,6 @@ COMMENT_STARTS = ("%", "//", "#")
 RUN_WEIGHT = 720_720
 _OPTION_RE = re.compile(OPTION)
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
-# What two versions of a line are compared by (Likeness): its numbers and its words, short ones and command names too.
-_PIECE_RE = re.compile(r"\d+(?:\.\d+)?|[^\W\d]+")
 # Stands before the first piece of a line: the word a row starts with names it, and says less further on.
 _LINE_START = "^"
 
@@ -50,7 +48,7 @@ class _Said:
 class Likeness:
     """How near the lines a save brought are to the lines it replaced.
 
-    A line is read as its words and numbers in order, behind a mark for its start. Two lines are as near as what both
+    A line is read as its words and numbers in order (script_pieces, short words and command names too), behind a mark for its start. Two lines are as near as what both
     say weighs: each word, and each two and three neighbouring pieces, weighing the less the more of the previous lines
     say it. What all rows of a table say tells none of them from another; the name one of them starts with does. A
     number says something only beside a word or the line's start, and nothing when the save drew its kind (_kinds) anew:
@@ -60,8 +58,8 @@ class Likeness:
 
     def __init__(self, prev: Sequence[str], replaced: Set[int], new: Mapping[int, str]) -> None:
         """The previous lines, which of them the save replaced, and the lines it brought by their place (0-based)."""
-        rows = [_PIECE_RE.findall(line) for line in prev]
-        self._new = {j: _PIECE_RE.findall(line) for j, line in new.items()}
+        rows = [script_pieces(line) for line in prev]
+        self._new = {j: script_pieces(line) for j, line in new.items()}
         self._read_new: dict[int, _Said] = {}
         before, after = _numbers(rows[k] for k in replaced), _numbers(self._new.values())
         kinds = before.keys() & after.keys()
@@ -190,8 +188,8 @@ def text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None:
 
 
 def words_of_line(line: str) -> set[str]:
-    """The words of a line (TOKEN_RE) outside command names and [...] options."""
-    return set(TOKEN_RE.findall(_COMMAND_RE.sub(" ", _OPTION_RE.sub(" ", line))))
+    """The words of a line (script_words) outside command names and [...] options."""
+    return script_words(_COMMAND_RE.sub(" ", _OPTION_RE.sub(" ", line)))
 
 
 def is_similar(old: str, new: str) -> bool:

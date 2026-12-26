@@ -64,6 +64,7 @@ PURE_IMPORTS = {
     "limn.pins.model",
     "limn.pins.suggestion",
     "limn.pins.location.rows_rules",
+    "limn.pins.location.script_words",  # the words of a line in any script; test_lifecycle holds it to the same rule
     "limn.pins.location.words_rules",
     "limn.platform.paragraph_parts",  # which files have paragraphs for lines; test_lifecycle holds it to the same rule
     "limn.platform.tex_code",  # how a manuscript writes an option
