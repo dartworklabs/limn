@@ -576,6 +576,18 @@ function searchJoin(
   if (lastCharacter === '-') return SEARCH_BREAK.DASH;
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
 }
+/** A line's folded text with the spaces inside its letter-spaced words as SEARCH_BREAK.CJK marks, a space or nothing: a
+ * heading set wide comes as single letters with a space between each, and is found as the word it is and as it stands.
+ * Such a run is three letters or more, or a whole line of Hangul or CJK letters. As long as the text. Pure. */
+function searchSpaced(text: string): string {
+  const letters = text.split(' ');
+  if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
+    return letters.join(SEARCH_BREAK.CJK);
+  return text.replace(
+    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
+    (_run, head: string, word: string) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
+  );
+}
 // A page's lines as one flow of text, so a query may run over a line's end: each line's folded text (searchLines),
 // trimmed, joined to the next by the mark of how they meet (searchJoin). The numbers in the margin are no part of the
 // text they stand beside: a line meets the next line of text, whatever number is written between them, and the numbers
@@ -593,7 +605,7 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
   let flow = '';
   order.forEach((index, place) => {
     const line = lines[index],
-      body = line.t.trim();
+      body = searchSpaced(line.t.trim());
     if (place)
       flow +=
         place < text.length
@@ -604,7 +616,35 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
   });
   return { t: flow, rows, order };
 }
-// The folded query as a pattern over a page's flow (searchFlow): every character is itself; a space is a space, a SPACE
+// The accents TeX's old font encoding prints as signs of their own, by the combining mark each stands for, as the folded
+// text has them (searchFold makes a space and the mark of most).
+const SEARCH_ACCENTS = new Map([
+  ['\u0300', '`'],
+  ['\u0301', ' ?\u0301'],
+  ['\u0302', '[\\^\u02C6]'],
+  ['\u0303', '(?: ?\u0303|~)'],
+  ['\u0304', ' ?\u0304'],
+  ['\u0306', ' ?\u0306'],
+  ['\u0307', ' ?\u0307'],
+  ['\u0308', ' ?\u0308'],
+  ['\u030A', ' ?\u030A'],
+  ['\u030B', ' ?\u030B'],
+  ['\u030C', '\u02C7'],
+  ['\u0327', ' ?\u0327'],
+  ['\u0328', ' ?\u0328'],
+]);
+/** One character of a query as a pattern. A letter with an accent is also the sign and the letter by themselves, as a
+ * document in TeX's default fonts has them: the sign first, over a dotless i or j, and a cedilla or an ogonek after its
+ * letter. Pure. */
+function searchCharacter(character: string): string {
+  if (/[\\^$.*+?()[\]{}|]/.test(character)) return '\\' + character;
+  const [letter, mark, more] = character.normalize('NFD'),
+    accent = SEARCH_ACCENTS.get(mark);
+  if (!accent || more) return character;
+  if (/[\u0327\u0328]/.test(mark)) return `(?:${character}|${letter}${accent})`;
+  return `(?:${character}|${accent}${letter === 'i' ? '[i\u0131]' : letter === 'j' ? '[j\u0237]' : letter})`;
+}
+// The folded query as a pattern over a page's flow (searchFlow): every character is itself (searchCharacter); a space is a space, a SPACE
 // break or a CJK one; between two characters there may be a CJK break, a HYPH break (with the line's hyphen before it,
 // or after the hyphen when the query types it) or a DASH break. A SPACE break is crossed only by a typed space and a
 // HARD one never. null for an empty query. Pure.
@@ -617,7 +657,7 @@ function searchPattern(query: string): RegExp | null {
       source += '[ \\n\\u0002]';
       return;
     }
-    source += /[\\^$.*+?()[\]{}|]/.test(character) ? '\\' + character : character;
+    source += searchCharacter(character);
     if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
   });
   return new RegExp(source, 'gu');

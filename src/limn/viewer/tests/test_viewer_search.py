@@ -467,6 +467,7 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
                 "SEARCH_MARK",
+                "SEARCH_ACCENTS",
                 "SEARCH_RAGGED",
                 "SLANT_MAX",
             )
@@ -482,7 +483,9 @@ class SearchLogic(unittest.TestCase):
                 "searchWide",
                 "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             )
@@ -604,6 +607,7 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
                 "SEARCH_MARK",
+                "SEARCH_ACCENTS",
                 "SEARCH_RAGGED",
             )
             + "\n"
@@ -615,7 +619,9 @@ class SearchLogic(unittest.TestCase):
                 "searchWide",
                 "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             )
@@ -840,6 +846,61 @@ class SearchLogic(unittest.TestCase):
             with self.subTest(wide_pairs=lines - 1):
                 self.assertEqual(self.counts(page + pair, ["wrote harbour"]), {"wrote harbour": want})
 
+    def test_a_letter_is_found_under_an_accent_printed_as_a_sign_of_its_own(self):
+        """TeX's default fonts have no accented letters: the PDF holds the accent and the letter as two items, the letter
+        over the accent, a dotless i, or a cedilla over the letter before it. The word is found as it is typed, inside a
+        word and at its start, and as the PDF has it, which is how a pin's quote was kept. The bare letter is not the
+        accented one, nor another accent."""
+
+        def line(*strings):
+            return [
+                {
+                    "str": string,
+                    "transform": [12, 0, 0, 12, 72 + 20 * n, 700],
+                    "width": 20,
+                    "hasEOL": n == len(strings) - 1,
+                }
+                for n, string in enumerate(strings)
+            ]
+
+        for strings, found, missed in (
+            (
+                ("in M\u00a8", "unchen"),
+                ["M\u00fcnchen", "Mu\u0308nchen", "in M\u00a8unchen"],
+                ["Munchen", "M\u00fanchen"],
+            ),
+            (("Sammlung \u00a8", "uber"), ["Sammlung \u00fcber", "\u00dcber"], ["Sammlunguber"]),
+            (("crucif\u00b4", "\u0131xi"), ["crucif\u00edxi"], ["crucifixi"]),
+            (("franc", "\u00b8ais"), ["fran\u00e7ais"], ["francais"]),
+            (("atrav", "\u02c6", "es `", "a"), ["atrav\u00eas \u00e0"], ["atraves"]),
+            (("S\u02dc", "ao x^", "y"), ["S\u00e3o x\u0177"], ["Sao"]),
+            (("H\u02c7", "acek \u02dd", "o"), ["H\u01cecek", "\u0151"], ["Hacek"]),
+        ):
+            for query, want in [(query, 1) for query in found] + [(query, 0) for query in missed]:
+                with self.subTest(strings=strings, query=query):
+                    self.assertEqual(len(self.read(line(*strings), [query])[1][0]), want)
+
+    def test_a_word_set_with_space_between_its_letters_is_found_as_the_word(self):
+        """A heading set wide comes from PDF.js as letters with a space between each. It is found as the word and as it
+        stands: three letters or more on their own, or a whole line of Hangul letters; two letters inside a line are two
+        words."""
+        lines = [
+            ("\ubcf4 \ub3c4 \uc790 \ub8cc \ubc30\ud3ec", 72, 300, 700),
+            ("\ubaa9 \ucc28", 72, 100, 600),
+            ("A B S T R A C T", 72, 300, 500),
+            ("\uadf8 \uc218 \uac00\ub2a5", 72, 300, 400),
+        ]
+        want = {
+            "\ubcf4\ub3c4\uc790\ub8cc": 1,
+            "\ubcf4 \ub3c4 \uc790 \ub8cc": 1,
+            "\ub3c4\uc790\ub8cc \ubc30\ud3ec": 1,
+            "\ubaa9\ucc28": 1,
+            "abstract": 1,
+            "\uadf8\uc218": 0,
+            "\uc790\ub8cc\ubc30\ud3ec": 0,
+        }
+        self.assertEqual(self.counts(lines, list(want)), want)
+
     def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):
         """A mark that stands clear of its item's text - [12], 3., (b), a bullet - makes the line two pieces, as a table's
         row is. The text still runs on into a line that starts right under it, and not into one that starts elsewhere, nor
@@ -1002,11 +1063,19 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
                 "SEARCH_MARK",
+                "SEARCH_ACCENTS",
                 "SEARCH_RAGGED",
             )
             + "\n"
             + fns(
-                "searchBlocks", "searchGutter", "searchEdges", "searchWide", "searchRagged", "searchJoin", "searchFlow"
+                "searchBlocks",
+                "searchGutter",
+                "searchEdges",
+                "searchWide",
+                "searchRagged",
+                "searchJoin",
+                "searchSpaced",
+                "searchFlow",
             )
             + """
         const label = i => {
@@ -1249,6 +1318,7 @@ def corpus_answers(test, case):
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
                 "SEARCH_MARK",
+                "SEARCH_ACCENTS",
                 "SEARCH_RAGGED",
                 "SLANT_MAX",
             )
@@ -1264,7 +1334,9 @@ def corpus_answers(test, case):
                 "searchWide",
                 "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             ),

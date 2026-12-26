@@ -10867,6 +10867,15 @@ function searchJoin(
   if (lastCharacter === '-') return SEARCH_BREAK.DASH;
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
 }
+function searchSpaced(text) {
+  const letters = text.split(' ');
+  if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
+    return letters.join(SEARCH_BREAK.CJK);
+  return text.replace(
+    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
+    (_run, head, word) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
+  );
+}
 function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
@@ -10878,7 +10887,7 @@ function searchFlow(lines) {
   let flow = '';
   order.forEach((index, place) => {
     const line = lines[index],
-      body = line.t.trim();
+      body = searchSpaced(line.t.trim());
     if (place)
       flow +=
         place < text.length
@@ -10889,6 +10898,29 @@ function searchFlow(lines) {
   });
   return { t: flow, rows, order };
 }
+const SEARCH_ACCENTS = new Map([
+  ['\u0300', '`'],
+  ['\u0301', ' ?\u0301'],
+  ['\u0302', '[\\^\u02C6]'],
+  ['\u0303', '(?: ?\u0303|~)'],
+  ['\u0304', ' ?\u0304'],
+  ['\u0306', ' ?\u0306'],
+  ['\u0307', ' ?\u0307'],
+  ['\u0308', ' ?\u0308'],
+  ['\u030A', ' ?\u030A'],
+  ['\u030B', ' ?\u030B'],
+  ['\u030C', '\u02C7'],
+  ['\u0327', ' ?\u0327'],
+  ['\u0328', ' ?\u0328'],
+]);
+function searchCharacter(character) {
+  if (/[\\^$.*+?()[\]{}|]/.test(character)) return '\\' + character;
+  const [letter, mark, more] = character.normalize('NFD'),
+    accent = SEARCH_ACCENTS.get(mark);
+  if (!accent || more) return character;
+  if (/[\u0327\u0328]/.test(mark)) return `(?:${character}|${letter}${accent})`;
+  return `(?:${character}|${accent}${letter === 'i' ? '[i\u0131]' : letter === 'j' ? '[j\u0237]' : letter})`;
+}
 function searchPattern(query) {
   const characters = [...query];
   if (!characters.length) return null;
@@ -10898,7 +10930,7 @@ function searchPattern(query) {
       source += '[ \\n\\u0002]';
       return;
     }
-    source += /[\\^$.*+?()[\]{}|]/.test(character) ? '\\' + character : character;
+    source += searchCharacter(character);
     if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
   });
   return new RegExp(source, 'gu');
