@@ -328,6 +328,8 @@ LATEXMK_SWITCHES = ("-synctex=1", "-interaction=nonstopmode", "-file-line-error"
 # The switches every build ran with before the cold digest named them (_cold_digest): a build with exactly these keeps
 # the digest it had. Any other - another engine, a project rc's -e code, a changed LATEXMK_SWITCHES - is in the digest.
 PLAIN_SWITCHES = ("-pdf", "-synctex=1", "-interaction=nonstopmode")
+# What LATEXMK_SWITCHES was in the versions whose recipes hold one of the two older forms of the digest (_ColdDigests).
+EARLIER_SWITCHES = ("-synctex=1", "-interaction=nonstopmode")
 # What runs after the rc files of a manuscript that holds its own latexmkrc (after_rc): a PDF the way that rc chose with
 # $pdf_mode (4 lualatex, 5 xelatex, 2 and 3 through DVI), by the main file's engine line or pdflatex when it set no mode,
 # none of the outputs that are not a PDF, as -pdf turns them off, and every output in the folder latexmk runs in under
@@ -933,9 +935,12 @@ class _ColdDigests(NamedTuple):
     bound: str
     """What a build records: the registration in the first half, how latexmk runs in the second."""
     mixed: str
-    """Limn 0.4.84 to 0.5.1: the registration hashed together with everything else."""
+    """Limn 0.4.84 to 0.5.1: the registration hashed together with everything else. latexmk ran with EARLIER_SWITCHES."""
     pathless: str
-    """Before 0.4.84: no registration."""
+    """Before 0.4.84: no registration, and EARLIER_SWITCHES too."""
+    earlier: str
+    """pathless bound to the registration: what to record for pages whose digest is one of those two forms. It names
+    their document, and a build still finds that latexmk runs in another way now, when it does."""
 
 
 def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path | None = None) -> _ColdDigests:
@@ -943,7 +948,7 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path 
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
     styles - side tools' style files - by their bytes inside the copy, their stat outside it. latexmk itself sees only
     the copy under the document key, so the registered root and main are bound to the digest (build.registration).
-    Only startup reads the two older forms. With root, the manuscript's own folder, its rc files and styles are read
+    Only startup reads the older forms. With root, the manuscript's own folder, its rc files and styles are read
     there and named as their copies are: what the digest of a build started now would be."""
     root = D.build if root is None else root
 
@@ -964,12 +969,17 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path 
     run: list[tuple[str, bytes | None]] = []
     if dict(chosen).get("project") is not None:
         run.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
+
+    def with_switches(args: tuple[str, ...]) -> list[tuple[str, bytes | None]]:
+        """run for a build whose latexmk ran with args."""
+        return run if args == PLAIN_SWITCHES else [*run, ("latexmk=%s" % json.dumps(list(args)), None)]
+
     # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
     # the recipe: latexmk's database does not track them, and it would find the targets other switches made up to date.
-    # A manuscript built with -pdf leaves them out, so its digest stays what it was.
+    # A build with exactly PLAIN_SWITCHES leaves them out, as its digest always did.
     args = latexmk_args(D, magic, root)
-    if args != PLAIN_SWITCHES:
-        run.append(("latexmk=%s" % json.dumps(list(args)), None))
+    now = with_switches(args)
+    then = with_switches((*args[: -len(LATEXMK_SWITCHES)], *EARLIER_SWITCHES))
     other_engine = magic not in (None, 1)
     texts = [t for t in (_read_text(f) for _role, f in chosen if f is not None) if t is not None]
     extra = warm.ENGINE_TOOL_VARS if other_engine or dict(chosen).get("project") is not None else ()
@@ -981,11 +991,13 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path 
         tools.append(("%s=%s" % (var, real or "-"), _stat_token(real) if real else None))
     copy = os.path.normpath(D.build)
     style_tokens = [(f, style_token(f)) for f in styles]
-    pathless = warm.cold_digest([*rc, *run], tools, style_tokens)
+    pathless = warm.cold_digest([*rc, *then], tools, style_tokens)
+    registered = build.registration(D)
     return _ColdDigests(
-        source_parse.bind_registration(build.registration(D), pathless),
-        warm.cold_digest([*rc, *paths, *run], tools, style_tokens),
-        pathless,
+        bound=source_parse.bind_registration(registered, warm.cold_digest([*rc, *now], tools, style_tokens)),
+        mixed=warm.cold_digest([*rc, *paths, *then], tools, style_tokens),
+        pathless=pathless,
+        earlier=source_parse.bind_registration(registered, pathless),
     )
 
 
@@ -1494,11 +1506,11 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     if cold == now.bound:
         return RegisteredPages()
     if cold == now.mixed:
-        return RegisteredPages(now.bound)
+        return RegisteredPages(now.earlier)
     if source_parse.names_registration(cold, registered):
         return OutdatedPages()
     if cold == now.pathless and warm.keeps_pages(history, pages.name, build.doc_fingerprint(doc, state)):
-        return RegisteredPages(now.bound)
+        return RegisteredPages(now.earlier)
     return UnattributedPages()
 
 

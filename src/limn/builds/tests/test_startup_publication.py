@@ -13,7 +13,7 @@ from unittest.mock import patch
 from hypothesis import given, strategies as st
 
 from limn.builds import artifacts as build, engine, source_parse
-from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
+from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildUnchanged
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
 
@@ -138,11 +138,13 @@ class StartupPublication(Base):
         (tools / "latexmk").chmod(0o755)
 
     def rewrite_cold(self, name, form):
-        """Give publication `name` the cold digest an older Limn would have recorded for it."""
+        """Give publication `name` the cold digest an older Limn would have recorded for it: latexmk ran without
+        -file-line-error then."""
         doc = ps.APP.docs[0]
         path = doc.dir / name / "recipe.json"
         recipe = json.loads(path.read_text())
-        recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
+        with patch.object(engine, "LATEXMK_SWITCHES", ("-synctex=1", "-interaction=nonstopmode")):
+            recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
         path.write_text(json.dumps(recipe))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
@@ -232,6 +234,22 @@ class StartupPublication(Base):
         self.write_latexmk(tools, "another release")
         self.assertIsInstance(self.start("First"), BuildFailed)
         self.assertEqual(self.shown(), (None, []))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_pages_of_an_older_recipe_are_shown_and_built_once_with_the_switches_of_now(self):
+        """A document unchanged since an older Limn keeps its pages on screen while the start builds it anew, since
+        latexmk runs with other switches now; the start after that has nothing to build."""
+        result = self.start("First")
+        self.assertIsInstance(result, BuildOk)
+        for form in ("pathless", "mixed"):
+            with self.subTest(form=form):
+                before = self.shown()
+                self.rewrite_cold(build.published_pages(ps.APP.docs[0]).name, form)
+                with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                    self.assertIsInstance(self.start("First", no_build=False), BuildBusy)
+                self.assertEqual(self.shown(), before)
+                self.assertIsInstance(self.start("First", no_build=False), BuildOk)
+                self.assertIsInstance(self.start("First", no_build=False), BuildUnchanged)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_recipe_that_cannot_be_rewritten_leaves_the_pages_on_screen(self):
