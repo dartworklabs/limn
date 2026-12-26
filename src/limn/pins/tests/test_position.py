@@ -637,9 +637,9 @@ class DiffFollow(unittest.TestCase):
         not rescanned for every line of it."""
         n = 20000
         prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
-        started = time.perf_counter()
+        started = time.process_time()
         self.assertEqual(position.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
-        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertLess(time.process_time() - started, 2.0)
 
     def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
         """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
@@ -1494,9 +1494,9 @@ class DiffFollow(unittest.TestCase):
         prev = ["Distinct line number %d." % i for i in range(n)]
         now = prev[:1] + [line for line in prev[1:] for _ in range(2)]
         diff = position.line_diff(prev, now)
-        started = time.perf_counter()
+        started = time.process_time()
         self.assertIsNone(position.follow_by_diff(prev, now, 1, n, diff))
-        self.assertLess(time.perf_counter() - started, 0.2)
+        self.assertLess(time.process_time() - started, 0.2)
 
     def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
         """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
@@ -1507,9 +1507,9 @@ class DiffFollow(unittest.TestCase):
         prev += ["Line after %d." % i for i in range(n)]
         now = prev[:n] + prev[2 * n :]
         diff = position.line_diff(prev, now)
-        started = time.perf_counter()
+        started = time.process_time()
         self.assertIsNone(position.follow_by_diff(prev, now, n + 1, 2 * n, diff))
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.process_time() - started, 0.5)
 
 
 def weigh(text, lines):
@@ -1941,10 +1941,10 @@ class SuggestionApplied(unittest.TestCase):
         """A suggestion of thousands of equal lines, wrapped otherwise than the as many that the same save put in, is
         not compared line by line at each of them: the pin is judged as if it had none, and at once."""
         now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + ["x"] * 60_000
-        started = time.perf_counter()
+        started = time.process_time()
         new = self.after(now, "x\n" * 7_000 + "x x")
         self.assertEqual(new[2], "lost")
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.process_time() - started, 5)
 
     def test_a_text_of_one_word_is_followed_too(self):
         """A suggested line of one word that no line of the version before was is the pin's, however little it says."""

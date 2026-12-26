@@ -27,10 +27,11 @@ import re
 import shutil
 import subprocess
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, NamedTuple
 
 Kind = Literal["space", "comment", "line-comment", "string", "template", "regex", "ident", "number", "punct"]
@@ -285,10 +286,11 @@ def code(tokens: list[Token]) -> list[Token]:
     return [t for t in tokens if t.kind not in ("space", "comment", "line-comment")]
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=1024)
 def script_code(src: str) -> tuple[Token, ...]:
-    """The code tokens of script src. Kept for the last few scripts: the page's script is over a megabyte, and a test
-    process asks it for its functions, its declarations and its calls one after the other."""
+    """The code tokens of script src. Kept for as many scripts as the viewer has modules, twice over: a test process
+    asks the page's script, over a megabyte, and each module for their functions, declarations and calls one after the
+    other."""
     return tuple(code(tokenize(src)))
 
 
@@ -319,7 +321,8 @@ def matching_bracket(toks: Sequence[Token], k: int) -> int:
     raise TokenizeError("unbalanced bracket at offset %d" % toks[k].start)
 
 
-def top_level_functions(src: str) -> list[FunctionDecl]:
+@functools.lru_cache(maxsize=1024)
+def top_level_functions(src: str) -> tuple[FunctionDecl, ...]:
     """The function declarations at the top level of script src, in order. A function inside another function, a
     block or an expression (`const f=function g(){}`) is not one: only a `function` that starts a statement at depth 0.
     """
@@ -345,7 +348,7 @@ def top_level_functions(src: str) -> list[FunctionDecl]:
             k = end + 1
             continue
         k += 1
-    return out
+    return tuple(out)
 
 
 def name_uses(src: str) -> list[Token]:
@@ -518,6 +521,7 @@ def _opens(t: Token) -> bool:
     return t.text in _OPENERS if t.kind == "punct" else t.kind == "template" and t.text.endswith("${")
 
 
+@functools.lru_cache(maxsize=1024)
 def squash(src: str, fragment: bool = False) -> str:
     """src's code as one run of tokens, however it is laid out: spaces and comments dropped, one space kept only where
     two neighbouring tokens would otherwise read as one (`return x`, `a + +b`), and a trailing comma before a closing
@@ -549,7 +553,8 @@ def squash(src: str, fragment: bool = False) -> str:
     return "".join(out)
 
 
-def declared_names(src: str) -> dict[str, list[str]]:
+@functools.lru_cache(maxsize=1024)
+def declared_names(src: str) -> Mapping[str, tuple[str, ...]]:
     """The top-level `const`, `let` and `var` statements of script src, each whole (through its `;`): name -> the text of
     every statement that declares it as a plain `NAME = ...` declarator (the first of a statement, or after a top-level
     comma). A destructuring declarator names nothing here."""
@@ -585,7 +590,7 @@ def declared_names(src: str) -> dict[str, list[str]]:
         for name in names:
             out.setdefault(name, []).append(src[t.start : end])
         k = j + 1
-    return out
+    return MappingProxyType({name: tuple(found) for name, found in out.items()})
 
 
 @functools.lru_cache(maxsize=4)
@@ -594,11 +599,11 @@ def page_declarations(page: str) -> dict[str, tuple[str, ...]]:
     out: dict[str, tuple[str, ...]] = {}
     for js in inline_scripts(page):
         for name, found in declared_names(js).items():
-            out[name] = out.get(name, ()) + tuple(found)
+            out[name] = out.get(name, ()) + found
     return out
 
 
-def one_declaration(found: list[str] | tuple[str, ...], name: str) -> str:
+def one_declaration(found: tuple[str, ...], name: str) -> str:
     """The one statement of found that declares name; LookupError for none, ValueError for several."""
     if not found:
         raise LookupError("no top-level declaration of %s" % name)
@@ -616,7 +621,7 @@ def declaration_source(page: str, name: str) -> str:
 
 def module_declaration(src: str, name: str) -> str:
     """declaration_source for one script or module's text src: the statement declaring NAME, whole and as written."""
-    return one_declaration(declared_names(src).get(name, []), name)
+    return one_declaration(declared_names(src).get(name, ()), name)
 
 
 def statement_init(stmt: str, name: str) -> str:

@@ -11,6 +11,7 @@ Run: uv run pytest -q src/limn/web/tests/test_errors.py
 
 import ast
 import contextlib
+import functools
 import io
 import json
 import re
@@ -63,9 +64,10 @@ SOURCES = {
 }
 
 
+@functools.cache
 def parsed():
-    """(file name, module tree) for every module in SOURCES."""
-    return [(name, ast.parse(text)) for name, text in SOURCES.items()]
+    """(file name, module tree) for every module in SOURCES, read once: no guard changes a tree."""
+    return tuple((name, ast.parse(text)) for name, text in SOURCES.items())
 
 
 HANGUL = re.compile(r"[가-힣]")
@@ -127,6 +129,7 @@ def input_rejections(tree):
     return out
 
 
+@functools.cache
 def emitted_reasons():
     """Every reason code the server can put in an error body or error status: HTTPError reason= literals, the
     InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables and error
@@ -143,7 +146,7 @@ def emitted_reasons():
             code = _const(_dict_get(d, "reason") or ast.Constant(None))
             if code:
                 codes.add(code)
-    return codes
+    return frozenset(codes)
 
 
 class EveryErrorHasAReason(unittest.TestCase):

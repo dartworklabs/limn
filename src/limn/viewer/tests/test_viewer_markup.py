@@ -50,7 +50,7 @@ def template_end(toks: list[helpers_js.Token], k: int) -> int:
 
 def sink_writes(src: str) -> int:
     """How many HTML sinks src uses: an assignment to .innerHTML or .outerHTML, or a call that parses markup."""
-    toks = helpers_js.code(helpers_js.tokenize(src))
+    toks = helpers_js.script_code(src)
     n = 0
     for i, t in enumerate(toks[1:-1], start=1):
         if t.kind != "ident" or toks[i - 1].text not in (".", "?."):
@@ -65,7 +65,7 @@ def markup_misuse(sources: dict[str, str]) -> list[str]:
     tag, or an html`` result that is an operand of '+'. Empty when every part keeps them."""
     found = []
     for name, src in sources.items():
-        toks = helpers_js.code(helpers_js.tokenize(src))
+        toks = helpers_js.script_code(src)
         for k, t in enumerate(toks):
             if t.kind != "ident":
                 continue
