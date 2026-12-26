@@ -101,6 +101,15 @@ if (window.PerformanceObserver)
   new PerformanceObserver((files) => {
     for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
   }).observe({ type: 'resource', buffered: true });
+/** Forget what was heard of the line: a phone taken out of the pocket, or a network that came back, is on another
+ * connection, and the one before it may be dead without a word. */
+function forgetLine() {
+  heardAt = -Infinity;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) forgetLine();
+});
+window.addEventListener('online', forgetLine);
 /** How many waits a request that hears nothing itself is given while a long answer keeps arriving. */
 const WAITS_BEHIND_OTHERS = 4;
 /** What ends a request that stands still. `end` runs once nothing has arrived for `wait` ms: neither a piece of this

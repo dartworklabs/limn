@@ -347,6 +347,22 @@ class LeftDocument(FiveDocsBase):
         page.wait_for_function("VECTOR_PDF.doc?.numPages === 2")
 
 
+class OutOfThePocket(SearchBase):
+    """What the page had heard of its line before it was looked at again (platform/api.ts)."""
+
+    def test_a_slow_line_before_the_pocket_lengthens_no_wait_after_it(self):
+        """A file that came slowly lets answers stand behind it for longer. Back from the pocket, or on another network,
+        the connection may be dead: a request waits its own wait again, and the page notices as soon as it used to."""
+        page = self.open(0)
+        slow = "(() => { const now = performance.now(); hearFile({responseStart: now - 14000, responseEnd: now, "
+        slow += "encodedBodySize: 560000}); return heardAt > now; })()"
+        for event in ("document.dispatchEvent(new Event('visibilitychange'))", "dispatchEvent(new Event('online'))"):
+            with self.subTest(event=event):
+                self.assertTrue(page.evaluate(slow))
+                page.evaluate(event)
+                self.assertFalse(page.evaluate("heardAt > performance.now()"))
+
+
 class PageByPage(SearchBase):
     """Fourteen pages on a phone whose line brings one file at a time: what is asked for, and in which order
     (pdf/flow-pictures.ts)."""

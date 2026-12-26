@@ -2911,6 +2911,13 @@ if (window.PerformanceObserver)
   new PerformanceObserver((files) => {
     for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
   }).observe({ type: 'resource', buffered: true });
+function forgetLine() {
+  heardAt = -Infinity;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) forgetLine();
+});
+window.addEventListener('online', forgetLine);
 const WAITS_BEHIND_OTHERS = 4;
 function patience(wait, end) {
   let pieceAt = performance.now(),
