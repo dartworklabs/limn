@@ -4,6 +4,7 @@
 import { syncReadingMark } from './view-walk.ts';
 import { pageNoSides } from '../pdf/view-pages.ts';
 import { $, findAll } from '../platform/dom.ts';
+import { pagesBetween } from '../layout/view-page-boxes.ts';
 import { markBadgeRoom, markBadgeReach, markBadgeIn, markHitSides } from '../pdf/view-badges.ts';
 import { pendingBadgeSide } from '../pdf/input-selection.ts';
 import { MARK_HIDDEN, TIP_AT, armedTipElement, hideTip, keyInput } from '../platform/tooltip.ts';
@@ -158,12 +159,23 @@ function markWay(
     slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
   return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
 }
-function markCoverSkip() {
+// The pages that stood in the view, or MARK_PAST px off it, when the covers were last compared.
+let COVERED_PAGES: readonly Element[] = [];
+const MARK_PAST = 200; // more than a badge hangs past its page
+/** Decide which badges are stops for the keyboard and which ones a cover hides now.
+ * @param scrolled the pages only scrolled since the last pass: that moves no stop, and hides or shows only the badges of
+ * the pages in the view then or now, so no other badge is measured */
+function markCoverSkip(scrolled = false) {
   if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
     reach = markReach();
-  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
+  const pages = pagesBetween(view.top - MARK_PAST, view.bottom + MARK_PAST),
+    drawn = '.mark button.mark-jump';
+  const badges = scrolled
+    ? [...new Set([...COVERED_PAGES, ...pages])].flatMap((page) => findAll(page, drawn, HTMLElement))
+    : findAll(document, drawn, HTMLElement);
+  COVERED_PAGES = pages;
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
     if (!rect.width) return { stop: 0, hid: false };

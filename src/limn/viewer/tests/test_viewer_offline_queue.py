@@ -2428,6 +2428,7 @@ class OfflineKeys(unittest.TestCase):
             [
                 extract_js_fn("withDocQuery"),
                 extract_js_fn("offlineDocFiles"),
+                "const PDF_BYTES=new WeakMap();",
                 extract_js_fn("loadPdfBuild"),
                 """
                 var DOC='ms';

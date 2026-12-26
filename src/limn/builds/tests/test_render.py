@@ -171,18 +171,29 @@ class PngFromPpm(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(png.parse_ppm(data))
 
+    def test_images_one_behind_the_other_are_told_apart_by_their_sizes(self):
+        """What pdftoppm writes for several pages: each image comes back whole, of its own size, pixel bytes that look
+        like a header included; a number of images other than the one asked for is no answer."""
+        first, second = ppm(2, 2, b"P6\n9 9\n255\n!"), ppm(3, 1, bytes(range(9)))
+        self.assertEqual(png.split_ppms(first + second, 2), [first, second])
+        for data, count in ((first + second, 1), (first + second, 3), (first + second[:-1], 2), (first + b"x", 2)):
+            with self.subTest(size=len(data), count=count):
+                self.assertIsNone(png.split_ppms(data, count))
 
-# pdfinfo stand-in: LIMN_TEST_PAGES pages after LIMN_TEST_PDFINFO_SLEEP seconds, or exit 1 when LIMN_TEST_PDFINFO is "fail".
+
+# pdfinfo stand-in: LIMN_TEST_PAGES pages after LIMN_TEST_PDFINFO_SLEEP seconds, or exit 1 when LIMN_TEST_PDFINFO is
+# "fail"; each page a sheet of LIMN_TEST_PAPER points where that is set.
 FAKE_PDFINFO = """#!/bin/sh
 sleep "${LIMN_TEST_PDFINFO_SLEEP:-0}"
 [ "$LIMN_TEST_PDFINFO" = fail ] && { echo "Syntax Error: broken" >&2; exit 1; }
 echo "Title: x"
 echo "Pages:          ${LIMN_TEST_PAGES:-3}"
+[ -z "$LIMN_TEST_PAPER" ] || seq 1 "$LIMN_TEST_PAGES" | sed "s/.*/Page & MediaBox: 0 0 $LIMN_TEST_PAPER/"
 """
 
-# pdftoppm stand-in for `pdftoppm -r DPI -f N -l N -singlefile PDF`: a 4x2 PPM of page N on stdout. It lists the
-# state folder into $LIMN_TEST_SEEN while it runs, counts how many copies run at once (max in $LIMN_TEST_MAX), and
-# fails page $LIMN_TEST_FAIL_PAGE.
+# pdftoppm stand-in for `pdftoppm -r DPI -f N -l M ... PDF`: a 4x2 PPM of each page from N to M on stdout. It lists the
+# state folder into $LIMN_TEST_SEEN while it runs, notes "N M" in $LIMN_TEST_ASKED, counts how many copies run at once
+# (max in $LIMN_TEST_MAX), and fails at page $LIMN_TEST_FAIL_PAGE, with the pages before it already written.
 FAKE_PDFTOPPM = """#!/bin/sh
 page=$4
 mkdir -p "$LIMN_TEST_RUN"
@@ -192,9 +203,13 @@ n=$(ls "$LIMN_TEST_RUN" | wc -l)
 ls -a "$LIMN_TEST_DIR" >> "$LIMN_TEST_SEEN"
 sleep "${LIMN_TEST_SLEEP:-0}"
 rm -f "$LIMN_TEST_RUN/$page"
+echo "$4 $6" >> "$LIMN_TEST_ASKED"
+while [ "$page" -le "$6" ]; do
 if [ "$page" = "$LIMN_TEST_FAIL_PAGE" ]; then echo "Syntax Error: page $page" >&2; exit 3; fi
 printf 'P6\\n4 2\\n255\\n'
 head -c 24 /dev/zero | tr '\\000' "\\\\$(printf '%03o' "$page")"
+page=$((page + 1))
+done
 """
 
 
@@ -226,6 +241,8 @@ class RenderWithStandIns(unittest.TestCase):
                 "LIMN_TEST_DIR": str(self.D.dir),
                 "LIMN_TEST_PAGES": "3",
                 "LIMN_TEST_FAIL_PAGE": "",
+                "LIMN_TEST_ASKED": str(root / "asked.txt"),
+                "LIMN_TEST_PAPER": "",
                 "LIMN_TEST_PDFINFO": "ok",
             },
         )
@@ -299,6 +316,14 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertEqual((out.kind, out.detail), ("render", "pdfinfo timed out"))
         self.assertLess(time.monotonic() - start, 4)
 
+    def test_a_render_past_its_time_says_the_limit_and_what_to_do(self):
+        """Pages that take longer than the budget end the render with its seconds and the switch that shortens it."""
+        with mock.patch.object(build_engine, "RENDER_TIMEOUT_S", 1):
+            out = self.render(LIMN_TEST_PAGES="2", LIMN_TEST_SLEEP="5")
+        self.assertIsInstance(out, PagesNotRendered)
+        self.assertIn("시간 한도(1초)", out.detail)
+        self.assertIn("--dpi", out.detail)
+
     def test_one_failed_page_fails_the_render_and_leaves_no_page_folder(self):
         """Page 2 of 5 failing is PagesNotRendered render naming that page and pdftoppm's message; no pages-* folder
         and no half-made folder stays behind, and the pointer is untouched."""
@@ -352,6 +377,60 @@ class RenderWithStandIns(unittest.TestCase):
             why = build_engine.draw_pages(self.pdf, folder, 72, 1, seen.append)
         self.assertIn("page 2", why or "")
         self.assertEqual(seen, [PagesDrawn(0, 5), PagesDrawn(1, 5)])
+
+    def asked(self) -> list[tuple[int, int]]:
+        """The first and last page of every pdftoppm that ran, by its first page."""
+        lines = Path(os.environ["LIMN_TEST_ASKED"]).read_text(encoding="utf-8").splitlines()
+        return sorted((int(first), int(last)) for first, last in map(str.split, lines))
+
+    def test_a_long_pdf_is_drawn_a_few_pages_to_a_process(self):
+        """In a book the start of a pdftoppm costs more than a page, so past RUN_FROM pages four neighbours share one.
+        The pages, their names and the count are what they are with a process each."""
+        seen: list[PagesDrawn] = []
+        folder = self.D.dir / "drawn"
+        folder.mkdir()
+        with (
+            mock.patch.object(build_engine, "RUN_FROM", 9),
+            mock.patch.dict(os.environ, {"LIMN_TEST_PAGES": "10", "LIMN_TEST_PAPER": "595 842"}),
+        ):
+            why = build_engine.draw_pages(self.pdf, folder, 72, 2, seen.append)
+        self.assertIsNone(why)
+        self.assertEqual(self.asked(), [(1, 4), (5, 8), (9, 10)])
+        self.assertEqual(seen, [PagesDrawn(k, 10) for k in range(11)])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["page-%02d.png" % i for i in range(1, 11)])
+        for page in range(1, 11):
+            got = decode_rgb_png((folder / ("page-%02d.png" % page)).read_bytes())
+            self.assertEqual(got, (4, 2, bytes([page]) * 24))
+
+    def test_a_short_pdf_and_large_pages_keep_a_process_each(self):
+        """Up to RUN_FROM pages nothing is shared. Past it a poster still has its process to itself, and so has a page
+        whose size pdfinfo did not tell: the images of a run are held in memory together."""
+        for name, run_from, paper in (("short", 6, "595 842"), ("poster", 5, "3370 4768"), ("unknown", 5, "")):
+            with self.subTest(name), mock.patch.object(build_engine, "RUN_FROM", run_from):
+                Path(os.environ["LIMN_TEST_ASKED"]).unlink(missing_ok=True)
+                with mock.patch.object(build_engine, "RUN_BYTES", 40_000_000):
+                    self.assertIsInstance(self.render(LIMN_TEST_PAGES="6", LIMN_TEST_PAPER=paper), Path)
+                self.assertEqual(self.asked(), [(page, page) for page in range(1, 7)])
+
+    def test_a_run_is_of_pages_shown_alike(self):
+        """pdftoppm crops all pages of one call or none, so a cropped page starts a run and the page behind it too."""
+        report = b"".join(b"Page %d MediaBox: 0 0 100 100\n" % page for page in range(1, 8))
+        with mock.patch.object(build_engine, "RUN_FROM", 1):
+            runs = build_engine.page_runs(7, report, {3, 4}, 72)
+        self.assertEqual(runs, [range(1, 3), range(3, 5), range(5, 8)])
+
+    def test_a_page_that_fails_in_a_run_is_named_and_the_ones_before_it_are_drawn(self):
+        """Page 7 of 10 cannot be drawn: its run is drawn again a page at a time, so the failure names page 7 and says
+        what pdftoppm said of it, as with a process each."""
+        seen: list[PagesDrawn] = []
+        folder = self.D.dir / "drawn"
+        folder.mkdir()
+        env = {"LIMN_TEST_PAGES": "10", "LIMN_TEST_PAPER": "595 842", "LIMN_TEST_FAIL_PAGE": "7"}
+        with mock.patch.object(build_engine, "RUN_FROM", 9), mock.patch.dict(os.environ, env):
+            why = build_engine.draw_pages(self.pdf, folder, 72, 1, seen.append)
+        self.assertEqual(why, "page 7: pdftoppm exit 3: Syntax Error: page 7")
+        self.assertEqual(seen[-1], PagesDrawn(6, 10))
+        self.assertEqual(self.asked(), [(1, 4), (5, 5), (5, 8), (6, 6), (7, 7)])
 
     def test_a_pdf_without_pages_reports_no_count(self):
         """pdfinfo failing or counting no page: nothing is reported - there is no total to count against."""
@@ -423,6 +502,20 @@ class RenderWithPoppler(unittest.TestCase):
                     decode_rgb_png((out / name).read_bytes()), decode_rgb_png((self.ref / name).read_bytes())
                 )
         self.assertEqual((out / "main.pdf").read_bytes(), self.pdf.read_bytes())
+
+    @needs_tex("pdftoppm", "pdfinfo")
+    def test_pages_drawn_together_are_the_ones_drawn_alone(self):
+        """The same ten pages, four to a process, are the same files byte for byte."""
+        alone, together = self.ref / "alone", self.ref / "together"
+        for folder, run_from in ((alone, 10), (together, 9)):
+            folder.mkdir(parents=True)
+            with mock.patch.object(build_engine, "RUN_FROM", run_from):
+                self.assertIsNone(build_engine.draw_pages(self.pdf, folder, 72, 2))
+        names = sorted(p.name for p in alone.iterdir())
+        self.assertEqual(len(names), 10)
+        self.assertEqual(sorted(p.name for p in together.iterdir()), names)
+        for name in names:
+            self.assertEqual((together / name).read_bytes(), (alone / name).read_bytes(), name)
 
 
 if __name__ == "__main__":

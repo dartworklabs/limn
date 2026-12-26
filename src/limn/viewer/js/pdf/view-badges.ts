@@ -41,26 +41,34 @@ type HitRoom = { t: number | null; r: number | null; b: number | null; l: number
 // areas would overlap split the gap between their drawn boxes in half, along the axis on which their centres are
 // further apart - so a press goes to the nearer badge, and a badge with no close neighbour keeps its whole area.
 // Returns one {t,r,b,l} per box: the room in px on that side, or null where no neighbour limits it; 0 where the drawn
-// boxes touch or overlap. Pure.
+// boxes touch or overlap. The boxes are taken from the top down, so a badge meets only those whose centres are within
+// reach below it: a book's thousands of badges stand on hundreds of pages, and comparing every two of them froze the
+// tab. Pure.
 function markHitRooms(boxes: { x: number; y: number; w: number; h: number }[], reach: number) {
   const rooms = boxes.map(() => ({ t: null, r: null, b: null, l: null }));
   const cut = (room: HitRoom, side: keyof HitRoom, value: number) => {
     room[side] = room[side] === null ? value : Math.min(room[side], value);
   };
-  boxes.forEach((box, index) => {
-    for (let j = index + 1; j < boxes.length; j++) {
-      const other = boxes[j];
+  const middle = (at: number) => boxes[at].y + boxes[at].h / 2;
+  const down = boxes.map((_, at) => at).sort((first, second) => middle(first) - middle(second));
+  down.forEach((upper, place) => {
+    for (let next = place + 1; next < down.length && middle(down[next]) - middle(upper) < reach; next++) {
+      // of two badges on one spot, the first in boxes is the upper one
+      const index = Math.min(upper, down[next]),
+        later = Math.max(upper, down[next]),
+        box = boxes[index],
+        other = boxes[later];
       const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
         apartY = other.y + other.h / 2 - (box.y + box.h / 2);
-      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
+      if (Math.abs(apartX) >= reach) continue;
       if (Math.abs(apartY) >= Math.abs(apartX)) {
         const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
         cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
-        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
+        cut(rooms[later], apartY >= 0 ? 't' : 'b', room);
       } else {
         const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
         cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
-        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
+        cut(rooms[later], apartX >= 0 ? 'l' : 'r', room);
       }
     }
   });
@@ -111,11 +119,21 @@ function markHitSides() {
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
   const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
   const printed = new Map<HTMLElement, Box[]>();
-  const placed: typeof boxes = [];
+  // The numbers already placed on each page, from the top down, and each page's box: nothing moves before every place is
+  // known, so one reading of a page serves all of its numbers.
+  const placedOn = new Map<Element | null | undefined, typeof boxes>();
+  const pageRects = new Map<HTMLElement, DOMRect>();
+  const pageRect = (page: HTMLElement) => {
+    const rect = pageRects.get(page) ?? page.getBoundingClientRect();
+    pageRects.set(page, rect);
+    return rect;
+  };
   const linked = new Map<HTMLElement, Box[]>();
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    const placed = placedOn.get(box.page) ?? [];
+    placedOn.set(box.page, placed);
     if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       let text = printed.get(box.page);
       if (!text) {
         text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
@@ -126,23 +144,20 @@ function markHitSides() {
         }));
         printed.set(box.page, text);
       }
-      const others = placed.filter((other) => other.page === box.page);
       const aside = text.length
-        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(placed))
         : null;
       if (aside !== null) box.x = aside;
     }
     // Scan in each direction once. Do not push the number far away from its paragraph.
-    const neighbours = placed.filter(
-      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
-    );
+    const neighbours = placed.filter((other) => other.x < box.x + box.w && box.x < other.x + other.w);
     const overlaps = (top: number, other: typeof box) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
     let below = box.origin;
     for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
     if (below !== box.origin && box.page) {
       let above = box.origin;
       for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       const distance = (top: number) => Math.abs(top - box.origin);
       const free = [below, above]
         .sort((left, right) => distance(left) - distance(right))
@@ -158,10 +173,9 @@ function markHitSides() {
         });
         linked.set(box.page, links);
       }
-      const { x, y, width, height } = box.page.getBoundingClientRect();
-      const others = placed.filter((other) => other.page === box.page);
+      const { x, y, width, height } = pageRect(box.page);
       const from = Math.max(start, x - box.w); // the number may hang in the page's margin
-      const aside = stepOffLinks(box, links, others, { x: from, y, w: x + width - from, h: height });
+      const aside = stepOffLinks(box, links, placed, { x: from, y, w: x + width - from, h: height });
       if (aside) Object.assign(box, { x: aside.x, y: aside.y });
     }
     const next = placed.findIndex((other) => other.y > box.y);

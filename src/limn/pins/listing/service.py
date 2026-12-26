@@ -72,14 +72,20 @@ class ListingDeps(Protocol):
         """The loadable map of the build on screen of the figure document key names, or None."""
         ...
 
-    def line_boxes(self, key: str) -> BoxesFor | None:
-        """Where a line range of the document key names prints on the build it has on screen, or None."""
+    def line_boxes(self, key: str, by: float | None) -> BoxesFor | None:
+        """Where a line range of the document key names prints on the build it has on screen, or None. After by, a
+        time.monotonic(), a range that is not known yet gets no pieces and is measured afterwards."""
         ...
 
     def pair_placer(self, key: str) -> view.PairPlacer | None:
         """Where the line pins of the document key names stand in its translation pair's other document, or None."""
         ...
 
+
+# Seconds one list spends on boxes no answer of this run knows yet, over all its documents. The viewer gives a read
+# eight seconds (API_WAIT.READ, js/platform/api.ts) and has nothing to show when they pass, so the list must be out
+# before that, with room for the rest of its work and the way to the browser.
+MARKS_WAIT_S = 5.0
 
 # The most characters of JSON text one KeptTexts keeps: about seven thousand pins. The pins past it are written anew for
 # every list, as all were before anything was kept.
@@ -128,9 +134,9 @@ class PinListing:
     def pins_payload(self, pins: Sequence[Pin], allp: bool) -> list[Json]:
         """The list with overlap, estimation, figure element positions, line marks and translation pair places (each
         only where a pin's anchor still stands on its lines) and verdict supersession computed over the full live set."""
-        return self._views(pins, pins, allp)
+        return self._views(pins, pins, allp, MARKS_WAIT_S)
 
-    def _views(self, pins: Sequence[Pin], asked: Sequence[Pin], allp: bool) -> list[Json]:
+    def _views(self, pins: Sequence[Pin], asked: Sequence[Pin], allp: bool, marks_wait: float | None) -> list[Json]:
         """The pins of asked as GET /api/pins lists them (the open ones, every one when allp), in asked's order.
 
         pins is the full live set: a pin's overlaps and a verdict pin's supersession are relations to every other
@@ -139,8 +145,13 @@ class PinListing:
         element's position, where its lines print - is computed for the pins of asked alone, and each of them
         reads only that pin and its own document's facts. So a pin's answer does not depend on which other
         pins are asked, and answering one pin costs one pin's work on top of the two relations. Where a file
-        is is judged once per file for the whole call (one Places value)."""
+        is is judged once per file for the whole call (one Places value).
+
+        Boxes nobody measured yet are waited for marks_wait seconds together (None: until all are known); the pins
+        left over are answered without the key, as pins whose boxes cannot be told are, and the token of the light
+        poll changes when all are known."""
         places = self.deps.places()
+        by = None if marks_wait is None else time.monotonic() + marks_wait
         return view.pins_payload(
             asked,
             allp,
@@ -151,7 +162,7 @@ class PinListing:
             time.time(),
             self.deps.element_follower,
             places.superseded_by_id(pins),
-            self.deps.line_boxes,
+            lambda key: self.deps.line_boxes(key, by),
             self.deps.pair_placer,
         )
 
@@ -159,7 +170,7 @@ class PinListing:
         """Read live pins and list them, the pins of one document alone when doc_key names it. The overlaps and
         supersessions are still those over every live pin; only the listed document's records are computed."""
         pins = self.deps.snapshot_pins()
-        return self._views(pins, self._of_document(pins, doc_key), allp)
+        return self._views(pins, self._of_document(pins, doc_key), allp, MARKS_WAIT_S)
 
     def _of_document(self, pins: Sequence[Pin], doc_key: str | None) -> Sequence[Pin]:
         """The pins of one document, or all of them for None."""
@@ -169,6 +180,7 @@ class PinListing:
         """list_payload() as the JSON body json_reply() makes of it, byte for byte, without writing again the records
         that would be the same (limn.pins.listing.projection.listed_text)."""
         pins, places = self.deps.snapshot_pins(), self.deps.places()
+        by = time.monotonic() + MARKS_WAIT_S
         made = view.listed_text(
             self._of_document(pins, doc_key),
             allp,
@@ -179,7 +191,7 @@ class PinListing:
             time.time(),
             self.deps.element_follower,
             places.superseded_by_id(pins),
-            self.deps.line_boxes,
+            lambda key: self.deps.line_boxes(key, by),
             self.deps.pair_placer,
             self.kept.held(),
             lambda record: json.dumps(record, ensure_ascii=False),
@@ -190,10 +202,10 @@ class PinListing:
     def pin_payload(self, pid: int) -> Json | PinNotFound:
         """One pin as the full list renders it, or its named miss: the first listed record whose shown id is pid.
         Only pins stored under that id are computed; a shown id is the stored one or, for a number the wire
-        cannot carry, null, so no other record could match."""
+        cannot carry, null, so no other record could match. Its boxes are waited for: they are one range's."""
         pins = self.deps.snapshot_pins()
         asked = [pin for pin in pins if pin.core.id == pid]
-        rec = next((r for r in self._views(pins, asked, True) if r["id"] == pid), None)
+        rec = next((r for r in self._views(pins, asked, True, None) if r["id"] == pid), None)
         return PinNotFound(pid) if rec is None else rec
 
     def dropped_payload(self, now: float | None = None) -> list[Json]:

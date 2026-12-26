@@ -331,7 +331,10 @@ BoxesFor: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 # document (its marks come from its element map), a Markdown or text document (no pages), a view-only PDF (no lines) -
 # and for a build that left no page to measure a mark against. The cost of answering, and the cache that makes a
 # listing of every open pin affordable, are the supplier's (docs/adr/0049-pin-marks-follow-the-range.md).
-DocumentBoxes: TypeAlias = Callable[[Doc], BoxesFor | None]
+# The second argument is the time.monotonic() after which the asker measures nothing more: a range it does not know by
+# then gets no pieces, is measured afterwards, and the supplier's count of such rounds goes up when all are known
+# (assemble_pins' mark_rounds). None measures whatever is asked, however long it takes.
+DocumentBoxes: TypeAlias = Callable[[Doc, float | None], BoxesFor | None]
 
 
 class VersionBuilt(Protocol):

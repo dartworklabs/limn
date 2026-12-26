@@ -69,6 +69,18 @@ class ManuscriptCopy(Base):
         self.assertIn("23", res.error)
         self.assertIn("some files/attrs were not transferred", build_failure_log(res))
 
+    def test_a_copy_past_its_time_says_the_limit_and_what_to_do(self):
+        """A folder with too much beside the manuscript: the log names the seconds and the files to move away, not the
+        command line of rsync."""
+        (Path(self.bin.name) / "rsync").write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+        with mock.patch.object(build_engine, "COPY_TIMEOUT_S", 1):
+            res = ps.APP.build_requests.compile(ps.APP.docs[0])
+        self.assertIsInstance(res, CopyFailed)
+        log = build_failure_log(res)
+        self.assertIn("1초 안에 끝나지 않았습니다", log)
+        self.assertIn("원고 폴더 밖으로", log)
+        self.assertNotIn("--checksum", log)
+
 
 class VanishingFiles(unittest.TestCase):
     """Files that are gone when the copy reaches them: an editor saves, or a person's own git tidies .git up."""

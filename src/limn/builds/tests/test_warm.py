@@ -23,6 +23,7 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.documents.outline import toc_labels
 from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
@@ -570,6 +571,34 @@ class EngineLine(unittest.TestCase):
                     self.assertNotEqual(build_engine._cold_digest(D, [], None), now)
 
 
+class Included(unittest.TestCase):
+    """warm.included: the chapters a main file's .aux names."""
+
+    def test_the_chapters_are_told_once_each_in_order_and_only_inside_the_folder(self):
+        """One name per \\include line, as TeX names the file; a line that only holds the word, a path out of the folder,
+        an absolute one and a dot-named one are no chapter; the number is bounded."""
+        aux = (
+            "\\relax \n\\@input{ch 1.aux}\n\\@input{part/ch2.aux}\n\\@input{ch 1.aux}\n"
+            "\\@writefile{toc}{\\@input{not.aux}}\n\\@input{../up.aux}\n\\@input{/etc/x.aux}\n\\@input{.git/x.aux}\n"
+        )
+        self.assertEqual(warm.included(aux), ("ch 1", "part/ch2"))
+        many = "".join("\\@input{c%d.aux}\n" % n for n in range(warm.INCLUDED_MAX + 5))
+        self.assertEqual(len(warm.included(many)), warm.INCLUDED_MAX)
+
+    def test_the_contents_take_each_chapters_lines_in_its_place(self):
+        """A heading of the main file before, between and after the chapters stays there; a chapter without an .aux adds
+        nothing; other lines of an .aux are left out; the whole ends with the last line that fits."""
+        line = "\\@writefile{toc}{\\contentsline {section}{%s}{1}{}}"
+        main = "\n".join(
+            [line % "Preface", "\\@input{a.aux}", line % "Part", "\\@input{b.aux}", "\\@input{gone.aux}", "x"]
+        )
+        texts = {"a": "\\newlabel{q}{1}\n" + line % "A1" + "\n" + line % "A2", "b": line % "B"}
+        got = warm.contents(main, texts.get)
+        self.assertEqual(got.split("\n"), [line % name for name in ("Preface", "A1", "A2", "Part", "B")] + [""])
+        with mock.patch.object(warm, "CONTENTS_MAX", 2 * len(line % "Preface") + 2):
+            self.assertEqual(warm.contents(main, texts.get).count("\n"), 2)
+
+
 class CopyKeeps(unittest.TestCase):
     """copy_manuscript with kept paths, with rsync and with the copytree fallback."""
 
@@ -1039,6 +1068,13 @@ TEX_DOC = r"""\documentclass{article}
 See section~\ref{sec:a}. WORD.
 \end{document}
 """
+BOOK_DOC = r"""\documentclass{article}
+\begin{document}
+\tableofcontents
+\include{ch1}
+\include{part/ch2}
+\end{document}
+"""
 # Prints which engine typeset it: XeTeX and LuaTeX each define a primitive pdfTeX lacks.
 ENGINE_DOC = r"""\documentclass{article}
 \begin{document}
@@ -1100,6 +1136,65 @@ class WarmWithLatexmk(unittest.TestCase):
         fls = self.D.dir / res.build / "main.fls"
         self.assertEqual(fls.read_bytes(), (self.D.out / "main.fls").read_bytes())
         self.assertGreaterEqual(fls.stat().st_mtime, started - 1)
+
+    def book(self) -> Path:
+        """Make the manuscript a table of contents and two chapters brought in with \\include, the second in a folder of
+        its own and referring to the first. Answers the folder of main.tex."""
+        folder = self.main.parent
+        (folder / "part").mkdir()
+        self.main.write_text(BOOK_DOC, encoding="utf-8")
+        (folder / "ch1.tex").write_text("\\section{One}\\label{sec:a}\nWORD.\n", encoding="utf-8")
+        (folder / "part" / "ch2.tex").write_text("\\section{Two}\nSee section~\\ref{sec:a}.\n", encoding="utf-8")
+        return folder
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_one_word_edit_of_a_chapter_runs_pdflatex_once(self):
+        """A book split with \\include keeps its cross-references in an .aux per chapter. They are there for the next
+        build as the main file's is, so a word changed in a chapter costs one run and the references stay resolved."""
+        folder = self.book()
+        self.assertIsInstance(self.tracked(), BuildOk)
+        (folder / "ch1.tex").write_text("\\section{One}\\label{sec:a}\nTERM.\n", encoding="utf-8")
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(self.pdflatex_runs(), 1)
+        text = self.text_of(res)
+        self.assertIn("TERM", text)
+        self.assertIn("See section 1", text)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_the_contents_of_the_chapters_are_published_in_the_order_of_the_book(self):
+        """The main file's .aux of a book split with \\include holds none of its chapters' headings, so the outline of the
+        viewer had no numbers there. The build publishes the lines of all of them beside its pages."""
+        self.book()
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        rows = toc_labels((self.D.dir / res.build / build.CONTENTS_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([(row["number"], row["title"]) for row in rows], [("1", "One"), ("2", "Two")])
+        self.main.write_text(TEX_DOC, encoding="utf-8")
+        res = self.tracked()
+        self.assertFalse((self.D.dir / res.build / build.CONTENTS_NAME).exists())
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_chapter_that_left_the_book_leaves_no_aux_in_the_copy(self):
+        """The .aux of a chapter whose .tex is gone goes with it, and so does one the manuscript now ships itself: the
+        manuscript's own file is what the copy holds."""
+        folder = self.book()
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertTrue((self.D.out / "part" / "ch2.aux").is_file())
+        (folder / "part" / "ch2.tex").unlink()
+        self.main.write_text(BOOK_DOC.replace("\\include{part/ch2}", ""), encoding="utf-8")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertFalse((self.D.out / "part" / "ch2.aux").exists())
+        (folder / "ch1.aux").write_text("\\relax\n", encoding="utf-8")
+        self.assertNotIn("1st/ch1.aux", build_engine._kept(self.D))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_clearing_the_byproducts_takes_the_chapters_too(self):
+        """What a forced or failed build clears is all TeX could read back of the last run."""
+        self.book()
+        self.assertIsInstance(self.tracked(), BuildOk)
+        build_engine.clear_byproducts(self.D)
+        self.assertEqual([str(p) for p in self.D.out.rglob("*.aux")], [])
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_an_edit_of_a_file_only_another_document_reads_leaves_the_build_on_screen(self):

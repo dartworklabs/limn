@@ -487,6 +487,12 @@ class ToolsEndWithTheServer(unittest.TestCase):
         """The startup build runs in the main thread, which is the one that answers the signal."""
         self.startup_tools_end("")
 
+    def test_the_copy_of_the_manuscript_ends_with_the_server(self):
+        """Stopped while rsync copies a manuscript with gigabytes beside it, the server takes rsync with it. Left behind,
+        it wrote the old manuscript into the build folder under the hands of the next server."""
+        (self.folder / "bin" / "latexmk").rename(self.folder / "bin" / "rsync")
+        self.startup_tools_end("")
+
     def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
         """A build someone asked for runs in a thread that ends with the program, wherever it is."""
         server, tool = self.tool_of(
@@ -841,6 +847,7 @@ class Outcomes(unittest.TestCase):
         res = self.compile("hang", timeout=HANG_TIMEOUT)
         self.assertLess(time.monotonic() - started, GENEROUS_TIMEOUT, "the timeout did not kill the process group")
         self.assertLess(GENEROUS_TIMEOUT, HANG_STAND_IN_ENDS)
+        self.assertIn("--build-timeout", build_failure_log(res), "nothing says how to give a long manuscript its time")
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual((res.kind, res.detail), ("timeout", ""))
         self.assertIn("[시간 초과 %d초" % HANG_TIMEOUT, res.output)

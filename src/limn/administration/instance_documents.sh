@@ -259,7 +259,7 @@ validate_doc_specs() {
     shift
     local n=$#
     ((n > 0)) || die "at least one --doc is required"
-    ((n <= DOCS_MAX)) || die "--doc allows at most ${DOCS_MAX} (got ${n})"
+    ((n <= DOCS_MAX)) || die "--doc allows at most ${DOCS_MAX} (got ${n}); put the others in another instance"
     local seen=" " spec
     for spec in "$@"; do
         doc_parse_kv "$spec"

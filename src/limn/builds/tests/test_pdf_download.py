@@ -10,11 +10,13 @@ Run: uv run pytest -q src/limn/builds/tests/test_pdf_download.py
 """
 
 import json
+import os
+import tracemalloc
 from urllib.parse import unquote
 
 from hypothesis import given, strategies as st
 
-from limn.builds import input as build_input
+from limn.builds import http, input as build_input
 from limn.platform import files
 from limn.web.reply import attachment_disposition
 
@@ -25,7 +27,7 @@ OLD, NEW = "pages-20261001120000", "pages-20261001120500"
 KOREAN = "리뷰어 응답 · 최종본"
 
 
-class PdfDownload(AccessBase):
+class PdfPages(AccessBase):
     """GET /pdf with and without ?download=1 for the server copy's single document, with two builds kept."""
 
     def setUp(self):
@@ -42,6 +44,10 @@ class PdfDownload(AccessBase):
     def get(self, path, headers=None):
         """(status, headers, body) of one GET through the handler as the loopback agent."""
         return split_resp(talk_to(ps, req("GET", path, headers=headers)))
+
+
+class PdfDownload(PdfPages):
+    """GET /pdf with and without ?download=1."""
 
     def test_download_adds_only_an_attachment_header(self):
         """The same 200 as the plain route - bytes, type, cache, ETag - plus Content-Disposition: attachment."""
@@ -141,6 +147,47 @@ class PdfDownload(AccessBase):
         self.assertEqual((code, body), (plain[0], plain[2]))
         self.assertEqual(code, 403)
         self.assertNotIn("content-disposition", hdrs)
+
+
+class LargePdf(PdfPages):
+    """The PDF is read from its file as it is sent. Held in memory once per reader, a 500 MB PDF opened by four people took
+    2 GB of the server."""
+
+    def test_no_reader_has_the_whole_pdf_in_memory(self):
+        """A 6 MB PDF is answered whole, while the server's own memory grows by far less than the file at any time."""
+        path = self.D.dir / NEW / self.D.pdf_name
+        path.write_bytes(b"%PDF-1.4 " + os.urandom(6 << 20))
+        self.get("/pdf")  # what a first request loads
+        found = http.pdf(self.D, {}, str)
+        self.assertEqual(found.data, b"")
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        size = sum(len(piece) for piece in found.file.pieces(1 << 16))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 20)
+        found.file.close()
+        self.assertEqual(size, path.stat().st_size)
+        self.assertEqual(self.get("/pdf")[2], path.read_bytes())
+
+    def test_a_pdf_replaced_or_removed_while_it_is_sent_goes_out_whole(self):
+        """The build is taken away after the answer has begun: the reader still gets the PDF the ETag names."""
+        path = self.D.dir / NEW / self.D.pdf_name
+        whole = path.read_bytes()
+        found = http.pdf(self.D, {}, str)
+        path.unlink()
+        self.assertEqual(b"".join(found.file.pieces(4)), whole)
+        found.file.close()
+
+    def test_a_pdf_cut_short_while_it_is_sent_breaks_the_answer_off(self):
+        """The length is promised with the first byte, so a file that has become shorter ends in an error, never in an
+        answer that looks whole."""
+        path = self.D.dir / NEW / self.D.pdf_name
+        found = http.pdf(self.D, {}, str)
+        pieces = found.file.pieces(4)
+        next(pieces)
+        os.truncate(path, 6)
+        with self.assertRaises(OSError):
+            list(pieces)
+        found.file.close()
 
 
 class DownloadInput(AccessBase):

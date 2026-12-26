@@ -211,7 +211,8 @@ class ShownBuild:
 @dataclass(frozen=True)
 class BuildQueries:
     """Build-owned implementation of purpose-specific query bindings for one run. pages is the run's memory of what
-    the page folders on screen hold (artifacts.PageFolderCache); the document summaries are its only readers."""
+    the page folders on screen hold (artifacts.PageFolderCache): the document summaries read it, and page_rows where the
+    build asked about is the one on screen."""
 
     maps: Callable[[], artifacts.BuildMapCache]
     marks: Callable[[], artifacts.RangeBoxCache] = field(default_factory=own_marks)
@@ -222,6 +223,12 @@ class BuildQueries:
     compute_entry_marks: EntryMarkComputation = no_entry_marks
     judge: artifacts.Judge = artifacts.by_times_alone
     """Tells whether a build is outdated; the run gives limn.builds.engine.outdated."""
+    # What a list of pins did not wait for, measured over the same cache of marks.
+    backlog: artifacts.MarkBacklog = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Give the run's cache of marks its one backlog."""
+        object.__setattr__(self, "backlog", artifacts.MarkBacklog(self.marks))
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -361,17 +368,18 @@ class BuildQueries:
         )
 
     def outline(self, doc: Doc) -> OutlineInput:
-        """Read only the bounded, non-symlink auxiliary text paired with the current pages."""
+        """Read only the bounded, non-symlink auxiliary text paired with the current pages: the lines gathered from the
+        chapters of a book split with \\include where its build kept them (artifacts.CONTENTS_NAME), else the main file's."""
         pages = artifacts.cur_pages(doc)
-        text = ""
         if doc.builds_from_source:
-            aux = pages / (doc.main.stem + ".aux")
-            try:
-                if not aux.is_symlink() and aux.stat().st_size <= AUX_MAX_BYTES:
-                    text = aux.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                pass
-        return OutlineInput(pages.name, text)
+            for name in (artifacts.CONTENTS_NAME, doc.main.stem + ".aux"):
+                aux = pages / name
+                try:
+                    if not aux.is_symlink() and aux.stat().st_size <= AUX_MAX_BYTES:
+                        return OutlineInput(pages.name, aux.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+        return OutlineInput(pages.name, "")
 
     def selection(self, doc: Doc, build: str, page: int, frac: Frac) -> ElementSelection | SelectionUnavailable:
         """Interpret a drag using exactly its build; cached maps do not authorize source reads."""
@@ -401,7 +409,15 @@ class BuildQueries:
                 found.append(BuiltVersion(lines, artifacts.build_ref_mtime(doc, pages.name)))
         return tuple(found)
 
-    def boxes(self, doc: Doc, dpi: int) -> MarkBoxes | None:
+    def page_rows(self, doc: Doc, pages: Path, dpi: int) -> list[Json]:
+        """The pages of page folder `pages` of doc as artifacts.page_sizes gives them. Of the build on screen, which is
+        never a slimmed one, they come from the run's memory: a drag and a list of pins ask about it, and opening
+        each page image of a book for them takes longer than the rest of their work."""
+        if pages == artifacts.cur_pages(doc):
+            return self.pages().pages(doc, pages).rows(dpi)
+        return artifacts.page_sizes(pages, dpi)
+
+    def boxes(self, doc: Doc, dpi: int, by: float | None = None) -> MarkBoxes | None:
         """Where a line range of document doc prints on the build it has on screen, or None when nothing could print.
 
         None for a document whose pages no LaTeX build printed from the lines its pins point at - a figure document
@@ -421,19 +437,22 @@ class BuildQueries:
         lines its numbers belong to, and half a range's boxes passed off as the range's would cover text the pin does
         not hold. A pick falls back to the build's numbers there; a stored pin does not, and such a build is replaced
         by the next rebuild (docs/adr/0049-pin-marks-follow-the-range.md).
+
+        by is the time.monotonic() after which a range the cache does not hold is left to the backlog and answered
+        without pieces (artifacts.MarkBacklog.answer); None waits for every range.
         """
         if not doc.builds_from_source:
             return None
         pages = artifacts.cur_pages(doc)
-        sizes = tuple((page["pt_w"], page["pt_h"]) for page in artifacts.page_sizes(pages, dpi))
+        sizes = tuple((page["pt_w"], page["pt_h"]) for page in self.page_rows(doc, pages, dpi))
         if not sizes:
             return None
         pdf = artifacts.cur_pdf(doc, pages)
-        cache, compute = self.marks(), self.compute_marks
+        known, compute = self.backlog, self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
-        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi)
+        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi, by)
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
             """The file as it is today and the computation bound to that file's two line lists, read once for this
@@ -481,17 +500,17 @@ class BuildQueries:
             if found is None:
                 return ()
             key = (str(doc.dir), pages.name, file, dpi, found[0], found[1])
-            return cache.answer(key, lambda: pieces(lo, hi))
+            return known.answer(key, lambda: pieces(lo, hi), by)
 
         return answer
 
     def _entry_boxes(
-        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int
+        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int, by: float | None
     ) -> MarkBoxes:
         """boxes for the entries of a .bib: where the entry that starts on line lo prints on the build of page folder
         pages. The bibliography is read on the first range asked for, a .bib once, and an answer is kept under the
         entry's key: the build is what it is computed from, and the file as it is today only says which key."""
-        cache, compute = self.marks(), self.compute_entry_marks
+        known, compute = self.backlog, self.compute_entry_marks
         askers: list[EntryMarks | None] = []
         read: dict[str, Sequence[str] | None] = {}
 
@@ -511,7 +530,7 @@ class BuildQueries:
             if found is None:
                 return ()
             entry, pieces = found
-            return cache.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces)
+            return known.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces, by)
 
         return answer
 
@@ -608,7 +627,7 @@ class BuildQueries:
         """Bind checked manuscript and published-page parsing without exposing marker layout."""
         from limn.builds.document_facts import DocumentFacts
 
-        return DocumentFacts(doc, root, state, dpi, lambda d, b: self.maps().get(d, b))
+        return DocumentFacts(doc, root, state, dpi, lambda d, b: self.maps().get(d, b), self.page_rows)
 
 
 def document_build_queries() -> DocumentBuildQueries:

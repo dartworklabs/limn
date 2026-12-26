@@ -2,13 +2,14 @@
    a wide desktop whose PDF area leaves room right of the pages (body.pv-beside) the page verdict line is one panel there
    (#pv-panel, the reading page's line) and a one-row summary under each page (.pv-sum) instead of a line under every page.
    The line's own parts, words and states are components.css's and verdict-reason.css's. */
+@property --pg-short{syntax:'*';inherits:false}
 body{--pv-panel-w:280px;--pv-panel-gap:24px;--pv-panel-pad:var(--space-3)}
 /* The side column: every page block is [margin | page | margin], the right margin at least the panel and its gap. The page
    stays centred while both margins hold that, and moves left only by what the right one lacks (verdict/view-panel.ts keeps the
-   left one at PANEL_LEFT_MARGIN or more, with hysteresis). A page narrower than the widest (--pg-w, --pg-max: pdf/view-pages.ts) keeps
+   left one at PANEL_LEFT_MARGIN or more, with hysteresis). A page narrower than the widest (--pg-short: pdf/view-pages.ts) keeps
    half the difference more on its right, so every page stands on the widest one's axis and the panel beside all of them
    at one place. The summary is the block's second row, under the page. */
-body.pv-beside #doc .pgw{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(calc(var(--pv-panel-w) + var(--pv-panel-gap) + (var(--pg-max,0px) - var(--pg-w,0px)) / 2),1fr);align-items:start}
+body.pv-beside #doc .pgw{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(calc(var(--pv-panel-w) + var(--pv-panel-gap) + var(--pg-short,0px) / 2),1fr);align-items:start}
 body.pv-beside #doc .pgw>.pg{grid-column:2;grid-row:1;margin:0 0 var(--space-1)}
 body.pv-beside #doc .pgw:not(:has(>.pv-sum))>.pg{margin-bottom:var(--space-6)}   /* a page with no summary (it takes no verdict) keeps the pages' gap */
 /* The panel: beside the reading page, in #pv-panel-at - the column's last child, no height, sticky to the PDF area's top (its

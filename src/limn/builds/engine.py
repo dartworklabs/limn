@@ -12,11 +12,12 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import repeat
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, NamedTuple, TypeAlias, final
 
@@ -70,8 +71,8 @@ from limn.platform.files import (
     state_in_source,
 )
 from limn.platform.git import run_git
-from limn.platform.pdf import Box, page_report, special_pages
-from limn.platform.process import run_logged
+from limn.platform.pdf import Box, page_report, paper_areas, special_pages
+from limn.platform.process import ends_with_limn, run_logged
 from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript, FileStamp, KeptFile
@@ -190,7 +191,27 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
 
 
 COPY_ATTEMPTS = 3
+COPY_TIMEOUT_S = 300  # seconds one pass of rsync may take
 RSYNC_VANISHED = 24  # rsync's exit status when all that went wrong is that files it had listed were gone
+
+
+def _run_rsync(command: list[str]) -> tuple[int, str]:
+    """Run rsync for at most COPY_TIMEOUT_S: its exit status and what it wrote on standard error. It ends with the server
+    (ends_with_limn): one that a stopped server left behind would go on writing an older manuscript into the folder the
+    next server compiles. Raises subprocess.TimeoutExpired, and OSError when it cannot be started."""
+    with ends_with_limn(
+        lambda: subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+    ) as process:
+        _, said = process.communicate(timeout=COPY_TIMEOUT_S)
+    return process.returncode, said
 
 
 def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
@@ -200,28 +221,20 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
     held = state_in_source(src, state)
     try:
         if rs:
-            excl = []
+            excl: list[str] = []
             for d in BUILD_EXCLUDE_DIRS:
                 excl += ["--exclude", d + "/"]
             for parts in held:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in parts) + "/"]
             for rel in keep:  # anchored too: an excluded file is neither sent nor deleted
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in rel.split("/"))]
-            r = subprocess.run(
-                [rs, "-a", "--checksum", "--delete"]
-                + excl
-                + ["--exclude", "*.synctex.gz", str(src) + "/", str(dest) + "/"],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=300,
-                check=False,
-            )
-            if r.returncode == RSYNC_VANISHED:
-                return _vanished(r.stderr, src)
-            if r.returncode != 0:
-                last = (r.stderr.strip().splitlines() or ["(no message)"])[-1]
-                raise ManuscriptCopyError("rsync exit %d: %s" % (r.returncode, last))
+            command = [rs, "-a", "--checksum", "--delete", *excl, "--exclude", "*.synctex.gz"]
+            code, said = _run_rsync([*command, str(src) + "/", str(dest) + "/"])
+            if code == RSYNC_VANISHED:
+                return _vanished(said, src)
+            if code != 0:
+                last = (said.strip().splitlines() or ["(no message)"])[-1]
+                raise ManuscriptCopyError("rsync exit %d: %s" % (code, last))
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
@@ -233,7 +246,12 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
                     raise
                 return gone
         return []
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except subprocess.TimeoutExpired as e:
+        raise ManuscriptCopyError(
+            "%d초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요."
+            % COPY_TIMEOUT_S
+        ) from e
+    except OSError as e:
         raise ManuscriptCopyError(str(e)) from e
 
 
@@ -530,9 +548,14 @@ def compile_tex(
 
 
 def clear_byproducts(D: BuildDoc) -> None:
-    """Remove the main file's LaTeX byproducts and outputs from the folder latexmk runs in (warm.byproduct_names), so
-    the next latexmk starts cold. What cannot be removed is left; the next copy or latexmk run decides then. A link the
-    manuscript's code put in the place of that folder is not followed: what it leads to is not the build's."""
+    """Remove the main file's LaTeX byproducts and outputs from the folder latexmk runs in (warm.byproduct_names) and
+    the .aux of its chapters (_chapter_aux), so the next latexmk starts cold. What cannot be removed is left; the next
+    copy or latexmk run decides then. A link the manuscript's code put in the place of a folder is not followed: what it
+    leads to is not the build's."""
+    for name in _chapter_aux(D):
+        aux = D.out / name
+        with contextlib.suppress(OSError), folder_below(D.build, aux.parent) as folder:
+            os.unlink(aux.name, dir_fd=folder)
     with contextlib.suppress(OSError), folder_below(D.build, D.out) as folder:
         for name in warm.byproduct_names(D.main.stem):
             with contextlib.suppress(OSError):
@@ -587,15 +610,60 @@ def _linked_as(D: BuildDoc, name: str, taken: Path, found: os.stat_result) -> bo
     return False
 
 
+MAIN_AUX_MAX = 16 << 20  # a main file's .aux past it is not read for its chapters
+
+
+def _chapter_aux(D: BuildDoc) -> tuple[str, ...]:
+    """The .aux of each chapter the last build brought in with \\include, relative to the folder latexmk runs in: those the
+    main file's .aux in the copy names (warm.included), whose .tex the manuscript has and whose .aux it does not."""
+    try:
+        out_rel = D.out.relative_to(D.build)
+    except ValueError:
+        return ()
+    text = read_below(D.build, (out_rel / (D.main.stem + ".aux")).as_posix(), MAIN_AUX_MAX)
+    if text is None:
+        return ()
+    source = D.src / out_rel
+    return tuple(
+        name + ".aux"
+        for name in warm.included(text.decode("utf-8", "surrogateescape"))
+        if os.path.isfile(source / (name + ".tex")) and not os.path.lexists(source / (name + ".aux"))
+    )
+
+
+def _contents(D: BuildDoc, main_aux: Path) -> str:
+    """The lines of the table of contents of a book whose main file's .aux (as taken from the copy) names chapters, read
+    from the chapters' .aux in the copy, following no link below it (warm.contents); "" for a manuscript that is not
+    split so: its own .aux holds them all."""
+    try:
+        if main_aux.stat().st_size > MAIN_AUX_MAX:
+            return ""
+        text = main_aux.read_text(encoding="utf-8", errors="replace")
+        folder = D.out.relative_to(D.build)
+    except (OSError, ValueError):
+        return ""
+
+    def chapter(name: str) -> str | None:
+        """The text of the chapter's .aux."""
+        data = read_below(D.build, (folder / (name + ".aux")).as_posix(), MAIN_AUX_MAX)
+        return None if data is None else data.decode("utf-8", "replace")
+
+    return warm.contents(text, chapter) if warm.included(text) else ""
+
+
 def _kept(D: BuildDoc) -> tuple[str, ...]:
-    """The build-copy paths of D's byproducts that its copy keeps (warm.kept_paths), against the files the manuscript
-    holds where the main file is; none (a cold build) when that folder cannot be listed or lies outside the copy."""
+    """The build-copy paths of D's byproducts that its copy keeps: the main file's (warm.kept_paths), against the files
+    the manuscript holds where it is, and its chapters' .aux (_chapter_aux) - without those every edit of a book split
+    with \\include starts from no cross-reference at all and TeX runs three times or more. None (a cold build) when that
+    folder cannot be listed or lies outside the copy."""
     try:
         out_rel = D.out.relative_to(D.build)
         names = os.listdir(D.src / out_rel)
     except (ValueError, OSError):
         return ()
-    return warm.kept_paths(PurePosixPath(out_rel.as_posix()), D.main.stem, names)
+    here = PurePosixPath(out_rel.as_posix())
+    kept = warm.kept_paths(here, D.main.stem, names)
+    return (*kept, *((here / name).as_posix() for name in _chapter_aux(D))) if kept else ()
 
 
 def _published_head(D: BuildDoc) -> str:
@@ -1725,6 +1793,10 @@ def _compile(
         _cold_digest(D, styles, magic),
     )
     notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
+    if current(aux):
+        rows = _contents(D, aux)
+        if rows:
+            notes[build.CONTENTS_NAME] = rows
     if scan is not None:
         # The lines SyncTeX numbers: the copy's files as latexmk left them, kept with the pages for later picks - the
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
@@ -1753,6 +1825,12 @@ def _compile(
 
 RENDER_WORKERS_MAX = 8  # pdftoppm processes one render runs at once, at most
 RENDER_TIMEOUT_S = 600  # one render's whole budget; each page gets what is left of it
+# In a PDF of more than RUN_FROM pages one pdftoppm draws RUN_PAGES neighbours. Before it draws anything it walks the
+# PDF's pages up to the one it is asked for, so in a book the start of a process costs up to twice the page itself.
+# A shorter document starts fast and keeps a process per page, which spreads its pages over the processors better.
+RUN_FROM = 100
+RUN_PAGES = 4
+RUN_BYTES = 32 << 20  # what the images of one run may take in memory; a larger page is drawn on its own
 PART_DIR_RE = re.compile(r"\.pages-.*\.part")  # a page folder being drawn: no client may ask for it (valid_build_name)
 
 
@@ -1807,7 +1885,7 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     viewer's pdf.js shows. None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
     left = deadline - time.monotonic()
     if left <= 0:
-        return "page %d: no time left" % page
+        return _out_of_time(page)
     try:
         part = ["-cropbox"] if cropped else []
         r = run_tool(
@@ -1816,10 +1894,23 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:
-        return "page %d: pdftoppm timed out" % page
+        return _out_of_time(page)
     if r.returncode != 0:
         return "page %d: pdftoppm exit %d: %s" % (page, r.returncode, _last_line(r.stderr))
-    img = png.parse_ppm(r.stdout)
+    return _keep_page(r.stdout, page, dpi, dest)
+
+
+def _out_of_time(page: int) -> str:
+    """What is said when the render's time ended at page: the limit, and what shortens the drawing."""
+    return "%d쪽에서 쪽 그림의 시간 한도(%d초)가 끝났습니다. 서버를 시작할 때 --dpi 를 낮추면 빨리 그립니다." % (
+        page,
+        RENDER_TIMEOUT_S,
+    )
+
+
+def _keep_page(image: bytes | memoryview, page: int, dpi: int, dest: Path) -> str | None:
+    """Write the PPM pdftoppm drew of page to dest as a PNG; None when it is written, otherwise why not."""
+    img = png.parse_ppm(image)
     if img is None:
         return "page %d: pdftoppm wrote no PPM image" % page
     try:
@@ -1827,6 +1918,41 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     except OSError as e:
         return "page %d: %s" % (page, e)
     return None
+
+
+def draw_run(pdf: Path, run: range, dpi: int, deadline: float, cropped: bool) -> list[memoryview] | None:
+    """The images of the neighbouring pages of run, drawn by one pdftoppm as draw_page has each drawn, or None when it
+    did not draw every one of them. It says no page then: draw_page asked for each tells which cannot be drawn."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    part = ["-cropbox"] if cropped else []
+    first, last = str(run[0]), str(run[-1])
+    try:
+        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", first, "-l", last, *part, str(pdf)], left)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return png.split_ppms(r.stdout, len(run)) if r.returncode == 0 else None
+
+
+def page_runs(n: int, report: bytes, cropped: AbstractSet[int], dpi: int) -> list[range]:
+    """Pages 1..n as the runs one pdftoppm draws each, in order: a page a run up to RUN_FROM pages; past that up to
+    RUN_PAGES neighbours that are all cropped or all not and whose images take RUN_BYTES together at the most. A page
+    whose size the report does not tell is a run of its own."""
+    if n <= RUN_FROM:
+        return [range(page, page + 1) for page in range(1, n + 1)]
+    areas = paper_areas(report)
+    runs: list[range] = []
+    held = 0.0
+    for page in range(1, n + 1):
+        size = areas[page] * (dpi / 72) ** 2 * 3 if page in areas else float(RUN_BYTES)
+        run = runs[-1] if runs else range(0)
+        if 0 < len(run) < RUN_PAGES and held + size <= RUN_BYTES and (page in cropped) == (run[0] in cropped):
+            runs[-1], held = range(run.start, page + 1), held + size
+        else:
+            runs.append(range(page, page + 1))
+            held = size
+    return runs
 
 
 def draw_pages(
@@ -1839,7 +1965,8 @@ def draw_pages(
 ) -> str | None:
     """Draw every page of pdf into folder as page-<n>.png, n zero-padded to the page count's digits as
     `pdftoppm -png` names them, with at most `workers` pdftoppm processes at once, page 1 first. None when every page
-    is written; otherwise the first failure's detail - the pages not yet started are not drawn.
+    is written; otherwise the first failure's detail - the pages not yet started are not drawn. A process draws one page
+    or, in a long PDF, a few neighbours (page_runs); where such a run fails its pages are drawn one at a time.
 
     on_drawn, when given, hears the count: PagesDrawn(0, n) once pdfinfo has counted n pages, then one more for each
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
@@ -1860,13 +1987,17 @@ def draw_pages(
     if on_drawn is not None:
         on_drawn(PagesDrawn(0, n))
 
-    def one(page: int) -> str | None:
-        """Draw one page unless another page already failed, and count it once written."""
+    def one(page: int, image: memoryview | None) -> str | None:
+        """Keep one page's image, drawing it when there is none, unless another page already failed, and count it once
+        written."""
         nonlocal drawn
         if stop.is_set():
             return None
         dest = folder / ("page-%0*d.png" % (width, page))
-        why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
+        if image is None:
+            why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
+        else:
+            why = _keep_page(image, page, dpi, dest)
         if why is not None:
             stop.set()
             return why
@@ -1876,8 +2007,18 @@ def draw_pages(
                 on_drawn(PagesDrawn(drawn, n))
         return None
 
+    def several(run: range) -> str | None:
+        """Draw the pages of one run; the first failure's detail when one of them cannot be drawn."""
+        together = len(run) > 1 and not stop.is_set()
+        images = draw_run(pdf, run, dpi, deadline, run[0] in cropped) if together else None
+        for page, image in zip(run, images or repeat(None), strict=False):
+            why = one(page, image)
+            if why is not None:
+                return why
+        return None
+
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(one, page) for page in range(1, n + 1)]
+        futures = [pool.submit(several, run) for run in page_runs(n, report, cropped, dpi)]
         failures = [why for why in (f.result() for f in futures) if why is not None]
     return failures[0] if failures else None
 

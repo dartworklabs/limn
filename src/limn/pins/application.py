@@ -55,8 +55,9 @@ def people_facts(record: Record) -> tuple[Json, ...]:
     return tuple(actors)
 
 
-def change_token(path: Path) -> str:
-    """Return the live-file polling signature "<mtime_ns>:<size>:<inode>", or '0' before any pins were written.
+def change_token(path: Path, mark_rounds: int = 0) -> str:
+    """Return the live-file polling signature "<mtime_ns>:<size>:<inode>", or '0' before any pins were written, with
+    ":<mark_rounds>" behind it once there was such a round: the list then answers boxes it went without before.
 
     The pins file is only ever written by atomic replace, and the new file is created while the old one still holds
     its inode, so two consecutive writes always differ in the inode even when the second lands in the first one's
@@ -64,9 +65,10 @@ def change_token(path: Path) -> str:
     """
     try:
         st = path.stat()
-        return "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return "0"
+    token = "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
+    return "%s:%d" % (token, mark_rounds) if mark_rounds else token
 
 
 # The level of each sectioning command, as translation pair alignment numbers headings: \part 0 ... \subparagraph 6.
@@ -214,7 +216,8 @@ def assemble_pins(
     identity_source: Callable[[Principal], IdentitySource],
     verdict_keys: VerdictKeys,
     refresh_watched: Callable[[str], Mapping[str, object]] = lambda key: {},
-    document_boxes: DocumentBoxes = lambda doc: None,
+    document_boxes: DocumentBoxes = lambda doc, by: None,
+    mark_rounds: Callable[[], int] = lambda: 0,
 ) -> PinSubsystem:
     """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. refresh_watched brings the
     files of a watched document (by key) up to date - the sync capability's pull and the builds' import, wired by the
@@ -224,6 +227,7 @@ def assemble_pins(
     document_boxes answers where a document's line ranges print on the build it has on screen - the build capability's
     answer behind its own cache, wired the same way - which the pin listing carries as each line pin's `boxes`
     (docs/adr/0049-pin-marks-follow-the-range.md); without it the listing answers the pins it always answered.
+    mark_rounds counts how often the boxes some list went without were all measured since; the change token carries it.
     identity_source names where a request's identity came from (limn.security.access.identity_source bound to the
     instance's identity provider, wired by the composition root), for GET /pins.md's requester line."""
     from limn.pins.location.lookup import NO_RECORDED_FOLDERS, RecordedFolders, recorded_folders, recorded_place
@@ -304,7 +308,9 @@ def assemble_pins(
         due=commands.pairs.lag_due,
     )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
-    counts = PinCountQueries(view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl))
+    counts = PinCountQueries(
+        view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl, mark_rounds())
+    )
     return PinSubsystem(
         counts,
         lambda refresh: view.actors(refresh=refresh),
