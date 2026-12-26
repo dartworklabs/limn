@@ -44,6 +44,7 @@ from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
 from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
+from limn.platform.tex_code import OPTION
 from limn.platform.text import SourceLine
 from limn.platform.values import is_finite_num
 
@@ -270,7 +271,7 @@ COMMENT_STARTS = ("%", "//", "#")
 # A whole number that divides by every n up to 16, so that two lines that share as much are exactly as near.
 RUN_WEIGHT = 720_720
 
-_OPTION_RE = re.compile(r"\[[^\]]*\]")
+_OPTION_RE = re.compile(OPTION)
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 # What two versions of a line are compared by (_Likeness): its numbers and its words, short ones and command names too.
 _PIECE_RE = re.compile(r"\d+(?:\.\d+)?|[^\W\d]+")
@@ -304,10 +305,13 @@ class _Passage:
             spots.setdefault(line, []).append(i)
         return spots
 
-    def times(self, block: Sequence[str]) -> int:
-        """At how many places block, one line or more, stands line by line."""
+    def times(self, block: Sequence[str]) -> int | None:
+        """At how many places block, one line or more, stands line by line. None when its rarest line stands at so many
+        that comparing the block at each takes more than SETTLE_CELLS lines: the search runs under the pin lock."""
         rare = min(range(len(block)), key=lambda i: len(self.spots.get(block[i], ())))
         starts = [i - rare for i in self.spots.get(block[rare], ()) if i >= rare]
+        if len(starts) * len(block) > SETTLE_CELLS:
+            return None
         return sum(list(self.lines[i : i + len(block)]) == list(block) for i in starts)
 
 
@@ -461,8 +465,9 @@ class Previous:
 
     def as_often(self, block: Sequence[str]) -> bool:
         """Whether block (norm()-ed lines) stands in the file as read now, line by line, and at no fewer places than in
-        the copy."""
-        return self._after.times(block) >= max(1, self._before.times(block))
+        the copy. False when either is too much to count (_Passage.times)."""
+        before, after = self._before.times(block), self._after.times(block)
+        return before is not None and after is not None and after >= max(1, before)
 
     @cached_property
     def _before(self) -> _Passage:

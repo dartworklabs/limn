@@ -2587,7 +2587,7 @@ _MATH_NAME_RE = re.compile(r"(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?)\*?")
 _FORMULA_ENDS = ("\\]", "$$")
 _FORMULA_LINE_RE = re.compile(r"\s*(?:\\\[.*\\\]|\$\$.*\$\$)[\s.,;]*")
 # What stands between a symbol and its subscript or superscript, which print as one word (glued).
-SCRIPT_RE = re.compile(r"\s*[_^]\s*(?:\\[A-Za-z@]+\s*|\{\s*)*")
+SCRIPT_RE = re.compile(r"(?<!\s)\s*[_^]\s*(?:\\[A-Za-z@]+\s*|\{\s*)*")
 # What a macro's text opens, closes or breaks (Macro.holds_text): an environment, a group, a row or cell of the
 # environment that calls the macro, an item, a paragraph.
 _TEXT_PART_RE = re.compile(r"\\(begin|end)(?![A-Za-z@])|\\(item|par)(?![A-Za-z@])|(\\\\|&)|\\[\s\S]|([{}])")

@@ -75,7 +75,7 @@ _WORD = re.compile(r"[^\W_]+")
 _WORD_OR_GIVEN = re.compile(r"[^\W_]+|[%s-%s]" % (chr(GIVEN + 1), chr(GIVEN + 9)))
 # Commands that print the name of the command right behind them, and what defines another when its name follows.
 _NAMES_NEXT = frozenset({"string", "meaning", "cmd", "DescribeMacro", "cs"})
-_NEXT = re.compile(r"\s*\{?\s*\\([A-Za-z@]+)")
+_NEXT = re.compile(r"\s*(?:\{\s*)?\\([A-Za-z@]+)")
 _KEY_FOLLOWS = re.compile(r"=\s*\{")  # behind a key: city={Paris}
 _NAME_FOLLOWS = re.compile(r"\*?\s*(?:$|[\\{%])")
 _NAMED = re.compile(r"\s*([^\s\\{}]+?)\s*\\endcsname")
@@ -91,7 +91,7 @@ _FOR_TEX = {
     "newif": re.compile(r"\s*\\[A-Za-z@]+"),
     "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
     "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by\s*)?%s" % _CONTROL),
-    "cmidrule": re.compile(r"\s*(?:%s)?\s*(?:\([^()]{0,200}\))?\s*\{[^{}]{0,200}\}" % OPTION),
+    "cmidrule": re.compile(r"\s*(?:%s\s*)?(?:\([^()]{0,200}\)\s*)?\{[^{}]{0,200}\}" % OPTION),
 }
 # The commands that TeX's \fi ends; not a sign, nor one that takes its branches in braces, as those of ifthen and etoolbox.
 _CONDITION = re.compile(r"(?!\\iff\b|\\if(?:un)?def(?!ined\b))\\if[A-Za-z@]*(?!\s*\{)(?![A-Za-z@])")

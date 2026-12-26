@@ -318,11 +318,12 @@ SECONDS_MAX = 0.9
         ("x", "\\newcommand{\\a}[" * 2_500),
         ("x", "\\newenvironment{a}{" * 1_500 + "}{}" * 1_500),
         ("\\url{a " * 5_000, ""),
+        ("\\cmidrule" + " \n" * 1_500 + "heat", ""),
     ],
-    ids=["def", "newcommand", "option", "nested environments", "url"],
+    ids=["def", "newcommand", "option", "nested environments", "url", "blanks for a rule"],
 )
 def test_a_group_that_many_commands_open_and_none_closes_is_read_once(code: str, preamble: str) -> None:
-    """The end of a group is looked for once, not from each command again."""
+    """The end of a group is looked for once, not from each command again, nor from each of the blanks before it."""
     begun = time.process_time()
     order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
     assert time.process_time() - begun < cpu_budget(SECONDS_MAX)

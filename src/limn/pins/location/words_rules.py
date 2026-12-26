@@ -17,6 +17,7 @@ from functools import cached_property
 from operator import add
 from typing import NewType, final
 
+from limn.platform.tex_code import OPTION
 from limn.platform.text import SourceLine
 
 LineText = NewType("LineText", str)  # one line of a file, without its line end
@@ -45,8 +46,8 @@ _HANGUL_RE = re.compile(r"[가-힣]{2,}")
 _HAN_RE = re.compile(f"[{_HAN}]")
 # What a line is built with and does not say: an environment's ends, options, the names of files and labels, HTML's tags.
 _BUILT_RE = re.compile(
-    r"\\(?:begin|end)\s*\{[^{}]*\}|\\(?:includegraphics|input|include|label|bibliography)\*?\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}"
-    r"|(?<=[\w}*])\[[^\]]*\]|<[A-Za-z]+ [^<>]*=[^<>]*>"
+    r"\\(?:begin|end)\s*\{[^{}]*\}|\\(?:includegraphics|input|include|label|bibliography)\*?\s*"
+    rf"(?:{OPTION})?\s*\{{[^{{}}]*\}}|(?<=[\w}}*]){OPTION}|<[A-Za-z]+ [^<>=]*=[^<>]*>"
 )
 _BUILDERS = frozenset(
     [
@@ -73,6 +74,8 @@ _BUILDERS = frozenset(
         r"\\",
     ]
 )
+
+_NO_SPAN = (0, 0)  # after the last part a line is built with
 
 
 def sure_words(old: Sequence[WordText], new: Sequence[WordText]) -> list[WordPlace | None]:
@@ -125,14 +128,17 @@ class _Word:
 
 def _words_of(line: LineText, number: int) -> list[_Word]:
     """The words and marks of line, which stands at number."""
-    built = [m.span() for m in _BUILT_RE.finditer(line)]
+    built = (m.span() for m in _BUILT_RE.finditer(line))  # one after another, as the words are
+    start, stop = next(built, _NO_SPAN)
     words: list[_Word] = []
     for m in _TOKEN_RE.finditer(line):
+        while start != stop and stop <= m.start():
+            start, stop = next(built, _NO_SPAN)
         text = m.group()
         said = (
             (text[-1].isalnum() or text[0] == "\\" and len(text) > 2)
             and text not in _BUILDERS
-            and not any(a <= m.start() < b for a, b in built)
+            and not start <= m.start() < stop
         )
         weight = 0.0
         if said and _HAN_RE.match(text):

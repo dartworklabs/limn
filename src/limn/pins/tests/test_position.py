@@ -42,6 +42,7 @@ PURE_IMPORTS = {
     "limn.pins.model",
     "limn.pins.suggestion",
     "limn.pins.location.words_rules",
+    "limn.platform.tex_code",  # how a manuscript writes an option
     "limn.platform.text",
     "limn.platform.values",
 }
@@ -409,6 +410,22 @@ class DiffFollow(unittest.TestCase):
         for lo in range(2, n, n // 500):
             self.assertIsNone(position.follow_by_diff(prev, now, lo, lo, diff))
         self.assertLess(time.process_time() - started, cpu_budget(1.0))
+
+    def test_a_long_range_of_one_repeated_line_is_not_sought_at_every_line(self):
+        """A lost pin on thousands of lines alike, in a file of nothing else: whether its text is back is not compared
+        at each of the file's lines under the pin lock, and the pin stays lost."""
+        lines = ["\\\\"] * 30_000
+        started = time.process_time()
+        self.assertFalse(position.Previous(lines, lines).as_often(lines[:6_000]))
+        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+
+    def test_a_long_line_of_brackets_is_compared_in_the_time_its_length_takes(self):
+        """Data pasted into one line of the manuscript, every other sign of it a bracket that nothing closes, gets one
+        sign more: the lines are compared under the pin lock."""
+        line = "a[" * 50_000
+        started = time.process_time()
+        position.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
+        self.assertLess(time.process_time() - started, cpu_budget(1.5))
 
     def test_blank_lines_with_nothing_kept_around_them_are_lost(self):
         """A range that says nothing, in a file of which no line is left, is on no line - whatever is there now."""

@@ -42,6 +42,7 @@ PURE_IMPORTS = {
     "itertools",
     "limn.pins.editing.values",
     "limn.platform.values",
+    "limn.platform.tex_code",  # how a manuscript writes an option
     "limn.platform.text",
     "limn.security.values",
     "limn.pins.mentions",  # the @-tag rules view.py reads; pure (src/limn/collaboration/tests/test_mentions.py checks it)
