@@ -32,6 +32,7 @@ import {
   trackVectorOpening,
 } from './state-vector.ts';
 import { askAgain } from './flow-again.ts';
+import { firstPicture } from './flow-pictures.ts';
 import { api, API_WAIT, patience, readBody } from '../platform/api.ts';
 const PDFJS_VERSION = '__PDFJS_VERSION__';
 // Whether PDF.js may decode pictures with the browser's ImageDecoder, which is several times faster than its own decoder.
@@ -165,14 +166,15 @@ const reopening = askAgain(() => {
   );
 });
 /** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. PDF.js that did not arrive
- * (a browser says so with a TypeError) is asked for again: without it no page is sharp and nothing can be searched. */
+ * (a browser says so with a TypeError) is asked for again: without it no page is sharp and nothing can be searched. The picture of a page on screen comes first:
+ * on a thin line PDF.js and the PDF, 900 KB and more, would hold back the first thing there is to read. */
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
     return;
   }
   try {
-    const library = await trackVectorOpening(importPdfLibrary());
+    const library = await trackVectorOpening(firstPicture().then(importPdfLibrary));
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);

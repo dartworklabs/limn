@@ -136,8 +136,8 @@ import {
   zoom,
   buildDoc,
   autoFitWidth,
-  pageSrc,
   reapplyScale,
+  showNewPicture,
   startScale,
   widestPagePoints,
   drawZoom,
@@ -413,7 +413,7 @@ setPageSurface({
   widestPoints: widestPagePoints,
   startScale,
   reapplyScale,
-  pageSource: pageSrc,
+  showPicture: showNewPicture,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });

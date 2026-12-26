@@ -180,8 +180,8 @@ def js_const(name: str) -> str:
 
 def js_patience() -> str:
     """What the page measures a standing answer with (js/platform/api.ts patience and readBody)."""
-    declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS")]
-    return "\n".join(declared + [extract_js_fn(name) for name in ("patience", "readBody")])
+    declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS", "AHEAD_BYTES")]
+    return "\n".join(declared + [extract_js_fn(name) for name in ("hearFile", "patience", "readBody")])
 
 
 def js_request_api() -> str:

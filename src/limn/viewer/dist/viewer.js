@@ -2901,6 +2901,16 @@ function requestFallback() {
 const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
 let heardAt = -Infinity;
+const AHEAD_BYTES = 512 << 10;
+function hearFile(file) {
+  const took = file.responseEnd - file.responseStart;
+  if (took < 1000 || file.encodedBodySize < 16 << 10) return;
+  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+}
+if (window.PerformanceObserver)
+  new PerformanceObserver((files) => {
+    for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
+  }).observe({ type: 'resource', buffered: true });
 const WAITS_BEHIND_OTHERS = 4;
 function patience(wait, end) {
   let pieceAt = performance.now(),
@@ -7543,7 +7553,7 @@ async function refreshDoc(meta) {
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-      findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
+      pageSurface().showPicture(pageElement, page);
     });
     pageSurface().reapplyScale();
   } else {
@@ -16886,6 +16896,109 @@ function keepPicturesComing(column) {
 }
 
 
+const onScreen = new Set(),
+  near = new Set();
+let watching = [],
+  looking = 0;
+let waiting$2 = [];
+function pictureIn(pageBox) {
+  return findMaybe(pageBox, ':scope>img', HTMLImageElement);
+}
+function askFor(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.dataset.picture;
+  if (!picture || !address) return;
+  delete picture.dataset.picture;
+  picture.loading = 'eager';
+  picture.src = address;
+}
+function letGo(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.getAttribute('src');
+  if (!picture || !address || picture.complete) return;
+  picture.dataset.picture = address;
+  picture.removeAttribute('src');
+}
+function isOnItsWay(pageBox) {
+  return pictureIn(pageBox)?.complete === false;
+}
+const numberOf = (pageBox) => Number(pageBox.dataset.page);
+function stillToAsk(pages) {
+  return [...pages].filter((pageBox) => pictureIn(pageBox)?.dataset.picture).sort((a, b) => numberOf(a) - numberOf(b));
+}
+function nextNear() {
+  const left = stillToAsk(near).filter((pageBox) => !pageBox.classList.contains('drawn')),
+    top = Math.min(...[...onScreen].map(numberOf));
+  return left.find((pageBox) => numberOf(pageBox) > top) || left.at(-1);
+}
+function askInTurn() {
+  const shown = [...onScreen];
+  if (shown.some((pageBox) => !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture)) {
+    waiting$2.forEach((go) => go());
+    waiting$2 = [];
+  }
+  if (!shown.length || shown.some(isOnItsWay)) return;
+  const next = stillToAsk(onScreen)[0] || ([...near].some(isOnItsWay) ? undefined : nextNear());
+  if (next) askFor(next);
+}
+function watchPictures() {
+  watching.forEach((observer) => observer.disconnect());
+  onScreen.clear();
+  near.clear();
+  const pages = findAll($('#doc'), '.pg', HTMLElement);
+  if (!window.IntersectionObserver) {
+    pages.forEach((pageBox) => {
+      askFor(pageBox);
+    });
+    return;
+  }
+  const watch = (pagesIn, rootMargin) =>
+    new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!(target instanceof HTMLElement)) continue;
+          if (isIntersecting) pagesIn.add(target);
+          else pagesIn.delete(target);
+        }
+        clearTimeout(looking);
+        looking = setTimeout(() => {
+          pages.forEach((pageBox) => {
+            if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
+          });
+          askInTurn();
+        }, 0);
+      },
+      { root: $('#left'), rootMargin },
+    );
+  watching = [watch(onScreen, '0px'), watch(near, VECTOR_KEEP_MARGIN)];
+  for (const observer of watching) pages.forEach((pageBox) => observer.observe(pageBox));
+}
+function renewPicture(pageBox, address) {
+  const picture = pictureIn(pageBox);
+  if (!picture) return;
+  picture.dataset.picture = address;
+  if (onScreen.has(pageBox) || !watching.length) askFor(pageBox);
+  else picture.removeAttribute('src');
+}
+const PICTURE_FIRST_MS = 15_000;
+function firstPicture() {
+  const isLookedAt = !document.hidden && $('#left').getClientRects().length > 0;
+  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement)) return Promise.resolve();
+  return new Promise((resolve) => {
+    waiting$2.push(resolve);
+    setTimeout(resolve, PICTURE_FIRST_MS);
+  });
+}
+function askAsTheyCome(column) {
+  const settled = (event) => {
+    if (!(event.target instanceof HTMLImageElement) || !event.target.parentElement?.classList.contains('pg')) return;
+    askInTurn();
+  };
+  column.addEventListener('load', settled, { capture: true });
+  column.addEventListener('error', settled, { capture: true });
+}
+
+
 function drawnWidths(pages, figure) {
   const widths = pages.map((page) => page.pt_w),
     upright = pages.filter((page) => !(page.pt_w > page.pt_h));
@@ -16903,6 +17016,9 @@ function pageSrc(page) {
       ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
       : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
   );
+}
+function showNewPicture(pageBox, page) {
+  renewPicture(pageBox, pageSrc(page));
 }
 const POINT_PX = 96 / 72;
 function drawnPoints() {
@@ -16963,7 +17079,7 @@ function buildDoc() {
     pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" data-picture="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
@@ -16975,6 +17091,7 @@ function buildDoc() {
   pageMarks().draw();
   noticeRefocus(focusedNotice);
   badgeRefocus(focusedBadge);
+  watchPictures();
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -17182,6 +17299,7 @@ new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
 keepPicturesComing($('#doc'));
+askAsTheyCome($('#doc'));
 function goSheetPage() {
   const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
   if (page === null) return;
@@ -17605,7 +17723,7 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await trackVectorOpening(importPdfLibrary());
+    const library = await trackVectorOpening(firstPicture().then(importPdfLibrary));
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
@@ -49332,7 +49450,7 @@ setPageSurface({
   widestPoints: widestPagePoints,
   startScale,
   reapplyScale,
-  pageSource: pageSrc,
+  showPicture: showNewPicture,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });

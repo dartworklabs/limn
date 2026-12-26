@@ -7,7 +7,10 @@ the machine it runs on.
 import json
 import unittest
 
+from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, long_pages, put_build, search_pdf
+
 from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
+from helpers_browser import booted
 from helpers_notices import node_or_skip
 
 # The page around api(): its texts and notices, the kept copies answering nothing, a clock that moves only in pass(), and
@@ -137,6 +140,25 @@ class SlowAnswers(unittest.TestCase):
         )
         self.assertEqual(got, {"before": "waiting", "after": "failed"})
 
+    def test_a_slow_file_lengthens_the_wait_for_what_stands_behind_it(self):
+        """The page's own script came at 40 KB/s: half a megabyte sent ahead of an answer takes thirteen seconds then,
+        and the list is still waited for after its eight. A small file, or one that came at once, changes nothing."""
+        ends = {}
+        for name, size, took in (("slow", 560_000, 14_000), ("small", 3_000, 14_000), ("quick", 560_000, 300)):
+            got = self.run_line(
+                """
+                await pass(20000);
+                hearFile({responseStart:NOW-%d,responseEnd:NOW,encodedBodySize:%d});
+                const list=outcome(api('GET /api/pins',{query:'?all=1',silent:true}));
+                await pass(API_WAIT.READ+1000); const first=list.got; await pass(60000); done([first,list.got]);
+                """
+                % (took, size)
+            )
+            ends[name] = got
+        self.assertEqual(
+            ends, {"slow": ["waiting", "failed"], "small": ["failed", "failed"], "quick": ["failed", "failed"]}
+        )
+
     def test_a_request_with_a_budget_is_ended_though_its_answer_keeps_coming(self):
         """A caller that goes on without the answer (a card's history, a figure's place) gives a time for the whole of
         it: pieces do not lengthen that."""
@@ -205,3 +227,97 @@ class SlowPdf(unittest.TestCase):
             """
         )
         self.assertEqual(got, {"got": "AbortError", "ended": True, "timers": 0})
+
+
+class PageByPage(SearchBase):
+    """Fourteen pages on a phone whose line brings one file at a time: what is asked for, and in which order
+    (pdf/flow-pictures.ts)."""
+
+    # The pictures' names in the order of their pages: the server sorts the names a build has.
+    PAGES = sorted("page-%d.png" % n for n in range(1, 15))
+    PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
+
+    def setUp(self):
+        """The document on screen, no request seen yet, and none held back."""
+        super().setUp()
+        put_build(self.doc, build_dir(self.doc).name, search_pdf(long_pages()), 14)
+        self.asked, self.held = [], {}
+        self.addCleanup(lambda: [route.abort() for route in self.held.values()])
+
+    def hold(self, route):
+        """Note what is asked for - a page's number for its picture, else the file - and leave it unanswered until let()."""
+        file = route.request.url.split("?")[0].rsplit("/", 1)[1]
+        name = self.PAGES.index(file) + 1 if file in self.PAGES else file
+        self.asked.append(name)
+        self.held[name] = route
+
+    def let(self, name):
+        """Answer the held request for this file."""
+        self.forward(self.held.pop(name))
+
+    def wait_asked(self, page, name):
+        """Wait until the file is asked for."""
+        for _ in range(200):
+            if name in self.asked:
+                return
+            page.wait_for_timeout(50)
+        self.fail("%s was never asked for: %s" % (name, self.asked))
+
+    def slow_page(self):
+        """The viewer opened on the phone with the pictures and PDF.js held, once the first picture is asked for."""
+        page = self.open(0, **self.PHONE)
+        self.asked.clear()
+        page.route("**/pages/*/page-*.png*", self.hold)
+        page.route("**/vendor/pdfjs/pdf.min.mjs*", self.hold)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(booted(0), timeout=20000)
+        self.wait_asked(page, 1)
+        page.wait_for_timeout(300)
+        return page
+
+    def test_the_page_on_screen_comes_before_all_else(self):
+        """Page 1's picture is alone on the line. PDF.js and the next page follow once it is there, one picture at a
+        time. All five pictures within reach, PDF.js and the PDF used to be asked for together."""
+        page = self.slow_page()
+        self.assertEqual(self.asked, [1])
+        self.let(1)
+        self.wait_asked(page, "pdf.min.mjs")
+        self.wait_asked(page, 2)
+        page.wait_for_timeout(300)
+        self.assertEqual(set(self.asked), {1, 2, "pdf.min.mjs"})
+        self.let(2)
+        self.wait_asked(page, 3)
+        page.wait_for_timeout(300)
+        self.assertNotIn(4, self.asked)
+
+    def test_a_jump_asks_for_its_page_at_once_and_lets_the_others_go(self):
+        """The reader goes to page 12 while page 1's picture is on its way: page 12's is asked for without waiting, and
+        page 1's is given up, not carried on behind it. Back on page 1, it is asked for again."""
+        page = self.slow_page()
+        with page.expect_event("requestfailed", lambda request: self.PAGES[1 - 1] in request.url):
+            page.evaluate("$('#left').scrollTop = document.getElementById('p12').offsetTop")
+        self.wait_asked(page, 12)
+        self.assertEqual(self.asked[:2], [1, 12])
+        page.evaluate("$('#left').scrollTop = 0")
+        for _ in range(100):
+            if self.asked.count(1) == 2:
+                break
+            page.wait_for_timeout(50)
+        self.let(1)
+        page.wait_for_function("document.querySelector('#p1>img').naturalWidth > 0")
+
+    def test_a_drawn_page_off_the_screen_costs_no_picture(self):
+        """The reader is on page 9, whose picture is slow to come, and PDF.js has drawn the pages around it meanwhile:
+        once the picture is there, none of theirs is asked for. They were half a megabyte and more a screen."""
+        page = self.open(0, **self.PHONE)
+        page.wait_for_function("document.querySelector('#p1').classList.contains('drawn')")
+        page.route("**/pages/*/page-*.png*", self.hold)
+        page.evaluate("$('#left').scrollTop = document.getElementById('p9').offsetTop")
+        self.wait_asked(page, 9)
+        page.wait_for_function(
+            "VECTOR_PDF.near.has(9) && [...VECTOR_PDF.near].every(n => $('#p' + n).classList.contains('drawn'))"
+        )
+        while self.held:
+            self.let(min(self.held))
+            page.wait_for_timeout(300)
+        self.assertLessEqual(set(self.asked), {9, 10}, "those on screen: %s" % self.asked)

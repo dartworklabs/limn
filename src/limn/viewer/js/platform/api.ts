@@ -81,10 +81,25 @@ function requestFallback(): RequestFallback {
 }
 const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
-// When an answer that comes in pieces last brought a further one (performance.now()): on a thin line several answers take
+// Until when the line is known to be busy with other answers (performance.now()): the last further piece of one that comes
+// in pieces, or what a slow file says of the time ahead (hearFile). On a thin line several answers take
 // turns, and a small one may stand behind a long one for more than its wait on a connection that is plainly there. An
 // answer that came in one piece says nothing of the kind: a server may answer the poll and never this request.
 let heardAt = -Infinity;
+/** What a server may have sent before an answer just asked for: the files on their way beside it, and its own buffer. */
+const AHEAD_BYTES = 512 << 10;
+/** Take a file that came to the page - its script, a font, a page's picture, the pin list - as word of the line: one that
+ * was long on its way says how long an answer asked for now may stand behind others before its first piece comes. A
+ * small one says nothing: a server may answer the poll late and never this request. */
+function hearFile(file: PerformanceResourceTiming) {
+  const took = file.responseEnd - file.responseStart;
+  if (took < 1000 || file.encodedBodySize < 16 << 10) return;
+  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+}
+if (window.PerformanceObserver)
+  new PerformanceObserver((files) => {
+    for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
+  }).observe({ type: 'resource', buffered: true });
 /** How many waits a request that hears nothing itself is given while a long answer keeps arriving. */
 const WAITS_BEHIND_OTHERS = 4;
 /** What ends a request that stands still. `end` runs once nothing has arrived for `wait` ms: neither a piece of this
