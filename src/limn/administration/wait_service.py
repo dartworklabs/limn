@@ -18,8 +18,9 @@ from limn.administration.wait_rules import decide, last_touched
 from limn.administration.wait_values import Epoch, NothingToDo, OpenPin, Ready, Seconds, Stamp, StillWriting
 
 POLL = 10.0  # seconds between two questions
-PATIENCE = 30.0  # seconds the questions of one round may take together
-LAST_PATIENCE = 10.0  # ... in the last round, so the command overruns its limit by about that at most
+PATIENCE = 30.0  # seconds the server may be silent
+ROUND = 120.0  # seconds the questions of one round may take together: a long pin list over a slow line
+LAST_ROUND = 10.0  # ... in the last round, so the command overruns its limit by about that at most
 FIRST_ANSWER = 120.0  # how long a server that has never answered is given: a restart, not a wrong address
 
 
@@ -108,7 +109,7 @@ def ask(target: Target, path: str, patience: float) -> Answer | Away | Failed:
         case NoToken():
             token = None
     try:
-        answer = call(target.base, "GET", path, token, timeout=patience)
+        answer = call(target.base, "GET", path, token, timeout=min(PATIENCE, patience), limit=patience)
     except (OSError, http.client.HTTPException):
         return Away()
     if answer.status in (401, 403):
@@ -219,7 +220,7 @@ def wait_for_pins(target: Target, limits: Limits, clock: Clock) -> Ready | NoNew
     watch = Watch()
     while True:
         asked_at = clock.monotonic()
-        missed = refresh(target, watch, clock, min(PATIENCE, max(deadline - asked_at, LAST_PATIENCE)))
+        missed = refresh(target, watch, clock, min(ROUND, max(deadline - asked_at, LAST_ROUND)))
         match missed:
             case Failed():
                 return missed
