@@ -49,7 +49,8 @@ function translateMessage<Message>(message: Message): Message | string {
 }
 // An API error body {error, reason} as the UI shows it (docs/handbook/viewer.md §뷰어 규칙을 바꿀 때). Korean shows the
 // server's `error` text as is - it is the agent contract (api.md §오류 응답). English looks up the stable reason code
-// ('reason:<code>' in the table) and falls back to the server text through the table. '' when there is no body.
+// ('reason:<code>' in the table) and falls back to the server text through the table. A text serverLines() knows is more
+// exact than its code, which other failures share. '' when there is no body.
 function errText(body: unknown) {
   if (!body || typeof body !== 'object') return '';
   const error = 'error' in body ? body.error : undefined,
@@ -57,6 +58,8 @@ function errText(body: unknown) {
   const serverText = error == null ? '' : String(error);
   if (LANG === UI_LANG.EN && typeof reason === 'string') {
     if (reason === 'generated_file' && Object.hasOwn(I18N_EN, serverText)) return translate(serverText);
+    const exact = serverLines(serverText);
+    if (exact !== serverText) return exact;
     const english = I18N_EN['reason:' + reason];
     if (typeof english === 'string') return english;
   }
@@ -80,17 +83,76 @@ function warnText(text: string | null | undefined) {
   text = text == null ? '' : String(text);
   if (LANG !== UI_LANG.EN || !text) return text;
   for (const template of PICK_WARNS) {
-    const names: string[] = [],
-      lit = template.split(/\{(\w+)\}/).filter((part, index) => index % 2 === 0 || !names.push(part));
-    const pattern = new RegExp(
-      lit.map((literal) => literal.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')).join('(\\d+)'),
-      'g',
-    );
-    text = text.replace(pattern, (...match: (string | number)[]) =>
+    const { names, source } = templatePattern(template, '(\\d+)');
+    text = text.replace(new RegExp(source, 'g'), (...match: (string | number)[]) =>
       translateTemplate(template, Object.fromEntries(names.map((name, index) => [name, match[index + 1]]))),
     );
   }
   return text;
+}
+// The names of a template's places {x}, in order, and the source of the pattern that finds the template's text with
+// `place` at each of them.
+function templatePattern(template: string, place: string) {
+  const names: string[] = [],
+    literals = template.split(/\{(\w+)\}/).filter((part, index) => index % 2 === 0 || !names.push(part));
+  return { names, source: literals.map((literal) => literal.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')).join(place) };
+}
+// The Korean lines the server writes around words of its own ({x} = any text): why a build failed and what to do about
+// it (the build log's first lines), what stopped a command, what a comparison PDF does not show, and the comparison's
+// failures that share a reason code. The log and the API keep them as they are (the agent contract).
+const SERVER_LINES = [
+  '원고 사본을 만들지 못했습니다: {detail}',
+  '시간 초과로 멈췄습니다.',
+  '새 PDF 가 나오지 않았습니다.',
+  'synctex.gz 가 없습니다 — latexmk 가 -synctex=1 을 받았는지 확인하세요.',
+  '쪽 이미지를 그리지 못했습니다(pdftoppm): {detail}',
+  'PDF 사본을 쪽 디렉토리에 두지 못했습니다: {detail}',
+  'PDF 가 없습니다: {detail}',
+  '그림 PDF 와 지도를 가져오지 못했습니다: {detail}',
+  'Typst 빌드가 실패했습니다: {detail}',
+  'HWP 문서를 그리지 못했습니다: {detail}',
+  'Word 문서를 그리지 못했습니다: {detail}',
+  '그림 빌드 명령이 실패했습니다: {detail}',
+  '빌드 중 예상 밖 예외가 났습니다: {detail}',
+  '빌드 스레드에서 예상 밖 예외가 났습니다: {detail}',
+  '문서를 그리는 도구를 아직 준비하지 않았습니다. 터미널에서 `{command}`을 한 번 실행하세요.',
+  '문서를 그리는 도구를 Docker에서 돌려야 하는데, 이 계정에 Docker를 쓸 권한이 없습니다. 권한을 준 뒤({page}) 다시 로그인하고 터미널에서 `{command}`을 실행하세요.',
+  '문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `{command}`을 실행하세요.',
+  '본문에서 문단을 찾지 못한 글줄이 너무 많습니다({total}줄 중 {missed}줄). 이 문서는 아직 지원하지 않습니다.',
+  'Docker를 켜고 터미널에서 `{command}`을 한 번 실행하면 Limn의 이미지로 다시 그려 봅니다.',
+  '{program} 를 찾지 못했습니다.',
+  '[시간 초과 {seconds}초 — 빌드를 중단했습니다]',
+  '[… {bytes}바이트를 줄였습니다 …]',
+  '수식과 표 안, 프리앰블의 매크로, 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. 그림·서지·스타일 변경은 소스 변경사항도 확인하세요.',
+  '본문에 강조할 문장 차이가 없습니다. 프리앰블·서지·스타일 또는 주석만 바뀌었을 수 있습니다.',
+  '이 파일의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: {files}',
+  '이 명령·환경 안의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: {names}',
+  '원고 자체에 LaTeX 오류가 있어 일부가 빠지거나 다르게 보일 수 있습니다: {errors}',
+  '커밋에 없는 파일이라 비교에도 그 글이 없습니다: {files}',
+  '여러 번 조판해도 쪽 번호와 참조가 고정되지 않아 일부 번호가 맞지 않을 수 있습니다.',
+  '원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다.',
+  '비교 PDF에 쓸 글꼴이 서버에 없습니다: {fonts}. 서버에 글꼴을 설치하거나 소스 변경사항을 확인하세요.',
+  '이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.',
+];
+// A text of the server on the screen: in English each line that is one of SERVER_LINES as a whole is put into English,
+// what stands in its places too. Every other line - a compiler's, a tool's - stays as it is.
+function serverLines(text: string): string {
+  if (LANG !== UI_LANG.EN) return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      for (const template of SERVER_LINES) {
+        const { names, source } = templatePattern(template, '(.*)');
+        const match = new RegExp('^' + source + '$').exec(line);
+        if (match)
+          return translateTemplate(
+            template,
+            Object.fromEntries(names.map((name, index) => [name, serverLines(match[index + 1])])),
+          );
+      }
+      return line;
+    })
+    .join('\n');
 }
 // What people wrote is never translated (docs/handbook/viewer.md §뷰어 규칙을 바꿀 때): document names, notes, authors
 // and thread posts are drawn under translate="no", and the translator leaves that subtree - its text and its UI
@@ -294,6 +356,7 @@ export {
   translate,
   translateMessage,
   warnText,
+  serverLines,
   TIP_TEXT,
   josa,
   josaName,

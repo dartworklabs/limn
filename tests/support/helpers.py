@@ -417,6 +417,9 @@ def js_i18n(lang: str = "ko") -> str:
             extract_js_fn("translate"),
             extract_js_fn("translateTemplate"),
             extract_js_fn("translateMessage"),
+            js_const("SERVER_LINES"),
+            extract_js_fn("templatePattern"),
+            extract_js_fn("serverLines"),
             extract_js_fn("errText"),
         ]
     )
