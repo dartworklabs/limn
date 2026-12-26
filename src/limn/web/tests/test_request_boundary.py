@@ -119,9 +119,13 @@ class RequestBoundary(Base):
         self.assertEqual(self.state_files(), before)
 
     def test_a_request_line_without_a_version_is_refused(self):
-        """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body."""
-        self.assert_malformed(b"GET /api/version\r\n\r\n")
-        self.assert_malformed(b"GET /api/version\r\nHost: evil.example\r\n\r\n")
+        """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body, also
+        when the line names that version and whatever headers follow."""
+        crowded = b"X-N: a\r\n" * 200
+        for line in (b"GET /api/version", b"GET /api/version HTTP/0.9", b"POST /api/clear HTTP/0.9", b"GET HTTP/0.9"):
+            for headers in (b"", b"Host: evil.example\r\n", b"Host: localhost\r\nConnection: keep-alive\r\n", crowded):
+                with self.subTest(line=line, headers=headers[:40]):
+                    self.assert_malformed(line + b"\r\n" + headers + b"\r\n")
 
     def test_a_line_that_is_no_header_refuses_the_request(self):
         """A header line the parser cannot read is dropped or ends the headers it returns, so the rest - the body's

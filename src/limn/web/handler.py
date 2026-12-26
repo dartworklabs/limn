@@ -143,6 +143,7 @@ class Handler(BaseHTTPRequestHandler):
     # The version of a request until its line has been read. The library's own is HTTP/0.9, to which it answers with a bare
     # body: before Python 3.14 also when it refuses a version, so that the client gets no status.
     default_request_version: str = ""
+    raw_requestline: bytes = b""
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout: ClassVar[float | None] = 30
     # The slowest client served, in bytes per second: a body or an answer of n bytes has timeout + n / slowest_rate
@@ -196,10 +197,13 @@ class Handler(BaseHTTPRequestHandler):
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
         http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
-        headers, so none of the checks here could apply, and its answer would be a bare body without a status. A header
-        block that is not whole (request_input.header_block) hides headers from every check: the body's length would go
-        unread and a request a proxy forwarded would look local. A target that is no URL (unpaired brackets) names no
-        path to answer for."""
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status; a line
+        that says that version is read as one without it. A header block that is not whole (request_input.header_block)
+        hides headers from every check: the body's length would go unread and a request a proxy forwarded would look
+        local. A target that is no URL (unpaired brackets) names no path to answer for."""
+        line = str(self.raw_requestline, "iso-8859-1").split()
+        if line[-1:] == ["HTTP/0.9"]:
+            self.raw_requestline = " ".join(line[:-1]).encode("iso-8859-1")
         stream, block = self.rfile, _KeptLines(self.rfile)
         self.rfile = block
         try:
