@@ -2906,7 +2906,8 @@ const AHEAD_BYTES = 512 << 10;
 function hearFile(file) {
   const took = file.responseEnd - file.responseStart;
   if (took < 1000 || file.encodedBodySize < 16 << 10) return;
-  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+  const ahead = Math.min((AHEAD_BYTES * took) / file.encodedBodySize, API_WAIT.FILE);
+  heardAt = Math.max(heardAt, file.responseEnd + ahead);
 }
 if (window.PerformanceObserver)
   new PerformanceObserver((files) => {
@@ -3019,8 +3020,13 @@ async function requestApi(
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
   const controller = wait || options.within ? new AbortController() : null,
     end = () => controller?.abort(),
-    standing = wait ? patience(wait, end) : null,
-    budget = options.within ? setTimeout(end, options.within) : undefined;
+    standing = wait ? patience(wait, end) : null;
+  let isGivenUp = false;
+  const giveUp = () => {
+      isGivenUp = true;
+      end();
+    },
+    budget = options.within ? setTimeout(giveUp, options.within) : undefined;
   const over = () => {
     standing?.over();
     clearTimeout(budget);
@@ -3038,7 +3044,7 @@ async function requestApi(
     standing?.came();
   } catch (error) {
     over();
-    return apiUnanswered(endpoint, url, options, error);
+    return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
   if (response.ok) options.began?.();
   let body = null;
@@ -3051,7 +3057,7 @@ async function requestApi(
     over();
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
-      return apiUnanswered(endpoint, url, options, error);
+      return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
   over();
   API_OUT = false;
@@ -3071,8 +3077,10 @@ async function apiUnanswered(
   url,
   options,
   error,
+  isGivenUp,
 ) {
-  if (!(options.signal && options.signal.aborted)) API_OUT = true;
+  if (options.signal?.aborted) throw error;
+  if (!isGivenUp) API_OUT = true;
   const kept = requestFallback().mayServe() ? await requestFallback().stashed(endpoint, url) : null;
   if (kept) {
     requestFallback().staleSaid(kept.at);
@@ -8892,7 +8900,7 @@ async function pollBuildOnce() {
   } catch (error) {}
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   if (!build) {
-    if (SHOWN_BUILD.cur) pollBuildIn(BUILD_POLL_MAX_MS);
+    if (SHOWN_BUILD.cur || BUILD.asked) pollBuildIn(BUILD_POLL_MAX_MS);
     return;
   }
   const chip = $('#build-chip');
@@ -16903,7 +16911,9 @@ function askAgain(work) {
 }
 const missing = new Set();
 const pictures = askAgain(() => {
-  const asked = [...missing].filter((picture) => picture.isConnected);
+  const asked = [...missing].filter(
+    (picture) => picture.isConnected && picture.hasAttribute('src') && picture.complete && !picture.naturalWidth,
+  );
   missing.clear();
   for (const picture of asked) picture.src = picture.src;
 });
@@ -16937,6 +16947,8 @@ const onScreen = new Set(),
 let watching = [];
 let waiting$2 = [],
   shownAt = 0;
+const askedAt = new WeakMap();
+const TURN_MS$1 = 60_000;
 function pictureIn(pageBox) {
   return findMaybe(pageBox, ':scope>img', HTMLImageElement);
 }
@@ -16947,6 +16959,8 @@ function askFor(pageBox) {
   delete picture.dataset.picture;
   picture.loading = 'eager';
   picture.src = address;
+  askedAt.set(pageBox, performance.now());
+  setTimeout(askInTurn, TURN_MS$1 + 1);
 }
 function letGo(pageBox) {
   const picture = pictureIn(pageBox),
@@ -16957,6 +16971,9 @@ function letGo(pageBox) {
 }
 function isOnItsWay(pageBox) {
   return pictureIn(pageBox)?.complete === false;
+}
+function holdsTurn(pageBox) {
+  return isOnItsWay(pageBox) && performance.now() - (askedAt.get(pageBox) || 0) < TURN_MS$1;
 }
 function isSettled(pageBox) {
   return !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture;
@@ -16978,8 +16995,8 @@ function askInTurn() {
     waiting$2.forEach((go) => go());
     waiting$2 = [];
   }
-  if (!shown.length || shown.some(isOnItsWay)) return;
-  const next = stillToAsk(onScreen)[0] || ([...near].some(isOnItsWay) ? undefined : nextNear());
+  if (!shown.length || shown.some(holdsTurn)) return;
+  const next = stillToAsk(onScreen)[0] || ([...near].some(holdsTurn) ? undefined : nextNear());
   if (next) askFor(next);
 }
 function watchPictures() {
@@ -17022,7 +17039,7 @@ function renewPicture(pageBox, address) {
   const picture = pictureIn(pageBox);
   if (!picture) return;
   shownAt = performance.now();
-  const isKept = onScreen.has(pageBox) && picture.complete;
+  const isKept = onScreen.has(pageBox) && picture.complete && picture.naturalWidth > 0;
   picture.dataset.picture = address;
   if (!isKept) picture.removeAttribute('src');
   if (!watching.length) askFor(pageBox);
@@ -17762,11 +17779,12 @@ function startOpening(key) {
   onItsWay = key ? { key, leave: new AbortController() } : null;
   return onItsWay;
 }
+const isPdfDue = () => !!VECTOR_PDF.failed && !(VECTOR_PDF.lib && isMarkdownDoc());
 const reopening = askAgain(() => {
-  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  if (!isPdfDue()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
     () => {
-      if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+      if (!isPdfDue()) return;
       if (VECTOR_PDF.lib) openVectorDocument();
       else bootVector();
     },
@@ -21167,7 +21185,9 @@ function holdPlace(place) {
   const pane = $('#left'),
     rect = element.getBoundingClientRect(),
     into = pane.getBoundingClientRect().top - rect.top;
-  if (place.off <= rect.height || Math.abs(into - place.off) >= 1) return false;
+  const isThere = Math.abs(into - place.off) < 1,
+    isAtEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  if (isThere ? place.off <= rect.height : place.off < into || !isAtEnd) return false;
   setReadingSpot({
     doc: DOC,
     w: column.getBoundingClientRect().width,
@@ -26873,7 +26893,8 @@ function pollLightLater() {
   LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
 }
 function pollInTurn() {
-  if (performance.now() < restUntil) pollLightLater();
+  const left = restUntil - performance.now();
+  if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
   else void pollLight().finally(pollLightLater);
 }
 let NOTIFY_HIDDEN_TIMER = undefined,
@@ -35040,8 +35061,18 @@ const LIST_READERS = [];
 function afterPins(read) {
   LIST_READERS.push(read);
 }
+const LIST_READS = new Map();
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
+  const overtaken = new AbortController();
+  LIST_READS.set(seq, overtaken);
+  try {
+    return await readPins(seq, overtaken.signal);
+  } finally {
+    LIST_READS.delete(seq);
+  }
+}
+async function readPins(seq, signal) {
   const identified = (pin) => Number.isSafeInteger(pin?.id);
   let rows, dropped;
   let lists, serverIds;
@@ -35050,6 +35081,7 @@ async function loadPins() {
       what: '핀 읽기',
       where: NOTICE_HOST.LIST,
       wait: API_WAIT.FILE,
+      signal,
       retry: () => {
         loadPins();
       },
@@ -35060,6 +35092,7 @@ async function loadPins() {
       query: '?all=1',
       what: '핀 읽기',
       where: NOTICE_HOST.LIST,
+      signal,
       retry: () => {
         loadPins();
       },
@@ -35082,6 +35115,7 @@ async function loadPins() {
   }
   loadPeople();
   PINS_APPLIED_SEQ = seq;
+  for (const [older, read] of LIST_READS) if (older < seq) read.abort();
   SERVER_ACTIVE_PIN_IDS = serverIds;
   for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);

@@ -163,12 +163,15 @@ function startOpening(key: string) {
   onItsWay = key ? { key, leave: new AbortController() } : null;
   return onItsWay;
 }
+// Whether the document on screen has a PDF to open again. PDF.js itself is wanted with any document on screen, as at the
+// page's boot: opening the next one does not ask for it.
+const isPdfDue = () => !!VECTOR_PDF.failed && !(VECTOR_PDF.lib && isMarkdownDoc());
 // Opens the document on screen again once the server answers, after its PDF or PDF.js itself did not arrive.
 const reopening = askAgain(() => {
-  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  if (!isPdfDue()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
     () => {
-      if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+      if (!isPdfDue()) return;
       if (VECTOR_PDF.lib) openVectorDocument();
       else bootVector();
     },

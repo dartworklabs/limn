@@ -706,7 +706,7 @@ class FrontendStructure(unittest.TestCase):
     def test_load_pins_fetches_dropped_list_for_diff_and_panel(self):
         """loadPins reads the Trash too, and applyPinLists hands it to the list comparison that tells a drop from a
         close (notePinChanges) before it keeps it for the panel."""
-        body = js_fn_body("loadPins")
+        body = js_fn_body("readPins")
         self.assertIn("/api/pins/dropped", body)
         applied = JS_UPDATE_STUBS + extract_js_fn("applyPinLists")
         self.assertIn(

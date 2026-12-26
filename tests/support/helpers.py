@@ -191,6 +191,11 @@ def js_request_api() -> str:
     return js_patience() + "\n" + extract_js_fn("requestApi")
 
 
+def js_load_pins() -> str:
+    """The page's loadPins (js/pins/flow-list.ts) with the reads it keeps count of."""
+    return "\n".join([js_const("LIST_READS"), extract_js_fn("readPins"), extract_js_fn("loadPins")])
+
+
 # A seam (docs/handbook/viewer.md §모듈 경계) - one a lower module calls the features above it through: `let STORE: Kind |
 # null = null;`, `function setKind(x: Kind)` that stores x, and the accessor `function kind(): Kind` that returns it or
 # throws; or a list of handlers: `const STORE: Kind[] = [];`, `function onKind(x: Kind)` that adds x, and the accessor

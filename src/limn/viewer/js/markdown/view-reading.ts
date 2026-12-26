@@ -161,9 +161,10 @@ function readSpot(force?: boolean) {
 }
 // Keeps a place that lies past what its element shows so far as the spot, by its px: the view of a reload, read inside a
 // diagram or an image that is not drawn yet - its source or an empty box, shorter, stands there. Read off the screen
-// now, the place would count as past the element's end, and go on by the element's whole growth. It is held until the
-// element has grown over it (keepReadingSpot) or the pane is scrolled (readSpot). Answers whether it is held: not when
-// the element holds the place already, nor when the pane could not be scrolled to it.
+// now, the place would count as past the element's end, and go on by the element's whole growth. So too a place the
+// document is too short to be scrolled to yet, near its end. It is held until the element has grown over it
+// (keepReadingSpot) or the pane is scrolled (readSpot). Answers whether it is held: not when the element holds the place
+// already, nor when the pane stands elsewhere without being at its end.
 function holdPlace(place: ReadingPlace) {
   const column = $('#md'),
     line = lineNow(place),
@@ -172,7 +173,9 @@ function holdPlace(place: ReadingPlace) {
   const pane = $('#left'),
     rect = element.getBoundingClientRect(),
     into = pane.getBoundingClientRect().top - rect.top;
-  if (place.off <= rect.height || Math.abs(into - place.off) >= 1) return false;
+  const isThere = Math.abs(into - place.off) < 1,
+    isAtEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  if (isThere ? place.off <= rect.height : place.off < into || !isAtEnd) return false;
   setReadingSpot({
     doc: DOC,
     w: column.getBoundingClientRect().width,

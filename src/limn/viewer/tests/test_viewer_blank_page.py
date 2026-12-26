@@ -15,6 +15,8 @@ import zlib
 
 from limn.viewer.tests.test_viewer_search import PDF_READY, SearchBase, build_dir, long_pages, put_build, search_pdf
 
+import helpers_figure
+from helpers import ps
 from helpers_browser import booted, settle
 
 # Where the PDFs of this file put their picture: points from the page's lower left corner, on US Letter.
@@ -222,6 +224,31 @@ class NetworkGone(BlankPage):
         page.wait_for_function(DRAWN)
         self.assertFalse(page.evaluate(CHIP))
 
+    def test_a_picture_that_failed_is_not_asked_for_after_the_page_has_another_build(self):
+        """The pictures of the old build failed, and a new build comes before they are asked for again. Page 1 asks for its
+        new picture once and goes on with that; the others have no address yet, and are given none that says nothing."""
+        page = self.view()
+        old, asked = "/%s/" % self.pages_dir.name, []
+
+        def answer(route):
+            """The old build's pictures are gone, the new one's are on their way."""
+            if old in route.request.url:
+                route.abort()
+            else:
+                asked.append(route)
+
+        page.route("**/pdf?*", lambda route: route.abort())
+        self.reload_holding(page, "**/pages/*/page-*.png*", answer)
+        page.wait_for_function("missing.size > 1")
+        put_build(self.doc, "pages-20270101000000", search_pdf(long_pages()), 14)
+        page.evaluate("refreshDoc()")
+        page.wait_for_function("document.querySelector('#p1 img').src.includes('pages-20270101000000')")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_timeout(300)
+        self.assertEqual(page.locator('.pg > img[src=""]').count(), 0)
+        self.assertEqual((len(asked), page.evaluate("missing.size")), (1, 0))
+        asked[0].abort()
+
     def test_pdfjs_that_did_not_arrive_is_asked_for_again(self):
         """The connection was lost while PDF.js itself was on its way: it is asked for once more, not left out for as long
         as the page is open - no sharp page, no search, no outline."""
@@ -235,6 +262,47 @@ class NetworkGone(BlankPage):
 
         self.reload_holding(page, "**/vendor/pdfjs/pdf.min.mjs*", answer)
         page.wait_for_function(CHIP)
+        page.wait_for_function(DRAWN)
+        self.assertEqual((len(asked), page.evaluate(CHIP)), (2, False))
+
+
+class MarkdownOnScreen(BlankPage):
+    """A Markdown document is on screen, which needs no PDF, while something that the others need did not arrive."""
+
+    DRAWING = SQUARE
+
+    def setUp(self):
+        """The manuscript and a note beside it."""
+        super().setUp()
+        src = self.main.parent
+        (src / "note.md").write_text("# Note\n\nA line.\n", encoding="utf-8")
+        docs = helpers_figure.startup_documents.make_docs(
+            ["ms=Manuscript:main.tex", "nt=Note:note.md"], src, ps.APP.C.paths
+        )
+        assert isinstance(docs, list), docs
+        ps.APP.set_docs(docs)
+        self.addCleanup(ps.APP.set_docs, None)
+        pdf = search_pdf(long_pages(), references=True, drawings={1: self.DRAWING})
+        put_build(docs[0], self.pages_dir.name, pdf, 14)
+
+    def test_pdfjs_that_did_not_arrive_comes_while_a_markdown_document_is_read(self):
+        """PDF.js lost its connection, and the note is on screen when it is asked for again. The manuscript opened after
+        that has its sharp pages, its search and its outline. It used to stay a picture for as long as the page was open."""
+        page = self.view()
+        asked = []
+
+        def answer(route):
+            """The first request loses its connection, the next one is the server's."""
+            asked.append(route.request.url)
+            return route.abort() if len(asked) == 1 else self.forward(route)
+
+        self.reload_holding(page, "**/vendor/pdfjs/pdf.min.mjs*", answer)
+        page.wait_for_function(CHIP)
+        page.evaluate("switchDoc('nt')")
+        page.wait_for_function("isMarkdownDoc() && !!document.querySelector('#md h1')")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function("!!VECTOR_PDF.lib", timeout=10000)
+        page.evaluate("switchDoc('ms')")
         page.wait_for_function(DRAWN)
         self.assertEqual((len(asked), page.evaluate(CHIP)), (2, False))
 

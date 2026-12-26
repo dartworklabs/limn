@@ -74,9 +74,10 @@ function pollLightLater() {
   LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
 }
 /** The timer's turn: a poll, and the next turn once it is answered. A poll that somebody else asked for since may have
- * the line resting: then the turn waits again. */
+ * the line resting, and a timer may wake a moment early: then the turn waits for what is left of the rest. */
 function pollInTurn() {
-  if (performance.now() < restUntil) pollLightLater();
+  const left = restUntil - performance.now();
+  if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
   else void pollLight().finally(pollLightLater);
 }
 // While the tab is hidden the list is never redrawn, but if notifications are on (notifyOn) a light /api/meta?light=1

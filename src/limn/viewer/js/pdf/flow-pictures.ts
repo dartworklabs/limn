@@ -14,6 +14,11 @@ let watching: IntersectionObserver[] = [];
 // What waits for the first picture on screen (firstPicture).
 let waiting: (() => void)[] = [],
   shownAt = 0; // when the pages, or the build in them, were put up
+// When a page's picture was asked for (performance.now()).
+const askedAt = new WeakMap<HTMLElement, number>();
+// How long a picture on its way keeps the next one waiting. The browser waits for minutes on a connection that died
+// without a word; on a line this thin a picture of the usual size has most of itself by then.
+const TURN_MS = 60_000;
 /** A page box's own picture. */
 function pictureIn(pageBox: HTMLElement) {
   return findMaybe(pageBox, ':scope>img', HTMLImageElement);
@@ -26,6 +31,8 @@ function askFor(pageBox: HTMLElement) {
   delete picture.dataset.picture;
   picture.loading = 'eager'; // the order is made here
   picture.src = address;
+  askedAt.set(pageBox, performance.now());
+  setTimeout(askInTurn, TURN_MS + 1);
 }
 /** Let go of a picture that is still on its way: the page is far off now. */
 function letGo(pageBox: HTMLElement) {
@@ -38,6 +45,10 @@ function letGo(pageBox: HTMLElement) {
 /** Whether a page's picture was asked for and has neither come nor failed. */
 function isOnItsWay(pageBox: HTMLElement) {
   return pictureIn(pageBox)?.complete === false;
+}
+/** Whether a page's picture is on its way and has not used up its turn. */
+function holdsTurn(pageBox: HTMLElement) {
+  return isOnItsWay(pageBox) && performance.now() - (askedAt.get(pageBox) || 0) < TURN_MS;
 }
 /** Whether a page's picture has come, or has failed. */
 function isSettled(pageBox: HTMLElement) {
@@ -57,15 +68,15 @@ function nextNear() {
   return left.find((pageBox) => numberOf(pageBox) > top) || left.at(-1);
 }
 /** Ask for the picture that is due: the next page on screen, whatever is on its way for a page off it, and else a near
- * page when nothing is on its way. */
+ * page when nothing is on its way. One that has been on its way for TURN_MS holds nothing back any more. */
 function askInTurn() {
   const shown = [...onScreen];
   if (shown.some(isSettled)) {
     waiting.forEach((go) => go());
     waiting = [];
   }
-  if (!shown.length || shown.some(isOnItsWay)) return;
-  const next = stillToAsk(onScreen)[0] || ([...near].some(isOnItsWay) ? undefined : nextNear());
+  if (!shown.length || shown.some(holdsTurn)) return;
+  const next = stillToAsk(onScreen)[0] || ([...near].some(holdsTurn) ? undefined : nextNear());
   if (next) askFor(next);
 }
 /** Watch the page boxes just built; those of the document before them are forgotten. */
@@ -113,7 +124,7 @@ function renewPicture(pageBox: HTMLElement, address: string) {
   const picture = pictureIn(pageBox);
   if (!picture) return;
   shownAt = performance.now();
-  const isKept = onScreen.has(pageBox) && picture.complete;
+  const isKept = onScreen.has(pageBox) && picture.complete && picture.naturalWidth > 0;
   picture.dataset.picture = address;
   if (!isKept) picture.removeAttribute('src');
   if (!watching.length) askFor(pageBox);

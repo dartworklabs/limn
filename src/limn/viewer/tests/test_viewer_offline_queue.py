@@ -2488,7 +2488,7 @@ class StoredReads(unittest.TestCase):
 
     def test_every_read_loadpins_makes_is_stored(self):
         """Both of loadPins' reads, whatever they are, have to be in the list."""
-        reads = set(re.findall(r"api\('(GET /api/[^']*)'", extract_js_fn("loadPins")))
+        reads = set(re.findall(r"api\('(GET /api/[^']*)'", extract_js_fn("readPins")))
         self.assertTrue(reads, "loadPins makes no api() read any more - this test needs rewriting")
         self.assertLessEqual(reads, self.off_reads(), "a read loadPins makes is not stored for an offline visit")
 

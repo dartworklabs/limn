@@ -125,9 +125,10 @@ async function pollBuildOnce() {
   } catch (error) {}
   // showDoc queries again after a switch, including a return to this key
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
-  // Lost, or without a result (reloading during the body read can leave that in WebKit): a build that ran is looked at again.
+  // Lost, or without a result (reloading during the body read can leave that in WebKit): a build that ran is looked at
+  // again, and so is the one this tab asked for, which may not have been seen running yet.
   if (!build) {
-    if (SHOWN_BUILD.cur) pollBuildIn(BUILD_POLL_MAX_MS);
+    if (SHOWN_BUILD.cur || BUILD.asked) pollBuildIn(BUILD_POLL_MAX_MS);
     return;
   }
   const chip = $('#build-chip');

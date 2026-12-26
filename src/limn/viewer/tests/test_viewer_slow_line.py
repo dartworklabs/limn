@@ -4,8 +4,11 @@ The clock is the test's own: a scenario says when each piece of an answer arrive
 the machine it runs on.
 """
 
+import contextlib
 import json
 import unittest
+
+from playwright.sync_api import Error as PlaywrightError
 
 from limn.viewer.tests.test_viewer_search import (
     PDF_READY,
@@ -17,7 +20,7 @@ from limn.viewer.tests.test_viewer_search import (
     search_pdf,
 )
 
-from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
+from helpers import extract_js_fn, js_const, js_load_pins, js_patience, js_request_api, js_seam_wired, run_node
 from helpers_browser import booted, until
 from helpers_notices import node_or_skip
 
@@ -110,7 +113,7 @@ class SlowAnswers(unittest.TestCase):
             SENT[1].head(); SENT[1].piece('{"dropped":[]}'); SENT[1].whole(); await pass(0);
             done({first,then,early,applied,asked:SENT.length});
             """
-            % extract_js_fn("loadPins")
+            % js_load_pins()
         )
         self.assertEqual(
             got,
@@ -213,6 +216,28 @@ class SlowAnswers(unittest.TestCase):
         )
         self.assertEqual(got, {"got": "failed", "ended": True, "timers": 0})
 
+    def test_a_budget_that_ran_out_does_not_say_that_the_server_is_gone(self):
+        """The caller gave up on a slow answer: the line may be as good as before. Taken for a lost connection, it had the
+        next read answered with a stored copy; a request that got no answer in its own wait still counts as one."""
+        got = self.run_line(
+            """
+            const near=outcome(api('GET /api/revisions',{query:'?limit=50',silent:true,within:2500}));
+            await pass(3000); const budget=API_OUT;
+            const list=outcome(api('GET /api/pins',{query:'?all=1',silent:true})); await pass(API_WAIT.READ+100);
+            done([near.got,budget,list.got,API_OUT]);
+            """
+        )
+        self.assertEqual(got, ["failed", False, "failed", True])
+
+    def test_what_a_small_slow_file_says_of_the_line_holds_for_half_a_minute(self):
+        """Seventeen kilobytes that took half a minute would put half a megabyte at a quarter of an hour. That long nothing
+        would end a request on a dead connection as soon as it should."""
+        got = self.run_line(
+            "await pass(40000); hearFile({responseStart:NOW-30000,responseEnd:NOW,encodedBodySize:17<<10});"
+            "done(heardAt-NOW);"
+        )
+        self.assertEqual(got, 30000)
+
 
 class SlowPdf(unittest.TestCase):
     """fetchPdf() waits for a PDF for as long as it keeps coming, and not for one that stopped (pdf/flow-open.ts)."""
@@ -278,9 +303,12 @@ class PollingPace(unittest.TestCase):
 
     def polls_in_a_minute(self, took, fails=0, live=False):
         """How many polls go out in the minute after the timer was set when each takes `took` ms and then `fails` are
-        counted as unanswered; live: somebody is writing the manuscript."""
+        counted as unanswered; live: somebody is writing the manuscript. The clock goes on a little with every look at it,
+        and a timer's wait loses its fraction, as in a browser."""
         script = [
             LINE,
+            "let looks=0; performance.now=()=>NOW+(looks+=0.001);"
+            "const whole=globalThis.setTimeout; globalThis.setTimeout=(run,ms)=>whole(run,Math.trunc(ms||0));",
             "const document={hidden:false}; let POLL_FAILS=0, polls=0, LIGHT_INFLIGHT=null, lastDraftInput=-Infinity,"
             "lastEditPoll=-Infinity, LIGHT_TIMER; const EDIT_POLL_MS=60000;",
             "async function pollLightOnce(){polls++; await new Promise(r=>setTimeout(r,%d)); POLL_FAILS=%d;}"
@@ -323,6 +351,23 @@ class ListReadAgain(SearchBase):
         page.evaluate("pollLight()")
         self.assertGreater(page.evaluate("PINS_APPLIED_SEQ"), read)
         self.assertFalse(page.evaluate(self.FAILED))
+
+    def test_a_read_that_a_later_one_overtook_says_nothing_when_it_is_lost(self):
+        """The Trash of one read is on its way when a later read comes to its end. The first one's is lost after that: the
+        list on screen is the newer one, so no failure is said, and the server does not count as gone."""
+        page = self.open(0)
+        held = []
+        page.route("**/api/pins/dropped*", lambda route: held.append(route), times=1)
+        page.evaluate("() => { window.first = loadPins(); }")
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        self.assertTrue(page.evaluate("loadPins()"))
+        with contextlib.suppress(PlaywrightError):  # the page may have given it up by itself
+            held[0].abort()
+        self.assertFalse(page.evaluate("window.first"))
+        self.assertEqual(page.evaluate("[%s, API_OUT]" % self.FAILED), [False, False])
 
 
 class LeftDocument(FiveDocsBase):
@@ -460,6 +505,19 @@ class PageByPage(SearchBase):
             page.wait_for_timeout(50)
         self.let(1)
         page.wait_for_function("document.querySelector('#p1>img').naturalWidth > 0")
+
+    def test_a_picture_that_stopped_coming_does_not_hold_the_page_below_it(self):
+        """Page 1's picture stands still, as on a connection that died without a word, and the top of page 2 is on screen
+        too: after a minute its picture is asked for beside the first. It used to wait until the browser gave up."""
+        page = self.slow_page()
+        page.evaluate("$('#left').scrollTop = document.getElementById('p2').offsetTop - 300")
+        page.wait_for_timeout(300)
+        self.assertNotIn(2, self.asked)
+        page.evaluate(
+            "(now => { performance.now = () => now() + 61_000; askInTurn(); })(performance.now.bind(performance))"
+        )
+        self.wait_asked(page, 2)
+        self.assertEqual(self.asked.count(1), 1)
 
     def test_a_drawn_page_off_the_screen_costs_no_picture(self):
         """The reader is on page 9, whose picture is slow to come, and PDF.js has drawn the pages around it meanwhile:

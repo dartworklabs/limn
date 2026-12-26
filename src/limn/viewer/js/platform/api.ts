@@ -90,12 +90,13 @@ let heardAt = -Infinity;
 /** What a server may have sent before an answer just asked for: the files on their way beside it, and its own buffer. */
 const AHEAD_BYTES = 512 << 10;
 /** Take a file that came to the page - its script, a font, a page's picture, the pin list - as word of the line: one that
- * was long on its way says how long an answer asked for now may stand behind others before its first piece comes. A
- * small one says nothing: a server may answer the poll late and never this request. */
+ * was long on its way says how long an answer asked for now may stand behind others before its first piece comes, up
+ * to the wait for a file. A small one says nothing: a server may answer the poll late and never this request. */
 function hearFile(file: PerformanceResourceTiming) {
   const took = file.responseEnd - file.responseStart;
   if (took < 1000 || file.encodedBodySize < 16 << 10) return;
-  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+  const ahead = Math.min((AHEAD_BYTES * took) / file.encodedBodySize, API_WAIT.FILE);
+  heardAt = Math.max(heardAt, file.responseEnd + ahead);
 }
 if (window.PerformanceObserver)
   new PerformanceObserver((files) => {
@@ -267,8 +268,13 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
   const controller = wait || options.within ? new AbortController() : null,
     end = () => controller?.abort(),
-    standing = wait ? patience(wait, end) : null,
-    budget = options.within ? setTimeout(end, options.within) : undefined;
+    standing = wait ? patience(wait, end) : null;
+  let isGivenUp = false; // its budget ran out: that says nothing of the line
+  const giveUp = () => {
+      isGivenUp = true;
+      end();
+    },
+    budget = options.within ? setTimeout(giveUp, options.within) : undefined;
   const over = () => {
     standing?.over();
     clearTimeout(budget);
@@ -286,7 +292,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
     standing?.came();
   } catch (error) {
     over();
-    return apiUnanswered(endpoint, url, options, error);
+    return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
   if (response.ok) options.began?.();
   // The network's trust point (docs/adr/0046-viewer-endpoint-answers.md D3): the parsed body is taken as the endpoint's
@@ -306,7 +312,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
     // connection was lost in: only a body that came whole fails to parse. By its name: Safari's is a DOMException.
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
-      return apiUnanswered(endpoint, url, options, error);
+      return apiUnanswered(endpoint, url, options, error, isGivenUp);
   }
   over();
   API_OUT = false;
@@ -328,14 +334,18 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
 // (offlineMayServe: this visit's first reads, or a connection known to be gone): a tab opened again with no network is
 // drawn from it instead of staying empty. Writes, every other read, and a read that fails while the viewer is
 // connected fail.
-/** Mark a stored answer after network failure just as for an offline read that skipped the network. */
+// One that its caller ended (options.signal) has nobody to answer and nothing to say.
+/** Mark a stored answer after network failure just as for an offline read that skipped the network. isGivenUp: the
+ * request's budget ran out, which is no word of a lost connection. */
 async function apiUnanswered<Endpoint extends ApiEndpoint>(
   endpoint: Endpoint,
   url: string,
   options: RequestOptions<number> & { source: string },
   error: unknown,
+  isGivenUp: boolean,
 ): Promise<ApiAnswer<Endpoint, never>> {
-  if (!(options.signal && options.signal.aborted)) API_OUT = true; // ended by its caller is not unanswered
+  if (options.signal?.aborted) throw error;
+  if (!isGivenUp) API_OUT = true;
   const kept = requestFallback().mayServe() ? await requestFallback().stashed(endpoint, url) : null;
   if (kept) {
     requestFallback().staleSaid(kept.at);

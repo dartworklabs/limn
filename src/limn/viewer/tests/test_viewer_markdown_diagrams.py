@@ -302,6 +302,24 @@ class DiagramPlace(MarkdownBase):
         settle(page)
         self.assertAlmostEqual(page.evaluate(self.ABOVE), into, delta=1)
 
+    def test_a_reload_leaves_the_reader_inside_a_diagram_near_the_end(self):
+        """Before the diagram is drawn the document is too short to scroll to the place kept: the reader stands there once
+        it is drawn all the same, not where the short document ended."""
+        steps = "\n".join("    S%d[단계 %d] --> S%d[단계 %d]" % (n, n, n + 1, n + 1) for n in range(12))
+        self.write("앞 문단\n\n" * 30 + "```mermaid\nflowchart TD\n" + steps + "\n```\n")
+        page = self.open_md()
+        drawn = page.locator("#md .md-diagram > svg")
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        drawn.wait_for(timeout=15000)
+        page.evaluate("$('#left').scrollTop=$('#left').scrollHeight")
+        settle(page)
+        into = page.evaluate(self.ABOVE)
+        self.assertGreater(into, 200)
+        page.reload()
+        drawn.wait_for(timeout=15000)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(self.ABOVE), into, delta=1)
+
     def top_block(self, page):
         """The index of the last code block whose top is at or above the document area's."""
         return page.evaluate(
