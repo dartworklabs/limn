@@ -384,7 +384,7 @@ TeX 패키지를 제자리에서 업데이트한 경우(같은 경로의 `.sty` 
 
 - `state` 가 `ok`·`ok_errors`·`fail` 이 되면 뷰어는 동기 경로와 같은 방식으로 제자리 교체를 한다.
 - `ok_errors`·`fail` 이면 오류 패널(`#build-err`)이 **자동으로 열린다.** 실패를 알리는 자리가 이 패널이다. 패널을 닫거나 접어도 상태 줄의 실패 항목(compact)과 `빌드 오류 · 다시 보기` 칩(데스크톱)이 다시 여는 길로 남는다. 이 탭이 누른 재빌드가 새 pull 없이 끝났으면 상태 줄에 `PDF 재빌드 완료 · N쪽 · S초`가 6초 남는다([viewer.md](viewer.md) §알림 자리). 그 밖의 새 판(당긴 머지, 다른 세션의 재빌드)은 그 문서가 바뀌었다는 메시지다([viewer.md](viewer.md) §새 소식).
-- 패널을 닫아도 다시 여는 길이 남는다. 데스크톱은 상태 칩 줄의 "빌드 오류 · 다시 보기" 칩, 그 밖의 대역은 상태 줄의 `빌드 실패 [보기]`(오류가 있는 성공 빌드는 `LaTeX 오류 N건 [보기]`)다. `BUILD.error` 가 있는 동안, 즉 다음 성공 빌드 전까지 언제든 다시 열 수 있다.
+- 패널을 닫아도 다시 여는 길이 남는다. 데스크톱은 상태 칩 줄의 "빌드 오류 · 다시 보기" 칩, 그 밖의 대역은 상태 줄의 `빌드 실패 [보기]`(오류가 있는 성공 빌드는 `LaTeX 오류 N건 [보기]`)다. `SHOWN_BUILD.error` 가 있는 동안, 즉 다음 성공 빌드 전까지 언제든 다시 열 수 있다.
 - 실패를 알리는 글은 지금 화면에 무엇이 보이는지도 말한다. 앞 빌드의 PDF가 있으면 이전 PDF를 보는 중이라 하고, 성공한 빌드가 하나도 없는 문서면 아직 PDF가 없다고 한다(`noPdfYet`).
 - 다른 사람이 시작한 빌드도 같은 방식으로 잡아낸다. 그래서 페이지를 새로 열었을 때 빌드가 돌고 있으면 진행 표시(데스크톱은 진행 칩, 그 밖의 대역은 상태 줄)가 이어서 보인다.
 - 빌드 중(`phase=latex`)에도 pick은 막지 않는다. 대신 응답 `warn` 에 "빌드 중이라 결과가 흔들릴 수 있습니다"를 붙인다.
@@ -614,7 +614,7 @@ est = (pin.pdf_build ≠ 지금 빌드 그리고 두 빌드의 src_hash 가 다�
 - 그 빌드를 이력에서 못 찾으면 추정(점선)으로 본다. 모르는 채 실선으로 그리는 편이 더 해롭기 때문이다.
 - `pdf_build` 가 없는 옛 핀은 서버가 epoch 수치로 판정한다. 옛 필드명 `frac_build` 는 `pdf_build` 와 같은 뜻으로 읽는다. 찍은 시각 `at` < `built_at` 이고, 지금 빌드를 시작할 때의 `src_mtime` > `at` 이면 추정이다. `edited_at` 은 보지 않는다.
 
-실행 정본은 [`src/limn/pins/location/estimation.py`](../../src/limn/pins/location/estimation.py)의 `pin_est`·`same_source`·`legacy_est`·`est_basis`(순수 판정, 시계를 읽지 않는다)와 문서의 빌드 이력을 한 번 읽어 그 재료(`EstContext`)를 만드는 [`src/limn/pins/location/lookup.py`](../../src/limn/pins/location/lookup.py)의 `est_context`다. `GET /api/pins`가 문서마다 이력을 한 번만, 목록에 핀이 있는 문서만 읽는 것은 [`src/limn/pins/listing/projection.py`](../../src/limn/pins/listing/projection.py)의 `pins_payload`가 정한다.
+실행 정본은 [`src/limn/pins/location/estimation.py`](../../src/limn/pins/location/estimation.py)의 `pin_est`·`legacy_est`(순수 판정, 시계를 읽지 않는다)와, 같은 원고의 빌드를 가리는 [`src/limn/builds/queries.py`](../../src/limn/builds/queries.py)의 `position_basis`, 문서의 빌드 이력을 한 번 읽어 그 재료(`EstContext`)를 만드는 [`src/limn/pins/location/lookup.py`](../../src/limn/pins/location/lookup.py)의 `est_context`다. `GET /api/pins`가 문서마다 이력을 한 번만, 목록에 핀이 있는 문서만 읽는 것은 [`src/limn/pins/listing/projection.py`](../../src/limn/pins/listing/projection.py)의 `pins_payload`가 정한다.
 
 ### 기동 때 지금 빌드 등록
 
