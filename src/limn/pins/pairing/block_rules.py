@@ -274,11 +274,11 @@ def overlapping(by_line: BlockLines, span: Span) -> tuple[BlockIndex, ...]:
     return tuple(
         i
         for i, b in by_line.reached(span)
-        if any(_is_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
+        if any(holds_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
     )
 
 
-def _is_text(line: SourceLine) -> bool:
+def holds_text(line: SourceLine) -> bool:
     """Whether a block's line holds text: not blank and not only a comment (a block's lines are as TeX reads them, a
     comment already cut away, so a comment line is blank there)."""
     bare = line.strip()

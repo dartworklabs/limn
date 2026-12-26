@@ -13,6 +13,9 @@ Reason = NewType("Reason", str)
 ShapeNumber = NewType("ShapeNumber", int)  # the place of a character shape in its table
 StyleNumber = NewType("StyleNumber", int)  # that of a paragraph style
 
+# Why a wording is left alone in a Hangul file and in a file of XML alike
+INSIDE = "it lies in a field or a tracked change, which would take the change with it"
+
 _WORD = frozenset(ascii_letters + digits + "/")
 _ADDRESS = _WORD | frozenset("?#&=%~_.:@+-")
 

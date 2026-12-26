@@ -48,6 +48,7 @@ from limn.security.values import (
     DEFAULT_ROLE as DEFAULT_ROLE,
     LOCAL_LOGIN,
     NAME_MAX as NAME_MAX,
+    PIN_ACTION_PATH,
     ROLES as ROLES,
     AuthorityScope as AuthorityScope,
     IdentitySource as IdentitySource,
@@ -819,7 +820,7 @@ def post_operation(path: str) -> tuple[str, int | None]:
         return UPDATE_OPERATIONS[path], None
     if path in MEMBER_OPERATIONS:
         return MEMBER_OPERATIONS[path], None
-    match = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
+    match = PIN_ACTION_PATH.fullmatch(path)
     if match and match[2] in PIN_OPERATIONS:
         return match[2], int(match[1])
     raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")

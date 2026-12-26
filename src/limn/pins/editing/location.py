@@ -12,12 +12,11 @@ from limn.pins.element import (
     EL_TEXT_MAX,
     ElementImpl,
     PinElement,
-    canonical_impl_path,
 )
 from limn.pins.location.range_choice import VIAS, Via
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import Record
-from limn.platform.text import truncate_quote
+from limn.platform.text import is_canonical_path, truncate_quote
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
 from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, Json, int_field, num_field, source_file
@@ -136,7 +135,7 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
 
     id is a non-empty string; path a list of 1..EL_PATH_MAX non-empty strings ending with id; label and part strings
     when sent (an empty one counts as not sent, as the pick leaves it out); impl, when sent, {file, lo, hi} with file a
-    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.builds.figure_map.is_canonical_path: no '..',
+    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.platform.text.is_canonical_path: no '..',
     '.' or empty part, no leading '/', backslash or NUL) and 1 <= lo <= hi <= EL_LINE_MAX; frac, when sent, four finite
     numbers inside the page with positive area (parse_frac); every other string at most EL_TEXT_MAX characters. Keys
     other than these are dropped, as unknown top-level fields are: the value is the canonical element, and is what is
@@ -177,7 +176,7 @@ def _el_impl(v: object) -> ElementImpl | None | InputRejected:
     if not isinstance(v, dict):
         return bad
     file, lo, hi = v.get("file"), v.get("lo"), v.get("hi")
-    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and canonical_impl_path(file)):
+    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and is_canonical_path(file)):
         return bad
     if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi <= EL_LINE_MAX):
         return bad

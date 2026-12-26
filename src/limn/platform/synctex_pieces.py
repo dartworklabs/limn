@@ -38,7 +38,7 @@ SPLIT_MIN_BYTES = 1024 * 1024
 NEAR_LINES = 40
 
 _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}(?P<shut>\d+))$", re.MULTILINE)
-_INPUT = re.compile(rb"^Input:(\d+):(.+)$", re.MULTILINE)
+INPUT = re.compile(rb"^Input:(\d+):(.+)$", re.MULTILINE)
 # "<tag>,<line>" of every record that names a line, whatever its kind.
 _RECORD = re.compile(rb"^\D(\d+,\d+)[:,]", re.MULTILINE)
 # "<tag>,<line>" of records the command answers their line with wherever they stand. It passes others over by rules of
@@ -241,7 +241,7 @@ def write_pieces(synctex: Path, folder: Path) -> bool:
         names: dict[int, bytes] = {}
         seen: dict[bytes, _LinePages] = {}
         for page, text in _parts(synctex):
-            listed = {int(found[1]): found[2] for found in _INPUT.finditer(text)}
+            listed = {int(found[1]): found[2] for found in INPUT.finditer(text)}
             if page and listed:
                 raise _NotSplit("an input listed inside a page")
             names |= listed
