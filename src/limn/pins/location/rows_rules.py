@@ -14,7 +14,7 @@ Pure: lines in, line numbers out.
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import cached_property
@@ -84,23 +84,27 @@ def same_rows(old: Sequence[LineText], new: Sequence[LineText], sure: Mapping[So
     renamed: dict[SourceLine, Set[SourceLine]] = {}
     taken = set(came)
     heard: set[SourceLine] = set(sure)
+    placed: set[SourceLine] = set(sure)
     for places in (_blocks(before, after, sure), _stretches(before, after, sure)):
         settled = frozenset(heard)  # half a name can look like a whole one between two lines, not in all of a table
         for place in places:
             for told in _told(place, sure):
-                if told.line in settled and not (_is_whole(told) and told.line not in sure):
+                if told.line in settled and not (_is_whole(told) and told.line not in placed):
                     continue
                 heard.add(told.line)
                 match told:
-                    case _Doubted():
-                        pass
+                    case _Doubted(line, is_there):
+                        if is_there:
+                            placed.add(line)
                     case _Renamed(line, alike):
                         renamed.setdefault(line, alike)
                     case _Left(line):
                         gone.add(line)
                     case _Perhaps(line, now):
+                        placed.add(line)
                         perhaps.setdefault(line, now)
                     case _Became(line, now):
+                        placed.add(line)
                         if line not in found and now not in taken:
                             found[line] = now
                             taken.add(now)
@@ -142,9 +146,10 @@ class _Renamed:
 @dataclass(frozen=True, slots=True)
 class _Doubted:
     """The cells of a row that changed speak of it and give no answer: they disagree, or say it is gone and may be no
-    names."""
+    names. is_there: none of them says that."""
 
     line: SourceLine
+    is_there: bool
 
 
 _AnyTold = _Became | _Perhaps | _Left | _Renamed | _Doubted
@@ -181,6 +186,7 @@ class _Version:
         self.lines, self.stayed = lines, stayed
         self.of_line, self.runs = _runs(lines)
         self._rows: dict[int, Sequence[_Row]] = {}
+        self._names: dict[int, range] = {}
         self._frames: dict[LineText, Frame] = {}
 
     def rows(self, run: int) -> Sequence[_Row]:
@@ -188,6 +194,15 @@ class _Version:
         if run not in self._rows:
             self._rows[run] = list(self._read(run))
         return self._rows[run]
+
+    def names(self, run: int) -> range:
+        """The cells that tell the rows of a run apart, as far as the first ones do: one, two or three behind a count."""
+        if run not in self._names:
+            rows = self.rows(run)
+            first = next((c for c, column in enumerate(_columns(rows)) if not _is_count(column)), 0)
+            tried = (range(first, first + size) for size in (1, 2, 3))
+            self._names[run] = next((cells for cells in tried if _joint(rows, cells).is_parted), range(0))
+        return self._names[run]
 
     def _read(self, run: int) -> Iterator[_Row]:
         above = LineText(""), _EMPTY
@@ -280,15 +295,25 @@ def _part(side: _Version, rows: Sequence[_Row], lines: Iterable[SourceLine]) -> 
     return _Part(rows, [(n, side.lines[n]) for n in lines if n not in in_rows and side.lines[n].strip()], side.stayed)
 
 
+_Names = Callable[[int, int], Set[int]]
+
+
+def _names(before: _Version, after: _Version) -> _Names:
+    """Which cells tell the rows of a run before and of one after apart, by the numbers of the runs."""
+    return lambda run, other: {*before.names(run), *after.names(other)}
+
+
 @dataclass(frozen=True, slots=True)
 class _Place:
     """The lines of both versions that are compared with one another. joined holds the pairs of runs that are the same
-    table before and after; is_aligned: a row stayed, so that each column is where it was."""
+    table before and after; is_aligned: a row stayed, so that each column is where it was; names tells which cells tell the
+    rows of a run before and of one after apart (_names)."""
 
     old: _Part
     new: _Part
     joined: Set[tuple[int, int]]
     is_aligned: bool
+    names: _Names
 
 
 def _blocks(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceLine]) -> Iterator[_Place]:
@@ -317,7 +342,8 @@ def _blocks(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceL
                 parts.append(_part(side, [row for run in runs for row in side.rows(run)], lines))
         if len(parts) == 2:
             old, new = parts
-            yield _Place(old, new, joined, any(all(n in old.stayed for n in row.lines) for row in old.rows))
+            is_aligned = any(all(n in old.stayed for n in row.lines) for row in old.rows)
+            yield _Place(old, new, joined, is_aligned, _names(before, after))
 
 
 def _stretches(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceLine]) -> Iterator[_Place]:
@@ -331,7 +357,7 @@ def _stretches(before: _Version, after: _Version, sure: Mapping[SourceLine, Sour
                 {(run, other) for run in was for other in now} if len(was) == len(now) == 1 else set[tuple[int, int]]()
             )
             edges = {before.of_line[n] for n in (above, i) if 0 <= n < len(before.lines) and cells_of(before.lines[n])}
-            yield _Place(old, new, joined, bool(edges & was))
+            yield _Place(old, new, joined, bool(edges & was), _names(before, after))
         above, start = i, j
 
 
@@ -461,8 +487,8 @@ def _kept(old: Sequence[_Row], new: Sequence[_Row], sure: Mapping[SourceLine, So
 @final
 class _Partners:
     """The columns of a table before and after, and which one each became. When a row stayed as it was, a column is where
-    it was. Else one may have come or gone: a column went where the most of its words are now, and a word that stands in
-    two columns tells nothing."""
+    it was. Else one may have come or gone: a column went where the most of its words are now (_went), and a word that
+    stands in two columns tells nothing."""
 
     def __init__(self, was: Sequence[_Column], now: Sequence[_Column], kept: _Kept, *, is_aligned: bool) -> None:
         self._was, self._now, self._kept = was, now, kept
@@ -476,11 +502,12 @@ class _Partners:
         if self._is_aligned:
             return _said(column, self._now[c], self._kept) if c < len(self._now) else None
         shared = Counter(other for key in column.places for other in self._after.get(key, ()))
-        to = _most(shared, c)
+        to = self._went(shared, c)
         spread = {
             key for key in column.places if len(self._before.get(key, ())) > 1 or self._after.get(key, {to}) != {to}
         }
-        return _said(column, self._now[to] if to < len(self._now) else _Column(), self._kept, spread)
+        now = self._now[to] if to < len(self._now) else _Column()
+        return _said(column, _told_apart(now, bool(shared)), self._kept, spread)
 
     def joint(self, old: Sequence[_Row], new: Sequence[_Row], cells: range) -> _Said | None:
         """What these cells tell together."""
@@ -490,7 +517,18 @@ class _Partners:
         starts = range(min(len(self._now), MOVED_COLUMNS) - len(cells) + 1)
         others = {start: _joint(new, range(start, start + len(cells))) for start in starts}
         shared = Counter({start: len(column.places.keys() & other.places.keys()) for start, other in others.items()})
-        return _said(column, others.get(_most(+shared, cells.start), _Column()), self._kept)
+        now = others.get(self._went(+shared, cells.start), _Column())
+        return _said(column, _told_apart(now, bool(+shared)), self._kept)
+
+    def _went(self, shared: Counter[int], c: int) -> int:
+        """Where column c went, by how much of it each column holds now: it stayed when a table as wide has some of it there."""
+        return c if shared[c] and len(self._was) == len(self._now) else _most(shared, c)
+
+
+def _told_apart(now: _Column, is_known: bool) -> _Column:
+    """now, the column that another one became, or an empty one when it does not tell the rows apart and has nothing of that
+    other one (is_known): what that one said is in no column any more, and one that came in stands in its place."""
+    return now if is_known or now.is_parted else _Column()
 
 
 def _spots(columns: Sequence[_Column]) -> Mapping[_Key, Set[int]]:
@@ -549,21 +587,21 @@ def _by_cells(place: _Place, sure: Mapping[SourceLine, SourceLine]) -> _Told:
             continue
         to = next(iter(places)) if len(places) == 1 and at not in unsure else None
         other = new[to] if to is not None and to not in kept.now else None
-        is_whole = other is not None and _is_whole_row(row, other)
+        is_whole = other is not None and _is_whole_row(row, other, place.names(row.run, other.run))
         if other is not None and (is_whole or (row.run, other.run) in place.joined):
             if at in named and all(sure.get(n, now) == now for n, now in _lines(row, other)):
                 yield from (_Became(n, now, is_whole) for n, now in _lines(row, other))
             elif at in named or at in starts:
                 yield _Perhaps(row.lines[0], other.lines[0])
             else:
-                yield from map(_Doubted, row.lines)
+                yield from (_Doubted(n, is_there=True) for n in row.lines)
         elif places == {None} and at in left and at not in unsure:
             yield from map(_Left, row.lines)
         elif at in nameless:
             alike = likeness.of(at)
             yield from (_Renamed(n, alike) for n in row.lines)
         else:
-            yield from map(_Doubted, row.lines)
+            yield from (_Doubted(n, is_there=None not in places) for n in row.lines)
 
 
 def _lines(row: _Row, now: _Row) -> Sequence[tuple[SourceLine, SourceLine]]:
@@ -574,15 +612,16 @@ def _lines(row: _Row, now: _Row) -> Sequence[tuple[SourceLine, SourceLine]]:
     return [(row.lines[0], now.lines[0])]
 
 
-def _words(cells: Sequence[Frame]) -> Sequence[Frame | None]:
+def _words(cells: Sequence[Frame]) -> tuple[Frame | None, ...]:
     """The cells that are words, each at its place."""
-    return [cell if is_worded(cell) else None for cell in cells]
+    return tuple(cell if is_worded(cell) else None for cell in cells)
 
 
-def _is_whole_row(row: _Row, now: _Row) -> bool:
-    """Whether every word of a row is in the other, and more than its name: a second word, or a value."""
+def _is_whole_row(row: _Row, now: _Row, name: Set[int]) -> bool:
+    """Whether every word of a row is in the other, and more than its name: a second word, or a value. name are the cells
+    that tell rows apart in its table and in the other's: a number among them is a part of it."""
     words = _words(row.cells)
-    if words != _words(now.cells):
+    if words != _words(now.cells) or any(row.cells[c : c + 1] != now.cells[c : c + 1] for c in name):
         return False
     values = [cell for cell, word in zip(row.cells, words, strict=True) if word is None and cell.values]
     return sum(word is not None for word in words) > 1 or any(cell in now.cells for cell in values)
@@ -635,10 +674,22 @@ def _said(was: _Column, now: _Column, kept: _Kept, spread: Set[_Key] = _NO_KEYS)
         gone = {was.places[key] for key in before if key not in now.places} if len(both) == len(after) else set[int]()
         rows = {at: now.places.get(key) for key, at in was.places.items() if key not in blurred}
         return _Said(rows, unsure, is_name=True, left=gone)
-    words = [key for key in was.places if key not in blurred and all(map(is_worded, key))]
+    is_split = _is_split(was.places.keys(), now.places.keys())
+    is_said = any if is_split or (is_most and sum(not all(map(is_worded, key)) for key in both) > 1) else all
+    words = [key for key in was.places if key not in blurred and is_said(map(is_worded, key))]
     if not words and not unsure:
         return None
     return _Said({was.places[key]: now.places.get(key) for key in words}, unsure, is_name=False, left=frozenset())
+
+
+def _is_split(was: Set[_Key], now: Set[_Key]) -> bool:
+    """Whether the numbers beside words are a part of the names: the words are not the same everywhere and do not tell the
+    rows apart without them, before or after, and a word with its number is still there. A value drawn anew stays beside its
+    word by chance only."""
+    of_was, of_now = (Counter(map(_words, keys)) for keys in (was, now))
+    if len(of_was | of_now) == 1 or max(*of_was.values(), *of_now.values()) == 1:
+        return False
+    return any(any(words) and not all(words) for words in map(_words, was & now))
 
 
 @final

@@ -5,8 +5,9 @@ The re-sync follows an edit by a line diff from that version (limn.pins.location
 started has none, and the manuscript may have been edited while no server ran. The upkeep asks (recall) before it takes
 the pin lock, for each file that changed since its pins were matched. A build keeps the lines it read: when it read the
 manuscript as it was saved at the pins' moment, those are the version. Else the kept builds and the commits of the file
-around that moment are looked at, and the version its pins stand on (synced_rules.version_matched) is taken. It is put
-with the copies.
+around that moment are looked at, and the version its pins stand on (synced_rules.version_matched) is taken, one of a later
+moment first. Had the server run, it would have matched the pins on that one too, and what an earlier one holds may have
+changed around them before that moment. It is put with the copies.
 
 Builds and git are only read, and no file is written.
 """
@@ -63,7 +64,10 @@ def recall(pins: Iterable[MatchedPin], copies: SyncedCopies, clock: Callable[[],
         built = matched[0].built()
         text = _built_then(built, synced_at, stood)
         if text is None:
-            text = version_matched([*(version.lines for version in built), *_versions(root, path, synced_at)], stood)
+            later, earlier = _versions(root, path, synced_at)
+            of_later = [version.lines for version in built if (version.src_mtime or 0) > synced_at]
+            of_earlier = [version.lines for version in built if (version.src_mtime or 0) <= synced_at]
+            text = version_matched([*of_later, *later, *earlier, *of_earlier], stood)
         if text is not None:
             copies.put(str(path), synced_at, text)
 
@@ -87,26 +91,31 @@ def _mtime(path: Path) -> float | None:
         return None
 
 
-def _versions(root: Path, path: Path, at: float) -> list[Text]:
-    """The file's text in its last commits up to the moment at, the newest first, then in the first commits after it. A
+def _versions(root: Path, path: Path, at: float) -> tuple[list[Text], list[Text]]:
+    """The file's text in the first commits after the moment at, and in the last ones up to it, those nearest to it first. A
     file checked out has the time of the checkout, after its commit; one edited in place has a time before its commit."""
     prefix = _git(root, "rev-parse", "--show-prefix")
     if prefix is None:
-        return []
+        return [], []
     name = prefix.removesuffix("\n") + path.relative_to(root).as_posix()
     log = ("log", "--format=%H", "--no-renames", "--diff-filter=AM")
     here = ("--", ":(top,literal)" + name)
     before = _git(root, *log, "-%d" % AROUND, "--until=@%d" % int(at), *here) or ""
     after = _git(root, *log, "--since=@%d" % (int(at) + 1), *here) or ""
     most = DOCUMENT_BYTES if holds_paragraphs(path) else BLOB_BYTES
-    texts: dict[str, None] = {}  # each text once, in order
-    for commit in (*before.split(), *after.split()[: -AROUND - 1 : -1]):
-        size = _git(root, "cat-file", "-s", "%s:%s" % (commit, name))
-        blob = _git(root, "cat-file", "blob", "%s:%s" % (commit, name)) if size and int(size) <= most else None
-        if blob is not None:
-            texts.setdefault(blob)
-    read = (_lines(path, blob.encode("utf-8", "surrogateescape")) for blob in texts)
-    return [lines for lines in read if lines is not None]
+    seen: set[str] = set()  # each text once
+    found: tuple[list[Text], list[Text]] = [], []
+    for texts, commits in zip(found, (after.split()[: -AROUND - 1 : -1], before.split()), strict=True):
+        for commit in commits:
+            size = _git(root, "cat-file", "-s", "%s:%s" % (commit, name))
+            blob = _git(root, "cat-file", "blob", "%s:%s" % (commit, name)) if size and int(size) <= most else None
+            if blob is None or blob in seen:
+                continue
+            seen.add(blob)
+            lines = _lines(path, blob.encode("utf-8", "surrogateescape"))
+            if lines is not None:
+                texts.append(lines)
+    return found
 
 
 def _lines(path: Path, raw: bytes) -> Text | None:

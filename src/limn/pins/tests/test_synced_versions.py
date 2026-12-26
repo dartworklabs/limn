@@ -167,6 +167,20 @@ class AfterRestart(Versions):
         self.reword()
         self.assert_at(7, 7)
 
+    def test_of_two_versions_with_the_pin_the_later_one_is_taken(self):
+        """The pinned line stands where it stood in the commit before the pin and in the one after it. The lines around it
+        were written between the two, and only they tell where the short line went when it is reworded."""
+        title = "Loads in the cold winter"
+        self.write([*LINES[:5], title, *LINES[6:]])
+        self.commit()
+        around = ["Another sentence, number %d." % k for k in range(20)]
+        self.write([*around[:5], title, *around[6:]])
+        self.pin_on(6, 6)
+        self.commit()
+        self.restart()
+        self.write(["A new opening.", *around[:5], "Loads in the cold summer", *around[6:]])
+        self.assert_at(7, 7)
+
     def test_a_pin_on_a_version_that_was_never_committed_is_lost_as_before(self):
         """No commit has the pinned line at its number: none of them is taken for the version."""
         self.write(["Something else.", *LINES])
@@ -244,6 +258,11 @@ class VersionMatched(unittest.TestCase):
         pins = [self.stood(text, 2, 4), self.stood(text, 5, 5)]
         self.assertIsNone(version_matched([text, other], pins))
         self.assertEqual(version_matched([text, [*text, "More."]], pins), text)
+
+    def test_the_same_version_read_by_a_build_and_by_git_is_one(self):
+        """A build hands its lines over in a tuple and git in a list."""
+        pins = [self.stood(LINES, 6, 6)]
+        self.assertEqual(list(version_matched([tuple(LINES), list(LINES)], pins) or ()), list(LINES))
 
 
 if __name__ == "__main__":
