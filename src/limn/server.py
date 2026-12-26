@@ -351,7 +351,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         warning=lambda: resources().people_warning,
         participants=pins.participants,
         roles=lambda: security.people_roles(),
-        managed=lambda: security.managed_access(),
+        row_admits=lambda login: security.row_admits(login),
         events_path=lambda: settings().events_file,
         events_lock=lambda: resources().events_lock,
         cache=lambda: resources().events_cache,
