@@ -34,7 +34,7 @@ from limn.security.guidance import UNAUTHENTICATED
 from limn.web import handler as web_handler
 from limn.web.errors import HTTPError, InputRejected
 
-from helpers import UI_EN, extract_js_fn, ps, req, run_node, set_config, split_resp
+from helpers import UI_EN, extract_js_fn, js_const, ps, req, run_node, set_config, split_resp
 from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk_to, token_create
 
 # The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/core.py: the
@@ -457,14 +457,13 @@ class ErrText(unittest.TestCase):
     """errText(): the viewer's one way to show an API error body (node runs the real function from the viewer script)."""
 
     def run_js(self, lang, body):
-        """Run the viewer's real translate/translateTemplate/translateMessage/errText under node in lang and return the JSON of body."""
+        """Run the viewer's real errText(), with the functions it calls, under node in lang and return the JSON of body."""
         js = "\n".join(
             [
                 "var LANG=%s,I18N_EN=%s;" % (json.dumps(lang), json.dumps(UI_EN, ensure_ascii=False)),
-                extract_js_fn("translate"),
-                extract_js_fn("translateTemplate"),
-                extract_js_fn("translateMessage"),
-                extract_js_fn("errText"),
+                js_const("SERVER_LINES"),
+                *map(extract_js_fn, ("translate", "translateTemplate", "translateMessage", "templatePattern")),
+                *map(extract_js_fn, ("serverLines", "errText")),
                 "console.log(JSON.stringify(%s));" % body,
             ]
         )
