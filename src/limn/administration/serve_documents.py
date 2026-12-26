@@ -15,6 +15,7 @@ from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
 from limn.platform.paragraphs import read_paragraphs
 from limn.platform.tex_names import main_name_fault
+from limn.platform.text import is_utf8
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -83,6 +84,14 @@ class DocNameEmpty:
 @dataclass(frozen=True)
 class DocNameTooLong:
     """The display name (whitespace collapsed) is longer than DOC_NAME_MAX characters."""
+
+    key: str
+    name: str
+
+
+@dataclass(frozen=True)
+class DocNameNotText:
+    """The display name is not valid UTF-8, so no JSON answer can hold it."""
 
     key: str
     name: str
@@ -216,6 +225,7 @@ DocSpecRefusal: TypeAlias = (
     | DocNameUnseparated
     | DocNameEmpty
     | DocNameTooLong
+    | DocNameNotText
     | DocPathEmpty
     | DocOutsideManuscript
     | DocExtendedMalformed
@@ -302,6 +312,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         return DocNameEmpty(key)
     if len(name) > DOC_NAME_MAX:
         return DocNameTooLong(key, name)
+    if not is_utf8(name):
+        return DocNameNotText(key, name)
     if not path.strip():
         return DocPathEmpty(key)
     ms = ms.resolve()
@@ -386,6 +398,8 @@ def doc_refusal_message(r: DocsRefusal) -> str:
             return "--doc %s: the display name is empty" % key
         case DocNameTooLong(key=key, name=name):
             return "--doc %s: the display name must be %d characters or fewer: %r" % (key, DOC_NAME_MAX, name)
+        case DocNameNotText(key=key, name=name):
+            return "--doc %s: the display name is not valid UTF-8: %r" % (key, name)
         case DocPathEmpty(key=key):
             return "--doc %s: the path is empty" % key
         case DocOutsideManuscript(key=key, part=part, manuscript=ms, path=path):

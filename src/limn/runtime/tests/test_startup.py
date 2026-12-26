@@ -40,6 +40,7 @@ from limn.administration.serve_documents import (
     DocMainAbsolute,
     DocMainOutsideRoot,
     DocNameEmpty,
+    DocNameNotText,
     DocNameTooLong,
     DocNameUnseparated,
     DocNotKeyed,
@@ -625,6 +626,17 @@ class LabelAndAccent(unittest.TestCase):
         self.assertLessEqual(len(label), startup.LABEL_MAX)
         self.assertEqual(startup.run_label(None, Path("/m/paper"), None), "paper")
         self.assertEqual(startup.run_label(" A\nB ", Path("/m"), None), "A B")
+
+    def test_every_label_can_be_told(self):
+        """A label given in bytes that are not UTF-8 is refused, and a remote's name of such bytes is told with a mark in
+        their place: with either as it was, each answer that holds the label failed."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                given = startup.run_label(name[:20], Path("/m"), None)
+                self.assertEqual(isinstance(given, StartupRefused), not is_text(name[:20]))
+                found = startup.run_label(None, Path("/m"), "ssh://git@example.com/x/%s.git" % name)
+                self.assertTrue(is_text(found))
+                self.assertLessEqual(len(found), startup.LABEL_MAX)
 
     def test_accent_given_lowercased_or_picked(self):
         """--accent is lowercased when #rrggbb, refused otherwise; absent, the label picks one from the palette."""
@@ -1269,6 +1281,14 @@ class DocArgs(unittest.TestCase):
         self.assertEqual(
             startup_documents.parse_doc_arg("m=Notes: sub/rr/rr.tex ", self.ms)["main"],
             (self.ms / "sub" / "rr" / "rr.tex").resolve(),
+        )
+
+    def test_a_display_name_that_is_not_utf8_is_refused(self):
+        """Served, it made every answer that lists the documents fail."""
+        got = startup_documents.parse_doc_arg("rr=r\udce9:sub/rr/rr.tex", self.ms)
+        self.assertEqual(got, DocNameNotText("rr", "r\udce9"))
+        self.assertEqual(
+            startup_documents.doc_refusal_message(got), "--doc rr: the display name is not valid UTF-8: 'r\\udce9'"
         )
 
     def test_rejects_bad_specs(self):
