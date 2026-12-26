@@ -77,6 +77,21 @@ def kept_paths(out_rel: PurePosixPath, stem: str, source_names: Collection[str])
     return tuple((out_rel / (stem + s)).as_posix() for s in BYPRODUCT_SUFFIXES + (".pdf",))
 
 
+# The line LaTeX writes to the main file's .aux for each \\include: the .aux of that chapter, relative to the folder TeX
+# runs in.
+_INCLUDED_AUX = re.compile(r"^\\@input\{([^{}\n]+)\.aux\}", re.MULTILINE)
+INCLUDED_MAX = 1000  # chapters whose .aux is kept; those past it are made anew by every build
+
+
+def included(main_aux: str) -> tuple[str, ...]:
+    """What the text of a main file's .aux says was brought in with \\include, in order and once each, as TeX names the
+    files without their suffix ('chapters/intro'): at most INCLUDED_MAX, and none that leaves the folder TeX ran in or
+    goes through a dot-named part."""
+    names = dict.fromkeys(m[1] for m in _INCLUDED_AUX.finditer(main_aux))
+    inside = (n for n in names if not any(not part or part.startswith(".") for part in n.split("/")))
+    return tuple(inside)[:INCLUDED_MAX]
+
+
 class Reads(NamedTuple):
     """The files a build read: inside, relative to the build copy ('a/b.csv'), whose bytes are compared; outside, the
     absolute paths of everything else (TeX Live, a TEXINPUTS folder, the user's format file), whose stat is compared."""

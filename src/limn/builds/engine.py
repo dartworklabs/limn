@@ -531,9 +531,14 @@ def compile_tex(
 
 
 def clear_byproducts(D: BuildDoc) -> None:
-    """Remove the main file's LaTeX byproducts and outputs from the folder latexmk runs in (warm.byproduct_names), so
-    the next latexmk starts cold. What cannot be removed is left; the next copy or latexmk run decides then. A link the
-    manuscript's code put in the place of that folder is not followed: what it leads to is not the build's."""
+    """Remove the main file's LaTeX byproducts and outputs from the folder latexmk runs in (warm.byproduct_names) and
+    the .aux of its chapters (_chapter_aux), so the next latexmk starts cold. What cannot be removed is left; the next
+    copy or latexmk run decides then. A link the manuscript's code put in the place of a folder is not followed: what it
+    leads to is not the build's."""
+    for name in _chapter_aux(D):
+        aux = D.out / name
+        with contextlib.suppress(OSError), folder_below(D.build, aux.parent) as folder:
+            os.unlink(aux.name, dir_fd=folder)
     with contextlib.suppress(OSError), folder_below(D.build, D.out) as folder:
         for name in warm.byproduct_names(D.main.stem):
             with contextlib.suppress(OSError):
@@ -588,15 +593,40 @@ def _linked_as(D: BuildDoc, name: str, taken: Path, found: os.stat_result) -> bo
     return False
 
 
+MAIN_AUX_MAX = 16 << 20  # a main file's .aux past it is not read for its chapters
+
+
+def _chapter_aux(D: BuildDoc) -> tuple[str, ...]:
+    """The .aux of each chapter the last build brought in with \\include, relative to the folder latexmk runs in: those the
+    main file's .aux in the copy names (warm.included), whose .tex the manuscript has and whose .aux it does not."""
+    try:
+        out_rel = D.out.relative_to(D.build)
+    except ValueError:
+        return ()
+    text = read_below(D.build, (out_rel / (D.main.stem + ".aux")).as_posix(), MAIN_AUX_MAX)
+    if text is None:
+        return ()
+    source = D.src / out_rel
+    return tuple(
+        name + ".aux"
+        for name in warm.included(text.decode("utf-8", "surrogateescape"))
+        if os.path.isfile(source / (name + ".tex")) and not os.path.lexists(source / (name + ".aux"))
+    )
+
+
 def _kept(D: BuildDoc) -> tuple[str, ...]:
-    """The build-copy paths of D's byproducts that its copy keeps (warm.kept_paths), against the files the manuscript
-    holds where the main file is; none (a cold build) when that folder cannot be listed or lies outside the copy."""
+    """The build-copy paths of D's byproducts that its copy keeps: the main file's (warm.kept_paths), against the files
+    the manuscript holds where it is, and its chapters' .aux (_chapter_aux) - without those every edit of a book split
+    with \\include starts from no cross-reference at all and TeX runs three times or more. None (a cold build) when that
+    folder cannot be listed or lies outside the copy."""
     try:
         out_rel = D.out.relative_to(D.build)
         names = os.listdir(D.src / out_rel)
     except (ValueError, OSError):
         return ()
-    return warm.kept_paths(PurePosixPath(out_rel.as_posix()), D.main.stem, names)
+    here = PurePosixPath(out_rel.as_posix())
+    kept = warm.kept_paths(here, D.main.stem, names)
+    return (*kept, *((here / name).as_posix() for name in _chapter_aux(D))) if kept else ()
 
 
 def _published_head(D: BuildDoc) -> str:
