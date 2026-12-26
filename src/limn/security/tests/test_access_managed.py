@@ -465,6 +465,45 @@ class Transition(StateBase):
         self.assertEqual(self.roles()["b@example.com"], "viewer")
         self.assertEqual([a for a, _ in self.audited], ["member_added"])
 
+    def test_no_half_done_press_lets_in_someone_the_run_turned_away(self):
+        """--allow names alice alone and people.json still holds b, an editor from before. The press turns management
+        on without b. A row admits under management, so b's goes before the flag changes: whether the flag then lands
+        or not, b never gets in."""
+        roles = []
+        real = os.replace
+
+        def watched(src, dst):
+            """os.replace, and b's role after it once people.json decides who gets in."""
+            real(src, dst)
+            if read_access(self.state / "access.json").managed == "managed":
+                roles.append(self.roles().get("b@example.com"))
+
+        run = {"allow": {"owner@example.com"}}
+        rows = [row("owner@example.com", "owner"), row("b@example.com", "editor")]
+        for flag_lands in (True, False):
+            with self.subTest(flag_lands=flag_lands):
+                self.audited.clear()
+                self.seed(*rows)
+                if flag_lands:
+                    with mock.patch("limn.platform.files.os.replace", watched):
+                        self.apply([], **run)
+                    self.assertEqual(set(roles), {None})
+                    (self.state / "access.json").unlink()
+                else:
+                    with flag_not_replaced(), self.assertRaises(FlagNotWritten):
+                        self.apply([], **run)
+                self.assertNotIn("b@example.com", self.roles())
+                lines = [action for action, _ in self.audited]
+                self.assertEqual(lines, ["member_removed", *(["access_managed"] if flag_lands else [])])
+
+    def test_an_unusable_flag_lets_nobody_in_while_it_is_replaced(self):
+        """A damaged access.json refuses everyone. The press that mends it and leaves out b takes b's row first."""
+        self.seed(row("owner@example.com", "owner"), row("b@example.com", "viewer"))
+        (self.state / "access.json").write_text("{", encoding="utf-8")
+        with flag_not_replaced(), self.assertRaises(FlagNotWritten):
+            self.apply([])
+        self.assertNotIn("b@example.com", self.roles())
+
     def test_a_flag_only_press_records_one_audit_line(self):
         """A press that changes no row still changes access: the line names the value written and who pressed."""
         self.seed(row("owner@example.com", "owner"))

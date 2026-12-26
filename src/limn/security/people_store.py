@@ -21,7 +21,7 @@ import json
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -341,10 +341,12 @@ def remove_member(rows: list[Row], login: str) -> tuple[Row | None, MemberChange
 @dataclass(frozen=True)
 class SecondFile:
     """A file that is to follow people.json in one change, the access flag: `staged` writes it beside its place and
-    hands over the step that puts it there, and `change` is its audit line."""
+    hands over the step that puts it there, `change` is its audit line, and `refused` picks from the logins of
+    people.json those whom the instance turns away as things stand, although they have a row."""
 
     staged: Callable[[], AbstractContextManager[Callable[[], None]]]
     change: MemberChange
+    refused: Callable[[Collection[str]], Collection[str]]
 
 
 def _write_both(
@@ -360,19 +362,22 @@ def _write_both(
 
     The two files cannot be replaced at once, and a process may end, or a disk fail, between any two writes. A row that
     goes is therefore the last to go: while the flag is still off, someone without a row is a stranger, whom an open
-    instance lets in as an editor, although the row said viewer. The second file is written beside its place before
-    people.json changes, so a full disk changes nothing. OSError from that, or from the first write, means that nothing
-    changed; one of `second`'s step that the new and changed rows stand; one of the last write that only the rows that
-    were to go still stand. What stands has its audit lines."""
+    instance lets in as an editor, although the row said viewer. A row whose person the instance turns away now
+    (`second.refused`: --allow does not name them) goes with the first write instead: with the flag on, a row lets in.
+    The second file is written beside its place before people.json changes, so a full disk changes nothing. OSError from
+    that, or from the first write, means that nothing changed; one of `second`'s step that the first write stands; one
+    of the last write that only the rows that were to go last still stand. What stands has its audit lines."""
     left = {row_login(row) for row in after}
-    gone = [row for row in before if row_login(row) not in left]
-    standing = [change for change in changes if change.details.get("login") in left]
+    out = second.refused({row_login(row) for row in before})
+    last = [row for row in before if row_login(row) not in left and row_login(row) not in out]
+    waiting = {row_login(row) for row in last}
+    standing = [change for change in changes if change.details.get("login") not in waiting]
     with second.staged() as put:
-        atomic_write(people, people_text([*after, *gone]), mode=0o600)
+        atomic_write(people, people_text([*after, *last]), mode=0o600)
         try:
             put()
             standing.append(second.change)
-            if gone:
+            if last:
                 atomic_write(people, people_text(after), mode=0o600)
             standing = [*changes, second.change]
         finally:

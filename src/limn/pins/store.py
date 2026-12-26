@@ -718,7 +718,8 @@ class PinStore(PinReader):
                 for path, text in replacements.items()
                 if not path.exists() or path.read_bytes() != (text.encode("utf-8") if isinstance(text, str) else text)
             }
-            self._keep_vanished(pins)
+            if self.files.pins_md in replacements:
+                self._keep_vanished(pins)
             replace_files(replacements)
             held = None
             if due.noted != noted:

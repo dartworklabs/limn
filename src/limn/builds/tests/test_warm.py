@@ -555,8 +555,8 @@ class EngineLine(unittest.TestCase):
             self.assertIsNone(build_engine.magic_mode(D))
 
     def test_switches_other_than_plain_pdf_are_part_of_the_recipe(self):
-        """The -e code of a project rc is part of the cold digest, so another Limn's code goes cold; a manuscript built
-        with the plain -pdf switches keeps the digest it had, and one built with any other switches has another."""
+        """The -e code of a project rc is part of the cold digest, so another Limn's code goes cold; so is every other
+        switch latexmk runs with."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")

@@ -64,7 +64,8 @@ class KeptVersions:
         self.blocks: dict[tuple[FileRel, BlobId], tuple[Block, ...]] = {}
         self.apart: dict[tuple[CommitId, CommitId], tuple[FileVersions, ...]] = {}
         self.at_head: dict[FileRel, FileVersions] = {}
-        self.taken: dict[CommitId, tuple[CommitId, Wording] | None] = {}  # None: a merge or a first commit
+        # Of a commit and the files looked at, which are one pair's; None: a merge, a first commit, or none of the files.
+        self.taken: dict[tuple[CommitId, tuple[FileRel, ...]], tuple[CommitId, Wording] | None] = {}
         self.blamed: dict[tuple[CommitId, FileRel], tuple[Base, ...]] = {}
 
 
@@ -140,17 +141,17 @@ class Versions:
     def taken_out(
         self, commits: Iterable[CommitId], files: Sequence[FileRel]
     ) -> Mapping[CommitId, tuple[CommitId, Wording]] | None:
-        """git_queries.taken_out of commits."""
-        asked = tuple(commits)
-        missing = [commit for commit in asked if commit not in self._kept.taken]
+        """git_queries.taken_out of commits and files."""
+        asked, of = tuple(commits), tuple(files)
+        missing = [commit for commit in asked if (commit, of) not in self._kept.taken]
         if missing:
             taken = git_queries.taken_out(self._repo, missing, files, self._budget)
             match taken:
                 case str():
                     return None
                 case Mapping():
-                    self._kept.taken.update((commit, taken.get(commit)) for commit in missing)
-        found = ((commit, self._kept.taken[commit]) for commit in asked)
+                    self._kept.taken.update(((commit, of), taken.get(commit)) for commit in missing)
+        found = ((commit, self._kept.taken[commit, of]) for commit in asked)
         return {commit: one for commit, one in found if one is not None}
 
     def blame(self, commit: CommitId, file: FileRel) -> tuple[Base, ...] | None:

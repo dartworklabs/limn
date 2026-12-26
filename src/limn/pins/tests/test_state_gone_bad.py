@@ -13,8 +13,10 @@ import time
 from contextlib import redirect_stderr
 from unittest import mock
 
+import pytest
 from hypothesis import given, settings, strategies as st
 
+from limn.pins.listing.render import code_fence
 from limn.pins.model import TrashedPin
 from limn.pins.retention import TRASH_HOLD_S, due_now, expires_ts
 from limn.pins.work_list_parse import listed_ids
@@ -97,6 +99,18 @@ def test_the_numbers_of_a_work_list_are_those_of_its_tables():
     )
     assert listed_ids(text) == {3, 14, 21}
     assert listed_ids("| # | 쪽 |\n|---|---|\n| — | — | 열린 핀 없음 | | |") == set()
+
+
+@pytest.mark.parametrize("before", ["", "```\nshorter fence\n```\n", "~~~\n"])
+def test_a_table_in_a_suggested_edit_names_no_pin(before):
+    """The text may be a table of the manuscript with a header like ours, and may hold fences of its own, which are
+    shorter than the one around it."""
+    text = before + "| # | case |\n|---|---|\n| 10 | dry air |"
+    fence = code_fence(text)
+    listed = (
+        "| # | 쪽 |\n|---|---|\n| 3 | p.1 |\n\n## 제안 문안\n\n%s\n%s\n%s\n\n| # | 위치 |\n|---|---|\n| 21 | `a.tex` |"
+    )
+    assert listed_ids(listed % (fence, text, fence)) == {3, 21}
 
 
 class StateGoneBad(AccessBase):

@@ -6,12 +6,14 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_entry_life.py
 """
 
 import json
+import threading
 from dataclasses import replace
 from unittest import mock
 
 from limn.administration import serve_documents
 from limn.builds.artifacts import BuildOk, BuildOkWithErrors, cur_pages
 from limn.pins.location import resolve, source as pick_source
+from limn.pins.location.entry_service import entry_marks
 from limn.pins.location.source import PageGeometryCache, PageWordsCache
 
 from helpers import Base, needs_tex, pick, ps, req, split_resp
@@ -162,6 +164,39 @@ class EntryLife(Base):
             query = "/api/snippet?doc=%s&file=%s&lo=9&hi=9&levels=1" % (doc, self.bib)
             rungs[doc] = [r["level"] for r in json.loads(split_resp(self.talk(req("GET", query)))[2])["levels"]]
         self.assertEqual(rungs, {"ms": ["raw"], "refs": ["raw", "para"]})
+
+    def test_entries_measured_at_once_all_wait_for_the_whole_text(self):
+        """Two marks are measured beside each other (builds.artifacts.MarkBacklog) and share one reading of the PDF's
+        words. The second is asked for while the first page alone is read; its entry is on the second page."""
+        paper = "\\bibitem{Kim2024}\nAda Kim. Thermal storage.\n\\bibitem{Lee2024}\nBora Lee. Optimal control.\n"
+        references = mock.Mock(text=paper, files=(), bbl=None)
+        reads, late, answers = [], [], {}
+
+        def printed(line, y=20.0):
+            """One line of print as words side by side."""
+            return [
+                pick_source.PageWord(10.0 + 40 * i, y, 45.0 + 40 * i, y + 10, w) for i, w in enumerate(line.split())
+            ]
+
+        def words():
+            """The pages one after another; after the first the other mark is asked for."""
+            reads.append(1)
+            yield resolve._boxed(printed("Ada Kim. Thermal storage."))
+            late[0].start()
+            late[0].join(0.3)
+            yield resolve._boxed(printed("Bora Lee. Optimal control."))
+
+        ask = entry_marks(references, words, [(200.0, 100.0)] * 2)
+
+        def measure(key):
+            """Keep the pages the entry of this key prints on."""
+            found = ask(["@article{%s," % key, "}"], 1)
+            answers[key] = [piece[0] for piece in found[1]()]
+
+        late.append(threading.Thread(target=measure, args=("Lee2024",)))
+        measure("Kim2024")
+        late[0].join(10)
+        self.assertEqual((answers, len(reads)), ({"Kim2024": [1], "Lee2024": [2]}, 1))
 
     def test_a_turned_page_answers_its_box_as_displayed(self):
         """The words come on the whole paper and the piece on the page as it is shown."""

@@ -153,7 +153,7 @@ def resync(
         copy = None
     returned = None
     if stale and not moved and stood is not None and anchor_stands(anchor, span.lo, span.hi, stood.lines):
-        returned = _returned(stood, span, nlines)
+        returned = _returned(stood, span, lines, nlines)
     suggested = suggestion_of(pin.record.get("suggest"))
     applied = None if suggested is None or copy is None else _applied(suggested.text, nlines, span, copy)
     if returned is not None:
@@ -190,9 +190,9 @@ def resync(
     return OpenPin.from_record(out)
 
 
-def _returned(stood: Previous, span: LineSpan, nlines: Sequence[str]) -> Found | None:
-    """Where the text of a lost pin is again in the file as read now (nlines, norm()-ed), None when it is not. stood is
-    the version the pin stood on last, at span.
+def _returned(stood: Previous, span: LineSpan, lines: Sequence[str], nlines: Sequence[str]) -> Found | None:
+    """Where the text of a lost pin is again in the file as read now (lines, and nlines, the same norm()-ed), None when it
+    is not. stood is the version the pin stood on last, at span.
 
     The diff from that version tells which lines are the pin's among lines like them, as it would have had the text
     never gone. The pin has been lost since, so nothing but its whole text as it was brings it back: a block that begins
@@ -201,7 +201,7 @@ def _returned(stood: Previous, span: LineSpan, nlines: Sequence[str]) -> Found |
     was = [norm(line) for line in stood.lines[span.lo - 1 : span.hi]]
     if not stood.as_often(was):
         return None
-    place = follow_by_diff(stood.lines, nlines, span.lo, span.hi, stood.diff)
+    place = follow_by_diff(stood.lines, lines, span.lo, span.hi, stood.diff)
     return Found(*place, True) if place is not None and list(nlines[place[0] - 1 : place[1]]) == was else None
 
 
