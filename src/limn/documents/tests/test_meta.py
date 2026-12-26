@@ -25,6 +25,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
+from unittest import mock
 
 from limn.builds import document_store, queries as build_queries, source_mtime_store
 from limn.builds.document_facts import DocumentFacts
@@ -816,8 +817,11 @@ class LightMeta(Base):
         # bug: write_built_src_mtime() used to just take the 2-second-cached value — editing the
         # manuscript and rebuilding right away, within 2 seconds of the cache filling, wrongly recorded
         # the "pre-edit" mtime as the build-start time.
+        now = time.time()
+        clock = mock.patch.object(ps.APP.docs[0], "mcache_clock", mock.Mock(wall=lambda: now))
+        clock.start()  # no second passes from here on
+        self.addCleanup(clock.stop)
         m0 = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True)  # fill the cache
-        time.sleep(0.05)
         os.utime(self.main, (time.time() + 10, time.time() + 10))
         cached = source_mtime_store.src_mtime(
             ps.APP.docs[0], ps.APP.C.state
