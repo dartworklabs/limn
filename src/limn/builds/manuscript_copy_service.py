@@ -102,8 +102,9 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
             if code == RSYNC_VANISHED:
                 return _vanished(said, src)
             if code != 0:
-                last = (said.strip().splitlines() or ["(no message)"])[-1]
-                raise ManuscriptCopyError("rsync exit %d: %s" % (code, last))
+                # The first line names the file and what is wrong with it, the last only counts.
+                lines = said.replace(str(src) + "/", "").strip().splitlines() or ["(no message)"]
+                raise ManuscriptCopyError("rsync exit %d: %s" % (code, "\n".join(dict.fromkeys((lines[0], lines[-1])))))
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))

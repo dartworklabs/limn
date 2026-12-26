@@ -67,6 +67,7 @@ class ManuscriptCopy(Base):
             res = ps.APP.build_requests.compile(ps.APP.docs[0])
         self.assertIsInstance(res, CopyFailed)
         self.assertIn("23", res.error)
+        self.assertIn('failed to open "main.tex": Permission denied', build_failure_log(res))
         self.assertIn("some files/attrs were not transferred", build_failure_log(res))
 
     def test_a_copy_past_its_time_says_the_limit_and_what_to_do(self):
