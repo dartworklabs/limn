@@ -14,6 +14,7 @@ from limn.platform.process import signals_later
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile
+from limn.security.token_parse import TokenRow
 
 MERGE_ENDS_S = 10.0  # how long the end of the server waits for a pull that writes the manuscript's checkout
 
@@ -73,9 +74,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     people_seen: people.SeenMemo = field(default_factory=dict)
     people_warning: people.UnreadableWarning = field(default_factory=people.UnreadableWarning)
     events_cache: dict[Any, Any] = field(default_factory=dict)
-    tokens_cache: access.FileCache[list[dict[str, Any]] | access.TokensUnreadable] = field(
-        default_factory=access.FileCache
-    )
+    tokens_cache: access.FileCache[list[TokenRow] | access.TokensUnreadable] = field(default_factory=access.FileCache)
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)
     tailnet_cache: DirectoryCache = field(default_factory=DirectoryCache)

@@ -4,7 +4,7 @@ import contextlib
 import re
 import unicodedata
 from collections.abc import Iterable
-from typing import NewType, TypeAlias
+from typing import NewType, TypeAlias, TypeGuard
 
 SourceLine = NewType("SourceLine", int)
 PageNumber = NewType("PageNumber", int)
@@ -51,6 +51,12 @@ def is_utf8(name: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def is_text(v: object) -> TypeGuard[str]:
+    """A JSON string that an answer and a file can hold (is_utf8): json.loads lets half of a surrogate pair through
+    ("\\ud800"), which is no character."""
+    return type(v) is str and is_utf8(v)
 
 
 def name_fault(name: str) -> str | None:

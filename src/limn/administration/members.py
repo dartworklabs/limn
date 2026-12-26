@@ -34,7 +34,7 @@ def cmd_member(argv: Sequence[str]) -> int:
             ],
         )
         e = member_state.member_add(state, pos[0], ns.role, ns.name, cli_audit(state))
-        print("added %s as %s (%s) — %s" % (e["login"], e["role"], e["name"], note))
+        print("added %s as %s (%s) — %s" % (e["login"], e.get("role"), e.get("name"), note))
         return 0
     if sub in ("list", "ls"):
         state, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
@@ -73,6 +73,6 @@ def cmd_member(argv: Sequence[str]) -> int:
                 "%s is not in %s (add it with `limn member add`)%s"
                 % (pos[0], state / "people.json", missing_note(state))
             )
-        print("%s is now %s — %s" % (changed["login"], changed["role"], note))
+        print("%s is now %s — %s" % (changed["login"], changed.get("role"), note))
         return 0
     return unknown_command("member", sub, "add, list, remove or role")

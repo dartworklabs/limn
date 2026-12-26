@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from limn.administration.instance_config_store import check_instance_name, config_dir
 from limn.platform.files import atomic_write, settle_folder, staged_name, staged_write, unfinished_writes
@@ -177,7 +177,7 @@ def read_token_file(path: Path) -> str | None:
     return text if TOKEN_LINE_RE.fullmatch(text) else None
 
 
-def forget_saved_token(path: Path, revoked: Mapping[str, Any], token_hash: Callable[[str], str]) -> str | None:
+def forget_saved_token(path: Path, revoked: Mapping[str, object], token_hash: Callable[[str], str]) -> str | None:
     """After a revoke: remove the token file if it held the revoked token (an agent would only get 401 from it) and
     say so; say that a file holding another token, or one it cannot read, was kept; None when there is no token file."""
     if not os.path.lexists(path):

@@ -18,7 +18,7 @@ import sys
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, TypeAlias, TypeGuard, get_args
+from typing import Literal, TypeAlias, TypeGuard, get_args
 
 from limn.platform.files import settle_folder, store_lock
 from limn.runtime.paths import AUDIT_FILE as AUDIT_FILE
@@ -54,8 +54,8 @@ def audit_action(v: str) -> AuditAction:
 
 
 def audit_entry(
-    action: AuditAction, by: Mapping[str, Any] | None, via: AuditVia, details: Mapping[str, Any], now: float
-) -> dict[str, Any]:
+    action: AuditAction, by: Mapping[str, object] | None, via: AuditVia, details: Mapping[str, object], now: float
+) -> dict[str, object]:
     """One audit.jsonl line: {at, ts, action, by, via, details}.
 
     at is the local wall-clock string of `now` (the shape now_str() writes), ts the same instant in epoch seconds; by
@@ -76,7 +76,7 @@ def audit_entry(
     }
 
 
-def append_audit(state: Path, entry: Mapping[str, Any]) -> bool:
+def append_audit(state: Path, entry: Mapping[str, object]) -> bool:
     """Appends entry as one line to <state>/audit.jsonl under the cross-process lock (.audit.lock), then fsyncs.
 
     The file is opened O_APPEND, so earlier bytes are never rewritten - not even a line that does not parse. After a

@@ -33,6 +33,7 @@ from limn.security.access_service import (
     set_settable_role,
     transition_view,
 )
+from limn.security.people_parse import PersonRow
 from limn.security.values import ManagedAccess, role_value, valid_login
 from limn.web.errors import HTTPError
 
@@ -95,7 +96,7 @@ class AccessWiring:
     principal_admitted_without_people: Callable[[object], bool]
     warn: Callable[[str], object]
     facts: Callable[[], AccessFacts]
-    rows: Callable[[], list[Json] | None]
+    rows: Callable[[], list[PersonRow] | None]
     directory: Callable[[frozenset[str]], TailnetDirectoryView]
     audit: Callable[[str, Mapping[str, object], Mapping[str, object]], object]
     now: Callable[[], float]
@@ -176,17 +177,12 @@ def _flag_not_written(wiring: AccessWiring, e: FlagNotWritten) -> HTTPError:
 # ---------------------------------------------------------------- reads
 
 
-def _row_login(row: Mapping[str, object]) -> str:
-    """The login of a people.json row (the file's reader guarantees a non-empty string)."""
-    return str(row["login"])
-
-
-def _member(row: Mapping[str, object]) -> Json:
+def _member(row: PersonRow) -> Json:
     """One people.json row as the answer shows it: login, name, role and, when recorded, last_seen."""
-    login = _row_login(row)
-    out: Json = {"login": login, "name": str(row.get("name") or login), "role": role_value(row.get("role"))}
+    login = row["login"]
+    out: Json = {"login": login, "name": row.get("name") or login, "role": role_value(row.get("role"))}
     seen = row.get("last_seen")
-    if type(seen) is str:
+    if seen is not None:
         out["last_seen"] = seen
     return out
 
@@ -247,7 +243,7 @@ def access_view(wiring: AccessWiring, requester: str, principal: object) -> Json
         )
     else:
         out["transition"] = _transition(transition_view(config.allow, members_only, rows))
-    directory = wiring.directory(frozenset(_row_login(x) for x in rows))
+    directory = wiring.directory(frozenset(x["login"] for x in rows))
     tailnet: Json = {"users": list(directory.users), "partial": directory.partial}
     if directory.reason is not None:
         tailnet["reason"] = directory.reason

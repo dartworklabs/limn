@@ -9,8 +9,10 @@ import pytest
 from hypothesis import given, seed, settings, strategies as st
 
 from limn.security import access
+from limn.security.token_parse import token_rows
 
 from helpers import Base, req, split_resp
+from helpers_access import token_create, token_revoke
 
 MALFORMED = [
     7,
@@ -106,12 +108,33 @@ class MalformedTokenHTTP(Base):
         code, _, payload = split_resp(out)
         self.assertEqual((code, json.loads(payload).get("reason")), (401, "bad_token"))
 
+    def test_one_unusable_entry_shuts_out_nobody_else(self):
+        """Half of a surrogate pair in one entry's hash was a 500 for every bearer request, whichever token it sent; in
+        its name, one for that token. The entry accepts nothing, and every other token works. The command line lists
+        and revokes tokens beside it."""
+        state = self.src.parent / "state"
+        good, plain = token_create(state, "good")
+        for field in ("id", "name", "hash", "created"):
+            with self.subTest(field=field):
+                odd, odd_plain = token_create(state, "odd-" + field)
+                path = state / "tokens.json"
+                rows = json.loads(path.read_text())["tokens"]
+                rows[-1][field] = "a\ud800b"
+                path.write_text(json.dumps({"version": 1, "tokens": rows}))
+                codes = []
+                for token in (plain, odd_plain):
+                    out = self.talk(req("GET", "/api/meta", headers={"Authorization": "Bearer " + token}))
+                    codes.append(split_resp(out)[0])
+                self.assertEqual(codes, [200, 200 if field == "created" else 401])
+                token_revoke(state, "odd-" + field)
+                self.assertIn(good["id"], [row["id"] for row in access.load_tokens(state, strict=True)])
+
 
 @seed(20261011)
 @settings(max_examples=100, deadline=None, database=None)
 @given(
     st.one_of(st.none(), st.booleans(), st.integers(), st.text(), st.dictionaries(st.text(), st.integers(), max_size=5))
 )
-def test_generated_nonlist_token_members_return_no_rows(value):
-    """The pure token-envelope parser rejects any generated nonlist member without an exception."""
-    assert access._valid_tokens({"tokens": value}) == []
+def test_generated_nonlist_token_members_are_no_token_file(value):
+    """The pure token-envelope parser refuses any generated nonlist member without an exception."""
+    assert token_rows({"tokens": value}) is None

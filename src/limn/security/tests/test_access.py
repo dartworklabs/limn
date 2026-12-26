@@ -161,6 +161,17 @@ class LocalProvider(AccessBase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(access.local_owner_actor(ps.APP.C.access.local_user)["login"], "owner")
 
+    def test_an_account_with_an_agents_name_is_the_owner_and_a_person(self):
+        """On a machine whose account is called `local` the owner was taken for the agent: their own confirmation of a
+        pin was refused as a machine's. An account name that is no UTF-8 made every answer that shows it a 500."""
+        set_config(local_user=None)
+        for account in ("local", "agent:ci", "\udcff"):
+            with self.subTest(account=account), mock.patch.dict(os.environ, {"USER": account}):
+                self.assertEqual(self.call("GET", "/api/meta")[1]["me"]["login"], "owner")
+                pid = self.pin_id()
+                self.call("POST", "/api/pins/%d/close" % pid, {"review": True})
+                self.assertEqual(self.call("POST", "/api/pins/%d/confirm" % pid, {})[0], 200)
+
 
 class TrustedProxyProvider(AccessBase):
     """Only the configured proxy may supply person identity and custom headers."""

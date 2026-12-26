@@ -1,10 +1,9 @@
 """Request-boundary security assembled from explicit run facts."""
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from email.message import Message
-from typing import Any
 
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc, document_authority_target
@@ -13,6 +12,8 @@ from limn.security import access, people_store as people
 from limn.security.access import AuthorityScope
 from limn.security.access_store import AccessFile, read_access
 from limn.security.audit import AuditAction, append_audit, audit_entry
+from limn.security.people_parse import PersonRow
+from limn.security.token_parse import TokenRow
 from limn.security.values import ManagedAccess
 from limn.web.errors import HTTPError
 
@@ -84,14 +85,14 @@ class SecurityApplication:
     resources: Callable[
         [], RuntimeResources[object, object, object, object, object, object, object, object, object, object]
     ]
-    load_people: Callable[[], list[people.Row] | people.PeopleUnreadable]
+    load_people: Callable[[], list[PersonRow] | people.PeopleUnreadable]
 
-    def current_tokens(self) -> list[dict[str, Any]]:
+    def current_tokens(self) -> list[TokenRow]:
         """The tokens accepted now: re-read when the file changes. A file that cannot be used holds none and warns
         once per breakage."""
         resources, path = self.resources(), self.settings().tokens_file
 
-        def load() -> list[access.Json] | access.TokensUnreadable:
+        def load() -> list[TokenRow] | access.TokensUnreadable:
             """Read the file and let the process's warning see the result."""
             read = access.read_tokens(path)
             resources.tokens_warning.note(read.reason if type(read) is access.TokensUnreadable else None)
@@ -125,7 +126,7 @@ class SecurityApplication:
         """Whether access.json hands admission to people.json now."""
         return self.access_file().managed
 
-    def member_rows(self) -> list[people.Row] | None:
+    def member_rows(self) -> list[PersonRow] | None:
         """The rows of people.json now, or None while the file cannot be used."""
         rows = self.load_people()
         return None if type(rows) is people.PeopleUnreadable else rows
@@ -138,7 +139,7 @@ class SecurityApplication:
         """Provide identity with current token and role reads and this run's warning memo."""
         return access.AccessLookups(self.current_tokens, self.people_roles, self.resources().loopback_warning)
 
-    def http_audit(self, action: AuditAction, by: dict[str, Any], details: dict[str, Any]) -> bool:
+    def http_audit(self, action: AuditAction, by: Mapping[str, object], details: Mapping[str, object]) -> bool:
         """Append one audit entry outside the pin transaction lock."""
         return append_audit(self.settings().state, audit_entry(action, by, "http", details, time.time()))
 
