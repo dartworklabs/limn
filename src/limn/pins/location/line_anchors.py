@@ -83,7 +83,7 @@ def _line_is(needle: object, line: int, lines: Sequence[str]) -> bool:
 def partial_key(needle: str) -> str | None:
     """The part of an anchor line that may match inside a norm()-ed line of the file: its first 40 characters when
     it has 12 or more, else None - a shorter line only matches a whole line (anchor_holds, anchor_stands, and the
-    re-sync's search in limn.pins.location.position)."""
+    re-sync's search in limn.pins.location.anchor_search)."""
     return needle[:40] if len(needle) >= 12 else None
 
 

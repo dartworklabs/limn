@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, ClaimRequest, NotClaimed, claim, unclaim
 from limn.pins.context import PinContext, load_pin, typed_actor
 from limn.pins.guard_rules import BaseRevision, StaleRevision
-from limn.pins.location.position import epoch
+from limn.pins.location.estimation import epoch
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin
 from limn.pins.pages import keep_pages
 from limn.security.access import PostAuthority, require_authority

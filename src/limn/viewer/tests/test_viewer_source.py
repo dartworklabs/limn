@@ -25,7 +25,7 @@ from limn.collaboration import events
 from limn.pins import model, suggestion
 from limn.pins.editing import values as edit
 from limn.pins.listing.projection import pin_state
-from limn.pins.location import position, range_choice
+from limn.pins.location import overlaps, range_choice
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.place_answer import place_answer
 from limn.revisions import scope
@@ -390,7 +390,7 @@ SERVER_SETS = {
     "SCOPE_MODE": lambda: set(get_args(scope.ScopeMode)),
     "SCOPE_SOURCE": lambda: set(get_args(scope.ScopeSource)),
     "THREAD_EVENT": lambda: set(get_args(model.ThreadEv)),
-    "RANGE_REL": lambda: set(get_args(position.RangeRel)) | {"equal"},  # selection_rel adds 'equal' to RangeRel
+    "RANGE_REL": lambda: set(get_args(overlaps.RangeRel)) | {"equal"},  # selection_rel adds 'equal' to RangeRel
     "REQUEST_KIND": lambda: set(get_args(model.KindReq)),
     "ROLE": lambda: set(access.ROLES),
     "EVENT_TYPE": lambda: set(get_args(events.EventType)),

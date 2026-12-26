@@ -36,7 +36,14 @@ PURE_IMPORTS = {
     "limn.pins.guard_rules",  # a pin revision check shared by claim and close; checked below
     "limn.pins.model",
     "limn.pins.thread",
-    "limn.pins.location.position",
+    "limn.pins.location.estimation",
+    "limn.pins.location.overlaps",
+    "limn.pins.location.likeness",
+    "limn.pins.location.line_diff",
+    "limn.pins.location.rewordings",
+    "limn.pins.location.followed_lines",
+    "limn.pins.location.anchor_search",
+    "limn.pins.location.anchor_resync",
     "limn.pins.location.rows_rules",  # which row of a table a row became; pure, and itself checked below
     "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
     "limn.pins.location.cells_rules",  # what a line of a table says apart from its values; pure, and itself checked below
@@ -53,7 +60,7 @@ PURE_IMPORTS = {
     "limn.pins.pairing.model",  # translation pair values render.py and projection.py name; pure, and itself checked below
     "limn.pins.pairing.place_answer",  # a pair place's JSON shape projection.py gives; pure, and itself checked below
     "posixpath",  # record.py's isabs: string work only (os.path is posixpath on POSIX)
-    "bisect",  # position.py finds the ranges that start before another ends
+    "bisect",  # overlaps.py finds the ranges that start before another ends
     "difflib",  # rows_rules.py compares two names in memory; it opens nothing
     "unicodedata",  # mentions.py composes the letters of a text; a table in memory
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
@@ -120,7 +127,14 @@ class Purity(unittest.TestCase):
                     "guard_rules.py",
                     "retention.py",
                     "mentions.py",
-                    "location/position.py",
+                    "location/estimation.py",
+                    "location/overlaps.py",
+                    "location/likeness.py",
+                    "location/line_diff.py",
+                    "location/rewordings.py",
+                    "location/followed_lines.py",
+                    "location/anchor_search.py",
+                    "location/anchor_resync.py",
                     "location/rows_rules.py",
                     "location/cells_rules.py",
                     "location/words_rules.py",

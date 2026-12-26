@@ -5876,6 +5876,16 @@
                 }
             }
         ],
+        "./src/limn/pins/location/estimation.py": [
+            {
+                "code": "reportExplicitAny",
+                "range": {
+                    "startColumn": 30,
+                    "endColumn": 33,
+                    "lineCount": 1
+                }
+            }
+        ],
         "./src/limn/pins/location/figure.py": [
             {
                 "code": "reportExplicitAny",
@@ -6054,25 +6064,7 @@
                 }
             }
         ],
-        "./src/limn/pins/location/pick_values.py": [
-            {
-                "code": "reportExplicitAny",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./src/limn/pins/location/position.py": [
-            {
-                "code": "reportExplicitAny",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
+        "./src/limn/pins/location/overlaps.py": [
             {
                 "code": "reportExplicitAny",
                 "range": {
@@ -6110,6 +6102,16 @@
                 "range": {
                     "startColumn": 11,
                     "endColumn": 14,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./src/limn/pins/location/pick_values.py": [
+            {
+                "code": "reportExplicitAny",
+                "range": {
+                    "startColumn": 29,
+                    "endColumn": 32,
                     "lineCount": 1
                 }
             }

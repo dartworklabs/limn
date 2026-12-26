@@ -22,6 +22,7 @@ from limn.pins.listing.projection import Shown, pin_state, public_record as view
 from limn.pins.listing.service import PinListing
 from limn.pins.location import line_anchors
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.estimation import EstContext, pin_est
 from limn.pins.location.figure import PickedElement
 from limn.pins.location.input import PickRequest
 from limn.pins.location.lookup import (
@@ -39,7 +40,6 @@ from limn.pins.location.lookup import (
 )
 from limn.pins.location.missing_rules import Gone, MovedTo
 from limn.pins.location.missing_service import MissingFiles, PinnedFile
-from limn.pins.location.position import EstContext, pin_est
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,

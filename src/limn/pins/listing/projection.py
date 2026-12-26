@@ -30,9 +30,9 @@ from typing import Any, TypeAlias
 
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD
+from limn.pins.location.estimation import EstContext, epoch, pin_est
 from limn.pins.location.line_anchors import anchor_stands
 from limn.pins.location.mark_boxes import mark_wire
-from limn.pins.location.position import EstContext, epoch, pin_est
 from limn.pins.mentions import addressed_to, fyi_mentions_to
 from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, state_of
 from limn.pins.needs import BoxesFor, FollowElement
@@ -345,7 +345,7 @@ def pins_payload(
     come parsed from the store and are not parsed again: this answer is the one every open viewer reads after every
     change, closed pins included.
 
-    rel is the overlaps of all live pins (limn.pins.location.position.overlaps_by_id; a listed pin without an entry has []).
+    rel is the overlaps of all live pins (limn.pins.location.overlaps.overlaps_by_id; a listed pin without an entry has []).
     superseded is the supersession of all live pins (limn.pins.verdict.superseded_by: {pin id: current verdict's id}), so
     an open verdict pin is told it is superseded by a closed newer one that the default list does not show.
     doc_of names a pin's document and est_context gives the estimation facts of a document by key, or None when the

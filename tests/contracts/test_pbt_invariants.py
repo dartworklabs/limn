@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from hypothesis import given, strategies as st
 
 from limn.pins.lifecycle.rules import AlreadyDone, PinClosed, PinStillOpen, confirm, evolve_close, reopens_on_reply
-from limn.pins.location.position import _reverse_rel, range_rel
+from limn.pins.location.overlaps import _reverse_rel, range_rel
 from limn.pins.location.synctex_lines import densest
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import Actor, Agent, DonePin, OpenPin, Person, Pin, ReviewPin, parse_pin

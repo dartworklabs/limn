@@ -72,7 +72,7 @@ HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" �
 | `REVISION_STATE` | idle · running · ready · error | 비교 PDF 상태(`revisions/jobs.py`) |
 | `SCOPE_MODE`, `SCOPE_SOURCE` | pin · commit, changes · inferred · none | `scope.ScopeMode`, `scope.ScopeSource` |
 | `THREAD_EVENT` | close · reopen · confirm · assign | `pins.model.ThreadEv` |
-| `RANGE_REL` | equal · inside · contains · partial | `pins.position.selection_rel()` |
+| `RANGE_REL` | equal · inside · contains · partial | `pins.location.overlaps.selection_rel()` |
 | `REQUEST_KIND` | fix · question | `pins.model.KindReq` |
 | `ROLE` | owner · editor · viewer · agent | `access.ROLES` |
 | `EVENT_TYPE` | mention · review_requested · replied · reopened · assigned · dropped | `events.EventType` |

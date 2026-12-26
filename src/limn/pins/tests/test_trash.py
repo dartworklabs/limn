@@ -23,7 +23,7 @@ from unittest import mock
 from limn.builds import artifacts as build
 from limn.collaboration.events import NOTIFY_TYPES
 from limn.pins import runtime as pin_runtime, store as limn_store
-from limn.pins.location import position
+from limn.pins.location import estimation
 from limn.pins.model import PinNotFound
 from limn.pins.store import dump_jsonl
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
@@ -94,7 +94,7 @@ class TrashApi(AccessBase):
     def test_trash_listing_carries_the_purge_time(self):
         self.put_dropped(70, 10)
         rec = ps.APP.pin_listing.dropped_payload()[0]
-        self.assertAlmostEqual(rec["expires_ts"], position.epoch(rec["dropped_at"]) + 30 * 86400, delta=1)
+        self.assertAlmostEqual(rec["expires_ts"], estimation.epoch(rec["dropped_at"]) + 30 * 86400, delta=1)
         self.assertNotIn("expires_ts", trash_records()[0])  # computed, never stored
 
     def test_iso_timestamps_with_an_offset_expire_too(self):

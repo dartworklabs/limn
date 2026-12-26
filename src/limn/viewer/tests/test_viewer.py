@@ -22,7 +22,7 @@ from pathlib import Path
 from limn.builds import figure_map
 from limn.collaboration.events import NOTIFY_TYPES
 from limn.pins.listing import render as md_render
-from limn.pins.location import position
+from limn.pins.location import overlaps
 from limn.viewer import assemble as viewer_assemble
 
 import helpers_js
@@ -167,7 +167,7 @@ class FrontendLogic(unittest.TestCase):
             ]
         )
         got = json.loads(run_node(js))
-        self.assertEqual(got, [position.selection_rel(*c) for c in cases])
+        self.assertEqual(got, [overlaps.selection_rel(*c) for c in cases])
 
     def test_overlaps_for_filters_by_file_and_skips_done(self):
         js = "\n".join(

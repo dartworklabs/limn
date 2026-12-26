@@ -147,7 +147,7 @@ class BuildOnScreen(Protocol):
 
 
 class EstimationFacts(Protocol):
-    """What deciding `est` reads of one document's builds (limn.pins.location.position.EstContext), with source
+    """What deciding `est` reads of one document's builds (limn.pins.location.estimation.EstContext), with source
     equivalence already decided by the supplier."""
 
     @property

@@ -13,7 +13,7 @@ import pytest
 from hypothesis import example, given, seed, settings, strategies as st
 
 from limn import server
-from limn.pins.location.position import epoch
+from limn.pins.location.estimation import epoch
 from limn.pins.record import Broken, parse_record, parse_trashed
 from limn.pins.store import dump_jsonl
 

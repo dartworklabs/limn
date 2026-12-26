@@ -90,12 +90,25 @@
   "pins/listing/service.py": {
     "role-imports": 3
   },
+  "pins/location/anchor_resync.py": {
+    "role-unknown": 1
+  },
+  "pins/location/anchor_search.py": {
+    "role-unknown": 1
+  },
   "pins/location/drag_edges.py": {
     "role-unknown": 1
+  },
+  "pins/location/estimation.py": {
+    "role-unknown": 1,
+    "isinstance": 3
   },
   "pins/location/figure.py": {
     "role-unknown": 1,
     "isinstance": 2
+  },
+  "pins/location/followed_lines.py": {
+    "role-unknown": 1
   },
   "pins/location/http.py": {
     "role-imports": 3,
@@ -105,9 +118,15 @@
     "role-imports": 1,
     "io": 1
   },
+  "pins/location/likeness.py": {
+    "role-unknown": 1
+  },
   "pins/location/line_anchors.py": {
     "role-unknown": 1,
     "isinstance": 2
+  },
+  "pins/location/line_diff.py": {
+    "role-unknown": 1
   },
   "pins/location/lookup.py": {
     "role-unknown": 1,
@@ -119,9 +138,9 @@
   "pins/location/other_files.py": {
     "role-unknown": 1
   },
-  "pins/location/position.py": {
+  "pins/location/overlaps.py": {
     "role-unknown": 1,
-    "isinstance": 7
+    "isinstance": 4
   },
   "pins/location/range.py": {
     "role-unknown": 1
@@ -132,6 +151,9 @@
   "pins/location/resolve.py": {
     "role-unknown": 1,
     "isinstance": 2
+  },
+  "pins/location/rewordings.py": {
+    "role-unknown": 1
   },
   "pins/location/service.py": {
     "role-imports": 4

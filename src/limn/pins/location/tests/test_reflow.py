@@ -2,8 +2,10 @@
 
 import pytest
 
+from limn.pins.location.anchor_resync import resync
+from limn.pins.location.followed_lines import follow_by_diff
 from limn.pins.location.line_anchors import anchor_of
-from limn.pins.location.position import Previous, follow_by_diff, resync
+from limn.pins.location.line_diff import Previous
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import parse_pin
 

@@ -24,10 +24,11 @@ from limn.builds import artifacts as limn_build, built_source, pin_build_queries
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.pins.location import (
+    estimation,
     http as location_http,
     input as location_input,
+    line_diff,
     lookup as locate,
-    position,
     range as source_range,
     range_choice,
     resolve as pick_resolve,
@@ -253,7 +254,7 @@ class SyncAllCopies(unittest.TestCase):
         pins = [parse_pin(self.rec), parse_pin(alpha)]
         locate.sync_all(pins, self.locator, copies=copies)
         self.write(["Inserted line."] + self.lines, 1_000_010.0)
-        with mock.patch.object(position, "paired_lines", wraps=synctex_lines.paired_lines) as diff:
+        with mock.patch.object(line_diff, "paired_lines", wraps=synctex_lines.paired_lines) as diff:
             self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
         self.assertEqual(diff.call_count, 1)
         self.assertEqual([(p.record["lo"], p.record["hi"]) for p in pins], [(12, 16), (4, 8)])
@@ -1359,28 +1360,28 @@ class Estimate(Base):
     def test_legacy_pin_uses_epoch_heuristic_on_server(self):
         # a legacy pin without pdf_build: the server resolves at (server local-time string) to epoch and compares against built_at / the build-start src_mtime.
         (ps.APP.C.state / "built_at.txt").write_text("2026-09-22T10:00:00+09:00")
-        limn_build.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state, position.epoch("2026-09-22T09:30:00+09:00"))
+        limn_build.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state, estimation.epoch("2026-09-22T09:30:00+09:00"))
         ctx = locate.est_context(ps.APP.docs[0], pin_build_queries())
         old = {"at": "2026-09-22T09:00:00+09:00", "sync": "ok"}
-        self.assertTrue(position.pin_est(old, ctx))
+        self.assertTrue(estimation.pin_est(old, ctx))
         # editing just the note pushes edited_at past the build, but estimated stays true (must-2 a) — the only criterion is at
-        self.assertTrue(position.pin_est(dict(old, edited_at="2026-09-22T11:00:00+09:00"), ctx))
+        self.assertTrue(estimation.pin_est(dict(old, edited_at="2026-09-22T11:00:00+09:00"), ctx))
         # the manuscript hasn't changed since
-        self.assertFalse(position.pin_est({"at": "2026-09-22T09:45:00+09:00"}, ctx))
-        self.assertFalse(position.pin_est({"at": "2026-09-22T10:30:00+09:00"}, ctx))  # placed after the build
+        self.assertFalse(estimation.pin_est({"at": "2026-09-22T09:45:00+09:00"}, ctx))
+        self.assertFalse(estimation.pin_est({"at": "2026-09-22T10:30:00+09:00"}, ctx))  # placed after the build
         # the legacy field name also takes the identity path
-        self.assertTrue(position.pin_est({"frac_build": "pages-x", "at": "2026-09-22T10:30:00+09:00"}, ctx))
+        self.assertTrue(estimation.pin_est({"frac_build": "pages-x", "at": "2026-09-22T10:30:00+09:00"}, ctx))
 
     def test_legacy_epoch_ignores_process_timezone_for_offset_strings(self):
         with mock.patch.dict(os.environ, {"TZ": "America/New_York"}):
             time.tzset()
             try:
-                ny = position.epoch("2026-09-22T09:00:00+09:00")
+                ny = estimation.epoch("2026-09-22T09:00:00+09:00")
             finally:
                 pass
         with mock.patch.dict(os.environ, {"TZ": "Asia/Seoul"}):
             time.tzset()
-            seoul = position.epoch("2026-09-22T09:00:00+09:00")
+            seoul = estimation.epoch("2026-09-22T09:00:00+09:00")
         time.tzset()
         self.assertEqual(ny, seoul)
 

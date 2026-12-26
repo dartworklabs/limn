@@ -11,19 +11,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
-from limn.pins.location import position
+from limn.pins.location import overlaps
+from limn.pins.location.anchor_resync import lose_file, resync
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.estimation import EstContext
+from limn.pins.location.followed_lines import follow_by_diff
 from limn.pins.location.line_anchors import pin_rel_path
-from limn.pins.location.position import (
-    EarlierCount,
-    EstContext,
-    NormedLines,
-    Previous,
-    follow_by_diff,
-    line_diff,
-    lose_file,
-    resync,
-)
+from limn.pins.location.line_diff import EarlierCount, NormedLines, Previous, line_diff
 from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_words import TokenWeights
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
@@ -62,7 +56,7 @@ RECORDED_FOLDERS_MAX = 512
 
 def followed_from(counted: Sequence[str], now: Sequence[str]) -> Callable[[LineSpan], LineSpan | None]:
     """How a range counted in counted, the lines a file had in one version, goes to now, the lines it has: by the line
-    diff a stored pin is followed by (limn.pins.location.position.follow_by_diff), counted once for all ranges asked.
+    diff a stored pin is followed by (limn.pins.location.followed_lines.follow_by_diff), counted once for all ranges asked.
 
     The diff pairs lines one by one, so an edit beside the range can cost it a blank edge or give it a neighbour's
     copy of one. An answer that does not read as the range did is therefore held against the file: when the range's
@@ -482,21 +476,21 @@ def located_file(pin: Pin, locate: Locator) -> str:
 
 # ---------------------------------------------------------------- Overlap - a computed field, never stored
 #
-# The rule is limn.pins.location.position's (overlaps_by_id, selection_rel, overlaps_for_range); here each pin is counted in
+# The rule is limn.pins.location.overlaps's (overlaps_by_id, selection_rel, overlaps_for_range); here each pin is counted in
 # the file locate finds for it now (located_file), so a moved checkout's old and new pins overlap as one file.
 
 
 def overlaps_by_id(pins: Sequence[Pin], locate: Locator) -> dict[int, list[dict[str, Any]]]:
     """The relationship of every pair of open line pins on the same file, as locate places each pin's file now
-    (limn.pins.location.position.overlaps_by_id): {id: [{"id", "rel"}, ...]} with an entry for every open pin. Never stored."""
-    return position.overlaps_by_id(pins, lambda pin: located_file(pin, locate))
+    (limn.pins.location.overlaps.overlaps_by_id): {id: [{"id", "rel"}, ...]} with an entry for every open pin. Never stored."""
+    return overlaps.overlaps_by_id(pins, lambda pin: located_file(pin, locate))
 
 
 def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate: Locator) -> list[dict[str, Any]]:
     """The overlap relationships between a not-yet-saved range lo..hi of file and the open line pins that locate
-    places in that file now (limn.pins.location.position.overlaps_for_range): [{"id", "lo", "hi", "rel"}] in the pins' order.
+    places in that file now (limn.pins.location.overlaps.overlaps_for_range): [{"id", "lo", "hi", "rel"}] in the pins' order.
     Nothing is saved."""
-    return position.overlaps_for_range(file, lo, hi, pins, lambda pin: located_file(pin, locate))
+    return overlaps.overlaps_for_range(file, lo, hi, pins, lambda pin: located_file(pin, locate))
 
 
 # ---------------------------------------------------------------- Anchors and re-syncing
@@ -516,7 +510,7 @@ def sync_all(
     copies: SyncedCopies | None = None,
     lost: LostFiles = lambda pin: None,
 ) -> bool:
-    """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.position.resync).
+    """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.anchor_resync.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
     whose document has none (has_pages, limn.pins.pages.keep_pages); returns whether any pin changed. The pin store
     calls this under its lock before every transaction (limn.pins.store.PinStore.sync).
