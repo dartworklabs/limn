@@ -5,10 +5,10 @@ best ways to lay them on it in that order tell their atoms, and a word that two 
 docs/adr/0107-lines-by-reading-order.md.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from itertools import chain, pairwise
 from types import MappingProxyType
 from typing import TypeAlias
@@ -80,28 +80,30 @@ class PlacedWord:
 
 
 class _Best:
-    """The best way down to a run and an atom at most, of the ways laid so far: a prefix maximum by atom. It holds no more
-    than was put in, for there is one for each list of a page."""
+    """The best way down to a run and an atom at most, of the ways laid so far. It holds only those that no other beats
+    which ends no further on: their atoms and what they weigh, both rising."""
 
-    def __init__(self, size: int) -> None:
-        self._size: int = size
-        self._tree: dict[int, float] = {}
+    def __init__(self) -> None:
+        self._atoms: list[int] = []
+        self._weights: list[float] = []
 
     def put(self, atom: int, best: float) -> None:
         """Add a way that ends on atom."""
-        at = atom + 1
-        while at <= self._size:
-            if self._tree.get(at, 0.0) < best:
-                self._tree[at] = best
-            at += at & -at
+        if best <= 0.0:
+            return
+        atoms, weights = self._atoms, self._weights
+        at = bisect_right(atoms, atom)
+        if at and weights[at - 1] >= best:
+            return
+        stop = bisect_right(weights, best, at)  # those further on that weigh no more
+        at -= 1 if at and atoms[at - 1] == atom else 0
+        atoms[at:stop] = [atom]
+        weights[at:stop] = [best]
 
     def before(self, atom: int) -> float:
         """What the best way that ends before atom weighs, 0 when there is none."""
-        best, at = 0.0, atom
-        while at > 0:
-            best = max(best, self._tree.get(at, 0.0))
-            at -= at & -at
-        return best
+        at = bisect_left(self._atoms, atom)
+        return self._weights[at - 1] if at else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,52 +127,51 @@ class Bounds:
             return self.labels[atom]
         return self.homes.get(atom, 0)
 
-    def turned(self, runs: int, size: int, full: Collection[tuple[int, int]]) -> "Bounds":
-        """The same for the runs and the atoms from the last to the first. full: that of those."""
-        return Bounds(
-            {runs - number for number in self.jumps},
-            {runs - number: cost for number, cost in self.rows.items()},
-            full,
-            {size - 1 - atom: home for atom, home in self.homes.items()},
-            {size - 1 - atom: home for atom, home in self.labels.items()},
-            {runs - 1 - number for number in self.counted},
-        )
+
+@dataclass(frozen=True, slots=True)
+class _Way:
+    """The runs of a unit in the order they are laid in, and by run: the atoms it may be, by atom the list of the page that
+    it is of there (homes), and the atoms of the run laid before it that it goes right on (near). `jumps`, `rows`, `full`:
+    as of Bounds, but `full` holds those of two lists of the page too."""
+
+    pairs: Sequence[Sequence[Pair]]
+    homes: Sequence[Mapping[int, int]]
+    near: Sequence[Mapping[int, Sequence[int]]]
+    jumps: Collection[int]
+    rows: Mapping[int, float]
+    full: Collection[tuple[int, int]]
 
 
-def _best(
-    pairs: Sequence[Sequence[Pair]], size: int, near: Sequence[Mapping[int, Sequence[int]]], bounds: Bounds
-) -> list[list[_Scored]]:
+def _best(way: _Way) -> list[list[_Scored]]:
     """For each run and each of the atoms it may be, the weight of the best way to lay the runs down to this one on atoms
-    in one order, this run on that atom. A run may be laid on the atom of the one before it: the parts of a word. near: for
-    each run, by atom, the atoms of the run laid before it that this one goes right on."""
-    ended = _Best(size)  # the ways that end above the last run that may begin a text, less what that costs
+    in one order, this run on that atom. A run may be laid on the atom of the one before it: the parts of a word."""
+    ended = _Best()  # the ways that end above the last run that may begin a text, less what that costs
     going: dict[int, _Best] = {}  # by list of the page, all ways
-    waiting: dict[float, list[tuple[int, float]]] = {cost: [] for cost in {*bounds.rows.values()}}  # by what it costs
+    waiting: dict[float, list[tuple[int, float]]] = {cost: [] for cost in {*way.rows.values()}}  # by what it costs
     out: list[list[_Scored]] = []
     row: dict[int, float] = {}
     most = above = 0.0  # the best way down to the run before, and to the one before the last that may begin a text
-    for number, (run, beside) in enumerate(zip(pairs, near, strict=True)):
+    for number, (run, homes, near) in enumerate(zip(way.pairs, way.homes, way.near, strict=True)):
         scored: list[_Scored] = []
-        if number in bounds.jumps:
+        if number in way.jumps:
             above = most
-        if number in bounds.rows:
-            cost = bounds.rows[number]
+        if number in way.rows:
+            cost = way.rows[number]
             for atom, best in waiting[cost]:
                 ended.put(atom, best - cost)
             waiting[cost].clear()
         for atom, weight in run:
-            here = going.get(bounds.home(number, atom))
+            here = going.get(homes[atom])
             best = max(0.0, above - JUMP_COST, ended.before(atom), 0.0 if here is None else here.before(atom))
-            for other in beside.get(atom, ()):
+            for other in near.get(atom, ()):
                 best = max(best, row[other] + NEXT_BONUS)
-            if atom in row and (number, atom) not in bounds.full:
+            if atom in row and (number, atom) not in way.full:
                 best = max(best, row[atom])
             scored.append((atom, best + weight, weight))
         for atom, best, _ in scored:
-            home = bounds.home(number, atom)
-            if home not in going:
-                going[home] = _Best(size)
-            going[home].put(atom, best)
+            if homes[atom] not in going:
+                going[homes[atom]] = _Best()
+            going[homes[atom]].put(atom, best)
             for ways_above in waiting.values():
                 ways_above.append((atom, best))
         if scored:
@@ -191,34 +192,38 @@ def ways(
 ) -> list[dict[int, float]]:
     """For each run and each of the atoms it may be, what the best way to lay all runs weighs that lays this one there.
     beside: which atoms, of any, the run of that number goes right on when it is laid on that atom."""
+    end = len(pairs)
     near: list[dict[int, list[int]]] = []
     back: list[dict[int, list[int]]] = [{} for _ in pairs]
-    apart: set[tuple[int, int]] = set()  # the runs and the atoms that do not hold both that run and the one before it
-    turned_apart: set[tuple[int, int]] = set()
-    last, row = -1, set[int]()
-    for number, run in enumerate(pairs):
-        here = {
-            atom: [
-                other
-                for other in beside(number, atom)
-                if other in row and bounds.home(last, other) == bounds.home(number, atom)
-            ]
-            for atom, _ in (run if row else ())
+    full: set[tuple[int, int]] = set()  # the runs and the atoms that do not hold both that run and the one before it
+    turned_full: set[tuple[int, int]] = set()
+    homes = [{atom: bounds.home(number, atom) for atom, _ in run} for number, run in enumerate(pairs)]
+    last, row = -1, dict[int, int]()
+    for number, here in enumerate(homes):
+        goes = {
+            atom: [other for other in beside(number, atom) if other in row and row[other] == home]
+            for atom, home in (here if row else row).items()
         }
-        near.append(here)
-        for atom, others in here.items():
+        near.append(goes)
+        for atom, others in goes.items():
             for other in others:
                 back[last].setdefault(size - 1 - other, []).append(size - 1 - atom)
-        for atom, _ in run:
-            if atom in row and ((number, atom) in bounds.full or bounds.home(last, atom) != bounds.home(number, atom)):
-                apart.add((number, atom))
-                turned_apart.add((len(pairs) - 1 - last, size - 1 - atom))
-        if run:
-            last, row = number, {atom for atom, _ in run}
-    forward = _best(pairs, size, near, replace(bounds, full=apart))
-    turned = bounds.turned(len(pairs), size, turned_apart)
+        for atom in here.keys() & row.keys():
+            if (number, atom) in bounds.full or row[atom] != here[atom]:
+                full.add((number, atom))
+                turned_full.add((end - 1 - last, size - 1 - atom))
+        if here:
+            last, row = number, here
+    forward = _best(_Way(pairs, homes, near, bounds.jumps, bounds.rows, full))
     backward = _best(
-        [[(size - 1 - atom, weight) for atom, weight in run] for run in reversed(pairs)], size, back[::-1], turned
+        _Way(
+            [[(size - 1 - atom, weight) for atom, weight in run] for run in reversed(pairs)],
+            [{size - 1 - atom: home for atom, home in here.items()} for here in reversed(homes)],
+            back[::-1],
+            {end - number for number in bounds.jumps},
+            {end - number: cost for number, cost in bounds.rows.items()},
+            turned_full,
+        )
     )
     out: list[dict[int, float]] = []
     for run, mirrored in zip(forward, reversed(backward), strict=True):
