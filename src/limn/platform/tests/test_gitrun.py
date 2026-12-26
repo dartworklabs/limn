@@ -69,9 +69,12 @@ class Environment(unittest.TestCase):
     """git_env and git_command on their own."""
 
     def test_drops_git_variables_but_the_ssh_transport_and_turns_prompts_off(self):
-        """Every GIT_* goes except KEPT_GIT_VARS; GIT_TERMINAL_PROMPT is 0 even when the server set it to 1; the rest
-        of the environment and the extra variables pass as given."""
-        env = git_env({**LEAKY, **KEPT, "GIT_SSH": "/usr/bin/ssh", "HOME": "/home/a", "PATH": "/bin"}, {"LC_ALL": "C"})
+        """Every GIT_* goes except KEPT_GIT_VARS, and so does ssh's prompt program; GIT_TERMINAL_PROMPT is 0 even when the
+        server set it to 1; the rest of the environment and the extra variables pass as given."""
+        env = git_env(
+            {**LEAKY, **KEPT, "SSH_ASKPASS": "/bin/ask", "GIT_SSH": "/usr/bin/ssh", "HOME": "/home/a", "PATH": "/bin"},
+            {"LC_ALL": "C"},
+        )
         self.assertEqual(
             env,
             {
@@ -80,6 +83,9 @@ class Environment(unittest.TestCase):
                 "HOME": "/home/a",
                 "PATH": "/bin",
                 "GIT_TERMINAL_PROMPT": "0",
+                "GIT_ASKPASS": "",
+                "SSH_ASKPASS_REQUIRE": "never",
+                "GIT_OPTIONAL_LOCKS": "0",
                 "LC_ALL": "C",
             },
         )
@@ -116,9 +122,11 @@ class Environment(unittest.TestCase):
 DISPLAY_SETTINGS = {
     "color.ui": "always",
     "color.diff": "always",
+    "core.abbrev": "4",
     "core.quotePath": "true",
     "diff.dstPrefix": "new/",
     "diff.noprefix": "true",
+    "diff.orderFile": "/nonexistent/order",
     "diff.srcPrefix": "old/",
     "diff.submodule": "log",
     "diff.suppressBlankEmpty": "true",
@@ -191,6 +199,89 @@ class PersonalDisplaySettings(unittest.TestCase):
         patch = self.printed()[2][1]
         self.assertIn("diff --git a/본문.tex b/본문.tex\n", patch)
         self.assertIn("+++ b/본문.tex\n", patch)
+
+
+@unittest.skipUnless(shutil.which("git"), "git not available")
+class NobodyIsAsked(unittest.TestCase):
+    """git starts no program that asks a person or that the account keeps for its own git commands."""
+
+    def setUp(self):
+        """A repository with one commit, an empty home folder, and a script that leaves the file `ran`."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home, self.repo, self.ran = (Path(tmp.name) / name for name in ("home", "repo", "ran"))
+        self.home.mkdir()
+        self.repo.mkdir()
+        kept = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
+        self.script = Path(tmp.name) / "script"
+        self.script.write_text("#!/bin/sh\ntouch %s\necho secret\n" % self.ran, encoding="utf-8")
+        self.script.chmod(0o755)
+        asking = {"HOME": str(self.home), "SSH_ASKPASS": str(self.script), "DISPLAY": ":0"}
+        patched = mock.patch.dict(os.environ, {**kept, **asking}, clear=True)
+        patched.start()
+        self.addCleanup(patched.stop)
+        plain_git(self.repo, "init", "--quiet", "-b", "main")
+        (self.repo / "a.tex").write_text("one\n", encoding="utf-8")
+        plain_git(self.repo, "add", "a.tex")
+        plain_git(self.repo, "commit", "--quiet", "-m", "one")
+
+    def test_no_password_program_is_started(self):
+        """Neither the account's core.askPass nor SSH_ASKPASS opens a window when a remote wants a password: asking for
+        one fails at once. ssh is told the same, which would start SSH_ASKPASS for want of a terminal."""
+        helper = "!f() { echo url=https://example.com; }; f"
+        for name in ("core.askPass", None):
+            with self.subTest(setting=name):
+                if name is not None:
+                    plain_git(self.repo, "config", name, str(self.script))
+                ask = ["-c", "credential.helper=", "-c", "alias.ask=%s | git credential fill" % helper, "ask"]
+                rc, out, _ = gitrun.git(ask, self.repo)
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn("secret", out)
+                self.assertFalse(self.ran.exists())
+        env = git_env()
+        self.assertEqual((env.get("SSH_ASKPASS"), env.get("SSH_ASKPASS_REQUIRE")), (None, "never"))
+
+    def test_a_credential_helper_is_told_not_to_ask(self):
+        """git's own setting for it, which Git Credential Manager reads before it opens a browser."""
+        self.assertEqual(gitrun.git(["config", "credential.interactive"], self.repo), (0, "false\n", ""))
+
+    def test_no_hook_and_no_file_monitor_runs(self):
+        """A hook of the repository, one the repository's own files bring (core.hooksPath) and the account's file
+        monitor are for a person's git: a merge and a status run none of them."""
+        tracked = self.repo / "hooks"
+        tracked.mkdir()
+        for folder in (self.repo / ".git" / "hooks", tracked):
+            folder.mkdir(exist_ok=True)
+            shutil.copy2(self.script, folder / "post-merge")
+        plain_git(self.repo, "checkout", "--quiet", "-b", "next")
+        plain_git(self.repo, "commit", "--quiet", "--allow-empty", "-m", "two")
+        plain_git(self.repo, "commit", "--quiet", "--allow-empty", "-m", "three")
+        plain_git(self.repo, "checkout", "--quiet", "main")
+        for hooks_path, commit in ((None, "next~1"), ("hooks", "next")):
+            with self.subTest(hooks_path=hooks_path):
+                if hooks_path is not None:
+                    plain_git(self.repo, "config", "core.hooksPath", hooks_path)
+                self.assertEqual(gitrun.git(["merge", "--ff-only", commit], self.repo)[0], 0)
+                self.assertFalse(self.ran.exists())
+        plain_git(self.repo, "config", "core.fsmonitor", str(self.script))
+        self.assertEqual(gitrun.git(["status", "--porcelain", "--untracked-files=no"], self.repo), (0, "", ""))
+        self.assertFalse(self.ran.exists())
+
+    def test_a_status_takes_no_lock_a_person_is_about_to_need(self):
+        """git status refreshes the index and locks it for that, which makes a `git commit` at the same moment fail;
+        the one the remote watch runs every minute leaves the index as it is."""
+        index = self.repo / ".git" / "index"
+        os.utime(self.repo / "a.tex", (1, 1))
+        before = index.read_bytes()
+        self.assertEqual(gitrun.git(["status", "--porcelain", "--untracked-files=no"], self.repo), (0, "", ""))
+        self.assertEqual(index.read_bytes(), before)
+
+    def test_where_git_tidies_the_repository_is_the_accounts_choice(self):
+        """git tidies the repository after a fetch or a merge. Whether it does so in front stays as the account set it:
+        behind a pull it would take files away from under the build that copies the folder next."""
+        for name in ("gc.autoDetach", "maintenance.autoDetach"):
+            plain_git(self.repo, "config", name, "false")
+            self.assertEqual(gitrun.git(["config", "--type=bool", name], self.repo), (0, "false\n", ""))
 
 
 def kill_quietly(pid: int) -> None:
@@ -387,9 +478,9 @@ class ReadOnlyGit(unittest.TestCase):
         )
 
     def test_git_outside_a_read_scope_is_unchanged(self):
-        """Every other git call outside a read scope keeps the environment it had: no read restriction added."""
+        """Every other git call outside a read scope may fetch and use transports: no read restriction is added."""
         env = self.env_of(gitrun.git)
-        for key in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_OPTIONAL_LOCKS"):
+        for key in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"):
             self.assertNotIn(key, env)
 
     def test_read_only_git_writes_nothing(self):
@@ -408,7 +499,7 @@ class ReadOnlyGit(unittest.TestCase):
             code, _out, err = gitrun.read_git(args, self.repo, 10)
             self.assertEqual(code, 0, err)
         self.assertEqual(snapshot(self.repo / ".git"), before)
-        self.assertEqual(gitrun.git(["status", "--porcelain"], self.repo)[0], 0)
+        plain_git(self.repo, "status", "--porcelain")
         self.assertNotEqual(snapshot(self.repo / ".git"), before, "the index was not stale: the test proves nothing")
 
     def test_read_git_in_a_partial_clone_fetches_nothing(self):
@@ -534,15 +625,16 @@ class CallSites(unittest.TestCase):
         self.assertEqual(call["env"]["GIT_CONFIG_NOSYSTEM"], "1")
 
     def assert_hygienic(self, what, call):
-        """Run call(); it must start at least one git, and every git it starts has no LEAKY variable,
-        GIT_TERMINAL_PROMPT=0, the KEPT ones, /dev/null as stdin and a session of its own. Returns call's result."""
+        """Run call(); it must start at least one git, and every git it starts has no value of LEAKY,
+        no prompt in a terminal or a window, the KEPT ones, /dev/null as stdin and a session of its own. Returns call's result."""
         before = len(self.records())
         result = call()
         started = self.records()[before:]
         self.assertTrue(started, "%s started no git" % what)
         for rec in started:
             with self.subTest(what, argv=rec["argv"]):
-                self.assertEqual((set(LEAKY) - {"GIT_TERMINAL_PROMPT"}) & set(rec["env"]), set())
+                self.assertEqual((set(LEAKY) - {"GIT_TERMINAL_PROMPT", "GIT_ASKPASS"}) & set(rec["env"]), set())
+                self.assertEqual(rec["env"]["GIT_ASKPASS"], "")
                 self.assertEqual(rec["env"]["GIT_TERMINAL_PROMPT"], "0")
                 self.assertEqual({k: rec["env"].get(k) for k in KEPT}, KEPT)
                 self.assertTrue(rec["stdin_devnull"])

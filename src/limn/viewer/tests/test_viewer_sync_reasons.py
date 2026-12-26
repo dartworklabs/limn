@@ -55,6 +55,24 @@ class SyncReasonWords(unittest.TestCase):
                         self.assertFalse(any("가" <= c <= "힣" for c in text), text)
             self.assertEqual(len(set(said.values())), len(REASONS), said)
 
+    def test_a_reason_claims_no_more_than_the_server_found(self):
+        """One reason stands for several causes: git may be unable to read a folder that is a repository, the branch
+        without a remote one may be another than main, main may follow another branch, and the lock may be a ref's."""
+        too_much = {
+            "ko": {
+                "not_git": "저장소가 아닙니다",
+                "no_upstream": "main 업",
+                "not_main": "main이 아닙",
+                "locked": "index",
+            },
+            "en": {"not_git": "Not a Git", "no_upstream": "for main", "not_main": "isn't main", "locked": "index"},
+        }
+        for lang, claims in too_much.items():
+            said = self.said(lang)
+            for reason, claim in claims.items():
+                with self.subTest(lang=lang, reason=reason):
+                    self.assertNotIn(claim, said[reason])
+
 
 class SyncInADocumentWithoutAPdf(SearchBase):
     """Main sync is blocked while the document on screen is one that the browser draws from its source."""
