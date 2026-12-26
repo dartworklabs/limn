@@ -243,3 +243,29 @@ class FirstPhotoWebKit(BlankPage):
         self.assertEqual(page.evaluate("typeof ImageDecoder"), "function")
         page.wait_for_function(DRAWN)
         self.assertLess(self.shade(page), 60)
+
+
+# Compares page 1's canvas with its picture as often as told, each time with the picture newly arrived and on screen;
+# returns how often the canvas was called lacking.
+COMPARE_ARRIVING = """async times => {let lacking = 0; const canvas = document.querySelector('#p1 > canvas.vb');
+  for (let i = 0; i < times; i++) {const picture = new Image(); picture.style.cssText = 'position:fixed;inset:0;width:100%';
+    document.body.append(picture);
+    await new Promise(done => {picture.onload = done; picture.src = pagePicture(canvas.parentElement).src + '&arrival=' + i;});
+    if (await lacksPicture(canvas, picture)) lacking++;
+    picture.remove();}
+  return lacking;}"""
+
+
+class ArrivingPictureWebKit(BlankPage):
+    """WebKit gives an empty bitmap of a picture that has just arrived, now and then and without an error. Read as the
+    page's picture it was dark all over, and the page stayed a picture, blurred when enlarged, while the document was open."""
+
+    BROWSER_ENGINE = "webkit"
+    DRAWING = SQUARE
+
+    def test_a_picture_that_has_just_arrived_says_nothing_wrong_about_the_canvas(self):
+        """The canvas shows all its picture shows, so it lacks nothing, however soon after its arrival the picture is read.
+        Mutation: an empty reading taken for the picture (isEmpty in pictureCells) -> about one in six says 'lacking', fails."""
+        page = self.view()
+        page.wait_for_function(DRAWN)
+        self.assertEqual(page.evaluate(COMPARE_ARRIVING, 40), 0)

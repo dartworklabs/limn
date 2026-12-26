@@ -2988,7 +2988,7 @@ async function requestApi(
   } catch (error) {
     clearTimeout(timer);
     if (options.signal && options.signal.aborted) throw error;
-    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+    if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
   clearTimeout(timer);
@@ -16213,6 +16213,10 @@ function isFlat(cells) {
   return true;
 }
 
+function isEmpty(cells) {
+  return cells[0] + cells[1] + cells[2] === 0 && isFlat(cells);
+}
+
 function lacksInk(drawn, picture) {
   let inked = 0,
     lost = 0;
@@ -16255,18 +16259,27 @@ function isBare(canvas) {
   const drawn = canvas.width ? inkCells(canvas, rowsOf(canvas.height, canvas.width)) : null;
   return !!drawn && isFlat(drawn);
 }
-async function lacksPicture(canvas, picture) {
-  try {
-    const rows = rowsOf(canvas.height, canvas.width),
-      drawn = inkCells(canvas, rows),
-      width = readWidth(picture.naturalWidth),
-      bitmap = await createImageBitmap(picture, {
+const PICTURE_READS = 5;
+async function pictureCells(picture, rows) {
+  const width = readWidth(picture.naturalWidth);
+  for (let read = 1; read <= PICTURE_READS; read++) {
+    const bitmap = await createImageBitmap(picture, {
         resizeWidth: width,
         resizeHeight: (rows * width) / CELLS_ACROSS,
         resizeQuality: 'high',
       }),
-      shown = inkCells(bitmap, rows);
+      cells = inkCells(bitmap, rows);
     bitmap.close();
+    if (!cells || !isEmpty(cells)) return cells;
+    await new Promise(requestAnimationFrame);
+  }
+  return null;
+}
+async function lacksPicture(canvas, picture) {
+  try {
+    const rows = rowsOf(canvas.height, canvas.width),
+      drawn = inkCells(canvas, rows),
+      shown = await pictureCells(picture, rows);
     return !!drawn && !!shown && lacksInk(drawn, shown);
   } catch (error) {
     return false;

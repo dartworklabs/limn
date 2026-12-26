@@ -219,9 +219,9 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   } catch (error) {
     clearTimeout(timer);
     // A body the caller's signal cut off is no answer, not an empty one. Nor is one the wait ran out on, or one the
-    // connection was lost in: only a body that came whole fails to parse.
+    // connection was lost in: only a body that came whole fails to parse. By its name: Safari's is a DOMException.
     if (options.signal && options.signal.aborted) throw error;
-    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+    if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
   clearTimeout(timer);

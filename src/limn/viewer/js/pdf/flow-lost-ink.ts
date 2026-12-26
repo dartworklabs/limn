@@ -1,5 +1,5 @@
 // ------------------------------------------------ Reading a drawn page and the server's picture of it as cells
-import { CELLS_ACROSS, isFlat, lacksInk } from './rules-lost-ink.ts';
+import { CELLS_ACROSS, isEmpty, isFlat, lacksInk } from './rules-lost-ink.ts';
 // The widest a picture is read at before it is brought down to cells: enough to average over its strokes.
 const READ_ACROSS = CELLS_ACROSS * 32;
 
@@ -34,20 +34,32 @@ function isBare(canvas: HTMLCanvasElement) {
   const drawn = canvas.width ? inkCells(canvas, rowsOf(canvas.height, canvas.width)) : null;
   return !!drawn && isFlat(drawn);
 }
+// How often a picture that reads as empty is read, a frame apart each time.
+const PICTURE_READS = 5;
+/** The cells of the server's picture of a page, or null where it cannot be read. Of a picture that has just arrived WebKit
+ * gives an empty bitmap now and then, without an error, and goes on doing so until the next frame is drawn. */
+async function pictureCells(picture: HTMLImageElement, rows: number) {
+  const width = readWidth(picture.naturalWidth);
+  for (let read = 1; read <= PICTURE_READS; read++) {
+    const bitmap = await createImageBitmap(picture, {
+        resizeWidth: width,
+        resizeHeight: (rows * width) / CELLS_ACROSS,
+        resizeQuality: 'high',
+      }),
+      cells = inkCells(bitmap, rows);
+    bitmap.close();
+    if (!cells || !isEmpty(cells)) return cells;
+    await new Promise(requestAnimationFrame);
+  }
+  return null;
+}
 /** Whether the canvas of a page that PDF.js has drawn lacks what the server's picture of the page shows (lacksInk). The
  * canvas is read before the first wait. Never rejects: a picture that cannot be read says nothing against the canvas. */
 async function lacksPicture(canvas: HTMLCanvasElement, picture: HTMLImageElement) {
   try {
     const rows = rowsOf(canvas.height, canvas.width),
       drawn = inkCells(canvas, rows),
-      width = readWidth(picture.naturalWidth),
-      bitmap = await createImageBitmap(picture, {
-        resizeWidth: width,
-        resizeHeight: (rows * width) / CELLS_ACROSS,
-        resizeQuality: 'high',
-      }),
-      shown = inkCells(bitmap, rows);
-    bitmap.close();
+      shown = await pictureCells(picture, rows);
     return !!drawn && !!shown && lacksInk(drawn, shown);
   } catch (error) {
     return false;
