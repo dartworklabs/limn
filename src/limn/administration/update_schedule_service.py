@@ -21,6 +21,7 @@ from .update_transaction_service import Tools, cause, recover, repair_steps, run
 SERVICE = "limn-auto-update.service"
 TIMER = "limn-auto-update.timer"
 RECOVERY = "limn-update-recovery.service"
+RECOVER_ONLY = "LIMN_RECOVER_ONLY"  # set by that unit: look for no release
 MARKER = "# limn:generated account updater\n"
 HELP = """usage: limn auto-update {enable|disable|check|status|allow-viewer|deny-viewer}
 
@@ -109,6 +110,8 @@ def recovery_unit(tools: Tools, state: Path) -> str:
         # Taken as it is, without quotes, but for its specifiers.
         f"ConditionPathExists={str(state / 'pending.json').replace('%', '%%')}\n",
     )
+    # Said in the environment, which the program of an older release, put back beside this unit, passes over.
+    service = service.replace("ExecStart=", f"Environment={RECOVER_ONLY}=1\nExecStart=", 1)
     return service + "\n[Install]\nWantedBy=default.target\n"
 
 
@@ -192,6 +195,8 @@ def scheduled() -> None:
         return
     except RuntimeError as error:
         raise SystemExit(f"limn: {error}") from None
+    if os.environ.get(RECOVER_ONLY):  # the timer's check was first, and has finished the update
+        return
     try:
         os.execv(binary, [str(binary), "auto-update", "_run"])
     except OSError as error:

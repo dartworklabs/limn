@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -201,6 +202,20 @@ def test_a_check_during_a_manual_update_is_no_failure(fake_account, monkeypatch,
     with account_lock(state):
         schedule.scheduled()
     assert "the next check comes within an hour" in capsys.readouterr().out
+
+
+def test_the_recovery_unit_looks_for_no_release(fake_account, monkeypatch):
+    """The timer's check may finish the cut-off update first. The recovery unit then ends, and does not go on to a check
+    of its own, which an account that turned the updates off would find failed."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    unit = schedule.recovery_unit(tools, state)
+    [name] = re.findall(r"^Environment=(LIMN_\w+)=1$", unit, re.MULTILINE)
+    assert name not in schedule._units(tools, state)[schedule.SERVICE]
+    monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn), str(tools.uv)])
+    monkeypatch.setattr(os, "execv", lambda *args: pytest.fail("checked for a release"))
+    schedule.scheduled()
 
 
 def test_a_check_without_a_limn_command_says_how_to_get_it_back(fake_account, monkeypatch):
