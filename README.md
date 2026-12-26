@@ -77,7 +77,7 @@ terminal so the shell finds `uv`.
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.0
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.1
 limn version
 ```
 
@@ -85,7 +85,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.0
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.1
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and

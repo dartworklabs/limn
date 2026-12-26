@@ -7,7 +7,6 @@ from typing import Any, NoReturn
 from limn.platform.images import ASSET_CACHE, ASSET_TYPES, AssetTooLarge, asset_suffix, image_error
 from limn.revisions.core import (
     HISTORY_PATHS_MAX,
-    UNREAD_REASONS,
     AllSlotsBusy,
     BaseAfterHead,
     BaseTooOld,
@@ -44,13 +43,13 @@ from limn.web.asset import asset_refusal
 from limn.web.errors import HTTPError
 from limn.web.reply import Reply
 
-# A history git did not list (limn.revisions.core.HistoryUnread) -> (HTTP status, Korean text); UNREAD_REASONS has the
-# reason, which GET /api/revisions gives too.
-UNREAD_REJECTIONS: Mapping[type[HistoryUnread], tuple[int, str]] = {
-    RepositoryUnreadable: (404, "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다."),
-    HistoryDamaged: (404, "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다."),
-    HistoryNotFetched: (404, "부분 클론이라 지난 커밋의 폴더가 없어 변경사항을 볼 수 없습니다."),
-    HistoryTooSlow: (503, "Git 이력을 제시간에 읽지 못했습니다."),
+# Why git did not list the history a commit was asked for in (limn.revisions.core.HistoryUnread) -> Korean text. The
+# request is refused as diff_unreadable, like any read git could not answer; the reason of its own is GET /api/revisions'.
+UNREAD_TEXTS: Mapping[type[HistoryUnread], str] = {
+    RepositoryUnreadable: "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다.",
+    HistoryDamaged: "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다.",
+    HistoryNotFetched: "부분 클론이라 지난 커밋의 폴더가 없어 변경사항을 볼 수 없습니다.",
+    HistoryTooSlow: "Git 이력을 제시간에 읽지 못했습니다.",
 }
 
 
@@ -66,9 +65,7 @@ def revision_refused(result: RevisionRefusal) -> NoReturn:
                 reason="too_many_files",
             )
         case HistoryUnread():  # before NoHistory too
-            code, msg = UNREAD_REJECTIONS[type(result)]
-            reason = UNREAD_REASONS[type(result)]
-            raise HTTPError(code, msg, reason=reason)
+            raise HTTPError(404, UNREAD_TEXTS[type(result)], reason="diff_unreadable")
         case NoHistory():
             raise HTTPError(404, "이 문서는 원고 변경사항을 볼 수 없습니다.", reason="no_history")
         case CommitNotRecent():

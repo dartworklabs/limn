@@ -46,14 +46,14 @@ from helpers import Base, req, split_resp
 REFUSALS = {
     NoHistory: (404, "이 문서는 원고 변경사항을 볼 수 없습니다.", "no_history"),
     TooManyFiles: (404, "이 문서는 이력 파일이 200개를 넘어 원고 변경사항을 볼 수 없습니다.", "too_many_files"),
-    RepositoryUnreadable: (404, "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다.", "repository_unreadable"),
-    HistoryDamaged: (404, "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다.", "history_unreadable"),
+    RepositoryUnreadable: (404, "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다.", "diff_unreadable"),
+    HistoryDamaged: (404, "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다.", "diff_unreadable"),
     HistoryNotFetched: (
         404,
         "부분 클론이라 지난 커밋의 폴더가 없어 변경사항을 볼 수 없습니다.",
-        "history_not_fetched",
+        "diff_unreadable",
     ),
-    HistoryTooSlow: (503, "Git 이력을 제시간에 읽지 못했습니다.", "history_timeout"),
+    HistoryTooSlow: (404, "Git 이력을 제시간에 읽지 못했습니다.", "diff_unreadable"),
     CommitNotRecent: (404, "현재 문서의 최근 커밋이 아닙니다.", "commit_not_recent"),
     DiffFailed: (404, "변경사항을 읽지 못했습니다.", "diff_unreadable"),
     DiffUnavailable: (503, "변경사항을 읽지 못했습니다.", "diff_unreadable"),

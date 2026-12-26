@@ -111,15 +111,15 @@ class HistoryGitDoesNotList(AnyRepository):
         self.init()
         self.ids = self.commits(6)
 
-    def assert_unread(self, reason: str, status: int = 404) -> None:
-        """The list says that there is no history to show and why, and a commit asked for by name is refused for the
-        same reason instead of being called none of the document's."""
+    def assert_unread(self, reason: str) -> None:
+        """The list says that there is no history to show and why, and a commit asked for by name is refused as
+        unreadable instead of being called none of the document's."""
         code, listed = self.call("GET", "/api/revisions")
         self.assertEqual((code, listed), (200, {"available": False, "revisions": [], "reason": reason}))
         code, paged = self.call("GET", "/api/revisions?limit=5")
         self.assertEqual((code, paged), (200, listed))
         code, refused = self.call("GET", "/api/revision-diff?commit=" + self.ids[0])
-        self.assertEqual((code, refused.get("reason")), (status, reason), refused)
+        self.assertEqual((code, refused.get("reason")), (404, "diff_unreadable"), refused)
 
     def drop(self, name: str, text: bytes | None = None) -> Callable[[], None]:
         """Take the object name out of the repository, or put text in its place; what puts it back."""
@@ -180,7 +180,7 @@ class HistoryGitDoesNotList(AnyRepository):
     def test_a_history_that_takes_too_long(self):
         """git out of time is no history without commits, and the answer is asked for again next time."""
         with mock.patch.object(revisions, "GIT_TIMEOUT", 0):
-            self.assert_unread("history_timeout", 503)
+            self.assert_unread("history_timeout")
         code, listed = self.call("GET", "/api/revisions")
         self.assertEqual((code, len(listed["revisions"])), (200, 6))
 

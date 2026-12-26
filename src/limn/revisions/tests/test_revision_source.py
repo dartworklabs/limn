@@ -12,11 +12,13 @@ import json
 import os
 import shutil
 import unittest
+from unittest import mock
 
 from limn.administration.serve_documents import make_docs
 from limn.documents.source import SOURCE_MAX_BYTES
 from limn.platform.git import run_git
 from limn.platform.text import split_lines
+from limn.revisions import core as revisions
 from limn.revisions.core import REVISION_SOURCE_MAX, git_line_starts
 from limn.runtime.documents import Doc
 
@@ -214,6 +216,43 @@ class RevisionSource(AccessBase):
         self.assertEqual((body["old"]["lines"][0], body["new"]["lines"][0]), ("# Plan", "# Plan, merged"))
         code, body = self.sides(merge, base=self.c["initial"])  # a range's ends stay the list's
         self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"))
+
+    def test_a_merge_git_could_not_judge_is_unreadable_until_it_can(self):
+        """A read that timed out says nothing about the merge: 404 diff_unreadable, not a commit of no history, and the
+        next request asks git again."""
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.md.write_text(PLAN.replace("# Plan", "# Plan, merged"), encoding="utf-8")
+        self.commit("topic", "plan.md")
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--no-ff", "-m", "Merge pull request #5 from lab/topic", "topic")
+        merge = self.git("rev-parse", "HEAD")
+        real = revisions.git
+
+        def slow(args, *rest):
+            """git, whose diff times out."""
+            return (None, "", "") if args[0] == "diff" else real(args, *rest)
+
+        with mock.patch.object(revisions, "git", slow):
+            code, body = self.sides(merge)
+        self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
+        self.assertEqual(self.sides(merge)[0], 200)
+
+    def test_a_parent_git_could_not_read_is_no_first_commit(self):
+        """base and old are null for the first commit only: a commit whose parents could not be read is refused as
+        unreadable, not shown as if it had made the document."""
+        told = self.sides(self.c["markdown edit"])
+        self.assertIsNotNone(told[1]["base"])
+        real = revisions.git
+
+        def slow(args, *rest):
+            """git, which cannot list a commit's parents."""
+            return (None, "", "") if "--parents" in args else real(args, *rest)
+
+        with mock.patch.object(revisions, "git", slow):
+            code, body = self.sides(self.c["markdown edit"])
+        self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
+        self.assertEqual(self.sides(self.c["markdown edit"]), told)
+        self.assertIsNone(self.sides(self.c["initial"])[1]["base"])
 
     def test_a_merge_that_dropped_an_unlisted_edit_has_no_sides(self):
         """The old side would be an edit of main the list does not hold: neither its text nor the merge is read."""

@@ -307,6 +307,51 @@ def by_synctex(
     return synctex_range([hit for at in samples if (hit := answers[at])])
 
 
+ROW_ASKED = 4  # the words of a row asked whether the line a page was put out at printed it (_printed_at)
+
+
+def beside_blank(
+    pdf: Path,
+    page: int,
+    chosen: tuple[str, int, int],
+    answers: PointAnswers,
+    held: Callable[[], Sequence["PageWord"]],
+) -> tuple[str, int, int]:
+    """chosen, by_synctex's candidate for a box, or the one of its other points when chosen's file is only that of the
+    line the page was put out at.
+
+    SyncTeX names the page's blank places by that line (named_lines), and it may be in another file, read on the page
+    after this one: the space between a formula and its number then counts for that file, and outnumbers the
+    formula's own points in its box. So when the points name more than one file, SyncTeX is asked for the line at the
+    page's corner, and when that line is in chosen's file the file is chosen again without the points it names. The
+    other file is answered only when neither the highest nor the lowest row of the words the box holds (held, as
+    held_words reads them) is printed by that line (_printed_at): a paragraph that goes on on the next page, a display
+    broken over two and LuaTeX's text are. A box that holds no word, one on a picture, keeps chosen."""
+    if len({hit[0] for hit in answers.values() if hit is not None}) < 2:
+        return chosen
+    blank = synctex_edit(pdf, page, 0.0, 0.0)
+    if blank is None or blank[0] != chosen[0]:
+        return chosen
+    other = synctex_range([hit for hit in answers.values() if hit is not None and hit != blank])
+    if other is None or other[0] == chosen[0]:
+        return chosen
+    edges = _edge_words(held())
+    if not edges:
+        return chosen
+    rows = (_level(edges, word) for word in _highest_and_lowest(edges))
+    return chosen if any(_printed_at(pdf, page, row, blank) for row in rows) else other
+
+
+def _printed_at(pdf: Path, page: int, row: Sequence["PageWord"], line: tuple[str, int]) -> bool:
+    """Whether line printed the words of a row, as far as SyncTeX tells: it names no other line for any of them. One word
+    does not tell: SyncTeX names the blank before a row of an `aligned` for the row's first letter, and the row itself
+    for its other words. At most ROW_ASKED are asked, spread from the first to the last."""
+    words = sorted(row, key=lambda w: w.left)
+    if len(words) > ROW_ASKED:
+        words = [words[round(i * (len(words) - 1) / (ROW_ASKED - 1))] for i in range(ROW_ASKED)]
+    return all(hit is None or hit == line for _, hit in each(lambda word: _at_middle(pdf, page, word), words))
+
+
 def middle_lines(answers: PointAnswers, name: str) -> list[int]:
     """The line of the file name (SyncTeX's spelling) that SyncTeX names for each point in the middle row of the points
     a box was sampled at (answers, as by_synctex fills them), or in the two rows about its middle when they are even in
@@ -842,8 +887,8 @@ def named_lines(
     blank = synctex_edit(pdf, page, 0.0, 0.0)
     hits = {at: hit for at, hit in answers.items() if hit is not None and hit != blank}
     told = {at: hit for at, hit in hits.items() if _in_print(*at, held)}
-    edges = [w for w in held if not w.text.isdigit()] or held
-    highest, lowest = min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)
+    edges = _edge_words(held)
+    highest, lowest = _highest_and_lowest(edges)
     for word in (highest, lowest):
         if not any(word.top <= y <= word.bottom for _, y in told):
             at, hit = _at_middle(pdf, page, word)
@@ -882,6 +927,17 @@ def lines_apart(
     words = held()
     told = {hit for at, hit in far.items() if _in_print(*at, words)}
     return sorted(line for _, line in told - {synctex_edit(pdf, page, 0.0, 0.0)}) if told else []
+
+
+def _edge_words(held: Sequence[PageWord]) -> Sequence[PageWord]:
+    """The words of a box (held) that may stand at its edges: those of digits alone, a page's number, only when it holds
+    no other."""
+    return [w for w in held if not w.text.isdigit()] or held
+
+
+def _highest_and_lowest(words: Sequence[PageWord]) -> tuple[PageWord, PageWord]:
+    """The word that reaches highest on the page and the one that reaches lowest, of one or more."""
+    return min(words, key=lambda w: w.top), max(words, key=lambda w: w.bottom)
 
 
 def _level(words: Sequence[PageWord], beside: PageWord) -> list[PageWord]:

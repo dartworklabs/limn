@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.1 — 2026-12-26
+
+- An automatic update goes on when the connection to systemd is lost for a
+  moment, as happens on a computer under heavy load. It asks again after 2, 10 and
+  30 seconds, and does not restart an instance twice when only the answer was
+  lost. One lost connection used to undo the update and set that version aside; a
+  second one left the updater waiting for you. The update to this version still
+  runs the old way.
+- A drag drawn generously around an equation stays on that equation also where
+  Limn cannot tell the lines from the words of the page: in a manuscript that it
+  cannot read to its end, and on pages built before 0.4.60. It could go to an
+  equation of another chapter, without a warning.
+- **Changes** says that the changes could not be read when Git did not answer. It
+  used to say that the commit is not a recent one of the document, and could keep
+  saying so until the next commit.
+
+The format of `pins.md` is unchanged, and the HTTP API keeps its paths, fields and
+reason codes. For one commit or a pin, `GET /api/revision-diff`,
+`GET /api/revision-source` and the comparison PDF answer `diff_unreadable`, no
+longer `commit_not_recent`, when Git did not answer: ask again.
+
 ## 0.8.0 — 2026-12-26
 
 With LaTeX in Docker (`--tex docker`), the first start after this update makes
