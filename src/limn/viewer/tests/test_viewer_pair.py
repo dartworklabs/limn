@@ -1406,9 +1406,15 @@ class PairSwitchLanding(PairDocsBase):
 
     THIRD = "nt=Notes:notes.pdf"
 
+    def turn_clock(self, page, ms):
+        """Put the page's clock (performance.now) ms on and stop it there: what the page takes for the time an answer took
+        is this, however busy the machine is."""
+        page.evaluate("ms => {const at = performance.now() + ms; performance.now = () => at;}", ms)
+
     def cached(self, page):
         """en read (its meta cached) and ms back on screen, by switches that ask nothing, settled; self.spot is the scroll
-        en's remembered spot draws at (the top of its page 1), and the requests logged so far are forgotten."""
+        en's remembered spot draws at (the top of its page 1), the requests logged so far are forgotten, and every answer
+        from here on comes in no time (turn_clock)."""
         spots = []
         for doc in ("en", "ms", "en", "ms"):
             page.evaluate("k => switchDoc(k)", doc)
@@ -1418,6 +1424,7 @@ class PairSwitchLanding(PairDocsBase):
         self.spot = spots[2]
         self.assertGreater(self.spot, 0)
         self.pair_requests.clear()
+        self.turn_clock(page, 0)
 
     def place_requests(self):
         """The GET /api/pair-place requests answered so far."""
@@ -1521,12 +1528,13 @@ class PairSwitchLanding(PairDocsBase):
         until(page, lambda: abs(page.evaluate(STANDS, 0.3) - point["depth"]) <= 2)
 
     def test_an_answer_after_250ms_is_dropped(self):
-        """The answer held 400ms: en stays at its remembered spot, with no flash."""
+        """The answer comes 251ms after it was asked for: en stays at its remembered spot, with no flash."""
         page = self.view()
         self.cached(page)
         release = self.hold(page, PLACE_GLOB)
         page.click(EN_LINK)
-        page.wait_for_timeout(400)
+        until(page, lambda: page.evaluate("PLACE_ASKING !== null"))
+        self.turn_clock(page, 251)
         release()
         self.stays(page, self.spot)
         self.assertEqual(len(self.place_requests()), 1)
@@ -1658,6 +1666,7 @@ class PairSwitchLanding(PairDocsBase):
         until(page, "%s > 0" % FLASHING)
         docs = [parse_qs(urlparse(path).query)["doc"] for path in self.place_requests()]
         self.assertEqual(docs, [["ms"], ["en"]])
+        page.evaluate("delete performance.now")  # it goes on: the page waits until the reader has rested for a while
         settle(page)
         page.keyboard.press("Alt+Digit3")
         page.wait_for_function("DOC==='nt'")
