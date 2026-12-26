@@ -78,6 +78,8 @@ class Location(unittest.TestCase):
             {"page": None},
             {"page": 0},
             {"lo": 1, "hi": 2},
+            {"lo": 1},
+            {"hi": 2},
             {"frac": None},
             {"frac": [0.1, 0.2, 0.5]},
             {"frac": [0.1, 0.2, 0.5, True]},

@@ -114,7 +114,11 @@ class Resolve(unittest.TestCase):
     def test_a_name_ends_where_no_letter_of_its_own_script_follows(self):
         """A Latin letter, a digit or '_' after a Latin name makes another word. A Korean particle after it does not,
         nor does a Latin letter after a Korean name or after a name that ends in a mark."""
-        people = {**PEOPLE, "rae@example.com": {"login": "rae@example.com", "name": "R.(Rae)"}}
+        people = {
+            **PEOPLE,
+            "rae@example.com": {"login": "rae@example.com", "name": "R.(Rae)"},
+            "mix@example.com": {"login": "mix@example.com", "name": "J서준"},
+        }
         for text, tagged in (
             ("@Bob Parker", []),
             ("@Bob Park2", []),
@@ -123,9 +127,16 @@ class Resolve(unittest.TestCase):
             ("@Bob Park-x", [B]),
             ("@김서준a", [S]),
             ("@R.(Rae)a", ["rae@example.com"]),
+            ("@J서준a", ["mix@example.com"]),
         ):
             with self.subTest(text=text):
                 self.assertEqual(mention_hits(text, people), tagged)
+
+    def test_the_longest_name_of_all_ends_there_too(self):
+        """The letter after the longest name anybody has is read as after a shorter one."""
+        people = {"local": {"login": "local", "name": "Alexandra"}}
+        self.assertEqual(mention_hits("@Alexandra", people), ["local"])
+        self.assertEqual(mention_hits("@Alexandras", people), [])
 
     def test_a_person_without_a_name_is_tagged_by_the_address(self):
         """No name or an empty one leaves the address and its part before '@'."""
