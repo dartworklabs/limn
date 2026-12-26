@@ -37,6 +37,7 @@ PURE_IMPORTS = {
     "limn.pins.model",
     "limn.pins.thread",
     "limn.pins.location.position",
+    "limn.pins.location.rows_rules",  # which row of a table a row became; pure, and itself checked below
     "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
     "operator",
     "itertools",
@@ -104,6 +105,7 @@ class Purity(unittest.TestCase):
                     "retention.py",
                     "mentions.py",
                     "location/position.py",
+                    "location/rows_rules.py",
                     "location/words_rules.py",
                     "listing/render.py",
                     "listing/projection.py",

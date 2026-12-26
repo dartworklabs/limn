@@ -40,6 +40,7 @@ from limn.pins.location.mapping import (
     score_range,
     strip_comment,
 )
+from limn.pins.location.rows_rules import SameRows, same_rows
 from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
 from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
@@ -376,6 +377,65 @@ class LineDiff:
         ]
 
     @cached_property
+    def named(self) -> Mapping[int, int]:
+        """The line of now that each previous line is certain to be: the lines the diff kept, and those that only their
+        values were changed in, told by the name of the row or by the rest of the line (_same_rows)."""
+        return {**self._sure, **self._same_rows.lines}
+
+    @cached_property
+    def _sure(self) -> Mapping[SourceLine, SourceLine]:
+        """The lines the diff kept (certain) and where they are."""
+        return {SourceLine(i): SourceLine(j) for i in self.certain if (j := self.pairs[i]) is not None}
+
+    @cached_property
+    def _same_rows(self) -> SameRows:
+        """What the names of rows tell of the lines the diff did not keep (same_rows)."""
+        prev, now = ([LineText(line) for line in lines] for lines in (self.prev, self.now))
+        return same_rows(prev, now, self._sure)
+
+    @cached_property
+    def left(self) -> Set[int]:
+        """The written previous lines that are certainly not there any more: the rows whose name is gone (SameRows), and
+        the lines of which the named lines on both sides are next to one another now, with nothing but blank lines
+        between them, when no line that came without a name is nearer to such a line than to any other (_Likeness): it
+        did not move and change at once. Only the former when telling so takes too long."""
+        gone = self._same_rows.gone
+        left: set[int] = set()
+        above, start = -1, 0
+        for i in [*sorted(self.named), len(self.prev)]:
+            j = self.named[i] if i < len(self.prev) else len(self.now)
+            if i - above > 1 and start <= j and not any(line.strip() for line in self.now[start:j]):
+                left.update(k for k in range(above + 1, i) if self.prev[k].strip() and k not in gone)
+            above, start = i, j + 1
+        came = [
+            j for j, line in enumerate(self.now) if line.strip() and j not in self.origin and j not in self.named_from
+        ]
+        if not left or not came:
+            return left | gone
+        if sum(map(self.likeness.steps, came)) > REWORDING_STEPS:
+            return gone
+        for j in came:
+            near = self.likeness.near(j)
+            most = max(near.values(), default=0)
+            left.difference_update(k for k, much in near.items() if much == most and self.likeness.half(k, j))
+        return left | gone
+
+    @cached_property
+    def named_from(self) -> Mapping[int, int]:
+        """The same the other way: the previous line that a line of now is certain to have been."""
+        return {j: i for i, j in self.named.items()}
+
+    @cached_property
+    def heard(self) -> Mapping[int, int]:
+        """The same with the lines that words which may be no names would put somewhere (SameRows.perhaps)."""
+        return {**self._same_rows.perhaps, **self.named}
+
+    @cached_property
+    def heard_from(self) -> Mapping[int, int]:
+        """The same the other way."""
+        return {**{j: i for i, j in self._same_rows.perhaps.items()}, **self.named_from}
+
+    @cached_property
     def _runs(self) -> Sequence[tuple[int, int, int, int]]:
         """Each run of previous lines without a pair, in order (_unpaired)."""
         return _unpaired(self.pairs, len(self.now))
@@ -532,14 +592,22 @@ def follow_by_diff(
     diff: LineDiff | None = None,
 ) -> tuple[int, int] | None:
     """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or None:
-    the pin is lost. The diff of whole lines answers first (_by_lines); where it cannot vouch for an answer, the words that
-    are sure to have been kept do (_by_words, ADR-0110).
+    the pin is lost. Rows whose values alone changed are told by their names (_by_names, ADR-0127). Any other range the
+    diff of whole lines answers for (_by_lines); where it cannot vouch for an answer, the words that are sure to have been
+    kept do (_by_words, ADR-0110). An answer that the names speak against is none (_says_otherwise).
 
     diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
-    return _by_lines(prev, now, lo, hi, diff) or _by_words(diff, lo - 1, hi - 1)
+    named = _by_names(diff, lo - 1, hi - 1)
+    if named is not None and not _is_beside_new(diff, named):
+        return named
+    place = _by_lines(prev, now, lo, hi, diff) or _by_words(diff, lo - 1, hi - 1)
+    if place is None or _says_otherwise(diff, lo - 1, hi - 1, place):
+        return named
+    # A row that was parted into two lines is on both, and its name on the first.
+    return place if named is None or place[0] <= named[0] <= named[1] <= place[1] else named
 
 
 @final
@@ -652,6 +720,56 @@ def _by_words(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
         return None
     rewordings = _Rewordings(diff, (first, last))
     return None if any(rewordings.came_from_another(j) for j in place) else (place[0] + 1, place[1] + 1)
+
+
+def _by_names(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
+    """The 1-based range the previous lines first..last (0-based) are on, told by names (LineDiff.named), those that left
+    the file (LineDiff.left) set aside. Where every line of them has one, in whatever order they stand now, as in a table
+    that was sorted anew; else from the first to the last, when these have one. None when the diff kept both ends, which
+    answers better, or when the lines there are not the range's alone: a named line of it stands elsewhere, or another
+    line there, named or reworded."""
+    if diff.pairs[first] is not None and diff.pairs[last] is not None:
+        return None
+    if diff.named.keys().isdisjoint(range(first, last + 1)):
+        return None
+    rows = [i for i in range(first, last + 1) if diff.prev[i].strip() and i not in diff.left]
+    places = [diff.named.get(i) for i in rows]
+    known = [j for j in places if j is not None]
+    if not rows or places[0] is None or places[-1] is None:
+        return None
+    top, bottom = min(known), max(known)
+    if len(known) < len(places) and (top, bottom) != (places[0], places[-1]):
+        return None
+    if any(not first <= diff.named_from.get(j, first) <= last for j in range(top, bottom + 1)):
+        return None
+    if bottom - top > last - first or len(known) < len(places):
+        rewordings = _Rewordings(diff, (first, last))
+        brought = (j for j in range(top, bottom + 1) if j not in diff.named_from and diff.now[j].strip())
+        if any(rewordings.came_from_another(j) for j in brought):
+            return None
+    return top + 1, bottom + 1
+
+
+def _is_beside_new(diff: LineDiff, place: tuple[int, int]) -> bool:
+    """Whether the line above or below this 1-based range came in the save and no name tells what it was."""
+    around = (j for j in (place[0] - 2, place[1]) if 0 <= j < len(diff.now) and diff.now[j].strip())
+    return any(j not in diff.origin and j not in diff.named_from for j in around)
+
+
+def _says_otherwise(diff: LineDiff, first: int, last: int, place: tuple[int, int]) -> bool:
+    """Whether a name, also one that is not sure (LineDiff.heard), tells that the 1-based range place is not where the
+    previous lines first..last (0-based) are: it ends on a line that was another one outside the range. Where the diff did
+    not keep both ends itself, also when any line in it was, or when one of the range's own stands outside it."""
+    top, bottom = place[0] - 1, place[1] - 1
+    if (top, bottom) == (diff.pairs[first], diff.pairs[last]) and diff.once[first] and diff.once[last]:
+        return False
+    if diff.pairs[first] is not None and diff.pairs[last] is not None:
+        ends, own = [top, bottom], range(0)
+    else:
+        ends, own = range(top, bottom + 1), range(first, last + 1)
+    return any(not first <= diff.heard_from.get(j, first) <= last for j in ends) or any(
+        not top <= diff.heard.get(i, top) <= bottom for i in own
+    )
 
 
 def _by_lines(

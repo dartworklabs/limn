@@ -42,6 +42,7 @@ PURE_IMPORTS = {
     "limn.pins.thread",
     "limn.pins.model",
     "limn.pins.suggestion",
+    "limn.pins.location.rows_rules",
     "limn.pins.location.words_rules",
     "limn.platform.tex_code",  # how a manuscript writes an option
     "limn.platform.text",
@@ -668,21 +669,19 @@ class DiffFollow(unittest.TestCase):
                 with self.subTest(row=rows[gone], beside=rows[kept]):
                     self.assertIsNone(position.follow_by_diff(rows, now, gone + 1, gone + 1))
 
-    def test_rows_that_change_places_and_are_both_reworded_do_not_swap_their_pins(self):
-        """Two rows change places and a number changes in each: neither pin stays where the other row now stands."""
+    def test_rows_that_change_places_and_are_both_reworded_take_their_pins_along(self):
+        """Two rows change places and a number changes in each: each pin goes with the name of its row."""
         for rows in (ROWS, ITEMS):
             now = [rows[0], rows[2].replace("4", "7"), rows[1].replace("4", "7"), *rows[3:]]
-            for lo in (2, 3):
-                with self.subTest(row=rows[lo - 1]):
-                    self.assertIsNone(position.follow_by_diff(rows, now, lo, lo))
+            self.assert_goes(rows, now, {2: 3, 3: 2})
 
     def test_a_range_whose_last_row_is_deleted_does_not_take_in_the_row_after_it(self):
         """A range of two rows loses its last one while the row after it is edited: the line where the range would
-        end is that row, not the range's, so the pin is lost; the same above the range's first row."""
+        end is that row, not the range's, so the pin is on the row that is left; the same above its first row."""
         now = [ROWS[0], ROWS[1], ROWS[3].replace("4", "7"), *ROWS[4:]]
-        self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 3))
+        self.assertEqual(position.follow_by_diff(ROWS, now, 2, 3), (2, 2))
         now = [ROWS[0], ROWS[1].replace("4", "7"), ROWS[3], *ROWS[4:]]
-        self.assertIsNone(position.follow_by_diff(ROWS, now, 3, 4))
+        self.assertEqual(position.follow_by_diff(ROWS, now, 3, 4), (3, 3))
 
     def test_a_neighbour_reworded_into_the_middle_of_a_range_does_not_vouch_for_it(self):
         """The three pinned rows are replaced by other text around the row that followed them, edited: that row holds
@@ -751,16 +750,14 @@ class DiffFollow(unittest.TestCase):
         self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
         self.assertEqual(position.follow_by_diff(prev, now, 4, 4), (3, 3))
 
-    def test_rows_named_by_words_other_rows_say_do_not_swap_their_pins(self):
+    def test_rows_named_by_words_other_rows_say_take_their_pins_along(self):
         """Two rows change places and are both edited, and each is named by two words that other rows say as well: no
         word is the name of one row, but the two of them together are."""
         row = "The %s in %s runs an air source heat pump and needs %d kW of heating."
         places = [("school", "Seoul", 33), ("hotel", "Busan", 45), ("hotel", "Seoul", 62), ("school", "Busan", 19)]
         prev = [FILLER[0], *(row % place for place in places), FILLER[1]]
         now = [*prev[:1], prev[2].replace("45", "48"), prev[1].replace("33", "31"), *prev[3:]]
-        for lo in (2, 3):
-            with self.subTest(row=prev[lo - 1]):
-                self.assertIsNone(position.follow_by_diff(prev, now, lo, lo))
+        self.assert_goes(prev, now, {2: 3, 3: 2})
 
     def assert_goes(self, prev, now, places):
         """Each pinned line of prev goes to the line of now given for it, or is lost where that is None."""
@@ -774,9 +771,9 @@ class DiffFollow(unittest.TestCase):
         row = "| heat pump test bench run over one winter | %s | %s | %d |"
         return [FILLER[0], *(row % drawn for drawn in rows), FILLER[1]]
 
-    def test_rows_named_by_a_number_do_not_swap_their_pins(self):
+    def test_rows_named_by_a_number_take_their_pins_along(self):
         """Two rows that only a number names, one of them with the best value in bold, change places while their other
-        numbers are redrawn: the name went with the row, so neither pin stays where the other row now stands."""
+        numbers are redrawn: the name went with the row, and so does its pin."""
         case = "  Case %d & air source heat pump & %d & %.1f \\\\"
         net = "ResNet-%d & trained on ImageNet from scratch & %s & %d \\\\"
         cases = [case % (1, 1420, 34.1), case % (2, 1450, 41.0)], [case % (2, 1390, 42.6), case % (1, 1475, 35.2)]
@@ -785,7 +782,41 @@ class DiffFollow(unittest.TestCase):
             [net % (101, "77.2", 45), net % (50, "\\textbf{78.0}", 26)],
         )
         for rows, swapped in (cases, nets):
-            self.assert_goes([FILLER[0], *rows, FILLER[1]], [FILLER[0], *swapped, FILLER[1]], {2: None, 3: None})
+            self.assert_goes([FILLER[0], *rows, FILLER[1]], [FILLER[0], *swapped, FILLER[1]], {2: 3, 3: 2})
+
+    def test_a_table_that_is_run_again_and_sorted_anew_keeps_its_pin(self):
+        """Every value is new and the rows stand in the order of the new ones: the pin of all rows is on all of them,
+        that of two on those two where they still stand side by side, and lost where another row came between."""
+        prev = [
+            FILLER[0],
+            "Case 1 & 9.1 \\\\",
+            "Case 2 & 7.4 \\\\",
+            "Case 3 & 5.0 \\\\",
+            "Case 4 & 2.2 \\\\",
+            FILLER[1],
+        ]
+        now = [FILLER[0], "Case 3 & 8.7 \\\\", "Case 2 & 6.6 \\\\", "Case 4 & 4.8 \\\\", "Case 1 & 1.9 \\\\", FILLER[1]]
+        for pin, place in {(2, 5): (2, 5), (3, 4): (2, 3), (2, 3): None, (4, 5): None}.items():
+            with self.subTest(pin=pin):
+                self.assertEqual(position.follow_by_diff(prev, now, *pin), place)
+
+    def test_a_range_keeps_the_rows_that_are_left_of_it(self):
+        """Rows leave a table that is run again: a range is on those of its rows that are still there, and lost with the
+        last of them. A row that has another name now may be one of them, so nothing is said then."""
+        prev = [
+            FILLER[0],
+            "Case 1 & 9.1 \\\\",
+            "Case 2 & 7.4 \\\\",
+            "Case 3 & 5.0 \\\\",
+            "Case 4 & 2.2 \\\\",
+            FILLER[1],
+        ]
+        now = [FILLER[0], "Case 4 & 4.8 \\\\", "Case 2 & 6.6 \\\\", FILLER[1]]
+        for pin, place in {(2, 5): (2, 3), (3, 4): (3, 3), (4, 4): None, (2, 2): None}.items():
+            with self.subTest(pin=pin):
+                self.assertEqual(position.follow_by_diff(prev, now, *pin), place)
+        renamed = [FILLER[0], "Case 4 & 4.8 \\\\", "Case 2 & 6.6 \\\\", "The third & 1.0 \\\\", FILLER[1]]
+        self.assertIsNone(position.follow_by_diff(prev, renamed, 3, 4))
 
     def test_a_table_named_by_numbers_keeps_its_pins_when_run_again(self):
         """Every value of a table whose rows only a number names is redrawn in place, and with them which row is in
@@ -828,12 +859,12 @@ class DiffFollow(unittest.TestCase):
         swapped = [row % (2, "steel", 230), row % (1, "steel", 580), before[2]]
         prev = [year % 2019, *before]
         self.assert_goes(prev, [year % 2021, *again], {2: 2, 3: 3, 4: 4})
-        self.assert_goes(prev, [year % 2021, *swapped], {2: None, 3: None, 4: 4})
+        self.assert_goes(prev, [year % 2021, *swapped], {2: 3, 3: 2, 4: 4})
 
-    def test_rows_named_by_two_words_are_lost_when_they_move_and_are_run_again(self):
+    def test_rows_named_by_two_words_take_their_pins_along(self):
         """Rows named by a pair of words that other rows say too change places, or one is deleted, also with a line
-        between them that stays, and every value and kind is redrawn: the pair went with its row, so no pin is left on
-        the row that stands in its place."""
+        between them that stays, and every value and kind is redrawn: the pair went with its row, and so does its pin;
+        that of the deleted row is lost."""
         row = "| %s | %s | air source heat pump | %s | %d |"
         prev = [("Sydney", "hotel", "brick", 582), ("Sydney", "school", "glass", 229), ("Pohang", "hotel", "brick", 21)]
         moved = [
@@ -848,8 +879,8 @@ class DiffFollow(unittest.TestCase):
                 for rows in (prev, moved, moved[:2])
             )
             with self.subTest(rule=rule):
-                self.assert_goes(before, after, {2: None, 2 + step: None, 2 + 2 * step: None})
-                self.assert_goes(before, less, {2: None})
+                self.assert_goes(before, after, {2: 2 + 2 * step, 2 + step: 2, 2 + 2 * step: 2 + step})
+                self.assert_goes(before, less, {2: None, 2 + step: 2, 2 + 2 * step: 2 + step})
 
     def test_a_deleted_row_is_lost_when_the_next_one_takes_its_kind(self):
         """A row that a number names is deleted and the next one now says the deleted one's kind, which no other row
@@ -912,14 +943,14 @@ class DiffFollow(unittest.TestCase):
         )
         self.assert_goes(prev, now, {2: 2, 3: 3, 4: 4})
 
-    def test_rows_renumbered_after_a_swap_do_not_swap_their_pins(self):
+    def test_rows_renumbered_after_a_swap_take_their_pins_along(self):
         """Two steps change places and are edited while their numbering stays with the place: the number is where it
-        was and the row is not, so both pins are lost."""
+        was, and the step is where its name is."""
         row = "| %d | %s | trained on ImageNet from scratch | %s | %d |"
         steps = [(1, "Cairo", "glass", 116), (2, "Suwon", "glass", 729), (3, "Nagoya", "brick", 142)]
         prev = [FILLER[0], *(row % step for step in steps)]
         now = [*prev[:2], row % (2, "Nagoya", "glass", 420), row % (3, "Suwon", "steel", 628)]
-        self.assert_goes(prev, now, {2: 2, 3: None, 4: None})
+        self.assert_goes(prev, now, {2: 2, 3: 4, 4: 3})
 
     def test_rows_whose_values_were_exchanged_keep_their_pins(self):
         """The three values of two rows, entered in the wrong row, are exchanged: numbers beside numbers say nothing, so
@@ -963,13 +994,13 @@ class DiffFollow(unittest.TestCase):
         prev, now = self.nameless(before), self.nameless(again)
         self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (3, 4))
 
-    def test_a_row_named_between_its_values_is_lost_when_it_moves(self):
+    def test_a_row_named_between_its_values_takes_its_pin_along(self):
         """Two rows named by a word and a number that stand between values change places and are measured again: the
         number beside its word went with the row, though both of its neighbours were drawn anew."""
         row = "| %d | Case %d | %d | measured with an air source heat pump |"
         prev = [FILLER[0], row % (118, 1, 40), row % (131, 2, 52), FILLER[1]]
         now = [FILLER[0], row % (140, 2, 61), row % (127, 1, 77), FILLER[1]]
-        self.assert_goes(prev, now, {2: None, 3: None})
+        self.assert_goes(prev, now, {2: 3, 3: 2})
 
     def test_a_row_deleted_above_a_line_that_stays_is_lost(self):
         """The first row is deleted and the row below the rule under it now stands above the rule, edited: nothing stands
@@ -1004,16 +1035,15 @@ class DiffFollow(unittest.TestCase):
         now = [FILLER[0], row % ("Busan", 1390, 34), FILLER[1]]
         self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
 
-    def test_rows_that_change_places_across_an_unedited_line_do_not_swap_their_pins(self):
+    def test_rows_that_change_places_across_an_unedited_line_take_their_pins_along(self):
         """Two edited rows change places with a line between them that stays: each new line stands in a stretch of its
-        own, and is still the other row's."""
+        own, and is still the row its name says."""
         for between in ("", "\\hline", ROWS[2]):
             one, other = ROWS[1], ROWS[3]
             prev = [ROWS[0], one, between, other, ROWS[5]]
             now = [ROWS[0], other.replace("47", "48"), between, one.replace("34", "35"), ROWS[5]]
-            for lo in (2, 4):
-                with self.subTest(between=between, row=prev[lo - 1]):
-                    self.assertIsNone(position.follow_by_diff(prev, now, lo, lo))
+            with self.subTest(between=between):
+                self.assert_goes(prev, now, {2: 4, 4: 2})
 
     def test_rows_told_by_numbers_alone_follow_theirs_when_most_of_them_moved(self):
         """Rows that say the same words are told by their numbers as long as those went with the rows: when the first
@@ -1023,10 +1053,8 @@ class DiffFollow(unittest.TestCase):
         prev = [FILLER[0], row % (11, 34, 78), "\\hline", row % (12, 45, 81), FILLER[1]]
         moved = [FILLER[0], row % (12, 45, 90), "\\hline", row % (11, 34, 91), FILLER[1]]
         again = [FILLER[0], row % (12, 36, 79), "\\hline", row % (13, 47, 83), FILLER[1]]
-        for lo in (2, 4):
-            with self.subTest(row=prev[lo - 1]):
-                self.assertIsNone(position.follow_by_diff(prev, moved, lo, lo))
-                self.assertEqual(position.follow_by_diff(prev, again, lo, lo), (lo, lo))
+        self.assert_goes(prev, moved, {2: None, 4: None})
+        self.assert_goes(prev, again, {2: 2, 4: 4})
         prev, now = (
             [
                 "| heat pump test bench %s | %d |" % (word, first),
@@ -1112,10 +1140,11 @@ class DiffFollow(unittest.TestCase):
     def test_a_pin_is_lost_when_the_steps_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no steps left to tell it from them, the same
         edit is lost rather than guessed."""
-        now = [r.replace("4", "7") for r in ROWS]
-        self.assertEqual(position.follow_by_diff(ROWS, now, 2, 2), (2, 2))
+        prev = self.nameless([("brick", "steel", 1420), ("steel", "brick", 1450), ("brick", "steel", 940)])
+        now = [r.replace("4", "7") for r in prev]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 2), (2, 2))
         with mock.patch.object(position, "REWORDING_STEPS", 2):
-            self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 2))
+            self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
 
     def test_a_reworded_edge_keeps_the_range_when_a_line_is_added_inside(self):
         """The first line is reworded and a sentence arrives between it and the \\medskip. The save replaced no line
