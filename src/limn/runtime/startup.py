@@ -307,9 +307,17 @@ def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
     )
 
 
+# What flock answers on a file system that has no locks (some network and FUSE mounts).
+NO_FILE_LOCKS = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+
+
 def state_refusal(state: Path, e: OSError) -> StartupRefused:
-    """The one line for a state folder that cannot be made or written: its path and the OS's reason."""
-    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, e.strerror or e))
+    """The one line for a state folder that cannot be made, written or locked: its path and the OS's reason. For a file
+    system without locks the reason says so and what to do, since the OS's words name neither."""
+    reason = str(e.strerror or e)
+    if e.errno in NO_FILE_LOCKS:
+        reason = "its file system has no file locks (%s); give a --state-dir on a local disk" % reason
+    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, reason))
 
 
 @dataclass(frozen=True)
