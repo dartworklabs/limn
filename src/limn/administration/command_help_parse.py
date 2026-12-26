@@ -74,8 +74,8 @@ touched. To roll back, install the previous tag: limn update --ref v<previous ve
 
 What it does and does not do:
   - When <ref> is the installed version and --force is not given, it prints "already vX — not reinstalling" and exits
-    0 without installing or restarting anything. A server that is still running an older version stays on it; use
-    --force to reinstall and restart. --from has no such check.
+    0 without installing or restarting anything. A server that is still running an older version stays on it
+    and is named; use --force to reinstall and restart. --from has no such check.
   - When <ref> is an older release that does not know the kind of a registered document, or that saves no pin while a
     pin on a HWP or Word file is open, it installs nothing and says what to remove or close first.
   - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on

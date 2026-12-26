@@ -552,6 +552,23 @@ chk "the 'already vX' shortcut exits 0 and neither installs nor restarts, even w
 out=$("$PV" update --help 2>&1)
 rc=$?
 chk "update --help prints the shortcut, the restart rule and the exit codes, and does nothing" "[[ $rc -eq 0 ]] && grep -q 'already vX' <<< \"\$out\" && grep -q 'active before the install' <<< \"\$out\" && grep -q '^  3  ' <<< \"\$out\" && ! grep -q . '$STUB_LOG'"
+# An update that ended before its restarts leaves the servers on the version they run.
+mkdir -p "$T/oldserver"
+cat > "$T/oldserver/curl" << 'STUB'
+#!/bin/sh
+for u; do :; done
+case "$u" in
+    *:19131/api/version) echo '{"name": "Limn", "version": "0.1.9"}' ;;
+    *:19132/api/version) echo "{\"name\": \"Limn\", \"version\": \"$STUB_SAME\"}" ;;
+    *) exit 7 ;;
+esac
+STUB
+chmod +x "$T/oldserver/curl"
+out=$(env PATH="$T/oldserver:$PATH" STUB_SAME="${ver#limn }" STUB_ACTIVE="$ALL" "$PV" update --ref "v${ver#limn }" 2>&1)
+rc=$?
+chk "'already vX' names a running instance that still runs another version, and only that one" \
+    "[[ $rc -eq 0 ]] && grep -q 'warning: upd-a still runs limn 0.1.9 — limn update --force' <<< \"\$out\" && ! grep -q 'upd-[bc]' <<< \"\$out\""
+
 # v0.4.77 does not start with a Typst document.
 printf 'MAIN="plan.typ"\n' >> "$T/src/upd-b.env"
 : > "$STUB_LOG"

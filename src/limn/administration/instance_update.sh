@@ -50,6 +50,25 @@ latest_tag() {
         with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
         | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
+# tell_left_behind — a warning for each running instance whose server answers that it runs another version than the installed one:
+# an update that was cut off before its restarts, or --no-restart, leaves it there. One that does not answer is not named.
+tell_left_behind() {
+    local n how tok url runs
+    for n in $(instances); do
+        [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || continue
+        load "$n" || continue
+        read -r how tok <<< "$(probe_auth "$n" "$C_PORT")"
+        url="http://127.0.0.1:$C_PORT/api/version"
+        if [[ "$how" == sent ]]; then
+            runs=$(curl -s -m 5 -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $tok" || true)
+        else
+            runs=$(curl -s -m 5 "$url" 2> /dev/null || true)
+        fi
+        runs=$(sed -n 's/.*"version": *"\([0-9A-Za-z.+-]*\)".*/\1/p' <<< "$runs")
+        [[ -z "$runs" || "$runs" == "$VERSION" ]] ||
+            warn "$n still runs limn $runs — limn update --force restarts the running instances on $VERSION"
+    done
+}
 cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
     while [[ $# -gt 0 ]]; do
@@ -73,6 +92,7 @@ cmd_update() {
         fi
         if [[ "$ref" == "v$VERSION" && "$force" == 0 ]]; then
             say "already $ref — not reinstalling (use --force to override)"
+            tell_left_behind
             return 0
         fi
         spec="$REPO@$ref"
