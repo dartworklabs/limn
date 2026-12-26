@@ -2,10 +2,9 @@
  * find, a quote looked up again on a page). */
 // The text as it is matched: Unicode NFKC (Hangul jamo composed, a letter and its combining mark joined, ligatures and
 // full-width forms unfolded), lower case (Greek's final sigma as the other one and the German sharp s as ss, which
-// their capitals read as), curly quotes and dashes as ' " and -, soft hyphens, zero-width marks and
-// the sign of a letter that a PDF does not name dropped, the points of
-// Hebrew and the vowel signs and long strokes of Arabic dropped, which a text may have and a keyboard leaves out, every run
-// of white space one space; control characters dropped (the flow's break marks, searchFlow, never come from a page).
+// their capitals read as), curly quotes and dashes as ' " and -, soft hyphens, zero-width marks and the sign of a letter that
+// a PDF does not name dropped, the points of Hebrew and the vowel signs and long strokes of Arabic dropped, which a text
+// may have and a keyboard leaves out, every run of white space one space; control characters dropped (the flow's break marks, searchFlow, never come from a page).
 // Returns {t, at}: the folded text and, for each of its UTF-16 units, the index in the given text where the cluster it
 // came from starts, then its length - so a match in t maps back to a run of the text. Pure.
 function searchFold(text: string): { t: string; at: number[] } {

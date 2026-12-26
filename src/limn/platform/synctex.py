@@ -136,6 +136,18 @@ class _SheetBox:
         return self.late and (self.vertical or self.holds_vertical)
 
 
+# How many times over the records of a block are read to tell the sides of its boxes. A page of text takes one at most; of
+# boxes nested thousands deep, each would be read with all those inside it.
+_SIDE_READS_MAX = 8
+
+
+@dataclass(slots=True)
+class _Reads:
+    """How many records of a block may still be read to tell the sides of its boxes (_SIDE_READS_MAX)."""
+
+    left: int
+
+
 @dataclass(slots=True)
 class _BoxSide:
     """The side a horizontal box is laid from, told from what stands in it: `at` is where the box is recorded and `place`
@@ -146,12 +158,15 @@ class _BoxSide:
     deep: int = 0
     before: bool = False
 
-    def read(self, block: bytes, start: int) -> bool | None:
+    def read(self, block: bytes, start: int, reads: _Reads) -> bool | None:
         """Read the records of block from start on, the first of them the next one inside the box. True when all of the
         box stands left of where it is recorded, and some of it does; False when some of it stands right of there, as in
-        every box laid from the left - a list's label stands left of its line, but its words do not; None when the block
-        ends first."""
+        every box laid from the left - a list's label stands left of its line, but its words do not - and when no more
+        records may be read; None when the block ends first."""
         for found in _SYNCTEX_INSIDE.finditer(block, start):
+            if not reads.left:
+                return False
+            reads.left -= 1
             if found["end"]:
                 if not self.deep:
                     return self.before
@@ -220,10 +235,10 @@ def _middle_gap(gaps: Sequence[int], unit: int, magnification: int) -> float:
 
 
 def read_pages(path: Path) -> PagesRecord:
-    """What the SyncTeX file at path (gzip) records of the pages: for each, the line TeX was reading as the page left it
-    and the blank between its lines, and the boxes laid from the right (PagesRecord). The page's outermost box carries that line, and so does everything the
-    output routine makes or completes then: the head, the foot, the struts of a table on the page, in LuaTeX the kerns
-    inside its lines.
+    """What the SyncTeX file at path (gzip) records of the pages: for each, the line TeX was reading as the page left it,
+    the blank between its lines, and the boxes laid from the right (PagesRecord). The page's outermost box carries that
+    line, and so does everything the output routine makes or completes then: the head, the foot, the struts of a table on
+    the page, in LuaTeX the kerns inside its lines.
 
     A page's line is left out when it has no box or no end, or when the input's name stands for more than one input of the
     file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
@@ -281,8 +296,9 @@ def read_pages(path: Path) -> PagesRecord:
                     sheet = None
                     open_boxes = []
                     gaps = []
+            reads = _Reads(_SIDE_READS_MAX * block.count(b"\n"))
             for number, side, start in sides:
-                laid = side.read(block, start)
+                laid = side.read(block, start, reads)
                 if laid is None:
                     cut.append((number, side))
                 elif laid:

@@ -7,6 +7,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_synctex_pages.py
 """
 
 import gzip
+import time
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -160,6 +161,14 @@ def test_no_box_is_missed_where_the_file_is_read_in_blocks(tmp_path):
     """The file is read a mebibyte at a time, and a block may end inside a box."""
     row = "(1,30:90,20:80,8,2\ng1,30:90,20\nh1,30:90,20:9,0,0\nx1,30:70,20\n)\n"
     assert len(sides(tmp_path, row * 40000)) == 40000
+
+
+def test_boxes_nested_thousands_deep_are_read_a_few_times_over_at_most(tmp_path):
+    """Each of such boxes holds all that stands in the ones inside it: told one by one, 4,000 of them took five seconds."""
+    deep = 6000
+    began = time.process_time()
+    sides(tmp_path, "(1,30:90,20:80,8,2\n" * deep + "x1,30:70,20\n" + ")\n" * deep)
+    assert time.process_time() - began < 2
 
 
 LINES = st.sampled_from(

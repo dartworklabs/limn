@@ -47,8 +47,9 @@ def _descends(row: Node) -> bool:
 
 def _made_in_order(row: Node) -> list[Node]:
     """What a row holds that XeTeX turned round, in the order it was made: what begins the direction stands at the left, at
-    most behind the space the row begins with, and what the row ends with at the right all the same. The spaces of words XeTeX writes as one are all recorded where
-    those begin: the last of them alone, which was made after all these words but the last, says what holds for each."""
+    most behind the space the row begins with, and what the row ends with at the right all the same. The spaces of words
+    XeTeX writes as one are all recorded where those begin: the last of them alone, which was made after all these words
+    but the last, says what holds for each."""
     kids = list(row.kids)
     first = next((number for number, kid in enumerate(kids) if kid.kind not in ("k", "g")), len(kids))
     begin = [kids.pop(first)] if first < len(kids) and kids[first].kind == "$" else []
