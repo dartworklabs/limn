@@ -185,6 +185,8 @@ def md_cell(v: object, newline: str = " ") -> str:
     str.splitlines() knows becomes newline, so a row is whole for a reader that splits that way too. Every cell goes
     through this function."""
     s = str("" if v is None else v).replace("|", "\\|")
+    if s.isprintable():  # no line end is a printable character, and most cells hold nothing else
+        return s
     return _LINE_END.sub(lambda _end: newline, s)
 
 
