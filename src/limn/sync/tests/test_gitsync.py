@@ -37,6 +37,7 @@ from limn.sync.undo_service import before_merge, undo_merge
 
 from helpers import Base, needs_tex, ps, set_config
 from helpers_authority import post_authority
+from helpers_old_git import old_git
 
 GITSYNC_PY = Path(gitsync.__file__)
 A, B = "a" * 40, "b" * 40
@@ -661,6 +662,17 @@ class RealRepository(unittest.TestCase):
                 self.assertEqual(gitsync.fetch_ahead(d, gitrun.git_until, threading.Event()), delivers)
                 self.assertTrue(3 <= time.monotonic() - began < 20)
         goes_on.touch()
+
+    def test_an_older_git_makes_the_long_fetch_too(self):
+        """git before 2.29 cannot be told to leave FETCH_HEAD alone: it brings the commit in all the same."""
+        d, other = self._clone("c33"), self._clone("c34")
+        (other / "new.tex").write_text("new", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "new"], other)
+        self._run(["git", "push", "--quiet"], other)
+        with old_git():
+            self.assertTrue(gitsync.fetch_ahead(d, gitrun.git_until, threading.Event()))
+        self.assertEqual(self._run(["git", "rev-parse", "@{u}"], d).strip(), self._head(other))
 
     def test_a_server_that_stops_takes_the_long_fetch_along(self):
         """The watch's thread ends as soon as it is told to, not when the fetch it is waiting for does."""

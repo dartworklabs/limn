@@ -31,6 +31,7 @@ from limn.revisions import (
 
 from helpers import extract_js_fn, ps, run_node
 from helpers_access import REPO_OLD, AccessBase, join_revision_workers
+from helpers_old_git import old_git
 
 SNAPSHOT = Path(__file__).resolve().parents[4] / "tests" / "data" / "revision_snapshot.json"
 SIDE = "ms/sec/method.tex"
@@ -982,6 +983,14 @@ class RangeOldSide(RangeRepo):
         code, body = self.call("GET", "/api/revision-diff?" + self.range())
         self.assertEqual((code, body.get("merge_base")), (200, self.sha["dropped"]), body)
         self.pdf_is(200)
+
+    def test_a_range_is_judged_alike_with_an_older_git(self):
+        """git before 2.31 does not know the name of a diff of merges against each parent, by which the files of a merge
+        base are looked for among those the history shows: the range is compared all the same."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        with old_git():
+            code, body = self.call("GET", "/api/revision-diff?" + self.range())
+        self.assertEqual((code, body.get("merge_base")), (200, self.sha["fork"]), body)
 
     def test_a_range_is_judged_at_the_head_its_window_was_read_at(self):
         """HEAD is on a branch that has the dropped text while the history is read, and back: the range is refused then

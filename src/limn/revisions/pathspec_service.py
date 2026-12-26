@@ -158,7 +158,7 @@ def _committed_names(repo: Path, head: str, folders: StateNames) -> tuple[str, .
     """The names under which the commits of head's history hold the state folder (StateNames.folder_of), each once; None
     when git fails or passes a bound. Every commit is read, those of merged lines too, against each parent. A history
     is read once per HEAD."""
-    cmd = ["log", "--full-history", "--diff-merges=separate", "--root", "--no-renames", "--no-show-signature"]
+    cmd = ["log", "--full-history", "-m", "--root", "--no-renames", "--no-show-signature"]
     cmd += ["--format=", "--name-only", "-z", head, "--"]
     cmd += [":(%s)%s" % (magic, like) for magic, like in _like_name(folders, "glob")]
     listed = read_git(cmd, repo, GIT_TIMEOUT, STATE_FOLDER_FILES_MAX)
