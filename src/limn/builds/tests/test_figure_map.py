@@ -157,7 +157,8 @@ REJECTIONS = [
     ("frac with NaN", lambda m: elements0(m)[1].update(frac=[0, 0, float("nan"), 1]), "bad_frac"),
     ("frac with infinity", lambda m: elements0(m)[1].update(frac=[0, 0, float("inf"), 1]), "bad_frac"),
     ("frac left of the page", lambda m: elements0(m)[1].update(frac=[-0.1, 0, 0.5, 0.5]), "bad_frac"),
-    ("frac of zero width", lambda m: elements0(m)[1].update(frac=[0.1, 0.1, 0, 0.5]), "bad_frac"),
+    ("frac of negative width", lambda m: elements0(m)[1].update(frac=[0.1, 0.1, -0.2, 0.5]), "bad_frac"),
+    ("frac of no width and no height", lambda m: elements0(m)[1].update(frac=[0.1, 0.1, 0, 0]), "bad_frac"),
     ("frac past the right edge", lambda m: elements0(m)[1].update(frac=[0.6, 0, 0.5, 0.5]), "bad_frac"),
     ("frac past the bottom edge", lambda m: elements0(m)[1].update(frac=[0, 0.6, 0.5, 0.5]), "bad_frac"),
     (
@@ -335,6 +336,27 @@ class Accepted(unittest.TestCase):
                 refused = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
                 self.assertEqual(refused.reason, "bad_frac")
 
+    def test_a_straight_line_gets_the_thickness_it_is_drawn_with(self):
+        """The box a browser or matplotlib gives an axis line has no height. It is kept as a box of LINE_THICKNESS around
+        the line, on the page also where the line runs along its edge, and a drag along it chooses it."""
+        t = figmap.LINE_THICKNESS
+        for given, kept in (
+            ([0.1, 0.5, 0.8, 0], (0.1, 0.5 - t / 2, 0.8, t)),
+            ([0.3, 0.1, 0, 0.8], (0.3 - t / 2, 0.1, t, 0.8)),
+            ([0, 0, 1, 0], (0.0, 0.0, 1.0, t)),
+            ([0.1, 1, 0.8, 0], (0.1, 1 - t, 0.8, t)),
+        ):
+            with self.subTest(given=given):
+                got = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+                self.assertIsInstance(got, FigureMap, got)
+                box = got.page(1).elements[1].frac
+                for value, want in zip(box, kept, strict=True):
+                    self.assertAlmostEqual(value, want, places=12)
+                self.assertEqual(parse_frac(list(box)), box)
+                x, y, w, h = box
+                around = (max(0, x - 0.004), max(0, y - 0.004), min(1, w + 0.008), min(1, h + 0.008))
+                self.assertEqual(figmap.pick_element(got.page(1), around).chosen.id, "B2/calendar")
+
     def test_a_map_without_pages_is_a_map(self):
         """An empty page list is accepted; every lookup answers None."""
         got = parse(changed(lambda m: m.update(pages=[])))
@@ -445,12 +467,12 @@ class Rejected(unittest.TestCase):
 
     def test_the_detail_says_where_the_rule_broke(self):
         """The detail starts with the path into the map, so a producer can find the element."""
-        got = parse(changed(lambda m: elements0(m)[1].update(frac=[0.1, 0.1, 0, 0.5])))
+        got = parse(changed(lambda m: elements0(m)[1].update(frac=[0.1, 0.1, 0, 0])))
         self.assertTrue(got.detail.startswith("pages[0].elements[1].frac"), got.detail)
 
     def test_the_detail_names_the_element_whose_rule_broke(self):
         """An index into a generated map tells its author little: the id says which element to look at."""
-        for change in ({"frac": [0.1, 0.1, 0, 0.5]}, {"src": {"file": "/etc/x", "lo": 1, "hi": 1}}, {"label": 7}):
+        for change in ({"frac": [0.1, 0.1, 0, 0]}, {"src": {"file": "/etc/x", "lo": 1, "hi": 1}}, {"label": 7}):
             with self.subTest(change=change):
                 got = parse(changed(lambda m, change=change: elements0(m)[2].update(change)))
                 self.assertTrue(got.detail.endswith("(element 'B2/calendar/m07')"), got.detail)

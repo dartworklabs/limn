@@ -39,6 +39,9 @@ MAP_MAX_DEPTH = 64  # ids from a page's root down to an element, both counted: a
 Frac: TypeAlias = tuple[float, float, float, float]  # x, y, w, h; top-left origin; page fractions
 
 FRAC_EPS = 1e-6  # how far past a page edge a producer's float rounding may put x, y, x + w or y + h
+# The width or height given to a box that has none: an axis, a grid line or a threshold is a line without an extent to the
+# program that drew it, and has a stroke on the page. About a pixel on a phone, and far below PICK_MIN_SIDE.
+LINE_THICKNESS = 0.001
 FULL_PAGE: Frac = (0.0, 0.0, 1.0, 1.0)  # the root element's box: the whole page
 DETAIL_TEXT_MAX = 80  # how much of the map's own text a rejection's detail quotes
 _HEX = frozenset("0123456789abcdef")
@@ -369,15 +372,26 @@ def _frac(v: object, where: str) -> Frac | MapRejected:
     """[x, y, w, h] as page fractions with the origin at the top left, or bad_frac: four finite JSON numbers
     (limn.platform.values.is_finite_num) of a box with an area whose four edges lie on the page, each at most FRAC_EPS
     past it. A left or top edge past it is put on it, the opposite edge staying where it is: what a pin stores starts
-    at 0 (limn.pins.editing.location.parse_frac)."""
+    at 0 (limn.pins.editing.location.parse_frac). A box without a width or without a height, but not without both, is
+    a straight line and gets LINE_THICKNESS there (_stroke)."""
     if not (isinstance(v, list) and len(v) == 4 and all(is_finite_num(n) for n in v)):
         return MapRejected("bad_frac", "%s must be four finite numbers" % where)
     x, y, w, h = float(v[0]), float(v[1]), float(v[2]), float(v[3])
     left, top = max(0.0, x), max(0.0, y)
     on_page = x >= -FRAC_EPS and y >= -FRAC_EPS and x + w <= 1 + FRAC_EPS and y + h <= 1 + FRAC_EPS
-    if not on_page or w <= 0 or h <= 0 or x + w <= 0 or y + h <= 0:
+    if not on_page or w < 0 or h < 0 or w + h <= 0 or x + w < 0 or y + h < 0:
         return MapRejected("bad_frac", "%s = [%g, %g, %g, %g] is not a box on the page" % (where, x, y, w, h))
-    return left, top, w if left == x else x + w - left, h if top == y else y + h - top
+    left, width = _stroke(left, w if left == x else x + w - left)
+    top, height = _stroke(top, h if top == y else y + h - top)
+    return left, top, width, height
+
+
+def _stroke(start: float, extent: float) -> tuple[float, float]:
+    """One axis of a box, unchanged when it has an extent; else LINE_THICKNESS around start, moved onto the page where
+    the line runs along its edge."""
+    if extent > 0:
+        return start, extent
+    return min(max(0.0, start - LINE_THICKNESS / 2), 1.0 - LINE_THICKNESS), LINE_THICKNESS
 
 
 def _source(v: object, where: str) -> SourceRef | None | MapRejected:
