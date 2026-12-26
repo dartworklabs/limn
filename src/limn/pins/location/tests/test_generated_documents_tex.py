@@ -346,6 +346,23 @@ The heat model of the wall is simple.
 """)
         self.assert_from(page, "Heat model", {6}, nth=2)
 
+    @needs_tex("pdflatex", "pdftotext")
+    def test_a_text_printed_letter_by_letter_is_not_said_to_be_of_the_heading_above(self) -> None:
+        """Letters set apart are single words to pdftotext, which the source holds nowhere. Each is of the paragraph or of
+        what the \\section prints: both are answered, not the heading alone."""
+        page = answers(r"""\documentclass{article}
+\font\body=cmr10 \letterspacefont\apart\body 100
+\begin{document}
+\section{flow this first wall}
+
+\apart between temperature first grows this air study we results insulation grows energy use flow
+\end{document}
+""")
+        letters = [lines for text, lines in page if len(text) == 1 and text.isalpha()]
+        if len(letters) < 10:
+            self.skipTest("this pdftotext puts letters that are set apart together")
+        self.assertEqual([lines for lines in letters if 6 not in lines], [])
+
     @pytest.mark.xfail(
         strict=True, raises=AssertionError, reason="a number that stands alone in its row is taken for one TeX counted"
     )

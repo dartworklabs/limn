@@ -10,7 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import chain, pairwise
+from itertools import chain, pairwise, zip_longest
 from typing import TypeAlias
 
 from limn.platform.page_nodes import WordLines
@@ -471,6 +471,8 @@ class Laying:
         self._lists: dict[
             int, set[int]
         ] = {}  # by row, the lists of the page that a text with a word laid in it may be of
+        self._is_legible: bool = True  # whether the page gives the words as the source has them (_weigh)
+        self._in_pieces: bool = False  # and whether most of them are a letter or two
 
     def _settle(self, claims: Mapping[int, int]) -> None:
         """Tell the runs by what each text may be."""
@@ -886,11 +888,12 @@ class Laying:
                 for first, last in loose:
                     self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
         self._lengthen(laid, apart)
+        self._weigh(laid)
         atoms = self._order.atoms
-        spans = [None if apart[number] else self._span(runs) for number, runs in enumerate(laid)]
+        spans = [None if apart[number] or self._in_pieces else self._span(runs) for number, runs in enumerate(laid)]
         for number, (runs, (before, after)) in enumerate(zip(laid, _around(spans), strict=True)):
             held = [atom for run in runs for atom in run]
-            if number in self._unsure or (held and self._words[number].counts):
+            if number in self._unsure or (held and (self._words[number].counts or self._in_pieces)):
                 at = {self._order.atoms.written[atom] for atom in held}.union(
                     self._inside(self._words[number], None, None)
                 )
@@ -906,10 +909,29 @@ class Laying:
                 at = {written[atom] for atom in self._unwritten[number]}
                 taken = {atom for runs in laid for run in runs for atom in run} if self._is_referred(number) else ()
                 at.update(self._out_of_turn(self._words[number], taken))
+                if not self._is_legible:  # a letter of a word the source holds, as likely as what the command prints
+                    at.update(self._inside(self._words[number], before, after))
                 yield WordLines(self._order.named(sorted(at)), "between")
             else:
                 # Between the words around it that the source holds in its order.
                 yield WordLines(self._order.named(self._inside(self._words[number], before, after)), "between")
+
+    def _weigh(self, laid: Sequence[Sequence[Sequence[int]]]) -> None:
+        """Tell whether the page gives the unit's words as the source has them: it holds half of a text's weight. It does
+        not of one whose font does not name its letters or that is printed letter by letter. Such a text tells nothing by
+        what it does not hold; and where most of its words are a letter or two (`_in_pieces`), a word it holds may be
+        anywhere it is written, for none beside it says where. One lighter than SOLID_WEIGHT_MIN may as well be what a
+        command prints."""
+        weights = [
+            (weight_of(run), bool(atoms))
+            for word, runs in zip(self._words, laid, strict=True)
+            for run, atoms in zip_longest(runs_in(word.text), runs, fillvalue="")
+            if not run.isdigit()
+        ]
+        printed = sum(weight for weight, _ in weights)
+        self._is_legible = printed < SOLID_WEIGHT_MIN or 2 * sum(weight for weight, held in weights if held) >= printed
+        pieces = sum(weight <= LONE_WEIGHT_MAX for weight, _ in weights)
+        self._in_pieces = not self._is_legible and 2 * pieces > len(weights)
 
     def _named(self, atoms: Iterable[int]) -> tuple[tuple[int, int], ...]:
         """The input and the line that each of atoms is written on, each once."""
@@ -1123,7 +1145,8 @@ class Laying:
     def _inside(self, word: PlacedWord, before: int | None, after: int | None) -> list[int]:
         """The places of word's window that it may have come from, from the atom `before` to `after`: those that print
         something in a list of the page that its row may be of and, for a number or a name no line holds, those of the
-        commands that print one, which may be what prints the word beside it too."""
+        commands that print one, which may be what prints the word beside it too. In a text the page does not give as the
+        source has it (_weigh) any word is one no line holds, and may be of every place."""
         places = self._order.atoms.places
         first = word.window.first if before is None else max(word.window.first, places[before])
         last = word.window.last if after is None else min(word.window.last, places[after])
@@ -1141,7 +1164,7 @@ class Laying:
             )
             unknown = [atom for atom in inner if not self._order.atoms.texts[atom]]
             unknown = [atom for atom in unknown if homes[atom] in lists] or unknown
-            if unknown:
+            if unknown and self._is_legible:
                 return sorted({*written, *(places[atom] for atom in unknown)})
         if written:
             return written
