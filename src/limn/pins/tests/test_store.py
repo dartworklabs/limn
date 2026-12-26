@@ -149,10 +149,10 @@ class WriteOrderTest(StoreBase):
         order = []
         real = store.atomic_write
 
-        def spy(path, text, mode=None):
+        def spy(path, text, **how):
             """Records which file was replaced, then replaces it."""
             order.append(path.name)
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=spy):
             self.store.transact(self.add(1))
@@ -666,10 +666,10 @@ class WriteLinkTest(StoreBase):
         order = []
         real = store.atomic_write
 
-        def spy(path, text, mode=None):
+        def spy(path, text, **how):
             """Records which file was replaced, then replaces it."""
             order.append(path.name)
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=spy):
             self.assertIsNone(self.store.write_link(self.LINKS, None, self.md))
@@ -695,11 +695,11 @@ class WriteLinkTest(StoreBase):
         """When pins.md cannot be replaced the new link stands and the answer is PinsMdNotWritten."""
         real = store.atomic_write
 
-        def fail_md(path, text, mode=None):
+        def fail_md(path, text, **how):
             """Replaces pairs.json; refuses pins.md."""
             if path.name == "pins.md":
                 raise OSError("disk full")
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=fail_md):
             answer = self.store.write_link(self.LINKS, None, self.md)
