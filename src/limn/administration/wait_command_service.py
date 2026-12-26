@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from ipaddress import ip_address
 from urllib.parse import SplitResult, urlsplit
 
+from limn.administration.answer_output_service import hand_over
 from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get
 from limn.administration.private_token_store import (
     NoTokenFile,
@@ -32,6 +33,7 @@ from limn.administration.wait_service import (
     wait_for_pins,
 )
 from limn.administration.wait_values import Ready
+from limn.platform.text import one_reason
 
 TIMED_OUT = 3
 # Is every socket listening on this port this account's? (own_listener in instances.sh)
@@ -224,7 +226,7 @@ def _pins_md(now: str | Gone, at_first: str | Gone) -> str:
 
 def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
     """`limn wait` -> exit status (EXITS). ValueError for an address or a config that cannot be used, and the refusal
-    of instance_config_store for an unknown instance."""
+    of instance_config_store for an unknown instance or a result that nobody got."""
     options = parse_wait(argv)
     if options.url is not None:
         target = url_target(options.url, os.environ.get("LIMN_TOKEN"), own_listener)
@@ -257,5 +259,8 @@ def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
     if options.json:
         text = json.dumps(wire)
     if text:
-        print(text)
+        try:
+            hand_over(text)
+        except OSError as lost:
+            raise CliError("the result could not be printed: %s" % one_reason(lost)) from lost
     return status

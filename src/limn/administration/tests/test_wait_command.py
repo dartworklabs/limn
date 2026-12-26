@@ -243,6 +243,28 @@ def test_an_instance_is_followed_to_another_port_and_missed_when_it_is_removed(i
     assert "limn list" in gone.why
 
 
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_a_result_nobody_gets_is_a_failure_with_a_reason(instance, options):
+    """Status 0 would say that the numbers were told; Python's own 120 is in no table of exit statuses."""
+    instance.start()
+    instance.call("POST", "/api/pin", {"file": "notes.md", "lo": 3, "hi": 3, "note": "Which line?"})
+    reader, writer = os.pipe()
+    os.close(reader)
+    lost = subprocess.run(
+        [sys.executable, "-m", "limn", "wait", "paper", "--quiet", "0", "--timeout", "0", *options],
+        stdout=writer,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+        env=instance.environment(),
+        check=False,
+    )
+    os.close(writer)
+    assert lost.returncode == 1
+    assert "the result could not be printed" in lost.stderr
+    assert "Exception ignored" not in lost.stderr
+
+
 def test_a_missing_bash_is_named_and_not_taken_for_another_accounts_server(instance, tmp_path):
     """Without bash nobody can tell whose the port is: the message names bash, and the token is not sent."""
     instance.start()
