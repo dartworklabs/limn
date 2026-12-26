@@ -17,6 +17,8 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 
 서버는 Python 3.10 이상의 표준 라이브러리만 쓴다. 외부 패키지, CDN, 빌드 단계가 없다. 뷰어가 PDF를 벡터로 그릴 때 쓰는 PDF.js는 패키지 안 `src/limn/vendor/pdfjs/`에, 인터페이스 글꼴 Pretendard는 `src/limn/vendor/pretendard/`에 담겨 기본으로 제공된다. 그래서 가상환경 없이 시스템 Python 3.10으로도 돈다. 3.10은 하한이다. 3.9 이하는 `server.py`가 가져오는 `limn.*` 모듈(`match` 문, `typing.TypeAlias`)을 읽지 못해 시작하자마자 `ImportError`나 `SyntaxError`로 멈춘다. macOS의 `/usr/bin/python3`이 3.9다.
 
+로캘의 인코딩이 UTF-8이 아니면(`ko_KR.EUC-KR`, `en_US.ISO-8859-1`) `limn`과 서버는 시작할 때 자신을 Python의 UTF-8 모드로 다시 실행한다. 원고와 파일 이름, 로그가 UTF-8이라서, 그대로 두면 이름이 다른 글자로 읽히고 로캘에 없는 글자를 찍는 순간 서버가 끝난다. `PYTHONUTF8`을 직접 정했으면 그 값을 따른다. 실행 정본은 [`platform/utf8_mode.py`](../../src/limn/platform/utf8_mode.py)다.
+
 재빌드에는 외부 도구가 필요하다.
 
 - `latexmk`
@@ -24,6 +26,17 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 - `pdftoppm`·`pdfinfo` (poppler의 같은 패키지)
 - `pdftotext`
 - `rsync` (있으면 쓴다)
+
+실제로 써 본 가장 낮은 판은 Ubuntu 20.04의 것이다. Git 2.25.1, Poppler 0.86.1, latexmk 4.67, TeX Live 2019다. 더 낮은 판을 막지는 않는다. 배포판의 도구만으로 원고를 빌드하고, 고르고, 핀을 달고, 이력을 읽는 것까지 된 곳은 다음과 같다.
+
+| 배포판 | 패키지 |
+| --- | --- |
+| Debian 11·12, Ubuntu 20.04·24.04 | `git latexmk texlive-latex-extra poppler-utils` |
+| Fedora | `git latexmk texlive-synctex texlive-collection-latexrecommended texlive-collection-fontsrecommended poppler-utils` |
+| Arch | `git texlive-basic texlive-latex texlive-latexextra texlive-fontsrecommended texlive-binextra poppler` |
+| Alpine | `git bash texlive-full poppler-utils` |
+
+Fedora에서는 `synctex` 명령이 TeX 패키지와 따로 있다. 이 명령이 없으면 고른 자리의 줄은 찾지만 쪽 위에 표시가 나오지 않으며, 서버가 시작할 때 그렇게 알린다. Limn의 명령 가운데 `limn wait`와 인스턴스 명령은 `bash`를 쓰는데 Alpine에는 처음부터 있지 않다.
 
 LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX). HWP와 Word 문서를 그리는 도구도 같은 식으로 컨테이너에서 돈다. 원본 없는 PDF와 그림, Typst 문서에 드는 Poppler도 그렇다([build-sync.md](build-sync.md) §HWP·Word 문서).
 

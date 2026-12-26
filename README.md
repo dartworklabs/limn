@@ -74,6 +74,10 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 These packages build with `pdflatex`. If your manuscript uses another engine, install that too. Then open a new
 terminal so the shell finds `uv`.
 
+Ubuntu 20.04 and Debian 11 are the oldest systems Limn has been tried on, with their own Git 2.25, Poppler 0.86,
+latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in the
+[operations chapter](docs/handbook/operations.md#요구-환경) (in Korean).
+
 ### Install Limn
 
 ```bash

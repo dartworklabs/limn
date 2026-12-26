@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
+import pytest
+
 from limn.builds import (
     build_history_parse,
     build_history_store,
@@ -107,11 +109,13 @@ class WarmDoc:
 # (none when LIMN_TEST_RECORDER=off), and $LIMN_TEST_FDB as its .fdb_latexmk and $LIMN_TEST_BLG as a .blg when set;
 # LIMN_TEST_LATEXMK=nopdf writes nothing and fails. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
 # is a link to that one afterwards, and with $LIMN_TEST_LINKED that output is a link into $LIMN_TEST_FOLDER_OF_LINKED.
+# With $LIMN_TEST_IDLE a warm run without -g compiles nothing and prints that.
 FAKE_LATEXMK = """#!/bin/sh
-for a; do main=$a; done
+for a; do [ "$a" = -g ] && forced=1; main=$a; done
 stem=${main%.tex}
 if [ -f "$stem.aux" ]; then echo warm >> "$LIMN_TEST_CALLS"; else echo cold >> "$LIMN_TEST_CALLS"; fi
 [ "$LIMN_TEST_LATEXMK" = nopdf ] && exit 12
+if [ -n "$LIMN_TEST_IDLE" ] && [ -z "$forced" ] && [ -f "$stem.aux" ]; then echo "$LIMN_TEST_IDLE"; exit 0; fi
 cp "$main" "$stem.pdf"
 printf 'synctex' > "$stem.synctex.gz"
 : > "$stem.log"
@@ -155,6 +159,7 @@ def stand_ins(case: unittest.TestCase, root: Path) -> Path:
             "LIMN_TEST_BLG": "",
             "LIMN_TEST_FOLDER": "",
             "LIMN_TEST_LINKED": "",
+            "LIMN_TEST_IDLE": "",
         },
     )
     env.start()
@@ -238,6 +243,8 @@ class KeptPaths(unittest.TestCase):
             with self.subTest(found):
                 self.assertFalse(warm.main_targets(found, "main", steps))
         self.assertTrue(warm.main_targets("main.pdf", "main", NO_FILES))
+        self.assertTrue(warm.main_targets("main.pdf, main.synctex.gz", "main", NO_FILES), "latexmk 4.90")
+        self.assertFalse(warm.main_targets("build/main.pdf, build/main.synctex.gz", "main", NO_FILES))
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", NO_FILES), "no main.xdv: not a step")
         jobname = {"main.xdv", "main.xdv main.pdf"}.__contains__
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", jobname), "one file of that whole name")
@@ -516,7 +523,7 @@ class EngineLine(unittest.TestCase):
             D.out.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
                 for line, switches in (
-                    ("xelatex", ("-pdfxe", "-xdv-")),
+                    ("xelatex", ("-pdfxe", "-e", "$xdv_mode = 0;")),
                     ("lualatex", ("-pdflua",)),
                     ("pdflatex", ("-pdf",)),
                     (None, ("-pdf",)),
@@ -740,6 +747,23 @@ class Warm(unittest.TestCase):
         self.assertNotIn("PRIVATE", repr(result) + json.dumps(document_store.state_snapshot(self.D)))
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
         self.assertEqual(self.page_dirs(), [])
+
+    def test_a_run_that_compiled_nothing_ends_in_pages_with_every_latexmk(self):
+        """A rebuild that only changes the dpi: latexmk 4.87 and 4.90 vouch for the PDF in the copy, each in its own words.
+        4.67 (Ubuntu 20.04) names no target, and words nobody knows yet name none either: latexmk is then asked to
+        compile, and the build ends well too."""
+        self.assertIsInstance(self.tracked(), BuildOk)
+        for dpi, targets, runs in (
+            (80, "main.pdf", 1),
+            (90, "main.pdf, main.synctex.gz", 1),
+            (100, "", 2),
+            (110, "main.pdf and more", 2),
+        ):
+            with self.subTest(targets):
+                self.calls.unlink()
+                said = f"Latexmk: All targets ({targets}) are up-to-date"
+                self.assertIsInstance(self.tracked(dpi=dpi, LIMN_TEST_IDLE=said), BuildOk)
+                self.assertEqual(self.latexmk_runs(), ["warm"] * runs)
 
     def test_a_run_folder_that_became_a_link_gives_no_output_and_loses_no_file(self):
         """What latexmk left is taken from the build copy alone: a latexmkrc that puts a link to another folder in the
@@ -1110,6 +1134,44 @@ ENGINE_DOC = r"""\documentclass{article}
 \ifdefined\XeTeXversion ENGINEXETEX\else\ifdefined\directlua ENGINELUATEX\else ENGINEPDFTEX\fi\fi
 \end{document}
 """
+
+
+# How latexmk 4.67 (Ubuntu 20.04; 4.70 of Debian 11 alike) reads its rc files: it imports no abs_path, and puts the file of
+# LATEXMKRCSYS last in the list of system files. Prints $pdf_mode, and "again" when that file is read a second time.
+OLD_LATEXMK = r"""
+use FileHandle; use Cwd;
+$My_name = 'Latexmk'; $auto_rc_use = 1; $pdf_mode = 0; $HOME = ''; $XDG_CONFIG_HOME = '';
+@rc_system_files = ('/nowhere/LatexMk');
+sub read_first_rc_file_in_list { foreach my $rc_file (@_) { if ( -e $rc_file ) { process_rc_file($rc_file); return; } } }
+sub process_rc_file {
+    my $rc_file = $_[0];
+    if ( $rc_file eq $ARGV[0] && $limn_reads++ ) { print "again "; return 0; }
+    my $RCH = new FileHandle; open $RCH, "<$rc_file"; { local $/; eval <$RCH>; } close $RCH;
+    if ($@) { die "Initialization file gave an error: $@"; }
+    return 0;
+}
+push @rc_system_files, $ENV{LATEXMKRCSYS};
+process_rc_file( $ENV{LATEXMKRCSYS} );
+print $pdf_mode;
+"""
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="needs perl")
+def test_limns_rc_reads_the_manuscripts_rc_with_an_older_latexmk(tmp_path):
+    """With latexmk 4.67 and 4.70 a manuscript that holds a latexmkrc builds with the engine it chooses: Limn's system rc
+    needs no routine they lack, and does not read itself where the machine has no system rc."""
+    (tmp_path / ".latexmkrc").write_text("$pdf_mode = 5;\n", encoding="utf-8")
+    (tmp_path / "latexmk").write_text(OLD_LATEXMK, encoding="utf-8")
+    rc = str(latexmk_service.ENGINE_RC_FILE)
+    ran = subprocess.run(
+        ["perl", "latexmk", rc],
+        cwd=tmp_path,
+        env=os.environ | {"LATEXMKRCSYS": rc},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (ran.stdout, ran.returncode) == ("5", 0), ran.stderr
 
 
 class WarmWithLatexmk(unittest.TestCase):

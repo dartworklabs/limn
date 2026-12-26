@@ -27,6 +27,8 @@ from limn.pins.pairing.model import LagRow
 from limn.pins.pairing.reading_service import ReadDoc, file_blocks, read_document
 from limn.pins.pairing.tests.cases import PARSER, doc
 
+from helpers_old_git import old_git
+
 KR_BLOCKS = [
     "\\section{서론}\\label{s:intro}",
     "첫 문단은 \\cite{k1} 을 따른다.\n둘째 줄은 값 7 을 말한다.",
@@ -632,6 +634,23 @@ class LagPaths(unittest.TestCase):
         self.assertEqual(rows[0].source.ranges[0].file, "kr.tex")
         computed = repo.lag()
         self.assertEqual(computed.repo and computed.repo.prefix, "paper/")
+
+    def test_an_older_git_names_the_same_folders(self):
+        """git before 2.31 has no way to be asked for absolute paths: what it names relative to the manuscript folder is
+        the same folder - for one below the top and for a linked worktree - and the pair keeps its list."""
+        repo = Repo(Path(self.tmp.name) / "repo", sub="paper")
+        repo.write(kr(), en())
+        repo.commit()
+        linked = Path(self.tmp.name) / "linked"
+        repo.git("worktree", "add", "-q", "-b", "side", str(linked))
+        roots = (repo.root, repo.top, linked / "paper")
+        newer = [git_queries.repository(root, Budget()) for root in roots]
+        with old_git():
+            self.assertEqual([git_queries.repository(root, Budget()) for root in roots], newer)
+        for found in newer:
+            assert isinstance(found, git_queries.Repository), found
+            self.assertTrue(found.git_dir.is_absolute() and (found.git_dir / "HEAD").is_file(), found)
+            self.assertTrue((found.common_dir / "refs").is_dir(), found)
 
     def test_a_folder_name_with_a_line_separator_is_a_repository(self):
         """git names the folders one to a line, and only LF ends a line: U+2028 in a folder's name does not cut the top

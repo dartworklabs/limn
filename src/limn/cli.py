@@ -13,6 +13,7 @@ from pathlib import Path
 from limn import __version__
 from limn.administration import command_help
 from limn.platform.text import one_reason
+from limn.platform.utf8_mode import enter_utf8_mode
 
 HERE = Path(__file__).resolve().parent
 
@@ -64,13 +65,16 @@ def limn_bin() -> str:
 def instances_env() -> dict[str, str]:
     """The environment instances.sh runs in: the caller's, plus where this install keeps its interpreter, server,
     unit template and limn executable (LIMN_PYTHON, LIMN_SERVER, LIMN_UNIT_TEMPLATE, LIMN_BIN; a value the caller
-    already set wins), and LIMN_VERSION, which is always this package's version."""
+    already set wins), and LIMN_VERSION, which is always this package's version. The Python programs it starts read and
+    write UTF-8 as this one does (enter_utf8_mode)."""
     env = dict(os.environ)
     env.setdefault("LIMN_PYTHON", sys.executable)
     env.setdefault("LIMN_SERVER", str(HERE / "server.py"))
     env.setdefault("LIMN_UNIT_TEMPLATE", str(HERE / "administration" / "systemd" / "limn@.service"))
     env.setdefault("LIMN_BIN", limn_bin())
     env["LIMN_VERSION"] = __version__
+    if sys.flags.utf8_mode:
+        env.setdefault("PYTHONUTF8", "1")
     return env
 
 
@@ -97,6 +101,16 @@ def own_listener(port: int) -> bool:
     return asked.returncode == 0
 
 
+def own_listener_for_token(port: int) -> bool:
+    """own_listener for a command that has a token to send. Without bash nobody can tell whose the port is: a CliError says
+    so, since "not this account's" would send a person after another account."""
+    from limn.administration import CliError
+
+    if shutil.which("bash") is None:
+        raise CliError("bash is required to see whose server listens on port %d, so the token was not sent" % port)
+    return own_listener(port)
+
+
 def state_check(state: Path) -> list[str]:
     """What is wrong with a state folder, as lines for a person; none when nothing is. `limn status` prints them
     (instance_inspection.sh)."""
@@ -111,7 +125,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
     anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line is wrong. Ctrl+C
-    ends serve and wait with status 130."""
+    ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8 mode."""
+    if argv is None:
+        enter_utf8_mode()
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
@@ -178,7 +194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from limn.administration import CliError, cmd_wait
 
         try:
-            return cmd_wait(args[1:], own_listener)
+            return cmd_wait(args[1:], own_listener_for_token)
         except (CliError, ValueError, OSError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1

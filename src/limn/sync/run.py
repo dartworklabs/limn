@@ -70,6 +70,7 @@ MERGE_LIMIT_S = 600
 # The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
 # pull meanwhile must not take the pack it is receiving for one given up.
 FETCH_AHEAD_LIMIT_S = 600
+GIT_USAGE = 129  # git's exit status for an option it does not know
 # How long that fetch may say nothing, in seconds. git reports every second in which something arrives, so this one hangs
 # on a line that is gone - a laptop on another network - and the watch would look at nothing until its time is up.
 FETCH_SILENCE_S = 60
@@ -232,11 +233,15 @@ def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
     True when it got through; the next pull then finds the commits in the repository. A build's or a
     close's pull may run meanwhile: when both fetches bring the same commit, git lets one of them write the tracking
     ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
-    from it (fetched_no_upstream)."""
-    fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules", "--no-write-fetch-head"]
-    return (
-        git(stop, ["-C", str(manuscript), *NO_TIDYING, *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
-    )
+    from it (fetched_no_upstream). A git before 2.29 does not know that option, says so at once and is asked without it:
+    a pull that reads the record while it is being written says no_upstream, for that one round."""
+    fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules"]
+    for unrecorded in (["--no-write-fetch-head"], []):
+        words = ["-C", str(manuscript), *NO_TIDYING, *fetch, *unrecorded]
+        code = git(stop, words, manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S)
+        if code != GIT_USAGE:
+            break
+    return code == 0
 
 
 def fetched_no_upstream(git: Git, root: str) -> bool:

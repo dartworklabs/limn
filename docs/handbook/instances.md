@@ -715,7 +715,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 
 `XDG_CONFIG_HOME`이 없으면 `~/.config`, `XDG_DATA_HOME`이 없으면 `~/.local/share`를 쓴다.
 
-인스턴스 관리자 스크립트는 GNU(Linux)와 BSD(macOS) 명령 모두에서 돈다. `stat`은 두 형식을 차례로 쓰고, `timeout`이 없으면(macOS 기본) `gtimeout`이나 `perl`로 `limn update`의 원격 태그 읽기를 끊는다. macOS의 `/bin/bash` 3.2에서도 돈다. 유닛은 systemd 사용자 유닛이므로 상시 인스턴스는 Linux용이다. CI의 macOS 작업이 이 이식성을 확인한다([verification.md](verification.md) §2).
+인스턴스 관리자 스크립트는 GNU(Linux)와 BSD(macOS) 명령 모두에서 돈다. `stat`은 두 형식을 차례로 쓰고, `timeout`이 없으면(macOS 기본) `gtimeout`이나 `perl`로 `limn update`의 원격 태그 읽기를 끊는다. macOS의 `/bin/bash` 3.2에서도 돈다. BusyBox(Alpine)의 `flock`에는 `-w`가 없으므로 잠금은 `flock -n`을 되풀이해 기다린다. 확장자의 대소문자는 로캘과 무관하게 접는다(튀르키예어 로캘에서 `I`의 소문자는 `i`가 아니다). 유닛은 systemd 사용자 유닛이므로 상시 인스턴스는 Linux용이다. 이 계정에 systemd 사용자 관리자가 없으면(`systemctl`이 없거나 `systemctl --user`가 답하지 않는 컨테이너·`su` 세션) `limn add`와 `limn start`는 설정과 포트를 남기기 전에 그 이유와 `limn serve`를 한 줄로 알리고 멈춘다. `limn add --no-start`는 설정만 쓰므로 그대로 된다. CI의 macOS 작업이 이 이식성을 확인한다([verification.md](verification.md) §2).
 
 ## 예전 설치에서 옮겨 오기
 

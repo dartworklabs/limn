@@ -73,6 +73,10 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 이 패키지들은 `pdflatex`로 빌드합니다. 원고가 다른 엔진을 쓰면 그 엔진도 설치합니다. 설치가 끝나면 셸이 `uv`를 찾도록
 새 터미널을 엽니다.
 
+Limn을 실제로 써 본 가장 오래된 시스템은 Ubuntu 20.04와 Debian 11입니다. 배포판에 들어 있는 Git 2.25, Poppler 0.86,
+latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 패키지는
+[운영 문서](docs/handbook/operations.md#요구-환경)에 있습니다.
+
 ### Limn 설치
 
 ```bash

@@ -17,6 +17,7 @@ from limn.runtime.documents import Doc
 from helpers import ps, req, split_resp
 from helpers_access import AccessBase, talk_to, token_create, token_revoke
 from helpers_folder_names import another_name
+from helpers_old_git import old_git
 
 A = b'<svg xmlns="http://www.w3.org/2000/svg"><title>A</title></svg>'
 B = A.replace(b">A<", b">B<")
@@ -312,6 +313,26 @@ class RevisionImages(AccessBase):
         self.assertEqual(sorted(pictures), sorted(expected))
         self.assertNotIn("images_limited", body)
         self.assertEqual(asked.call_count, 1)
+
+    def test_an_older_git_lists_the_same_picture_changes(self):
+        """git before 2.31 cannot be asked for the changes against a merge's first parent alone by their name. A merge of
+        a branch with a new picture is a row there too, and one that kept main's picture is none."""
+        for name, picture, how in (("taken", B, "theirs"), ("kept", A, "ours")):
+            self.git("checkout", "-qb", name)
+            self.pic.write_bytes(picture + name.encode())
+            self.commit("picture on " + name)
+            self.git("checkout", "-q", "main")
+            self.pic.write_bytes(A + b"main " + name.encode())
+            self.commit("picture on main before " + name)
+            self.git("merge", "-q", "--no-ff", "-X", how, "-m", "merge " + name, name)
+        head = self.git("rev-parse", "HEAD")
+        listed = self.read("revisions", extra="&limit=50")[1]
+        self.assertIn("merge taken", [row["subject"] for row in listed["revisions"] if row.get("images_only")])
+        self.assertNotIn("merge kept", [row["subject"] for row in listed["revisions"]])
+        self.git("commit", "-q", "--amend", "-m", "merge kept, said anew")  # the list is read again when HEAD moves
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
+        with old_git():
+            self.assertEqual(self.read("revisions", extra="&limit=50")[1], listed)
 
     def test_a_message_past_every_bound_takes_no_picture_change_away(self):
         """Which commits changed a picture is read without a word of theirs. A message longer than all that is read of

@@ -160,6 +160,29 @@ chk "add does not wait for a tailscaled that never answers, and says what it doe
     "[[ $rc -eq 0 && -f '$T/src/asks-t.env' ]] && grep -q 'warning: tailscale does not answer' <<< \"\$out\""
 "$PV" remove asks-t > /dev/null 2>&1
 
+echo "── 2b. an account without a systemd user service manager ──"
+mkdir -p "$T/nosystemd"
+cat > "$T/nosystemd/systemctl" << 'STUB'
+#!/bin/sh
+echo "Failed to connect to bus: No medium found" >&2
+exit 1
+STUB
+chmod +x "$T/nosystemd/systemctl"
+cp "$LIMN_LEDGER" "$T/ledger.before"
+out=$(PATH="$T/nosystemd:$PATH" "$PV" add nosd-t --manuscript "$ms" 2>&1)
+rc=$?
+chk "add says in one line that there is no service manager, why, and what to run instead" \
+    "[[ $rc -eq 1 && \$(wc -l <<< \"\$out\") -eq 1 ]] && grep -q 'systemd user service.*No medium found.*limn serve' <<< \"\$out\""
+chk "...and leaves no config and no port behind" \
+    "[[ ! -e '$T/src/nosd-t.env' && ! -e '$T/config/nosd-t.env' ]] && cmp -s '$LIMN_LEDGER' '$T/ledger.before'"
+PATH="$T/nosystemd:$PATH" "$PV" add nosd-t --manuscript "$ms" --no-start > /dev/null 2>&1
+rc=$?
+chk "add --no-start still writes the config there" "[[ $rc -eq 0 && -f '$T/src/nosd-t.env' ]]"
+out=$(PATH="$T/nosystemd:$PATH" "$PV" start nosd-t 2>&1)
+rc=$?
+chk "start says the same" "[[ $rc -eq 1 && \$(wc -l <<< \"\$out\") -eq 1 ]] && grep -q 'systemd user service.*limn serve' <<< \"\$out\""
+"$PV" remove nosd-t > /dev/null 2>&1
+
 echo "── 3. run: arguments from the config ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-a 2> "$T/run.err")
 chk "run execs the packaged server with the interpreter that runs limn" "[[ \$(sed -n 1p <<< \"\$argv\") == '$PY' && \$(sed -n 2p <<< \"\$argv\") == '$ROOT/src/limn/server.py' ]]"

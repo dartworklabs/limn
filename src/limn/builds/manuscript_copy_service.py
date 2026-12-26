@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -49,14 +50,29 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, the copy hits
     an OS error, or files of the manuscript go on vanishing. The caller must not compile dest after that.
     """
+    _own_folders(dest)
     gone = _copy_once(src, dest, state, keep)
     for _ in range(COPY_ATTEMPTS - 1):
         if not gone:
-            return
+            break
         gone = _copy_once(src, dest, state, keep)
     lost = [name for name in gone if ".git" not in PurePosixPath(name).parts]
     if lost:
         raise ManuscriptCopyError("files kept vanishing while they were copied: %s" % ", ".join(lost[:3]))
+    _own_folders(dest)
+
+
+def _own_folders(dest: Path) -> None:
+    """Let this account write in every folder of the copy: a copy has the modes of its original, and in a manuscript kept
+    read-only LaTeX could write no .aux and the next copy could remove nothing. Best effort: what stays closed fails
+    where it is written."""
+    for folder, below, _ in os.walk(dest):
+        for name in (".", *below):
+            path = os.path.join(folder, name)
+            with contextlib.suppress(OSError):
+                mode = os.lstat(path).st_mode
+                if stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
+                    os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU)
 
 
 COPY_ATTEMPTS = 3
@@ -102,18 +118,32 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
             if code == RSYNC_VANISHED:
                 return _vanished(said, src)
             if code != 0:
-                last = (said.strip().splitlines() or ["(no message)"])[-1]
-                raise ManuscriptCopyError("rsync exit %d: %s" % (code, last))
+                # The first line names the file and what is wrong with it, the last only counts.
+                lines = said.replace(str(src) + "/", "").strip().splitlines() or ["(no message)"]
+                raise ManuscriptCopyError("rsync exit %d: %s" % (code, "\n".join(dict.fromkeys((lines[0], lines[-1])))))
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
+            ignore = _copy_ignore(src, state, frozenset(keep))
+            links: dict[str, str] = {}
+
+            def without_links(folder: str, names: list[str]) -> set[str]:
+                """The names of folder that ignore skips, and its links into the copy, which `links` keeps."""
+                out = ignore(folder, names)
+                own = {n: text for n in names if n not in out and (text := _link_inside(src, Path(folder, n)))}
+                links.update((os.path.relpath(os.path.join(folder, n), src), text) for n, text in own.items())
+                return out | set(own)
+
             try:
-                shutil.copytree(src, dest, ignore=_copy_ignore(src, state, frozenset(keep)), dirs_exist_ok=True)
+                shutil.copytree(src, dest, ignore=without_links, dirs_exist_ok=True)
             except shutil.Error as e:
                 gone = _gone_from(e.args, src)
                 if gone is None:
                     raise
                 return gone
+            _own_folders(dest)
+            for place, text in links.items():
+                os.symlink(text, dest / place)
         return []
     except subprocess.TimeoutExpired as e:
         raise ManuscriptCopyError(
@@ -166,10 +196,28 @@ def _clear_except(folder: Path, rel: tuple[str, ...], keep: frozenset[str]) -> N
             os.unlink(entry.path)
 
 
+def _link_inside(src: Path, entry: Path) -> str | None:
+    """What a link of the manuscript says when it leads, by a relative way through the folder src, to something the copy
+    holds: the copy without rsync keeps such a link, as rsync does, so that a file read by two names stays one file there
+    and a place on the page finds it by either. None for anything else, whose content is copied."""
+    try:
+        text = os.readlink(entry)
+    except OSError:
+        return None
+    base, at = os.path.realpath(src), os.path.realpath(entry)
+    way = os.path.normpath(os.path.join(os.path.relpath(entry.parent, src), text))
+    held = Path(at).relative_to(base).parts if at.startswith(base + os.sep) else ()
+    if os.path.isabs(text) or not held or way.split(os.sep)[0] == os.pardir or not os.path.exists(at):
+        return None
+    if at.endswith(".synctex.gz") or any(part in BUILD_EXCLUDE_DIRS for part in held):
+        return None
+    return text if os.path.realpath(os.path.join(base, way)) == at else None
+
+
 def _copy_ignore(src: Path, state: Path, keep: frozenset[str]) -> Callable[[str, list[str]], set[str]]:
     """shutil.copytree's ignore for copy_manuscript without rsync: BUILD_EXCLUDE_DIRS and *.synctex.gz by name, what is
     in the state folder, and the kept paths (keep, POSIX below src) at their place, so a source file of a kept name is
-    never copied over the build's. Each entry is judged with symlinks resolved: copytree copies what a link leads to, so
+    never copied over the build's. Each entry is judged with symlinks resolved: copytree copies what most links lead to, so
     a link to the state folder or to a file of it, however it spells the way and wherever the folder stands, copies
     nothing of it. A state folder that src itself lies in takes nothing away, as in the tree rule. OS errors propagate,
     from the copy too: an entry the system does not answer for is never left out as if it were known."""

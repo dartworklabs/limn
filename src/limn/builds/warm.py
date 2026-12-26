@@ -58,6 +58,7 @@ _ILG_STYLE = "Scanning style file "  # makeindex: "Scanning style file ./style.i
 _BLG_STYLE = "The style file: "  # bibtex: "The style file: plain.bst"
 _WORD_END = frozenset(" \t'\";")
 _UP_TO_DATE = ("Latexmk: All targets (", ") are up-to-date")
+_RULE_RUN = "Run number "  # latexmk's line before each rule it runs: "Run number 1 of rule 'pdflatex'"
 
 
 def byproduct_names(stem: str) -> tuple[str, ...]:
@@ -363,10 +364,15 @@ def recipe_matches(
     )
 
 
+def ran_a_rule(latexmk_output: str) -> bool:
+    """Did latexmk start a program in this run, as its output tells?"""
+    return any(line.startswith(_RULE_RUN) for line in latexmk_output.splitlines())
+
+
 def up_to_date_target(latexmk_output: str) -> str | None:
     """What the last 'Latexmk: All targets (X) are up-to-date' line of latexmk's output names (X), or None. latexmk
     4.87 prints that line after every run that ends without an error, a run that compiled too, so it says only which
-    targets latexmk ended with - never that it compiled nothing."""
+    targets latexmk ended with - never that it compiled nothing. 4.67 leaves X empty."""
     head, tail = _UP_TO_DATE
     found = None
     for line in latexmk_output.splitlines():  # line by line, in linear time
@@ -409,7 +415,10 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
     (STEP_ROUTES: 'main.pdf', 'main.xdv main.pdf' for XeLaTeX, 'main.dvi main.pdf', 'main.dvi main.ps main.pdf')? The
     line does not quote its names, so a route with steps also needs each step file to be in the folder (is_file) and the
     whole of found not to name one file there: a -jobname of 'main.xdv main' prints 'main.xdv main.pdf' for its one
-    PDF."""
+    PDF. latexmk 4.90 lists the files it hands over instead, with commas and the SyncTeX file: 'main.pdf,
+    main.synctex.gz'."""
+    if found == f"{stem}.pdf, {stem}.synctex.gz":
+        return True
     for steps in STEP_ROUTES:
         names = [stem + s for s in (*steps, ".pdf")]
         if found == " ".join(names):

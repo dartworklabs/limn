@@ -467,6 +467,8 @@ def start_tex(
     )
     match choose_tools(mode, machine):
         case HostTools():
+            if builds and shutil.which("synctex") is None:  # a package of its own on Fedora
+                print("warning     synctex not found, so nothing is marked on the pages: install it with TeX")
             return None
         case NoTools() if docker_refuses():
             print("warning     latexmk not found. %s" % access_advice("start Limn again"))

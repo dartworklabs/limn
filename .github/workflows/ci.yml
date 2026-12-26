@@ -343,6 +343,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
+      # The suite runs on 3.10 and 3.12. A module that another version cannot load would stop every server there.
+      - name: Load every module on each supported Python
+        run: |
+          for python in 3.10 3.11 3.12 3.13 3.14; do
+            uv run --no-project --python "$python" python -W error tools/check_imports.py
+          done
       - name: Install as a uv tool from the checkout
         run: uv tool install .
       # The trial `limn update` makes of a release before it installs it, so that no release can stop the servers it replaces.

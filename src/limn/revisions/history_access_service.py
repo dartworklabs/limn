@@ -283,7 +283,7 @@ def _history_files(repo: Path, paths: Sequence[str], head: str, ids: frozenset[b
     the list follows. Two git options read it wrong: a diff of merges against each parent also walks the commits the
     list leaves out, so only the files under a listed id count, and `rev-list --objects` leaves out what a pathspec with
     a wildcard matches in a subfolder."""
-    changes = ["--raw", "--no-abbrev", "--diff-merges=separate", "--root", "--no-renames"]
+    changes = ["--raw", "--no-abbrev", "-m", "--root", "--no-renames"]
     walked = read_git([*_HISTORY, *changes, head, "--", *paths], repo, GIT_TIMEOUT, READABLE_FILES_MAX)
     return None if walked is None else frozenset(file for source, file in _new_files(walked) if source in ids)
 
