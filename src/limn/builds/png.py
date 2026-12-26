@@ -46,7 +46,8 @@ def parse_ppm(data: bytes | memoryview) -> Ppm | None:
 def split_ppms(data: bytes, count: int) -> list[memoryview] | None:
     """data as `count` PPMs one behind the other, each as parse_ppm takes it: what pdftoppm writes to stdout for that
     many pages. None when it holds fewer, more, or anything else."""
-    whole, parts, at = memoryview(data), [], 0
+    whole, at = memoryview(data), 0
+    parts: list[memoryview] = []
     for _ in range(count):
         m = _PPM_HEAD.match(whole, at)
         if m is None:

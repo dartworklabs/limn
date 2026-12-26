@@ -796,10 +796,10 @@ def has_images_at(pdir: Path, dpi: int) -> bool:
 
 
 # Page rows kept per run, summed over the folders. A row is a page's name and two integers - about 200 bytes with
-# its tuple - so the whole cache is bounded by about 1 MB. An instance shows one build per document and the cache
-# holds one build per document, so 4096 rows is the pages of every document of an instance on screen at once; the
-# documents past that are read from the disk each time, as every document was before.
-PAGE_ROWS_MAX = 4096
+# its tuple - so the whole cache is bounded by about 4 MB. An instance shows one build per document and the cache
+# holds one build per document, so 20,000 rows is a book of 1,600 pages in each of the twelve documents an instance may
+# have; the documents past that are read from the disk each time, as every document was before.
+PAGE_ROWS_MAX = 20_000
 
 
 @dataclass
@@ -825,8 +825,9 @@ class PageFolderCache:
     - pages.cur still names that build after the read. A page swap during the read may be deleting the folder being
       read (engine.commit_pages), and half a listing must not be kept as the folder's.
 
-    Only the build queries' summaries ask it, and only about the build on screen. A build named by a request (a pick,
-    a pin's page check) may be a slimmed held folder and is read as before (page_sizes).
+    Only the build queries ask it, and only about the build on screen: its summaries, and a pick, a pin's page check and
+    the marks of a list (BuildQueries.page_rows). Any other build a request names may be a slimmed held folder and is
+    read from the disk (page_sizes).
 
     What the product does not do it does not see: page images deleted or replaced by hand inside a published folder
     are answered as they were first read until the next build or restart - as a browser that holds those URLs shows

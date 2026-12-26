@@ -18,6 +18,7 @@ from pathlib import Path
 
 from limn.builds import artifacts
 from limn.builds.artifacts import (
+    BuildMapCache,
     FolderPages,
     PageFolderCache,
     count_folder_pages,
@@ -26,9 +27,10 @@ from limn.builds.artifacts import (
     read_folder_pages,
 )
 from limn.builds.png import Ppm, png_from_ppm
+from limn.builds.queries import BuildQueries
 from limn.runtime.documents import Doc, RunPaths
 
-from helpers import fs_calls
+from helpers import fs_calls, opened
 from helpers_figure import png_header
 
 B1, B2, B3 = "pages-20260101000000", "pages-20260101000001", "pages-20260101000001-1"
@@ -192,6 +194,31 @@ class KeepingAFolder(Fixture):
         self.assertEqual(disk_reads(counts), 0)
         self.assertEqual(cache.held(), 3)
 
+    def test_a_drag_and_a_list_of_pins_open_no_page_image_of_the_build_on_screen(self):
+        """What a pick reads of the pages, their count for a new pin and the sizes the marks of a list are measured on
+        come from the memory: a book has more than a thousand images. The build before it, named by a pick made on it,
+        is read from its folder, slimmed or not, with the sizes it recorded."""
+        old = publish(self.ms, B1, [(300, 150)] * 2)
+        new = publish(self.ms, B2, [(450, 300)] * 3)
+        maps, cache = BuildMapCache(), PageFolderCache()
+        queries = BuildQueries(lambda: maps, pages=lambda: cache)
+        facts = queries.document_facts(self.ms, self.ms.src, self.ms.dir, 150)
+        first = facts.pick_pages(None)
+        self.assertEqual(first, (new, [(216.0, 144.0)] * 3))
+        for ask in (
+            lambda: facts.pick_pages(None),
+            lambda: facts.pick_pages(B2),
+            lambda: (new, [(216.0, 144.0)] * facts.page_count(B2)),
+            lambda: (queries.boxes(self.ms, 150) and None) or first,
+        ):
+            files, answer = opened(ask, self.ms.dir)
+            self.assertEqual(answer, first)
+            self.assertEqual([path for path in files if path.endswith(".png")], [])
+        before = facts.pick_pages(B1)
+        self.assertEqual(before, (old, [(144.0, 72.0)] * 2))
+        artifacts.slim_pages(old)
+        self.assertEqual(facts.pick_pages(B1), before)
+
     def test_the_second_read_costs_the_same_for_three_pages_as_for_thirty(self):
         """What a kept folder costs does not grow with its pages."""
         cache = PageFolderCache()
@@ -317,7 +344,7 @@ class KeepingAFolder(Fixture):
     def test_the_default_limit_is_the_module_constant(self):
         """A run's cache holds at most PAGE_ROWS_MAX rows."""
         self.assertEqual(PageFolderCache().max_rows, artifacts.PAGE_ROWS_MAX)
-        self.assertEqual(artifacts.PAGE_ROWS_MAX, 4096)
+        self.assertEqual(artifacts.PAGE_ROWS_MAX, 20_000)
 
     def test_two_caches_share_nothing(self):
         """What one run keeps another run does not have."""
