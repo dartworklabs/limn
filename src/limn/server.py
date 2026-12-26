@@ -73,9 +73,12 @@ from limn.pins import (
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git, git_until
+from limn.platform.lasting_output import lasting_output
 from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
+from limn.platform.spare_memory import return_spare_memory
 from limn.platform.tailnet import read_directory as read_tailnet_directory
+from limn.platform.utf8_mode import enter_utf8_mode
 from limn.revisions import (
     RevisionJobs,
     RevisionSubsystem,
@@ -178,8 +181,8 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
-    (refused when it holds a served document or cannot be made, warned about on stderr when it lies inside the manuscript, and created
-    here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
+    (refused when no answer can tell its name, when it holds a served document or when it cannot be made, warned about on
+    stderr when it lies inside the manuscript, and created here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
     limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
@@ -198,6 +201,8 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     for line in claims.notes:
         print(line)
     state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
+    if (unnamed := startup.name_refusal("the state folder", state)) is not None:
+        return unnamed
     placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed
@@ -364,6 +369,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             refresh_now=builds.commands.refresh_now,
             git=_git,
             git_until=git_until,
+            writing=resources().writing_checkout,
             build_timeout=settings().timeout,
         )
     )
@@ -613,7 +619,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     and those for HWP and Word documents (limn.builds.start_office), the store and builds, the listening server, then the
     summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from
     that listener.
-    A refusal or failure after creating the application stops any watch threads it began."""
+    A refusal or failure after creating the application stops any watch threads it began, and a signal that ends the
+    process meanwhile lets their writes end first (_end_serving)."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
@@ -639,6 +646,10 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         hold.release()
         raise
     app.environment.RT.folder_holds.append(hold)
+    # From here on, before the first pull, whose files a stop must not leave half written.
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(name) is _end_tools:
+            signal.signal(name, _end_serving(app.web.activity, app.environment.RT))
     try:
         served = run.docs or [single_document(run.config)]
         latex = [doc.build for doc in served if doc.kind == "tex"]
@@ -692,37 +703,47 @@ def _end_tools(signum: int, _frame: object) -> None:
     os.kill(os.getpid(), signum)
 
 
-def _end_serving(runtime: RunResources) -> Callable[[int, object], None]:
-    """What a signal does once requests are answered: _end_tools, after the pin write in progress has ended with its
-    notice (RuntimeResources.finish_pin_write). The same signal again ends the process at once."""
+def _finish_requests(activity: RequestActivity, runtime: RunResources) -> None:
+    """Let the pin write in progress end with its notice and start no other, then let what was written be answered, and
+    let a pull that is writing the manuscript's files leave them whole."""
+    runtime.finish_pin_write()
+    activity.wait_answered()
+    runtime.finish_merge()
+
+
+def _end_serving(activity: RequestActivity, runtime: RunResources) -> Callable[[int, object], None]:
+    """What a signal does once a run has its resources, while it starts too: _end_tools, after the pin write in progress
+    has ended with its notice and its answer, and a pull with whole files (_finish_requests). The same signal again ends
+    the process at once."""
 
     def end(signum: int, frame: object) -> None:
         """Let the write end, then end as the signal does."""
         signal.signal(signum, signal.SIG_DFL)
         end_running()
-        runtime.finish_pin_write()
+        _finish_requests(activity, runtime)
         _end_tools(signum, frame)
 
     return end
 
 
+@lasting_output()
 def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
     watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
     close the listening socket and stop the application's watch threads, even if socket closure fails, and let the pin
-    write in progress end with its notice. A serving error
+    write in progress end with its notice and its answer. A serving error
     retains priority over cleanup errors; secondary cleanup errors are warned on stderr. Explicit fatal connection
     failures stay nonzero even if warning output fails.
+    What it prints meanwhile may be lost without harm (limn.platform.lasting_output), and the memory it is done with goes
+    back to the system (limn.platform.spare_memory).
     The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
+    return_spare_memory()
     started = start(args)
     if isinstance(started, StartupRefused):
         print(started.message, file=sys.stderr)
         sys.exit(started.status)
     serving_error: BaseException | None = None
     try:
-        for name in (signal.SIGTERM, signal.SIGHUP):
-            if signal.getsignal(name) is _end_tools:
-                signal.signal(name, _end_serving(started.runtime))
         if started.server.readiness is not None:
             signal.signal(signal.SIGTERM, _terminate)
         listening(started.server.server_port)
@@ -739,7 +760,7 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
                 cleanup_errors.append(e)
             try:
                 started.runtime.stop()
-                started.runtime.finish_pin_write()
+                _finish_requests(started.app.activity, started.runtime)
             except BaseException as e:
                 cleanup_errors.append(e)
             if cleanup_errors:
@@ -765,4 +786,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    enter_utf8_mode()
     main()

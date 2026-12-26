@@ -7,16 +7,11 @@ from typing import Any
 
 from limn.platform.images import ASSET_POLICY, ASSET_RESOURCE_POLICY
 from limn.revisions.answer import revision_failure_text
-from limn.revisions.core import (
-    RevisionContext,
-    RevisionJobs,
-    ScopeCache,
-    WindowCache,
-    no_history_apart,
-)
+from limn.revisions.context import RevisionContext, RevisionJobs, ScopeCache, no_history_apart
 from limn.revisions.engine_service import AskedEngine, no_engine_asked
 from limn.revisions.needs import PinQuery
 from limn.revisions.service import RevisionRequests
+from limn.revisions.window_service import WindowCache
 from limn.runtime.documents import Doc
 from limn.web.routes import PathPolicy, PostDocRoute, RouteBundle
 

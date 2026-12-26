@@ -1,6 +1,7 @@
 """From what TeX, BibTeX and biber print to the line a person has to change, without running them.
 
-The logs are cut from real runs with the switches of limn.builds.engine; the runs themselves are in test_mistakes.py.
+The logs are cut from real runs with the switches of limn.builds.latexmk_service; the runs themselves are in
+test_mistakes.py.
 """
 
 import tempfile
@@ -11,7 +12,7 @@ from unittest import mock
 
 from hypothesis import example, given, settings, strategies as st
 
-from limn.builds import engine, mistake_parse, tex_log_parse
+from limn.builds import latex_errors_queries, mistake_parse, tex_log_parse
 from limn.platform.text import split_lines
 
 from helpers_cpu import cpu_budget
@@ -21,7 +22,7 @@ def told(log: str, files: dict[str, str], main: str = "main.tex", **said: object
     """The line and the words of each error a TeX log tells of the manuscript files, its main file main."""
     lines = {name: split_lines(text) for name, text in files.items()}
     manuscript = mistake_parse.Manuscript(lines, main, **said)
-    errors = engine.latex_errors(
+    errors = latex_errors_queries.latex_errors(
         log.splitlines(), lambda name: name.removeprefix("./") in {*files, "main.bbl"}, manuscript
     )
     return [(error["line"], error["msg"]) for error in errors]
@@ -300,7 +301,7 @@ class NamedPlaces(unittest.TestCase):
     def test_a_file_outside_the_manuscript_gives_its_name_and_no_line(self):
         """A line number of a package would be taken for one of the manuscript."""
         log = "/opt/tex/odd.sty:512: Undefined control sequence.\n<argument> \\nosuch \n\nl.512 \\x\n"
-        errors = engine.latex_errors(
+        errors = latex_errors_queries.latex_errors(
             log.splitlines(), lambda _name: True, mistake_parse.Manuscript({"main.tex": ["Words."]})
         )
         self.assertEqual(errors, [{"line": None, "msg": "odd.sty: Undefined control sequence. \\nosuch"}])
@@ -371,8 +372,8 @@ class NamedPlaces(unittest.TestCase):
         def is_read(name: str) -> bool:
             return name in ("./a.tex", "a.tex")
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(engine, "LOG_BLOCK", block):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(latex_errors_queries, "LOG_BLOCK", block):
             log = Path(tmp) / "main.log"
             log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
-            found = tex_log_parse.tex_errors(engine.error_lines(log, is_read), is_read)
+            found = tex_log_parse.tex_errors(latex_errors_queries.error_lines(log, is_read), is_read)
         self.assertEqual(found, tex_log_parse.tex_errors(lines, is_read))

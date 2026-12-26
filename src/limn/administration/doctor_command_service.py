@@ -95,6 +95,7 @@ from limn.administration.document_claims_service import DocumentsOf
 from limn.administration.instance_config_store import CliError, config_dir
 from limn.administration.state_folder_service import CheckState, trouble_lines
 from limn.platform.lock_files import not_the_document
+from limn.platform.text import on_one_line
 from limn.runtime.documents import DOC_NAME_MAX
 
 LISTED = 12  # documents named when there are several
@@ -184,7 +185,7 @@ def container_lines(kind: Kind) -> tuple[str, str]:
         case Typst() | ViewOnlyPdf() | FigureMap():
             absent, size = "Poppler, which draws the pages, is not installed here, so Limn runs it", "0.7 GB"
         case Latex() | BrowserText():
-            absent, size = "TeX is not installed here, so Limn runs it", "1.3 GB"
+            absent, size = "TeX is not installed here, so Limn runs it", "1.4 GB"
     return (
         "%s in a Docker container. Nothing to install." % absent,
         "The first start makes the image: it takes minutes and about %s of disk." % size,
@@ -688,5 +689,5 @@ def cmd_doctor(
     if not given.exists():
         raise CliError("no such folder or file: %s" % given)
     status, lines = report(locate(given.resolve()), own_listener, ask_docker, documents_of, check_state)
-    print("\n".join(lines))
+    print("\n".join(map(on_one_line, lines)))  # a name may hold a line end, or bytes that are not UTF-8
     return status

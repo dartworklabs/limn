@@ -20,14 +20,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build
 from limn.builds.answer import BUILD_FAILURES
+from limn.builds.values import AbortKind, BuildFailureKind, OutputFailureKind, RenderFailureKind
 from limn.pins.editing.values import NOTE_MAX
 from limn.pins.location import resolve as pick_resolve
 from limn.pins.location.http import PICK_REFUSALS, pick_answer
 from limn.pins.location.service import PinLocationService
 from limn.platform.diagnostics import BoundedDiagnostics
-from limn.revisions import core as revisions
+from limn.revisions import refusal_values
 from limn.revisions.answer import RANGE_REJECTIONS, REVISION_FAILURES, SCOPE_REJECTIONS, scope_http_error
 from limn.security.access import Principal
 from limn.security.application import SecurityApplication
@@ -38,8 +38,8 @@ from limn.web.errors import HTTPError, InputRejected
 from helpers import UI_EN, extract_js_fn, js_const, ps, req, run_node, set_config, split_resp
 from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk_to, token_create
 
-# The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/core.py: the
-# comparison worker's own "build_failed" status; limn/revisions/scope.py, limn/runtime/documents.py: the refusal values), the access boundary (limn/security/access.py: identify,
+# The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/jobs.py: the
+# comparison worker's own "build_failed" status; limn/revisions/refusal_values.py, limn/revisions/scope.py, limn/runtime/documents.py: the refusal values), the access boundary (limn/security/access.py: identify,
 # admit, check_role and bearer_of raise their refusals) and the HTTP layer (limn/web: the handler, the parsers, the
 # answers, the refusal tables), plus feature-owned production modules, excluding colocated tests.
 # Every static guard below reads all of them;
@@ -50,7 +50,7 @@ SOURCES = {
     p.relative_to(PKG).as_posix(): p.read_text(encoding="utf-8")
     for p in [
         Path(ps.__file__),
-        PKG / "revisions/core.py",
+        PKG / "revisions/refusal_values.py",
         PKG / "revisions/execution.py",
         PKG / "revisions/jobs.py",
         PKG / "revisions/scope.py",
@@ -199,9 +199,9 @@ class EveryErrorHasAReason(unittest.TestCase):
                 self.assertEqual((e.code, e.body), (status, {"error": msg, "reason": reason}))
 
     def test_the_build_failure_table_names_a_reason_for_every_kind(self):
-        """REVISION_FAILURES gives every kind of a failed comparison step (limn.revisions.core.FailureKind) its Korean text
+        """REVISION_FAILURES gives every kind of a failed comparison step (limn.revisions.refusal_values.FailureKind) its Korean text
         and a snake_case reason."""
-        self.assertEqual(set(REVISION_FAILURES), set(typing.get_args(revisions.FailureKind)))
+        self.assertEqual(set(REVISION_FAILURES), set(typing.get_args(refusal_values.FailureKind)))
         for kind, (msg, reason) in REVISION_FAILURES.items():
             with self.subTest(kind=kind):
                 self.assertTrue(HANGUL.search(msg))
@@ -218,15 +218,13 @@ class EveryErrorHasAReason(unittest.TestCase):
                 self.assertEqual(msg.count("%s"), len(kind.__dataclass_fields__))
 
     def test_the_document_build_failure_table_has_a_text_for_every_kind(self):
-        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.artifacts.BuildFailureKind) its Korean text, and
+        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.values.BuildFailureKind) its Korean text, and
         the kinds each failure type may carry are exactly those kinds (with "copy", CopyFailed's own)."""
-        kinds = set(typing.get_args(build.BuildFailureKind))
+        kinds = set(typing.get_args(BuildFailureKind))
         self.assertEqual(set(BUILD_FAILURES), kinds)
-        carried = {"copy"} | set(typing.get_args(build.OutputFailureKind)) | set(typing.get_args(build.AbortKind))
+        carried = {"copy"} | set(typing.get_args(OutputFailureKind)) | set(typing.get_args(AbortKind))
         self.assertEqual(carried, kinds)
-        self.assertLessEqual(
-            set(typing.get_args(build.RenderFailureKind)), set(typing.get_args(build.OutputFailureKind))
-        )
+        self.assertLessEqual(set(typing.get_args(RenderFailureKind)), set(typing.get_args(OutputFailureKind)))
         for kind, text in BUILD_FAILURES.items():
             with self.subTest(kind=kind):
                 self.assertTrue(HANGUL.search(text))

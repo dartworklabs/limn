@@ -171,7 +171,7 @@ class ActualSize(BrowserBase):
     def size_pages(self, doc, *sizes, build=helpers_figure.BUILD1):
         """Give a build of document doc page images of these pixel sizes (150 dpi: a 1100px page is 528pt). Call it
         before the viewer opens or before the build is published: a published page folder is never written again, and a
-        run reports the pages it first read of one (limn.builds.artifacts.PageFolderCache) - a poll of any document
+        run reports the pages it first read of one (limn.builds.page_folder_store.PageFolderCache) - a poll of any document
         reads every document's page count."""
         d = doc.dir / build
         for old in d.glob("page-*.png"):

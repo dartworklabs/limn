@@ -17,8 +17,8 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from limn.builds import artifacts as build
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store, page_folder_store
+from limn.builds.values import BuildOk
 from limn.viewer.assemble import script_key
 
 from helpers import needs_tex, ps
@@ -123,29 +123,59 @@ class FirstVisit(Deploys):
         self.assertEqual(tab.build(), built)
         self.assertTrue(tab.stale_said())
 
-    def test_a_tab_first_opened_while_the_server_is_updated_opens_with_no_network(self):
-        """The new version comes after the page was read and before its worker was there to keep it. The page the
-        worker then gets is the new version's, whose script nobody has asked for: the tab still opens again cut off,
-        on that version."""
-        handler = self.httpd.RequestHandlerClass
+    def updated_at(self, path):
+        """The new version comes when this address is first asked, before its answer -> the new script's address, in a
+        list that is empty until then."""
+        handler, came = self.httpd.RequestHandlerClass, []
         parse = handler.parse_request
-        first, came = script_address(ps.APP.RT.viewer.page), []
 
         def updated(request):
             parsed = parse(request)
-            if parsed and request.path == first and not came:
+            if parsed and request.path == path and not came:
                 came.append(self.deploy("second"))
             return parsed
 
         handler.parse_request = updated
+        return came
+
+    def test_a_tab_first_opened_while_the_server_is_updated_opens_with_no_network(self):
+        """The new version comes after the page and its script were read and before its worker was there to keep them.
+        The page the worker then gets is the new version's, whose script nobody has asked for: the tab still opens again
+        cut off, on that version."""
+        came = self.updated_at("/sw.js")
         tab = self.open_live()
+        self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"), "the tab runs the version it was opened on")
         built = tab.build()
-        tab.until(lambda: {"/", *came} <= set(tab.cache_urls()), what="the new version's page and script put by")
+        tab.until(
+            lambda: came and {"/", *came} <= set(tab.cache_urls()), what="the new version's page and script put by"
+        )
         tab.until(lambda: any(url.startswith("/pdf") for url in tab.cache_urls()), what="the document put by")
         tab.cut_off()
         tab.reopen()
         self.assertEqual(tab.build(), built)
         self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "second")
+
+    def test_a_tab_whose_page_came_before_the_update_opens_whole_on_the_new_version(self):
+        """The new version comes between the page and its script. The tab loads once more by itself and is then the new
+        version, page and script both, at the address it was opened at."""
+        came = self.updated_at(script_address(ps.APP.RT.viewer.page))
+        asked = self.requests()
+        tab = self.open_live()
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK||null"), "second")
+        self.assertEqual(tab.page.evaluate("document.scripts[document.scripts.length-1].getAttribute('src')"), came[0])
+        self.assertEqual(asked.count(came[0]), 1, asked)
+        self.assertEqual(tab.page.url.split("#")[0].rstrip("/"), self.base)
+
+    def test_a_tab_that_was_just_opened_again_runs_the_script_there_is(self):
+        """The new version comes between the page and its script once more within the minute: the tab does not load for
+        ever, it draws the document with the new version's script."""
+        first = script_address(ps.APP.RT.viewer.page)
+        self.updated_at(first)
+        asked = self.requests()
+        tab = self.open_live(init="sessionStorage.setItem('limnPageAgain', String(Date.now()))")
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK||null"), "second")
+        # what comes after the two is the worker putting the new version by
+        self.assertEqual([url for url in asked if url.startswith("/viewer.js")][:2], [first, "/viewer.js"], asked)
 
 
 class FileOpenedByItself(LiveBase):
@@ -515,7 +545,7 @@ class Landing(LiveBase):
         self.assertIsInstance(ps.APP.build_requests.build_all(self.doc), BuildOk)
         tab = self.open_live()
         held = tab.keep()
-        self.assertEqual(held, build.cur_pages(self.doc).name)
+        self.assertEqual(held, document_store.cur_pages(self.doc).name)
         self.assertIn(held, self.holds())
         tab.cut_off()
         tab.reopen()
@@ -575,7 +605,7 @@ class Landing(LiveBase):
         self.edit_and_rebuild("\\begin{document}\n", "\\begin{document}\nAdded while away.\n\nAnd more.\nAnd more.\n\n")
         self.edit_and_rebuild("\\documentclass{article}\n", "\\documentclass{article}\n% a comment by the agent\n")
         self.assertNotEqual(self.server("GET", "/api/meta")["pages_build"], held)
-        self.assertTrue(build.is_slimmed(self.doc.dir / held), "the held build is kept, slimmed")
+        self.assertTrue(page_folder_store.is_slimmed(self.doc.dir / held), "the held build is kept, slimmed")
         tab.reconnect()
         tab.wait_for("OFF.n===0")
         mine = [p for p in self.pins() if p.get("note") == CAUGHT_UP]

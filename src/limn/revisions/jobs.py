@@ -15,8 +15,8 @@ from typing import Any, Literal, TypeAlias
 
 from limn.platform.effects import changed, require_writer
 from limn.platform.files import atomic_write
-from limn.revisions import core, execution
-from limn.revisions.core import (
+from limn.revisions import comparison_spec, execution
+from limn.revisions.comparison import (
     RANGED_MARK,
     REVISION_CACHE_KEEP,
     REVISION_CACHE_TTL,
@@ -25,18 +25,20 @@ from limn.revisions.core import (
     REVISION_SCOPED_KEEP,
     SCOPE_META,
     SCOPED_MARK,
-    AllSlotsBusy,
     BuildFailure,
     ComparisonBuilt,
+    RevisionSpec,
+)
+from limn.revisions.context import RevisionContext
+from limn.revisions.history_parse import Json
+from limn.revisions.pathspec_service import RevisionDoc
+from limn.revisions.refusal_values import (
+    AllSlotsBusy,
     DocumentBusy,
-    Json,
     PdfRefusal,
     RangeRefusal,
-    RevisionContext,
-    RevisionDoc,
     RevisionNotReady,
     RevisionPdfMissing,
-    RevisionSpec,
     StartRefusal,
     StatusRefusal,
     UnsafeCache,
@@ -224,7 +226,8 @@ def revision_status(
     """GET /api/revision-build: the running job's status or the cached one, re-authorising the commit (and pin, or a
     range's base) on every poll. apart are the files the document's history leaves out (core.revision_spec), here
     and in revision_start and revision_pdf."""
-    spec = core.revision_spec(D, commit, pin, ctx, base, apart)  # Reauthorize cache hits and poll requests too.
+    # Reauthorize cache hits and poll requests too.
+    spec = comparison_spec.revision_spec(D, commit, pin, ctx, base, apart)
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:
@@ -246,7 +249,7 @@ def revision_start(
     """POST /api/revision-build: returns the running job's status, or the cached one when answered_from_cache says so,
     or starts a worker thread and returns "running". Refused when both build slots or this document's lock are taken,
     for an unsafe cache folder, and for what revision_spec refuses (a range's refusals with base)."""
-    spec = core.revision_spec(D, commit, pin, ctx, base, apart)
+    spec = comparison_spec.revision_spec(D, commit, pin, ctx, base, apart)
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:
@@ -370,7 +373,7 @@ def revision_pdf(
 ) -> bytes | PdfRefusal | RangeRefusal:
     """GET /api/revision-pdf: the finished comparison PDF of the commit (or of the pin's part of it, or of the range
     from base). Refused when it is not ready, has expired or cannot be read, and for what revision_spec refuses."""
-    spec = core.revision_spec(D, commit, pin, ctx, base, apart)
+    spec = comparison_spec.revision_spec(D, commit, pin, ctx, base, apart)
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:

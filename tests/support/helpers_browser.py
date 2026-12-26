@@ -31,8 +31,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from limn.builds.artifacts import cur_pages
-from limn.pins.location import mapping
+from limn.builds.document_store import cur_pages
+from limn.pins.location import tex_blocks
 from limn.platform.files import file_in_tree, tex_lines
 
 from helpers import ApplicationFixture, blank_png, kept_lines_changed, ps, run_config, serve_viewer, split_resp
@@ -824,7 +824,7 @@ class BrowserBase(ChromiumTestCase):
             return route.abort()
         if u.path == "/api/pick":
             lines = tex_lines(file_in_tree(str(self.main), self.main.parent, self.main.parent / "state"))
-            lad = mapping.compute_levels(lines, 5, 5, ps.APP.C.envs)
+            lad = tex_blocks.compute_levels(lines, 5, 5, ps.APP.C.envs)
             d = {
                 "file": str(self.main),
                 "name": "main.tex",
@@ -838,7 +838,7 @@ class BrowserBase(ChromiumTestCase):
                 "score": 1.0,
                 "warn": "",
                 "n_lines": len(lines),
-                "snippet": mapping.snippet(lines, lad["lo"], lad["hi"]),
+                "snippet": tex_blocks.snippet(lines, lad["lo"], lad["hi"]),
                 "frac": [0.1, 0.1, 0.3, 0.05],
                 "quote": "Line 5",
                 "levels": lad["levels"],

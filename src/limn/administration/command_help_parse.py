@@ -69,8 +69,8 @@ To roll back, install the previous tag: limn update --ref v<previous version>.
   --ref <tag|branch>   what to install (default: the highest v* tag on the remote)
   --from <source>      install from this source (a checkout or a git URL) instead; not together with --ref
   --dry-run, -n        show what would be installed and restarted, and do nothing
-  --force              reinstall even when <ref> is the version that is installed, and go back to an older one that
-                       cannot serve every document or pin that is here
+  --force              reinstall even when <ref> is the version that is installed, go back to an older one that
+                       cannot serve every document or pin that is here, and install one that failed its trial
   --no-restart         install only; the running servers keep the version they loaded until they restart
 
 What it does and does not do:
@@ -79,6 +79,9 @@ What it does and does not do:
     and is named; use --force to reinstall and restart. --from has no such check.
   - When <ref> is an older release that does not know the kind of a registered document, or that saves no pin while a
     pin on a HWP or Word file is open, it installs nothing and says what to remove or close first.
+  - The new version is first installed apart and starts a server there on a document of one line. When that server does not
+    answer as that version, nothing is installed and the running servers go on.
+  - Once the installation has begun, a closed terminal or a lost connection does not end it. Ctrl-C does.
   - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on
     the new version when you start it.
   - Each restarted instance is checked until it answers HTTP 200 (LIMN_WAIT seconds, 240 by default - the first
@@ -89,11 +92,12 @@ What it does and does not do:
 Exit status:
   0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
   1  an error before any instance was restarted: bad arguments, a limn that uv tool did not install, another update is
-     running, no remote tag, an older release that cannot serve what is here, the install failed (limn stays on the
-     current version) or the unit file could not be written.
+     running, no remote tag, an older release that cannot serve what is here, a new one whose server does not start, the
+     install failed (limn stays on the current version), the installed limn command does not run, or the unit file could
+     not be written.
   3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
-     failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
-     --ref v<previous version>.
+     failed, it did not answer 200 in time, or another program answers on its port. Look at `limn status <name>` and
+     journalctl; to go back, limn update --ref v<previous version>.
 """,
     "list": """\
 usage: limn list

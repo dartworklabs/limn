@@ -19,12 +19,12 @@ from limn.pins.element import (
     canonical_impl_path as is_canonical_path,
     element_of,
 )
-from limn.pins.location.mapping import flat, truncate_quote
 from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
 from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPlace, Place
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
+from limn.platform.text import flat, truncate_quote
 from limn.platform.values import is_finite_num, is_int
 from limn.security.guidance import token_file_curl
 from limn.security.values import PERSON_SOURCES, IdentitySource, Role

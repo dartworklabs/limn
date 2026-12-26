@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from limn.platform.process import end_group, ends_with_limn
+from limn.platform.process import end_group, ends_with_limn, signals_later
 
 from helpers_process import process_gone
 
@@ -189,3 +189,41 @@ class EndGroup(unittest.TestCase):
             self.addCleanup(end_group, p)
             written_pid(p, folder)
             self.assertEqual(end_group(p, 5.0), ("a\ufffdb", ""))
+
+
+class SignalsLaterTests(unittest.TestCase):
+    """signals_later: a signal of the main thread waits for the body, up to a patience where one is given."""
+
+    def answered(self, times: int, patience: float | None, takes: float = 0) -> list[str]:
+        """What happens in which order when SIGTERM comes so many times while the body runs, which then takes a while."""
+        said: list[str] = []
+        before = signal.signal(signal.SIGTERM, lambda *_: said.append("answered"))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with signals_later(patience):
+            for _ in range(times):
+                signal.raise_signal(signal.SIGTERM)
+            time.sleep(takes)
+            said.append("done")
+        return said
+
+    def test_a_signal_is_answered_once_the_body_has_ended(self):
+        """The body gets to its end first, and the signal is not lost."""
+        self.assertEqual(self.answered(1, patience=30), ["done", "answered"])
+
+    def test_a_signal_that_comes_again_is_answered_at_once_where_the_patience_has_an_end(self):
+        """Who asks twice does not wait for a long body, and is answered once."""
+        self.assertEqual(self.answered(2, patience=30), ["answered", "done"])
+        self.assertEqual(self.answered(2, patience=None), ["done", "answered", "answered"])
+
+    def test_a_body_that_does_not_end_holds_a_signal_no_longer_than_the_patience(self):
+        """One request is enough: it is answered once, and no alarm is left that would end the process later."""
+        self.assertEqual(self.answered(1, patience=0.05, takes=0.3), ["answered", "done"])
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_no_alarm_is_left_once_the_body_ended_in_time(self):
+        """The alarm that watches the patience goes with the body, also after a second signal."""
+        for times in (1, 2):
+            self.answered(times, patience=30)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+            self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)

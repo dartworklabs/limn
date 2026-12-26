@@ -468,6 +468,21 @@ class ARecordIsPutTogetherOnce(unittest.TestCase):
                     self.assertEqual(line(pin.record), first)
                 self.assertEqual(render.call_count, 3)
 
+    def test_a_parse_takes_the_pin_and_its_entries_apart_once(self):
+        """Every write parses and writes back every pin there is, closed ones included. The fields of a pin and of each of
+        its two entries are read from the record once, and back from the parts once: the core's and the group's of the
+        state for the pin, none for an entry, whose record is still there."""
+        for state, stored in self.STATES.items():
+            with (
+                self.subTest(state),
+                mock.patch.object(model, "_fitting", wraps=model._fitting) as read,
+                mock.patch.object(model, "_stored", wraps=model._stored) as back,
+            ):
+                self.assertEqual(line(parse_pin(stored).record), line(stored))
+                groups = 2 if state == "done" else 1
+                self.assertEqual(read.call_count, 2 + 1 + groups)
+                self.assertEqual(back.call_count, 1 + groups)
+
     def test_what_a_caller_does_to_a_record_does_not_reach_the_pin(self):
         """A step that sets a field of the record it read, takes one out, appends to its thread or changes an entry of
         it changes its own copy: the pin and the next caller's record stay as stored."""

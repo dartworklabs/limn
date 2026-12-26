@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from limn.viewer import assemble
+from limn.viewer.page_again_answer import PAGE_AGAIN
 
 from helpers import (
     HTML,
@@ -28,6 +29,7 @@ from helpers import (
     Base,
     page_for,
     req,
+    run_node,
     split_resp,
     sq,
     viewer_css,
@@ -202,6 +204,46 @@ class ViewerScriptRoute(Base):
         self.assertEqual(h["content-security-policy"], "frame-ancestors 'none'")
         self.assertEqual(raw.decode("utf-8"), VIEWER_FILES.script)
         self.assertEqual(self.get("/viewer.js", {"Host": "evil.example"})[0], 403)
+
+    def test_a_page_of_another_version_gets_a_script_that_opens_it_again(self):
+        """A page that came from the version before asks for that version's script after the restart. This version's
+        script does not fit that page, so the answer is a small one that loads the page again. It is a 200, since a
+        browser runs no other, and no cache or service worker may keep it: under that address belongs the old script.
+        A client that names no version gets the script."""
+        code, h, raw = self.get("/viewer.js?v=0123456789abcdef", {"If-None-Match": "*", "Accept-Encoding": "gzip"})
+        self.assertEqual(code, 200)
+        self.assertEqual(h["content-type"], "text/javascript; charset=utf-8")
+        self.assertEqual((h["cache-control"], h["vary"], h.get("etag")), ("no-store", "*", None))
+        self.assertEqual(raw.decode("utf-8"), PAGE_AGAIN)
+        self.assertEqual(self.get("/viewer.js")[2].decode("utf-8"), VIEWER_FILES.script)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_page_is_opened_again_once_and_then_gets_the_script_there_is(self):
+        """Loaded again within the minute, or with a session storage the browser refuses, the page runs this version's
+        script instead of loading for ever. A minute later it may load again by itself."""
+        js = (
+            """
+            const kept = {}, out = [];
+            let now = 1e12, refused = false;
+            Date.now = () => now;
+            const sessionStorage = {
+              getItem: k => { if (refused) throw new Error('refused'); return kept[k] ?? null; },
+              setItem: (k, v) => { kept[k] = v; },
+            };
+            const location = {reload: () => out.push('reload')};
+            const document = {
+              createElement: name => ({name}),
+              body: {appendChild: made => out.push(made.name + ' ' + made.src)},
+            };
+            const run = () => { %s };
+            run(); now += 5000; run(); now += 60000; run(); now -= 9e6; run();
+            refused = true; run();
+            console.log(JSON.stringify(out));
+            """
+            % PAGE_AGAIN
+        )
+        script = "script /viewer.js"
+        self.assertEqual(json.loads(run_node(js)), ["reload", script, "reload", "reload", script])
 
 
 class ViewerTransfer(Base):

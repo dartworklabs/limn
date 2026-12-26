@@ -25,8 +25,8 @@ from limn.pins.listing.projection import (
     pins_payload,
     public_record,
 )
-from limn.pins.location import position
-from limn.pins.location.position import EstContext
+from limn.pins.location import estimation
+from limn.pins.location.estimation import EstContext
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.store import find_pin
 from limn.security.access import LOCAL_ACTOR
@@ -635,7 +635,7 @@ class LineBoxPayload(unittest.TestCase):
 
 class LineBoxesWhereTheAnchorStands(unittest.TestCase):
     """A stored pin's mark is measured only where its anchor still stands on its stored lines (head at lo, tail at hi,
-    mapping.anchor_stands): line matching follows open pins alone and a lost anchor keeps its old numbers, so a closed
+    line_anchors.anchor_stands): line matching follows open pins alone and a lost anchor keeps its old numbers, so a closed
     or lost pin's lo..hi can name text it never held, and the mark of those numbers would cover that text. Every state
     follows the one rule. The asker runs each pin's check on the file's lines it measures; a pin that does not pass
     gets no `boxes` and its range is never measured."""
@@ -900,7 +900,7 @@ class LegacyClaimStart(Base):
             r.update(claimed_by=dict(self.A), claimed_at="2026-09-23 20:02:00", claim_until=time.time() + 3600)
             write_records(rows)
         rec = [x for x in ps.APP.pin_listing.pins_payload(ps.APP.snapshot_pins(), False) if x["id"] == pid][0]
-        self.assertAlmostEqual(rec["claim_ts"], position.epoch("2026-09-23 20:02:00"), delta=0.01)
+        self.assertAlmostEqual(rec["claim_ts"], estimation.epoch("2026-09-23 20:02:00"), delta=0.01)
         self.assertNotIn("claim_ts", find_record(ps.APP.read_pins()[0], pid))  # a computed field — not stored
 
 

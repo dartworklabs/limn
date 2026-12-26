@@ -22,6 +22,7 @@ The Mozilla PDF.js build the viewer uses to draw the manuscript PDF as vectors. 
   - All 148 fonts of the test manuscript (pdfTeX, 28 pages) were embedded Type 1 subsets (`pdffonts` `emb` column all `yes`, Hangul included). With no non-embedded standard-14 fonts, `standard_fonts` is not needed; with no CID fonts, `cmaps` is not needed.
   - There were no raster images (`pdfimages -list`: 0), so the JPEG 2000 decoder (`wasm/openjpeg`) is never used. The viewer loads PDF.js with `useWasm:false`, so it does not fetch wasm.
   - Adding all three would add about 4 MB.
+- **What the missing files cost.** A manuscript with a JPEG 2000, JBIG2 or fax-coded picture (their decoders are in `wasm/`, also as plain JavaScript in `*_nowasm_fallback.js`) or with a font that names a predefined CJK character map (`cmaps/`) is drawn without it, and PDF.js reports the page as drawn. The viewer compares each page with the server's picture of it and leaves that picture in place where something is missing ([viewer.md](../../../../docs/handbook/viewer.md) §벡터 렌더링). The comparison PDF of a change and the reference preview have no such picture and show the page without it.
 - For manuscripts with non-embedded fonts, PDF.js substitutes system fonts. Glyph shapes may differ slightly but positions stay at the PDF coordinates. If that is a problem, add `standard_fonts/` to this directory and enable the viewer's `standardFontDataUrl`.
 
 ## Updating

@@ -1160,7 +1160,7 @@ type ComparePinScope =
   | { whole: string; mode?: undefined; hunks?: undefined; source?: undefined };
 // Why a side carries no lines (GET /api/revision-source's reason), in a line.
 function sideFailureText(side: RevisionSide | null, which: string) {
-  // the server sends bytes and limit with this reason (revisions/core.py); formatMebibytes reads none as 0
+  // the server sends bytes and limit with this reason (revisions/source_service.py); formatMebibytes reads none as 0
   if (side && side.reason === 'source_too_large')
     return translateTemplate('{side}이 {size}라 그려 비교하지 않습니다(한도 {limit})', {
       side: which,

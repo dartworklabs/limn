@@ -14,8 +14,10 @@ from limn.pins.element import (
     PinElement,
     canonical_impl_path,
 )
-from limn.pins.location.mapping import VIAS, Via, norm, truncate_quote
+from limn.pins.location.range_choice import VIAS, Via
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import Record
+from limn.platform.text import truncate_quote
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
 from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, Json, int_field, num_field, source_file
@@ -189,7 +191,7 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     (facts.snapshot) before checking the range. src_mtime, when sent, is the version of the file lo and hi were counted
     in (a pick's, a snippet's or a source's src_mtime): a finite number, checked right after them. When it is not the
     version read here, the file's line count says nothing about them, and only 1 <= lo <= hi is asked. page defaults to 1; raw_lo, raw_hi, kind, via (one of
-    mapping.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to 60 characters) and pdf_build (a page
+    range_choice.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to 60 characters) and pdf_build (a page
     directory name) are checked in that order when sent (a null counts as not sent), then el on a figure document
     (parse_el; on any other document it is dropped like an unknown field). On a document the browser draws
     (facts.renders_in_browser) there are no pages: page, frac and pdf_build are dropped unread, like an el outside a

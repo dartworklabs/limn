@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from limn.pins.location import source
-from limn.pins.location.mapping import BOX_LIMIT
+from limn.pins.location.mark_boxes import BOX_LIMIT
 from limn.pins.location.rotation_values import PageFrame, TurnedPage
 
 SAMPLE = "Output:x.pdf\nPage:2\nx:144.0\ny:218.4\nh:72.0\nv:220.4\nW:228.6\nH:8.86\n"
@@ -189,7 +189,7 @@ def test_boxes_for_range_drops_the_boxes_of_a_page_it_has_no_size_for(monkeypatc
 
 A4 = ((595.28, 841.89), (595.28, 841.89))
 # A float as a manuscript writes one. A pin inside a float defaults to this whole environment, so the range's first
-# line opens it and its last line closes it (mapping.rung_ladder).
+# line opens it and its last line closes it (tex_blocks.rung_ladder).
 FLOAT = ["\\begin{table}", "cell one \\\\", "cell two \\\\", "cell three \\\\", "\\end{table}"]
 # What the tool answers for those lines, in the measured shape: the rows print where the float prints (page 2) while
 # the \begin and \end lines answer body lines of page 1, a page the float does not print on.
@@ -485,7 +485,7 @@ def test_an_item_whose_text_starts_below_its_item_line_leaves_out_the_text_above
 @pytest.mark.parametrize("line", (2, 3))
 def test_a_sizeless_box_of_the_item_is_no_evidence_for_it(monkeypatch, line):
     """A line of the item - its \\item line or the line after it - answers a box of no height in the page's top margin
-    as well as its own (SyncTeX answers some lines with such boxes; mapping.line_boxes). The mark never draws it, so it
+    as well as its own (SyncTeX answers some lines with such boxes; mark_boxes.line_boxes). The mark never draws it, so it
     does not count as the range's own: the item above, which the \\item line answers too, still prints before every box
     the mark draws, and is left out."""
     lines = ["\\item The item above.", "\\item The item starts on this line", "and goes on to a second printed line."]

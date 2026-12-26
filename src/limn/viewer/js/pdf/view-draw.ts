@@ -1,7 +1,7 @@
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
 // The pages of the PDF pdf/flow-open.ts opened, drawn onto canvases one job at a time: pages within the viewport first,
 // each page's canvas sized to the screen, a detail canvas over a capped one, and every canvas released when its page
-// scrolls out of reach.
+// scrolls out of reach. A canvas takes the place of the server's picture of the page only if it shows what that does.
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import {
   VECTOR_PDF,
@@ -24,7 +24,8 @@ import { readMarkedPage } from './view-quote.ts';
 import { dismissReference } from './view-reference.ts';
 import { readReferences, releaseAllReferences, releaseReferences } from './view-reference-links.ts';
 import { searchOffer } from './flow.ts';
-import { $, $$ } from '../platform/dom.ts';
+import { isBare, isPictureThere, lacksPicture } from './flow-lost-ink.ts';
+import { $, $$, findMaybe } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.
 function closeVectorDocument(doc: PdfDocument | null) {
   if (!doc) return;
@@ -62,7 +63,18 @@ function failVector(message: string, cause?: unknown) {
 function pageDrawState(pageNumber: number) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = {
+      page: null,
+      base: null,
+      bw: 0,
+      bh: 0,
+      dt: null,
+      reg: null,
+      dtCw: 0,
+      dtK: 0,
+      stale: false,
+      picture: false,
+    };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -85,7 +97,7 @@ function releasePageCanvases(pageNumber: number) {
   if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
-  if (pageElement) pageElement.classList.remove('drawn');
+  if (pageElement) pageElement.classList.remove('drawn', 'pictured');
 }
 function releaseAllVectorPages() {
   dismissReference();
@@ -180,6 +192,138 @@ function pageBackingTarget(pageElement: HTMLElement) {
     cssHeight = pageElement.clientHeight;
   return cssWidth && cssHeight ? canvasBackingTarget(cssWidth, cssHeight, backingScale(), VECTOR_PIXEL_CAP) : null;
 }
+// The pages of each PDF whose canvas was compared with the server's picture (lacksPicture): true where it lacks something.
+// PDF.js would leave the same out again, so such a page is not drawn a second time.
+const LACKING = new WeakMap<PdfDocument, Map<number, boolean>>();
+function lackingPages(doc: PdfDocument) {
+  let pages = LACKING.get(doc);
+  if (!pages) LACKING.set(doc, (pages = new Map<number, boolean>()));
+  return pages;
+}
+// The server's picture of a page.
+function pagePicture(pageElement: HTMLElement) {
+  return findMaybe(pageElement, ':scope>img', HTMLImageElement);
+}
+// What a page gets once it is up, drawn or as its picture: its links, and the quotations that waited for it.
+function pageIsUp(pageElement: HTMLElement, doc: PdfDocument, page: PdfPage) {
+  void readReferences(pageElement, doc, page, page.getViewport({ scale: 1 }));
+  if (!pageElement.dataset.quotePending) return;
+  delete pageElement.dataset.quotePending;
+  readMarkedPage(Number(pageElement.dataset.page));
+}
+// Leaves the server's picture standing for a page that cannot be drawn as it is, in place of any canvas of it.
+function showPicture(pageElement: HTMLElement, doc: PdfDocument, page: PdfPage) {
+  const pageState = pageDrawState(Number(pageElement.dataset.page));
+  dropCanvas(pageState.base);
+  dropCanvas(pageState.dt);
+  Object.assign(pageState, { base: null, dt: null, reg: null, stale: false, picture: true });
+  pageElement.classList.remove('drawn');
+  pageElement.classList.add('pictured');
+  pageIsUp(pageElement, doc, page);
+}
+// Compares a page's canvas with its picture, once for each page of a PDF, and notes what came of it (LACKING).
+async function compareCanvas(
+  pageNumber: number,
+  canvas: HTMLCanvasElement,
+  picture: HTMLImageElement,
+  doc: PdfDocument,
+) {
+  const isLacking = await lacksPicture(canvas, picture);
+  if (canvas.dataset.lost) return false; // the browser emptied meanwhile what PDF.js had drawn (watchCanvas)
+  lackingPages(doc).set(pageNumber, isLacking);
+  return isLacking;
+}
+// Runs work with a page's picture once that has arrived, if the page is still up in the same document.
+function withPicture(
+  pageElement: HTMLElement,
+  pageNumber: number,
+  doc: PdfDocument,
+  work: (picture: HTMLImageElement) => void,
+) {
+  const picture = pagePicture(pageElement);
+  if (!picture) return;
+  if (isPictureThere(picture)) work(picture);
+  else
+    picture.addEventListener(
+      'load',
+      () => {
+        if (VECTOR_PDF.doc === doc && VECTOR_PDF.st.has(pageNumber) && pageElement.isConnected) work(picture);
+      },
+      { once: true },
+    );
+}
+// Whether the picture stands on in place of the canvas just drawn. A bare canvas hides nothing: it is compared first, or,
+// while the picture is on its way, drawn again once that is there. Any other canvas is shown at once and compared behind
+// it (compareShown).
+async function isPictureBetter(pageElement: HTMLElement, canvas: HTMLCanvasElement, doc: PdfDocument) {
+  if (!isBare(canvas)) return false;
+  const pageNumber = Number(pageElement.dataset.page),
+    known = lackingPages(doc).get(pageNumber),
+    picture = pagePicture(pageElement);
+  if (known !== undefined || !picture) return !!known;
+  if (isPictureThere(picture)) return compareCanvas(pageNumber, canvas, picture, doc);
+  withPicture(pageElement, pageNumber, doc, () => {
+    pageDrawState(pageNumber).picture = false;
+    scheduleVectorDraw(0);
+  });
+  return true;
+}
+// Compares the canvas on screen with the page's picture, which takes its place if the canvas lacks something.
+function compareShown(pageElement: HTMLElement, doc: PdfDocument, page: PdfPage) {
+  const pageNumber = Number(pageElement.dataset.page);
+  if (lackingPages(doc).has(pageNumber)) return;
+  withPicture(pageElement, pageNumber, doc, (picture) => {
+    const pageState = VECTOR_PDF.st.get(pageNumber);
+    if (!pageState?.base) return;
+    void compareCanvas(pageNumber, pageState.base, picture, doc).then((isLacking) => {
+      if (isLacking && VECTOR_PDF.doc === doc && VECTOR_PDF.st.get(pageNumber) === pageState)
+        showPicture(pageElement, doc, page);
+    });
+  });
+}
+// How often the browser emptied canvases of the open document, and when last: those of one moment went together.
+const LOSSES = { gen: 0, count: 0, at: 0 };
+const LOSSES_MAX = 4; // times until vector drawing gives up
+const LOSS_REST = 300; // ms before a page whose canvas was lost is drawn again
+function countLoss() {
+  const now = performance.now();
+  if (LOSSES.gen !== VECTOR_PDF.gen) Object.assign(LOSSES, { gen: VECTOR_PDF.gen, count: 0, at: -Infinity });
+  if (now - LOSSES.at > LOSS_REST / 2) LOSSES.count++;
+  LOSSES.at = now;
+  return LOSSES.count >= LOSSES_MAX;
+}
+// A browser short of memory, or one whose graphics process ended, takes a canvas's pixels away and leaves it blank over
+// the page's picture: the canvas goes, so that the picture shows, and the page is drawn again. One lost while it is drawn
+// on is marked for runDrawJob (data-lost).
+function watchCanvas(canvas: HTMLCanvasElement, pageNumber: number) {
+  canvas.addEventListener('contextlost', () => {
+    canvas.dataset.lost = '1';
+    const isTooOften = countLoss(),
+      pageState = VECTOR_PDF.st.get(pageNumber);
+    if (isTooOften) {
+      failVector('쪽을 그리지 못했습니다');
+      return;
+    }
+    if (!pageState || (pageState.base !== canvas && pageState.dt !== canvas)) return;
+    releasePageCanvases(pageNumber);
+    scheduleVectorDraw(LOSS_REST);
+  });
+}
+// Has PDF.js let go of what it read to draw the pages out of sight: their canvases stay up, so a scroll shows them at
+// once, and only the first zoom after it reads such a page again. Kept for every page near the view, the strokes and
+// pictures of a document of drawings came to more than a phone gives a tab.
+function letHiddenDataGo() {
+  const area = $('#left').getBoundingClientRect();
+  VECTOR_PDF.st.forEach((pageState, pageNumber) => {
+    const page = pageState.page,
+      pageElement = document.getElementById('p' + pageNumber);
+    if (!page || !pageElement || VECTOR_PDF.cur?.n === pageNumber) return;
+    const pageRect = pageElement.getBoundingClientRect();
+    if (pageRect.bottom > area.top && pageRect.top < area.bottom) return;
+    pageState.page = null;
+    releasePageData(page);
+  });
+}
 // The portion of a page visible on screen (page CSS px). margin is extra room relative to the viewport size (the
 // detail canvas is drawn a bit larger).
 function visiblePagePortion(pageElement: HTMLElement, margin: number) {
@@ -239,7 +383,7 @@ function nextDrawJob() {
   for (const candidate of list) {
     const pageState = pageDrawState(candidate.n),
       target = pageBackingTarget(candidate.pg);
-    if (!target) continue;
+    if (!target || pageState.picture) continue;
     if (!pageState.base || pageState.stale || pageState.bw !== target.bw || pageState.bh !== target.bh)
       return { n: candidate.n, kind: 'base' };
     if (target.capped && candidate.vis) {
@@ -261,12 +405,13 @@ function nextDrawJob() {
   return null;
 }
 // Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
-// next pump); one pump at a time.
+// next pump); one pump at a time. It runs after a scroll too, which is when the pages left behind let go of their data.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
     for (let i = 0; i < 400 && !heldUntil; i++) {
+      letHiddenDataGo();
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -296,6 +441,10 @@ async function runDrawJob(job: { n: number; kind: string }) {
   const target = pageBackingTarget(pageElement);
   if (!target) return;
   pageDrawState(pageNumber).page = page;
+  if (lackingPages(doc).get(pageNumber)) {
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -330,8 +479,12 @@ async function runDrawJob(job: { n: number; kind: string }) {
   }
   const canvasContext = canvas.getContext('2d', { alpha: false }),
     startedAt = performance.now();
-  // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way, outside the try.
-  if (!canvasContext) throw new Error('the page canvas has no 2D context');
+  // A browser out of memory for canvases gives none.
+  if (!canvasContext) {
+    failVector('쪽을 그리지 못했습니다', new Error('the page canvas has no 2D context'));
+    return;
+  }
+  watchCanvas(canvas, pageNumber);
   const task = page.render({
     canvasContext: canvasContext,
     viewport: page.getViewport({ scale }),
@@ -348,6 +501,11 @@ async function runDrawJob(job: { n: number; kind: string }) {
     return;
   }
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.task === task) setVectorCurrent(null);
+  const isPicture = job.kind === 'base' && (await isPictureBetter(pageElement, canvas, doc));
+  if (canvas.dataset.lost) {
+    dropCanvas(canvas);
+    return;
+  }
   const targetAfter =
     gen === VECTOR_PDF.gen && VECTOR_PDF.near.has(pageNumber) && document.contains(pageElement)
       ? pageBackingTarget(pageElement)
@@ -365,6 +523,11 @@ async function runDrawJob(job: { n: number; kind: string }) {
     h: canvas.height,
   });
   if (VECTOR_PDF.stats.length > 200) VECTOR_PDF.stats.splice(0, VECTOR_PDF.stats.length - 200);
+  if (isPicture) {
+    dropCanvas(canvas);
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const pageState = pageDrawState(pageNumber);
   if (job.kind === 'base') {
     dropCanvas(pageState.base);
@@ -374,12 +537,10 @@ async function runDrawJob(job: { n: number; kind: string }) {
     pageState.stale = false;
     canvas.className = 'vb';
     pageElement.prepend(canvas);
+    pageElement.classList.remove('pictured');
     pageElement.classList.add('drawn');
-    void readReferences(pageElement, doc, page, unitViewport);
-    if (pageElement.dataset.quotePending) {
-      delete pageElement.dataset.quotePending;
-      readMarkedPage(pageNumber);
-    }
+    pageIsUp(pageElement, doc, page);
+    compareShown(pageElement, doc, page);
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     // A detail job always measures its region above.

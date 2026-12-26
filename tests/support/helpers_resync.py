@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 
 SYLLABLES = [
     "ka", "lo", "ve", "mi", "tor", "san", "dre", "pel", "qui", "bra", "nus", "fe",

@@ -22,7 +22,7 @@ from pathlib import Path
 from limn.builds import figure_map
 from limn.collaboration.events import NOTIFY_TYPES
 from limn.pins.listing import render as md_render
-from limn.pins.location import position
+from limn.pins.location import overlaps
 from limn.viewer import assemble as viewer_assemble
 
 import helpers_js
@@ -167,7 +167,7 @@ class FrontendLogic(unittest.TestCase):
             ]
         )
         got = json.loads(run_node(js))
-        self.assertEqual(got, [position.selection_rel(*c) for c in cases])
+        self.assertEqual(got, [overlaps.selection_rel(*c) for c in cases])
 
     def test_overlaps_for_filters_by_file_and_skips_done(self):
         js = "\n".join(
@@ -1065,7 +1065,7 @@ class FrontendVectorLogic(unittest.TestCase):
         in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
-                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap();",
+                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true;",
                 extract_js_fn("vectorCacheKey"),
                 extract_js_fn("cacheVectorDocument"),
                 extract_js_fn("isVectorCached"),
@@ -1078,6 +1078,8 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorBuild"),
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
+                "class PdfUnanswered extends Error {} const reopening={later(){}, came(){}};",
+                extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),

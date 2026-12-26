@@ -41,7 +41,7 @@ DESTINATION = "type PdfDestination = [PdfPageReference | number | null, { name: 
 CLASS_LIKE = {"PdfWorkerOptions"}
 # The interfaces the viewer only passes in, with the keys it passes.
 INPUTS = {
-    "PdfDocumentSource": {"data", "isEvalSupported", "useWasm", "enableXfa"},
+    "PdfDocumentSource": {"data", "isEvalSupported", "useWasm", "enableXfa", "isImageDecoderSupported"},
     "PdfRenderOptions": {"canvasContext", "viewport", "transform"},
 }
 
@@ -76,6 +76,7 @@ const source = (path) => ({
   isEvalSupported: false,
   useWasm: false,
   enableXfa: false,
+  isImageDecoderSupported: false,
 });
 inputs.PdfDocumentSource = Object.keys(source(plainPath));
 

@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from limn.pins import idem as pin_idem
+from limn.pins import idem as pin_idem, record as pin_record
 from limn.pins.editing import service as editing_service
 from limn.pins.editing.fields import parse_idem
 from limn.pins.model import parse_pin
@@ -138,6 +138,52 @@ class Replay(IdemBase):
         self.assertEqual(self.files(), before)
         self.assertEqual(self.post(self.body(idem=OTHER))[1], {"id": pid + 1})
         self.assertEqual((self.stored()[0]["lo"], self.stored()[0]["hi"]), (6, 7))  # the re-sync, written now
+
+    def test_a_replay_answers_when_what_it_named_is_no_longer_there(self):
+        """The first send landed, then its lines were cut from the file, the file was deleted or the assignee left the
+        member list. The same body sent again would be refused as a new pin (range_outside_file, file_not_found,
+        unknown_assignee), yet its key is held: each is answered with the first pin and writes nothing, while the
+        same body under a key nobody holds gets the refusal."""
+        ps.APP.people_directory.record(actor(ALICE))
+        sent = self.body(idem=KEY, assignee="alice@example.com")
+        code, first = self.post(sent)
+        self.assertEqual(code, 200, first)
+
+        def cut():
+            """Leave one line of the file."""
+            self.main.write_text("one line\n", encoding="utf-8")
+
+        def forget():
+            """Take every person out of the list, and the file back to its length."""
+            self.main.write_text("a\n" * 9, encoding="utf-8")
+            ps.APP.C.people_file.write_text('{"version": 1, "people": []}', encoding="utf-8")
+
+        for change, reason in (
+            (cut, "range_outside_file"),
+            (self.main.unlink, "file_not_found"),
+            (forget, "unknown_assignee"),
+        ):
+            with self.subTest(reason=reason):
+                change()
+                before = self.files()
+                code, fresh = self.post({**sent, "idem": OTHER})
+                self.assertEqual((code, fresh["reason"]), (400, reason))
+                self.assertEqual(self.post(sent), (200, {"id": first["id"], "replay": True}))
+                self.assertEqual(self.files(), before)
+
+    def test_a_new_key_parses_each_live_pin_once_and_no_removed_one(self):
+        """A keyed save of a pin parses the live pins for its own transaction and nothing more: not those pins a second
+        time to look for the key, and not the Trash. Every save of the viewer has a key, so this is what saving costs."""
+        for n in range(6):
+            self.post(self.body(idem="key-%016d" % n))
+        for pid in (1, 2, 3):
+            self.assertTrue(self.call("POST", "/api/pins/%d/drop" % pid, {})[1]["ok"])
+        parsed, fits_record = [], pin_record.fits_record
+        with mock.patch.object(
+            pin_record, "fits_record", lambda r, *a, **k: (parsed.append(r), fits_record(r, *a, **k))[1]
+        ):
+            self.assertEqual(self.post(self.body(idem=KEY)), (200, {"id": 7}))
+        self.assertEqual([r["id"] for r in parsed], [4, 5, 6])
 
     def test_a_replay_whose_body_differs_still_answers_the_first_pin(self):
         """The first send wins: another note, other lines, a suggestion that would be refused, a verdict an agent may

@@ -4,6 +4,7 @@
 machine but the programs in SYSTEM. Every run of the command is checked to leave the home and the manuscript as they were.
 """
 
+import fcntl
 import http.server
 import json
 import os
@@ -14,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -194,6 +196,20 @@ def account(tmp_path) -> Iterator[Account]:
     made.tailscale()
     yield made
     made.stop()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def ports_to_itself() -> Iterator[None]:
+    """Let another checkout's run of this module on the same machine end first, for up to a minute. Both look for free
+    ports in one range, so one takes the port the other has just been told, and each `limn doctor` asks the servers of both."""
+    with (Path(tempfile.gettempdir()) / f"limn-tests-{os.getuid()}-18300.lock").open("w") as lock:
+        for _ in range(120):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.5)
+        yield
 
 
 def free_port() -> int:
@@ -399,9 +415,13 @@ def test_a_folder_with_a_long_name_gets_a_short_instance_name(account):
     assert added.returncode == 0, added.stdout + added.stderr
 
 
-def test_a_name_that_no_server_takes_is_to_be_changed_first(account):
+@pytest.mark.parametrize("name", ["a::b.md", "a\nb.md", "a\u2028b.md", os.fsdecode(b"r\xe9sum\xe9.md")])
+def test_a_name_that_no_server_takes_is_to_be_changed_first(account, name):
     """No command is better than one that fails."""
-    (account.paper / "notes.md").rename(account.paper / "a::b.md")
+    try:
+        (account.paper / "notes.md").rename(account.paper / name)
+    except OSError:
+        pytest.skip("this disk takes no such name")
     found = account.doctor()
     assert (found.status, "Rename it" in found.section("Next")) == (1, True)
     assert "limn serve" not in found.text
@@ -650,7 +670,7 @@ def test_docker_stands_in_for_a_missing_tex(account):
     account.program("docker", '[ "$1" = version ]')
     to_make = account.doctor()
     assert to_make.status == 0
-    assert "minutes and about 1.3 GB" in to_make.section("Tools")
+    assert "minutes and about 1.4 GB" in to_make.section("Tools")
     assert "Run that once first" in to_make.section("Next")
 
     account.program("docker", "echo sha256:1")

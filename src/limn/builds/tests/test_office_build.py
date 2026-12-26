@@ -125,7 +125,7 @@ def test_a_hwp_document_becomes_pages_a_map_and_its_paragraphs(draw, tmp_path):
     assert ran.made.reads == {"글/a.hwp"}
     assert (tmp_path / "build0" / "document.pdf").read_bytes() == b"%PDF-1.7 pages"
     assert ran.log == "그렸다"
-    assert [(arguments, seconds) for _, arguments, seconds in tools.runs] == [(["hwp", "{folder}", "60"], 70)]
+    assert [(arguments, seconds) for _, arguments, seconds in tools.runs] == [(["hwp", "{folder}"], 60)]
 
 
 def test_a_word_document_is_drawn_twice_and_its_clean_copy_is_shown(draw, tmp_path):
@@ -193,7 +193,6 @@ def test_only_the_last_builds_pages_are_kept(draw, tmp_path):
     ("answer", "made"),
     [
         ((None, "…", True), CompilerLate()),
-        ((124, "…", False), CompilerLate()),  # the script's own limit
         ((1, "rhwp: 오류", False), host_failed("exit 1")),
     ],
 )
@@ -306,7 +305,7 @@ def test_the_pages_are_drawn_and_joined_in_the_order_of_their_numbers(tmp_path):
         (tools / name).chmod(0o755)
     env = {**os.environ, "PATH": "%s:%s" % (tools, os.environ["PATH"])}
     script = Path(service.__file__).parent / "office_image" / "make.sh"
-    subprocess.run(["sh", script, "hwp", work, "60"], env=env, check=True, timeout=60)
+    subprocess.run(["sh", script, "hwp", work], env=env, check=True, timeout=60)
     assert (work / "document.pdf").read_text() == "page 0\npage 1\npage 2\n"
     kept = {
         name: (work / "pages" / ("%s.pdf" % hashlib.sha256(b"drawing %s\n" % name).hexdigest())).read_text()
@@ -351,7 +350,7 @@ def test_as_many_pages_are_drawn_together_as_half_the_cores(tmp_path, cores, tog
         (tools / name).chmod(0o755)
     env = {**os.environ, "PATH": "%s:%s" % (tools, os.environ["PATH"])}
     script = Path(service.__file__).parent / "office_image" / "make.sh"
-    subprocess.run(["sh", script, "hwp", work, "60"], env=env, check=True, timeout=60)
+    subprocess.run(["sh", script, "hwp", work], env=env, check=True, timeout=60)
     assert (work / "full").exists()
     assert max(int(count) for count in (work / "counts").read_text().split()) == together
 

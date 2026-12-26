@@ -106,9 +106,21 @@ def test_ambiguous_or_unbounded_release_is_refused():
             parse.release_version(raw)
 
 
-def _module(version):
-    """A tiny command that prints the version embedded in the checked-out commit."""
-    return f'def main():\n    print("limn {version}")\n'.encode()
+def _module(version, serves=True):
+    """A tiny command that prints the version embedded in the checked-out commit and, asked to serve, answers with it."""
+    server = """
+    import http.server, socketserver, sys
+    if sys.argv[1] != "serve":
+        return
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"name": "limn", "version": "%s"}')
+    port = int(sys.argv[sys.argv.index("--port") + 1])
+    socketserver.TCPServer(("127.0.0.1", port), Answer).serve_forever()
+"""
+    return (f'def main():\n    print("limn {version}")\n' + (server % version if serves else "")).encode()
 
 
 def _build(wheel, version, module):
@@ -172,7 +184,8 @@ def account(tmp_path, monkeypatch):
             version = (Path(kwargs["cwd"]) / "version").read_text()
             output = Path(args[args.index("--out-dir") + 1])
             output.mkdir(exist_ok=True)
-            command = _module("99.0.0" if (tmp_path / f"break-{version}").exists() else version)
+            shown = "99.0.0" if (tmp_path / f"break-{version}").exists() else version
+            command = _module(shown, serves=not (tmp_path / f"mute-{version}").exists())
             _build(output / parse.wheel_name(version), version, command)
             return subprocess.CompletedProcess(args, 0, stdout=b"")
         if args[1:3] == ["tool", "install"]:
@@ -289,6 +302,15 @@ def test_wrong_console_version_blocks_the_swap(account, version):
     work, installed, _, uv = account
     (work.parent / f"break-{version}").touch()
     with pytest.raises(RuntimeError, match="staged Limn version mismatch"):
+        artifacts.prepare(CANDIDATE, CURRENT, work, installed, uv)
+    assert installed.read_text() == "original executable"
+
+
+def test_a_candidate_whose_server_does_not_start_blocks_the_swap(account):
+    """It installs and names its version, and would have taken the running servers down before it was rolled back."""
+    work, installed, _, uv = account
+    (work.parent / f"mute-{CANDIDATE}").touch()
+    with pytest.raises(RuntimeError, match="does not work here: its server ends at once"):
         artifacts.prepare(CANDIDATE, CURRENT, work, installed, uv)
     assert installed.read_text() == "original executable"
 

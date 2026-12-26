@@ -226,6 +226,17 @@ def test_the_token_goes_only_to_this_accounts_listener(instance, monkeypatch):
     assert instance_target("paper", lambda _port: False).token() == NoToken()
 
 
+def test_a_missing_bash_is_named_and_not_taken_for_another_accounts_server(instance, tmp_path):
+    """Without bash nobody can tell whose the port is: the message names bash, and the token is not sent."""
+    instance.start()
+    (tmp_path / "bin").mkdir()
+    refused = instance.run("wait", "paper", "--timeout", "1", PATH=str(tmp_path / "bin"))
+    assert refused.returncode == 1
+    assert "bash is required" in refused.stderr
+    assert "this account" not in refused.stderr
+    assert instance.token() not in refused.stdout + refused.stderr
+
+
 def test_an_address_token_stays_off_plain_http_and_off_foreign_local_ports():
     """https anywhere, plain http only on the loopback address of this account's own server."""
     assert url_target("https://host.example.com", TOKEN, lambda _port: False).token() == Token(TOKEN)

@@ -1,6 +1,6 @@
 """The source list of a LaTeX document and the files another document owns (docs/handbook/build-sync.md §원고 변화 감지).
 
-A LaTeX document's source list - src_mtime and the fingerprint read the same one (limn.builds.artifacts.iter_sources) -
+A LaTeX document's source list - src_mtime and the fingerprint read the same one (limn.builds.source_list_queries.iter_sources) -
 leaves out the figure-set files of a figure document's folder, a view-only document's PDF and the main file of another
 LaTeX document on the same build root (Doc.apart), except the ones the build on screen read. "Read" is the latexmk recorder file (.fls) the build keeps next to its pages: its INPUT
 lines, parsed (fls_inputs), read back at query time through the document's own bounded memo (Doc.input_sets,
@@ -22,17 +22,23 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, run as build_run
-from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import (
-    NO_INPUTS,
-    BuildFailed,
-    BuildMapCache,
-    BuildOk,
-    BuildUnchanged,
-    fls_inputs,
+from limn.builds import (
+    build_inputs_queries,
+    document_store,
+    freshness_queries,
+    latex_build,
+    manuscript_copy_service,
+    page_publication_service,
+    run as build_run,
+    source_list_queries,
+    source_mtime_store,
+    source_scan_queries,
 )
+from limn.builds.answer import build_failure_log
+from limn.builds.build_inputs_queries import NO_INPUTS, fls_inputs
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries
+from limn.builds.values import BuildFailed, BuildOk, BuildUnchanged
 from limn.runtime.documents import INPUT_CACHE_MAX, NO_APART, ApartPaths, Doc, InputSetCache, RunPaths, apart_paths
 
 BUILD1 = "pages-20260926100000"
@@ -92,7 +98,7 @@ class Tree(unittest.TestCase):
 
     def listed(self, root: Path | None = None, **kw) -> list[str]:
         """The relative paths iter_sources gives for self.D over root (default the manuscript folder)."""
-        return [rel for rel, _ in build.iter_sources(self.D, root or self.src, self.state, **kw)]
+        return [rel for rel, _ in source_list_queries.iter_sources(self.D, root or self.src, self.state, **kw)]
 
 
 class RecorderLines(unittest.TestCase):
@@ -172,7 +178,7 @@ class RecorderFile(unittest.TestCase):
     def test_a_plain_file_is_read(self):
         """The text of a UTF-8 recorder file comes back whole."""
         (self.dir / "main.fls").write_text("INPUT ./a.pdf\n", encoding="utf-8")
-        self.assertEqual(build.read_recorder(self.dir / "main.fls"), "INPUT ./a.pdf\n")
+        self.assertEqual(build_inputs_queries.read_recorder(self.dir / "main.fls"), "INPUT ./a.pdf\n")
 
     def test_missing_folder_symlink_and_oversized_files_are_not_read(self):
         """A path that does not exist, a folder, a symlink and a file over RECORDER_MAX_BYTES give None."""
@@ -180,9 +186,9 @@ class RecorderFile(unittest.TestCase):
         (self.dir / "real.txt").write_text("INPUT ./a.pdf\n", encoding="utf-8")
         (self.dir / "link.fls").symlink_to(self.dir / "real.txt")
         (self.dir / "big.fls").write_text("x" * 100, encoding="utf-8")
-        with mock.patch.object(build, "RECORDER_MAX_BYTES", 99):
+        with mock.patch.object(build_inputs_queries, "RECORDER_MAX_BYTES", 99):
             got = [
-                build.read_recorder(self.dir / n)
+                build_inputs_queries.read_recorder(self.dir / n)
                 for n in ("absent.fls", "folder.fls", "link.fls", "big.fls", "real.txt")
             ]
         self.assertEqual(got, [None, None, None, None, "INPUT ./a.pdf\n"])
@@ -190,7 +196,7 @@ class RecorderFile(unittest.TestCase):
     def test_bytes_that_are_not_utf8_are_replaced_not_fatal(self):
         """A damaged file keeps the lines that are intact."""
         (self.dir / "main.fls").write_bytes(b"\xff\xfe\nINPUT ./a.pdf\n")
-        text = build.read_recorder(self.dir / "main.fls")
+        text = build_inputs_queries.read_recorder(self.dir / "main.fls")
         self.assertIsNotNone(text)
         self.assertEqual(fls_inputs(text or "", Path("/b"), (Path("/b"),)), {"a.pdf"})
 
@@ -215,17 +221,17 @@ class Pages(Tree):
         self.pages(BUILD1, "INPUT ./figs/a.pdf\n")
         self.pages(BUILD2, "INPUT ./figs/c.svg\n")
         self.put_on_screen(BUILD2)
-        self.assertEqual(build.build_inputs(self.D), {"figs/c.svg"})
-        self.assertEqual(build.build_inputs(self.D, BUILD1), {"figs/a.pdf"})
-        self.assertEqual(build.build_inputs(self.D, BUILD2), {"figs/c.svg"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"figs/c.svg"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D, BUILD1), {"figs/a.pdf"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D, BUILD2), {"figs/c.svg"})
 
     def test_no_recorder_file_reads_nothing(self):
         """A build with no .fls, a page directory that is gone and no page directory at all read nothing."""
         self.pages(BUILD1, None)
         self.put_on_screen(BUILD1)
-        self.assertEqual(build.build_inputs(self.D), NO_INPUTS)
-        self.assertEqual(build.build_inputs(self.D, BUILD2), NO_INPUTS)
-        self.assertEqual(build.build_inputs(self.D, "pages"), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D, BUILD2), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D, "pages"), NO_INPUTS)
 
     def test_a_name_that_is_not_a_page_directory_is_never_looked_up(self):
         """A path-like name reads nothing - not even a recorder file that exists where the path would lead."""
@@ -234,15 +240,15 @@ class Pages(Tree):
         (elsewhere / "main.fls").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
         for name in ("../x", "pages-1", "", "pages-20260926100000/../../x"):
             with self.subTest(name=name):
-                self.assertEqual(build.build_inputs(self.D, name), NO_INPUTS)
+                self.assertEqual(build_inputs_queries.build_inputs(self.D, name), NO_INPUTS)
 
     def test_a_document_that_sets_nothing_apart_does_not_touch_the_disk(self):
         """With empty D.apart the answer is NO_INPUTS without a stat - the common instance pays nothing."""
         D = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
         self.pages(BUILD1, "INPUT ./figs/a.pdf\n")
         self.put_on_screen(BUILD1)
-        with mock.patch.object(build.os, "lstat", side_effect=AssertionError("no stat")):
-            self.assertEqual(build.build_inputs(D), NO_INPUTS)
+        with mock.patch.object(os, "lstat", side_effect=AssertionError("no stat")):
+            self.assertEqual(build_inputs_queries.build_inputs(D), NO_INPUTS)
 
     def test_a_symlinked_folder_or_oversized_recorder_file_reads_nothing(self):
         """A .fls that is a symlink, a folder or larger than RECORDER_MAX_BYTES is no source of inputs."""
@@ -250,14 +256,14 @@ class Pages(Tree):
         self.put_on_screen(BUILD1)
         (d / "real.txt").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
         (d / "main.fls").symlink_to(d / "real.txt")
-        self.assertEqual(build.build_inputs(self.D), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), NO_INPUTS)
         (d / "main.fls").unlink()
         (d / "main.fls").mkdir()
-        self.assertEqual(build.build_inputs(self.D), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), NO_INPUTS)
         (d / "main.fls").rmdir()
         (d / "main.fls").write_text("INPUT ./figs/a.pdf\n" + "x" * 50, encoding="utf-8")
-        with mock.patch.object(build, "RECORDER_MAX_BYTES", 40):
-            self.assertEqual(build.build_inputs(self.D), NO_INPUTS)
+        with mock.patch.object(build_inputs_queries, "RECORDER_MAX_BYTES", 40):
+            self.assertEqual(build_inputs_queries.build_inputs(self.D), NO_INPUTS)
 
 
 class Cache(Tree):
@@ -276,24 +282,26 @@ class Cache(Tree):
     def test_an_unchanged_file_is_parsed_once(self):
         """Two reads of the same recorder file parse it once and give the same set."""
         self.fls()
-        with mock.patch.object(build, "recorded_inputs", wraps=build.recorded_inputs) as parse:
-            first = build.build_inputs(self.D)
-            second = build.build_inputs(self.D)
+        with mock.patch.object(
+            build_inputs_queries, "recorded_inputs", wraps=build_inputs_queries.recorded_inputs
+        ) as parse:
+            first = build_inputs_queries.build_inputs(self.D)
+            second = build_inputs_queries.build_inputs(self.D)
         self.assertEqual((first, second, parse.call_count), (frozenset({"figs/a.pdf"}), first, 1))
 
     def test_a_file_written_again_misses(self):
         """New text of another size is a new key: the new text is parsed and the answer is the new one."""
         self.fls()
-        build.build_inputs(self.D)
+        build_inputs_queries.build_inputs(self.D)
         self.fls("INPUT ./figs/a.pdf\nINPUT ./figs/c.svg\n")
-        self.assertEqual(build.build_inputs(self.D), {"figs/a.pdf", "figs/c.svg"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"figs/a.pdf", "figs/c.svg"})
 
     def test_a_warm_answer_equals_a_cold_one(self):
         """The memo holds a function of the file's bytes: the answer is recorded_inputs' on a cold memo and on a warm one."""
         f = self.fls("INPUT ./figs/B.PNG\nINPUT /usr/share/x.pdf\n")
-        cold = build.build_inputs(self.D)
-        warm = build.build_inputs(self.D)
-        self.assertEqual((cold, warm), (build.recorded_inputs(self.D, f),) * 2)
+        cold = build_inputs_queries.build_inputs(self.D)
+        warm = build_inputs_queries.build_inputs(self.D)
+        self.assertEqual((cold, warm), (build_inputs_queries.recorded_inputs(self.D, f),) * 2)
 
     def test_the_oldest_entries_are_dropped_at_the_bound(self):
         """Past `limit` entries the oldest go first; the newest stay."""
@@ -343,13 +351,20 @@ class Cache(Tree):
         self.assertEqual(set(answers), {want})
 
     def test_two_documents_never_share_parsed_recorder_files_and_no_module_keeps_one(self):
-        """Each Doc has a memo of its own, and the build module holds none: two servers in one process share no state."""
+        """Each Doc has a memo of its own, and the modules that read it hold none: two servers in one process share no state."""
         other = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths, apart=self.apart)
         self.fls()
-        build.build_inputs(self.D)
+        build_inputs_queries.build_inputs(self.D)
         self.assertEqual((self.D.input_sets.held(), other.input_sets.held()), (1, 0))
         self.assertIsNot(self.D.input_sets, other.input_sets)
-        self.assertFalse([n for n, v in vars(build).items() if isinstance(v, InputSetCache)])
+        for module in (
+            build_inputs_queries,
+            document_store,
+            source_list_queries,
+            source_mtime_store,
+            source_scan_queries,
+        ):
+            self.assertFalse([n for n, v in vars(module).items() if isinstance(v, InputSetCache)], module.__name__)
 
 
 class SourceList(Tree):
@@ -388,7 +403,9 @@ class SourceList(Tree):
     def test_keep_apart_lists_every_file_the_rule_would_have_left_out(self):
         """keep_apart=True is the list of a document that sets nothing apart: the build hashes this and chooses afterwards."""
         plain = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
-        self.assertEqual(self.listed(keep_apart=True), [r for r, _ in build.iter_sources(plain, self.src, self.state)])
+        self.assertEqual(
+            self.listed(keep_apart=True), [r for r, _ in source_list_queries.iter_sources(plain, self.src, self.state)]
+        )
         self.assertIn("figs/a.pdf", self.listed(keep_apart=True))
 
     def test_a_document_that_sets_nothing_apart_lists_what_it_always_listed(self):
@@ -421,7 +438,7 @@ class SourceList(Tree):
     def test_the_build_copy_lists_the_same_files_as_the_manuscript(self):
         """The rule is in paths relative to the build root, so the copy the build fingerprints and the tree src_mtime scans agree."""
         self.D.build.mkdir(parents=True)
-        build_engine.copy_manuscript(self.src, self.D.build, self.state)
+        manuscript_copy_service.copy_manuscript(self.src, self.D.build, self.state)
         self.assertEqual(self.listed(self.D.build), self.listed())
         self.assertEqual(
             self.listed(self.D.build, reads=frozenset({"figs/a.pdf"})), self.listed(reads=frozenset({"figs/a.pdf"}))
@@ -502,7 +519,9 @@ class MarkdownInsideTheTree(unittest.TestCase):
 
     def measured(self) -> tuple[float, str]:
         """(src_mtime measured now, past the memo; the source fingerprint) of ms."""
-        return build.src_mtime(self.D, self.state, force=True), build.source_fingerprint(self.D, self.src, self.state)
+        return source_mtime_store.src_mtime(self.D, self.state, force=True), source_scan_queries.source_fingerprint(
+            self.D, self.src, self.state
+        )
 
     def test_an_edit_of_a_markdown_file_is_not_an_edit_of_the_latex_manuscript(self):
         """Both Markdown files rewritten 30 seconds ahead: ms lists neither, sets nothing apart, and keeps its src_mtime
@@ -513,7 +532,9 @@ class MarkdownInsideTheTree(unittest.TestCase):
             (self.src / rel).write_text("# Rewritten\n", encoding="utf-8")
             os.utime(self.src / rel, (ahead, ahead))
         self.assertEqual(self.apart, NO_APART)
-        self.assertEqual([rel for rel, _ in build.iter_sources(self.D, self.src, self.state)], ["main.tex", "refs.bib"])
+        self.assertEqual(
+            [rel for rel, _ in source_list_queries.iter_sources(self.D, self.src, self.state)], ["main.tex", "refs.bib"]
+        )
         self.assertEqual(self.measured(), before)
         (self.src / "main.tex").write_text("edited", encoding="utf-8")
         os.utime(self.src / "main.tex", (ahead, ahead))
@@ -525,9 +546,9 @@ class MarkdownInsideTheTree(unittest.TestCase):
 class Fingerprint(Tree):
     """The fingerprint and src_mtime follow the same list; the build's choice after latexmk equals a plain scan."""
 
-    def digests(self, **kw) -> dict[str, build.ScannedSource]:
+    def digests(self, **kw) -> dict[str, source_scan_queries.ScannedSource]:
         """scan_sources of the manuscript with keep_apart (the build's scan before latexmk) unless kw says otherwise."""
-        return build.scan_sources(self.D, self.src, self.state, **{"keep_apart": True, **kw})
+        return source_scan_queries.scan_sources(self.D, self.src, self.state, **{"keep_apart": True, **kw})
 
     def test_choosing_after_latexmk_equals_scanning_with_the_same_reads(self):
         """fingerprint_of(without_apart(digests, reads)) == source_fingerprint(..., reads) for no reads, one, several and
@@ -543,31 +564,37 @@ class Fingerprint(Tree):
         for reads in cases:
             with self.subTest(reads=sorted(reads)):
                 self.assertEqual(
-                    build.fingerprint_of(build.without_apart(self.D, digests, reads)),
-                    build.source_fingerprint(self.D, self.src, self.state, reads),
+                    source_scan_queries.fingerprint_of(source_scan_queries.without_apart(self.D, digests, reads)),
+                    source_scan_queries.source_fingerprint(self.D, self.src, self.state, reads),
                 )
 
     def test_a_document_that_sets_nothing_apart_keeps_its_fingerprint(self):
         """With NO_APART the fingerprint is the one over every listed file, whatever reads say - what every instance
         without other documents inside its tree computed before."""
         plain = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
-        a = build.source_fingerprint(plain, self.src, self.state)
-        self.assertEqual(build.source_fingerprint(plain, self.src, self.state, frozenset({"figs/a.pdf"})), a)
-        self.assertEqual(build.fingerprint_of(build.without_apart(plain, self.digests(), frozenset())), a)
+        a = source_scan_queries.source_fingerprint(plain, self.src, self.state)
+        self.assertEqual(
+            source_scan_queries.source_fingerprint(plain, self.src, self.state, frozenset({"figs/a.pdf"})), a
+        )
+        self.assertEqual(
+            source_scan_queries.fingerprint_of(source_scan_queries.without_apart(plain, self.digests(), frozenset())), a
+        )
 
     def test_rewriting_a_set_apart_file_does_not_change_it_and_a_read_one_does(self):
         """figs/a.pdf's bytes change: the fingerprint holds without reads and moves with figs/a.pdf in reads; an edit of
         main.tex moves it either way; a touch (same bytes, new mtime) moves nothing."""
         reads = frozenset({"figs/a.pdf"})
-        base, base_read = (build.source_fingerprint(self.D, self.src, self.state, r) for r in (frozenset(), reads))
+        base, base_read = (
+            source_scan_queries.source_fingerprint(self.D, self.src, self.state, r) for r in (frozenset(), reads)
+        )
         (self.src / "figs" / "a.pdf").write_text("re-rendered", encoding="utf-8")
-        self.assertEqual(build.source_fingerprint(self.D, self.src, self.state), base)
-        self.assertNotEqual(build.source_fingerprint(self.D, self.src, self.state, reads), base_read)
+        self.assertEqual(source_scan_queries.source_fingerprint(self.D, self.src, self.state), base)
+        self.assertNotEqual(source_scan_queries.source_fingerprint(self.D, self.src, self.state, reads), base_read)
         (self.src / "figs" / "a.pdf").write_text("figs/a.pdf", encoding="utf-8")
         os.utime(self.src / "figs" / "a.pdf", (1.0, 1.0))
-        self.assertEqual(build.source_fingerprint(self.D, self.src, self.state, reads), base_read)
+        self.assertEqual(source_scan_queries.source_fingerprint(self.D, self.src, self.state, reads), base_read)
         (self.src / "main.tex").write_text("edited", encoding="utf-8")
-        self.assertNotEqual(build.source_fingerprint(self.D, self.src, self.state), base)
+        self.assertNotEqual(source_scan_queries.source_fingerprint(self.D, self.src, self.state), base)
 
     def aged_with_new_figures(self) -> tuple[Path, float, float]:
         """Back-date the tree, put build BUILD1 (no recorder file) on screen, then re-render figs/a.pdf and reviewer.pdf
@@ -588,10 +615,10 @@ class Fingerprint(Tree):
         """A re-rendered figure PDF newer than everything leaves src_mtime where main.tex puts it; once the recorder file of
         the build on screen lists it (and the memo is read again), src_mtime follows it."""
         pages, old, ahead = self.aged_with_new_figures()
-        self.assertAlmostEqual(build.src_mtime(self.D, self.state), old, places=3)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.D, self.state), old, places=3)
         (pages / "main.fls").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
-        build.expire_src_mtime(self.D)
-        self.assertAlmostEqual(build.src_mtime(self.D, self.state), ahead, places=3)
+        source_mtime_store.expire_src_mtime(self.D)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.D, self.state), ahead, places=3)
 
     def test_the_memo_is_kept_per_build_when_files_are_set_apart_and_once_when_none_are(self):
         """Asked for two builds inside the 2 seconds, a document with files set apart measures each against its own
@@ -600,12 +627,12 @@ class Fingerprint(Tree):
         (pages / "main.fls").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
         newer = self.D.dir / BUILD2
         newer.mkdir()
-        got = [build.src_mtime(self.D, self.state, build=b) for b in (BUILD1, BUILD2, BUILD1)]
+        got = [source_mtime_store.src_mtime(self.D, self.state, build=b) for b in (BUILD1, BUILD2, BUILD1)]
         self.assertEqual([round(v, 3) for v in got], [round(v, 3) for v in (ahead, old, ahead)])
         plain = Doc("p", "p", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
-        build.src_mtime(plain, self.state, build=BUILD1)
+        source_mtime_store.src_mtime(plain, self.state, build=BUILD1)
         key = plain.mcache[0]
-        build.src_mtime(plain, self.state, build=BUILD2)
+        source_mtime_store.src_mtime(plain, self.state, build=BUILD2)
         self.assertEqual(plain.mcache[0], key)
 
     def test_a_value_measured_before_a_new_build_took_the_screen_is_not_kept(self):
@@ -613,7 +640,7 @@ class Fingerprint(Tree):
         only then did the slow call store its answer: that answer is dropped, so the next read measures against the new
         build instead of hitting the old build's value inside the 2 seconds. The slow call itself answers what it measured."""
         _pages, old, ahead = self.aged_with_new_figures()
-        real = build.build_inputs
+        real = build_inputs_queries.build_inputs
         started, release, calls = threading.Event(), threading.Event(), []
 
         def slow(D, name=None):
@@ -626,28 +653,28 @@ class Fingerprint(Tree):
             return got
 
         answers: list[float] = []
-        with mock.patch.object(build, "build_inputs", slow):
-            reader = threading.Thread(target=lambda: answers.append(build.src_mtime(self.D, self.state)))
+        with mock.patch.object(source_mtime_store, "build_inputs", slow):
+            reader = threading.Thread(target=lambda: answers.append(source_mtime_store.src_mtime(self.D, self.state)))
             reader.start()
             self.assertTrue(started.wait(10))
             newdir = self.D.dir / BUILD2
             newdir.mkdir()
             (newdir / "main.fls").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
             (self.D.dir / "pages.cur").write_text(BUILD2, encoding="utf-8")
-            build.expire_src_mtime(self.D)
+            source_mtime_store.expire_src_mtime(self.D)
             release.set()
             reader.join(10)
             self.assertFalse(reader.is_alive())
-            self.assertAlmostEqual(build.src_mtime(self.D, self.state), ahead, places=3)
+            self.assertAlmostEqual(source_mtime_store.src_mtime(self.D, self.state), ahead, places=3)
         self.assertAlmostEqual(answers[0], old, places=3)
 
     def test_an_expiry_that_comes_before_the_measurement_does_not_discard_it(self):
         """The generation only drops a value measured across an expiry: one measured after it is kept, and a hit follows."""
         _pages, old, _ahead = self.aged_with_new_figures()
-        build.expire_src_mtime(self.D)
-        first = build.src_mtime(self.D, self.state)
-        with mock.patch.object(build, "build_inputs", side_effect=AssertionError("kept: a hit")):
-            self.assertEqual(build.src_mtime(self.D, self.state), first)
+        source_mtime_store.expire_src_mtime(self.D)
+        first = source_mtime_store.src_mtime(self.D, self.state)
+        with mock.patch.object(source_mtime_store, "build_inputs", side_effect=AssertionError("kept: a hit")):
+            self.assertEqual(source_mtime_store.src_mtime(self.D, self.state), first)
         self.assertAlmostEqual(first, old, places=3)
 
     def test_commit_pages_runs_its_hook_right_after_the_pointer_swap(self):
@@ -670,8 +697,8 @@ class Fingerprint(Tree):
                 ("hook", (self.D.dir / "pages.cur").read_text(encoding="utf-8"), (self.D.dir / BUILD0).exists())
             )
 
-        with mock.patch.object(build_engine, "run_git", run_git):
-            head = build_engine.commit_pages(self.D, self.D.dir / BUILD2, on_swap=hook)
+        with mock.patch.object(page_publication_service, "run_git", run_git):
+            head = page_publication_service.commit_pages(self.D, self.D.dir / BUILD2, on_swap=hook)
         self.assertEqual(head, "abc1234")
         self.assertEqual(seen, [("hook", BUILD2, True), ("git",)])
         self.assertFalse((self.D.dir / BUILD0).exists())
@@ -679,10 +706,12 @@ class Fingerprint(Tree):
     def test_a_memo_hit_does_not_look_at_the_build_again(self):
         """Within the 2 second memo the answer is the memo's: neither the recorder file nor the page pointer is read."""
         self.D.mcache[2] = 0.0
-        first = build.src_mtime(self.D, self.state)
-        with mock.patch.object(build, "build_inputs", side_effect=AssertionError("a memo hit reads no build")):
-            self.assertEqual(build.src_mtime(self.D, self.state), first)
-            self.assertEqual(build.source_newer(self.D, self.state), 0.0)
+        first = source_mtime_store.src_mtime(self.D, self.state)
+        with mock.patch.object(
+            build_inputs_queries, "build_inputs", side_effect=AssertionError("a memo hit reads no build")
+        ):
+            self.assertEqual(source_mtime_store.src_mtime(self.D, self.state), first)
+            self.assertEqual(freshness_queries.source_newer(self.D, self.state), 0.0)
 
     def test_the_newest_read_apart_file_is_the_newest_plain_file_that_is_both_read_and_set_apart(self):
         """newest_read_apart takes the mtimes of the scan made before latexmk, and ignores a name that is not set apart,
@@ -692,21 +721,23 @@ class Fingerprint(Tree):
         (self.src / "figs" / "link.pdf").symlink_to(self.src / "images" / "i.pdf")
         scan = self.digests()
         reads = frozenset({"figs/a.pdf", "reviewer.pdf", "images/i.pdf", "figs/gone.pdf", "figs/link.pdf"})
-        self.assertEqual(build.newest_read_apart(self.D, scan, reads), 7000.0)
-        self.assertEqual(build.newest_read_apart(self.D, scan, frozenset()), 0.0)
+        self.assertEqual(source_scan_queries.newest_read_apart(self.D, scan, reads), 7000.0)
+        self.assertEqual(source_scan_queries.newest_read_apart(self.D, scan, frozenset()), 0.0)
         os.utime(self.src / "reviewer.pdf", (8000.0, 8000.0))
-        self.assertEqual(build.newest_read_apart(self.D, scan, reads), 7000.0, "the scan's mtime, not the file's now")
+        self.assertEqual(
+            source_scan_queries.newest_read_apart(self.D, scan, reads), 7000.0, "the scan's mtime, not the file's now"
+        )
 
     def test_a_file_the_scan_did_not_have_is_not_one_of_the_builds_reads(self):
         """read_in_scan keeps a listed name only when the scan before latexmk had that file."""
         scan = self.digests()
         listed = frozenset({"figs/a.pdf", "figs/fig-eps-converted-to.pdf", "reviewer.pdf"})
-        self.assertEqual(build.read_in_scan(scan, listed), {"figs/a.pdf", "reviewer.pdf"})
+        self.assertEqual(source_scan_queries.read_in_scan(scan, listed), {"figs/a.pdf", "reviewer.pdf"})
 
     def copy_in_whole_seconds(self) -> None:
         """Copy the manuscript into D.build and truncate every file of the copy to a whole second."""
         self.D.build.mkdir(parents=True)
-        build_engine.copy_manuscript(self.src, self.D.build, self.state)
+        manuscript_copy_service.copy_manuscript(self.src, self.D.build, self.state)
         for p in self.D.build.rglob("*"):
             if p.is_file():
                 os.utime(p, (int(p.stat().st_mtime), int(p.stat().st_mtime)))
@@ -717,8 +748,10 @@ class Fingerprint(Tree):
         os.utime(self.src / "figs" / "a.pdf", (1000.75, 1000.75))
         os.utime(self.src / "main.tex", (2000.25, 2000.25))
         self.copy_in_whole_seconds()
-        plain = build.scan_sources(self.D, self.D.build, self.state, keep_apart=True)
-        exact = build.scan_sources(self.D, self.D.build, self.state, keep_apart=True, mtimes_from=self.src)
+        plain = source_scan_queries.scan_sources(self.D, self.D.build, self.state, keep_apart=True)
+        exact = source_scan_queries.scan_sources(
+            self.D, self.D.build, self.state, keep_apart=True, mtimes_from=self.src
+        )
         self.assertEqual((plain["figs/a.pdf"].mtime, plain["main.tex"].mtime), (1000.0, 2000.0))
         self.assertEqual((exact["figs/a.pdf"].mtime, exact["main.tex"].mtime), (1000.75, 2000.25))
         self.assertEqual({k: v.digest for k, v in exact.items()}, {k: v.digest for k, v in plain.items()})
@@ -735,7 +768,7 @@ class Fingerprint(Tree):
         (self.src / "figs" / "c.svg").unlink()  # gone
         (self.src / "figs" / "d.eps").unlink()  # replaced by a link
         (self.src / "figs" / "d.eps").symlink_to(self.src / "main.tex")
-        got = build.scan_sources(self.D, self.D.build, self.state, keep_apart=True, mtimes_from=self.src)
+        got = source_scan_queries.scan_sources(self.D, self.D.build, self.state, keep_apart=True, mtimes_from=self.src)
         self.assertEqual(
             [round(got[k].mtime, 3) for k in ("figs/a.pdf", "figs/c.svg", "figs/d.eps", "figs/e.jpg")],
             [1000.0, 3000.0, 4000.0, 5000.99],
@@ -789,7 +822,7 @@ class Compiling(Tree):
             (bin_dir / name).chmod(0o755)
         self.env = {"PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "")}
         # A hang guard, not a measurement: the stand-in latexmk finishes in milliseconds (#532).
-        self.cfg = build.BuildConfig(state=self.state, dpi=72, timeout=60)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=72, timeout=60)
 
     def tracked(
         self,
@@ -817,7 +850,7 @@ class Compiling(Tree):
             return build_run.run_tracked(
                 self.D,
                 self.state,
-                lambda: build_engine.compile_tex(self.D, self.cfg, None, force=force),
+                lambda: latex_build.compile_tex(self.D, self.cfg, None, force=force),
                 "t0",
                 build_failure_log,
             )
@@ -839,22 +872,22 @@ class Compile(Compiling):
         """After a build the page directory holds main.fls - the one latexmk wrote - next to the PDF, SyncTeX file and pages."""
         res = self.tracked("INPUT ./figs/a.pdf\n")
         self.assertIsInstance(res, BuildOk)
-        pages = build.cur_pages(self.D)
+        pages = document_store.cur_pages(self.D)
         self.assertIn("INPUT ./figs/a.pdf", (pages / "main.fls").read_text(encoding="utf-8"))
-        self.assertEqual(build.build_inputs(self.D), {"figs/a.pdf"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"figs/a.pdf"})
 
     def test_a_build_without_a_recorder_file_publishes_none_and_reads_nothing(self):
         """latexmk with its recorder switched off leaves no .fls: nothing is kept, the build reads no figure-set file."""
         res = self.tracked("INPUT ./figs/a.pdf\n", recorder="off")
         self.assertIsInstance(res, BuildOk)
-        self.assertFalse((build.cur_pages(self.D) / "main.fls").exists())
-        self.assertEqual(build.build_inputs(self.D), NO_INPUTS)
+        self.assertFalse((document_store.cur_pages(self.D) / "main.fls").exists())
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), NO_INPUTS)
 
     def test_a_recorder_file_that_is_a_symlink_is_not_published(self):
         """Only a plain file is copied into the pages."""
         res = self.tracked(recorder="link")
         self.assertIsInstance(res, BuildOk)
-        self.assertFalse((build.cur_pages(self.D) / "main.fls").exists())
+        self.assertFalse((document_store.cur_pages(self.D) / "main.fls").exists())
 
     def test_the_fingerprint_of_the_build_is_what_a_query_computes_over_the_same_tree(self):
         """src_hash recorded for the build == doc_fingerprint right after it, with and without a figure-set file read."""
@@ -862,7 +895,7 @@ class Compile(Compiling):
             with self.subTest(inputs=inputs):
                 res = self.tracked(inputs)
                 self.assertIsInstance(res, BuildOk)
-                self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+                self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
 
     def test_a_rebuild_after_rewriting_a_file_it_never_reads_has_the_same_fingerprint(self):
         """figs/a.pdf is not in the recorder file: its new bytes do not change the build's fingerprint. A file it reads does."""
@@ -888,11 +921,11 @@ class Compile(Compiling):
         res = self.tracked("INPUT ./figs/a.pdf\n")
         self.assertIsInstance(res, BuildOk)
         self.assertGreaterEqual(res.src_mtime, newer - 1e-3)
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
-        self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
+        self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
         os.utime(self.src / "figs" / "a.pdf", (newer + 30, newer + 30))
         self.D.mcache[2] = 0.0
-        self.assertAlmostEqual(build.source_newer(self.D, self.state), 30.0, places=2)
+        self.assertAlmostEqual(freshness_queries.source_newer(self.D, self.state), 30.0, places=2)
 
     def test_a_build_that_stops_reading_a_figure_file_no_longer_counts_it(self):
         """The previous build read figs/a.pdf, the new one does not: re-rendering it afterwards leaves the document current."""
@@ -905,24 +938,24 @@ class Compile(Compiling):
         ahead = time.time() + 30
         os.utime(self.src / "figs" / "a.pdf", (ahead, ahead))
         self.D.mcache[2] = 0.0
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
 
     def test_a_failed_build_publishes_nothing_and_keeps_the_screens_recorder_file(self):
         """latexmk makes no PDF: BuildFailed, no new page directory, and the build on screen still answers from its own .fls."""
         self.assertIsInstance(self.tracked("INPUT ./figs/a.pdf\n"), BuildOk)
-        before = build.cur_pages(self.D)
+        before = document_store.cur_pages(self.D)
         res = self.tracked("INPUT ./figs/c.svg\n", latexmk="nopdf")
         self.assertIsInstance(res, BuildFailed)
-        self.assertEqual(build.cur_pages(self.D), before)
-        self.assertEqual(build.build_inputs(self.D), {"figs/a.pdf"})
+        self.assertEqual(document_store.cur_pages(self.D), before)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"figs/a.pdf"})
 
     def test_a_document_that_sets_nothing_apart_gets_the_fingerprint_it_always_got(self):
         """Without other documents inside its tree the build's src_hash is the plain scan of the copy."""
         self.D = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
         res = self.tracked("INPUT ./figs/a.pdf\n")
         self.assertIsInstance(res, BuildOk)
-        self.assertEqual(res.src_hash, build.source_fingerprint(self.D, self.D.build, self.state))
-        self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+        self.assertEqual(res.src_hash, source_scan_queries.source_fingerprint(self.D, self.D.build, self.state))
+        self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
 
     def test_a_source_edited_while_latexmk_runs_still_makes_the_document_stale(self):
         """latexmk converts an EPS into figs/fig-eps-converted-to.pdf, which the .fls lists, and main.tex is edited during
@@ -936,7 +969,7 @@ class Compile(Compiling):
         )
         self.assertIsInstance(res, BuildOk)
         self.D.mcache[2] = 0.0
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
 
     def stale(self) -> bool:
         """What a document summary answers now as stale_build, the memo of the manuscript's mtime expired."""
@@ -997,7 +1030,7 @@ class Compile(Compiling):
         self.assertIsInstance(res, BuildOk)
         self.assertGreater(made - old, 50)
         self.assertAlmostEqual(res.src_mtime, old, places=2)
-        self.assertEqual(res.src_hash, build.source_fingerprint(self.D, self.src, self.state))
+        self.assertEqual(res.src_hash, source_scan_queries.source_fingerprint(self.D, self.src, self.state))
 
     def test_a_figure_file_that_was_in_the_copy_still_raises_the_baseline_to_its_mtime(self):
         """Counterpart of the previous test: figs/a.pdf, present before latexmk and listed, sets the baseline to its mtime."""
@@ -1015,13 +1048,13 @@ class Compile(Compiling):
         self.age_tree()
         res = self.tracked(recorder="off")
         self.assertIsInstance(res, BuildOk)
-        self.assertEqual(res.src_hash, build.source_fingerprint(self.D, self.src, self.state))
-        self.assertFalse((build.cur_pages(self.D) / "main.fls").exists())
+        self.assertEqual(res.src_hash, source_scan_queries.source_fingerprint(self.D, self.src, self.state))
+        self.assertFalse((document_store.cur_pages(self.D) / "main.fls").exists())
 
     def exact_copy(self, after_copy=lambda: None, before_copy=lambda: None):
         """Patch the build's copy step to run before_copy right before the real copy and after_copy right after it. The
         copy keeps every mtime whole, also where the machine's rsync cuts them to seconds (macOS). A context manager."""
-        real = build_engine.copy_manuscript
+        real = manuscript_copy_service.copy_manuscript
 
         def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
             """The real copy between the two calls."""
@@ -1035,12 +1068,12 @@ class Compile(Compiling):
                     os.utime(copied, ns=(exact, exact))
             after_copy()
 
-        return mock.patch.object(build_engine, "copy_manuscript", copy)
+        return mock.patch.object(latex_build, "copy_manuscript", copy)
 
     def whole_second_copy(self, after_copy=None):
         """Patch the build's copy step so the copy keeps mtimes to whole seconds only, as the rsync of macOS does, and run
         `after_copy` (when given) once the copy is made. A context manager."""
-        real = build_engine.copy_manuscript
+        real = manuscript_copy_service.copy_manuscript
 
         def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
             """The real copy (keeping the warm byproducts it is told to), then every file of the copy truncated to a whole
@@ -1053,7 +1086,7 @@ class Compile(Compiling):
             if after_copy is not None:
                 after_copy()
 
-        return mock.patch.object(build_engine, "copy_manuscript", copy)
+        return mock.patch.object(latex_build, "copy_manuscript", copy)
 
     def test_a_copy_that_keeps_whole_seconds_does_not_cost_the_baseline_its_fraction(self):
         """On macOS the copy's mtimes lose their fraction. The baseline of a build that read figs/a.pdf is that file's mtime
@@ -1068,8 +1101,8 @@ class Compile(Compiling):
         self.assertEqual(int((self.D.build / "figs" / "a.pdf").stat().st_mtime), int(newer))
         self.assertAlmostEqual(res.src_mtime, newer, places=4)
         self.D.mcache[2] = 0.0
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
-        self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
+        self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
 
     def test_the_baseline_of_a_build_that_read_nothing_is_the_sources_mtime_whatever_the_copy_keeps(self):
         """Control: with nothing set apart read, the baseline is main.tex's mtime from the source tree (measured before
@@ -1097,7 +1130,7 @@ class Compile(Compiling):
         self.assertIsInstance(res, BuildOk)
         self.assertAlmostEqual(res.src_mtime, int(newer), places=4)
         self.D.mcache[2] = 0.0
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
 
     def test_a_finished_build_expires_the_memo_so_it_is_measured_at_once(self):
         """The 2 second memo holds the answer measured against the previous build. A build whose recorder file lists
@@ -1106,10 +1139,10 @@ class Compile(Compiling):
         ahead = time.time() + 30
         os.utime(self.src / "figs" / "a.pdf", (ahead, ahead))
         self.D.mcache[2] = 0.0
-        self.assertAlmostEqual(build.src_mtime(self.D, self.state), old, places=2)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.D, self.state), old, places=2)
         res = self.tracked("INPUT ./figs/a.pdf\n")
         self.assertIsInstance(res, BuildOk)
-        self.assertAlmostEqual(build.src_mtime(self.D, self.state), ahead, places=2)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.D, self.state), ahead, places=2)
 
     def test_a_nul_in_a_recorder_input_name_does_not_crash_the_build(self):
         """A NUL byte in an INPUT name would make os.lstat raise ValueError: the name is dropped, the other inputs stay,
@@ -1128,10 +1161,10 @@ class Compile(Compiling):
         for error in (OSError("gone"), ValueError("embedded null byte")):
             with self.subTest(error=type(error).__name__):
                 shutil.rmtree(self.D.dir, ignore_errors=True)  # no earlier build whose .fls a query would parse
-                with mock.patch.object(build, "recorded_inputs", side_effect=error):
+                with mock.patch.object(build_inputs_queries, "recorded_inputs", side_effect=error):
                     res = self.tracked("INPUT ./figs/a.pdf\n")
                 self.assertIsInstance(res, BuildOk)
-                self.assertEqual(res.src_hash, build.source_fingerprint(self.D, self.src, self.state))
+                self.assertEqual(res.src_hash, source_scan_queries.source_fingerprint(self.D, self.src, self.state))
 
 
 class OlderBuild(Tree):
@@ -1155,10 +1188,10 @@ class OlderBuild(Tree):
         ahead = time.time() + 30
         os.utime(self.src / "figs" / "a.pdf", (ahead, ahead))
         self.D.mcache[2] = 0.0
-        self.assertAlmostEqual(build.source_newer(self.D, self.state, BUILD1), 130.0, delta=2.0)
+        self.assertAlmostEqual(freshness_queries.source_newer(self.D, self.state, BUILD1), 130.0, delta=2.0)
         self.D.mcache[2] = 0.0
-        self.assertLess(build.source_newer(self.D, self.state, BUILD2), 1e-3)
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state, BUILD2), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
 
 
 ENGLISH = ApartPaths(mains=(("english.tex",),))
@@ -1193,7 +1226,7 @@ class OtherMainFile(Tree):
         """Leaving english.tex out removes that one name: the section file, the document's own main file, the
         bibliography and the figure files are listed as they are with nothing set apart."""
         plain = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
-        everything = [rel for rel, _ in build.iter_sources(plain, self.src, self.state)]
+        everything = [rel for rel, _ in source_list_queries.iter_sources(plain, self.src, self.state)]
         self.assertEqual(self.listed(), [rel for rel in everything if rel != "english.tex"])
         self.assertIn("sections/intro.tex", self.listed())
 
@@ -1212,59 +1245,69 @@ class OtherMainFile(Tree):
         )
         for parts, reads, want in cases:
             with self.subTest(parts=parts, reads=sorted(reads)):
-                self.assertIs(build.set_apart(apart, parts, reads), want)
+                self.assertIs(source_list_queries.set_apart(apart, parts, reads), want)
 
     def test_a_build_with_no_recorder_file_is_taken_to_have_read_it(self):
         """No build, a build without a .fls and a named build that is gone: Limn cannot tell that the document does not
         \\input english.tex, so it stays a source - and nothing is known to have been read."""
-        self.assertEqual(build.unrecorded_inputs(self.D), {"english.tex"})
-        self.assertEqual(build.build_inputs(self.D), {"english.tex"})
+        self.assertEqual(build_inputs_queries.unrecorded_inputs(self.D), {"english.tex"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"english.tex"})
         self.pages(BUILD1, None)
-        self.assertEqual(build.build_inputs(self.D), {"english.tex"})
-        self.assertEqual(build.build_inputs(self.D, BUILD2), {"english.tex"})
-        self.assertIn("english.tex", self.listed(reads=build.build_inputs(self.D)))
-        self.assertEqual(build.build_reads(self.D), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"english.tex"})
+        self.assertEqual(build_inputs_queries.build_inputs(self.D, BUILD2), {"english.tex"})
+        self.assertIn("english.tex", self.listed(reads=build_inputs_queries.build_inputs(self.D)))
+        self.assertEqual(build_inputs_queries.build_reads(self.D), NO_INPUTS)
 
     def test_a_document_with_only_figure_files_set_apart_takes_nothing_as_read(self):
         """The figure-set rule keeps its own answer for an unknown build: nothing read."""
         figs = Doc(
             "ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths, apart=FIGS_AND_REVIEWER
         )
-        self.assertEqual(build.unrecorded_inputs(figs), NO_INPUTS)
-        self.assertEqual(build.build_inputs(figs), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.unrecorded_inputs(figs), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(figs), NO_INPUTS)
 
     def test_a_recorder_file_says_whether_the_build_read_it(self):
         """A .fls that lists main.tex alone leaves english.tex out; one that lists english.tex keeps it."""
         self.pages(BUILD1, "INPUT ./main.tex\nINPUT ./sections/intro.tex\n")
-        self.assertEqual(build.build_inputs(self.D), {"main.tex", "sections/intro.tex"})
-        self.assertNotIn("english.tex", self.listed(reads=build.build_inputs(self.D)))
+        self.assertEqual(build_inputs_queries.build_inputs(self.D), {"main.tex", "sections/intro.tex"})
+        self.assertNotIn("english.tex", self.listed(reads=build_inputs_queries.build_inputs(self.D)))
         self.pages(BUILD2, "INPUT ./main.tex\nINPUT ./english.tex\n")
-        self.assertIn("english.tex", self.listed(reads=build.build_inputs(self.D)))
+        self.assertIn("english.tex", self.listed(reads=build_inputs_queries.build_inputs(self.D)))
 
     def test_what_a_build_read_is_known_for_a_document_that_sets_nothing_apart(self):
         """build_reads answers from the recorder file whatever the document sets apart, every file it lists inside the
         copy (an .aux too); build_inputs stays NO_INPUTS."""
         plain = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
         self.pages(BUILD1, "INPUT ./main.tex\nINPUT ./sections/intro.tex\nINPUT ./main.aux\n")
-        self.assertEqual(build.build_reads(plain), {"main.tex", "sections/intro.tex", "main.aux"})
-        self.assertEqual(build.build_reads(plain, BUILD2), NO_INPUTS)
-        self.assertEqual(build.build_reads(plain, "../x"), NO_INPUTS)
-        self.assertEqual(build.build_inputs(plain), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_reads(plain), {"main.tex", "sections/intro.tex", "main.aux"})
+        self.assertEqual(build_inputs_queries.build_reads(plain, BUILD2), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_reads(plain, "../x"), NO_INPUTS)
+        self.assertEqual(build_inputs_queries.build_inputs(plain), NO_INPUTS)
 
     def test_src_mtime_and_the_fingerprint_do_not_follow_the_other_main_file(self):
         """With a build on screen that did not read it, rewriting english.tex moves neither value; rewriting the section
         file moves both."""
         self.pages(BUILD1, "INPUT ./main.tex\n")
-        before = (build.src_mtime(self.D, self.state, force=True), build.doc_fingerprint(self.D, self.state))
+        before = (
+            source_mtime_store.src_mtime(self.D, self.state, force=True),
+            source_scan_queries.doc_fingerprint(self.D, self.state),
+        )
         ahead = time.time() + 30
         (self.src / "english.tex").write_text("an English edit", encoding="utf-8")
         os.utime(self.src / "english.tex", (ahead, ahead))
         self.assertEqual(
-            (build.src_mtime(self.D, self.state, force=True), build.doc_fingerprint(self.D, self.state)), before
+            (
+                source_mtime_store.src_mtime(self.D, self.state, force=True),
+                source_scan_queries.doc_fingerprint(self.D, self.state),
+            ),
+            before,
         )
         (self.src / "sections" / "intro.tex").write_text("a shared edit", encoding="utf-8")
         os.utime(self.src / "sections" / "intro.tex", (ahead, ahead))
-        after = (build.src_mtime(self.D, self.state, force=True), build.doc_fingerprint(self.D, self.state))
+        after = (
+            source_mtime_store.src_mtime(self.D, self.state, force=True),
+            source_scan_queries.doc_fingerprint(self.D, self.state),
+        )
         self.assertEqual((after[0], after[1] == before[1]), (ahead, False))
 
 
@@ -1299,7 +1342,7 @@ class CompileBesideAnotherMainFile(Compiling):
             with self.subTest(inputs=inputs, recorder=recorder):
                 res = self.tracked(inputs, recorder=recorder)
                 self.assertIsInstance(res, BuildOk)
-                self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+                self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
 
     def test_an_edit_of_the_other_main_file_leaves_the_build_current_and_unchanged(self):
         """After a build that read main.tex alone, an edit of english.tex does not make the document stale, and an
@@ -1307,7 +1350,7 @@ class CompileBesideAnotherMainFile(Compiling):
         first = self.tracked("INPUT ./main.tex\n")
         self.assertIsInstance(first, BuildOk)
         self.edit_english()
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
         self.assertIsInstance(self.tracked("INPUT ./main.tex\n", force=False), BuildUnchanged)
 
     def test_the_build_that_did_not_read_it_has_the_fingerprint_of_the_list_without_it(self):
@@ -1326,9 +1369,9 @@ class CompileBesideAnotherMainFile(Compiling):
         res = self.tracked("INPUT ./main.tex\nINPUT ./english.tex\n")
         self.assertIsInstance(res, BuildOk)
         self.assertGreaterEqual(res.src_mtime, newer - 1e-3)
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
         ahead = self.edit_english()
-        self.assertAlmostEqual(build.source_newer(self.D, self.state), ahead - newer, places=2)
+        self.assertAlmostEqual(freshness_queries.source_newer(self.D, self.state), ahead - newer, places=2)
 
     def test_a_build_that_stops_reading_the_other_main_file_starts_from_its_own_list(self):
         """The build on screen read english.tex, which is then edited 30 seconds ahead; the next build reads main.tex
@@ -1343,7 +1386,7 @@ class CompileBesideAnotherMainFile(Compiling):
         (self.src / "main.tex").write_text("an edit of the document's own main file", encoding="utf-8")
         os.utime(self.src / "main.tex", (edited, edited))
         self.D.mcache[2] = 0.0
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
 
     def test_a_build_whose_copy_cannot_be_scanned_keeps_the_other_main_file_it_may_have_read(self):
         """Recorder off, english.tex newer than every other file, and the scan of the copy failing (a file it cannot
@@ -1351,19 +1394,19 @@ class CompileBesideAnotherMainFile(Compiling):
         the baseline and the document is not stale right after the build."""
         newer = self.old + 50
         os.utime(self.src / "english.tex", (newer, newer))
-        with mock.patch.object(build, "scan_sources", side_effect=OSError("cannot open")):
+        with mock.patch.object(source_scan_queries, "scan_sources", side_effect=OSError("cannot open")):
             res = self.tracked(recorder="off")
         self.assertIsInstance(res, BuildOk)
         self.assertGreaterEqual(res.src_mtime, newer - 1e-3)
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
 
     def test_a_build_without_a_recorder_file_still_follows_the_other_main_file(self):
         """latexmk's recorder off: nothing says the build did not read english.tex, so its edit makes the document
         stale as it did before the rule."""
         self.assertIsInstance(self.tracked(recorder="off"), BuildOk)
-        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+        self.assertLess(freshness_queries.source_newer(self.D, self.state), 1e-3)
         self.edit_english()
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
 
 
 if __name__ == "__main__":

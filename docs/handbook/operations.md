@@ -17,6 +17,8 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 
 서버는 Python 3.10 이상의 표준 라이브러리만 쓴다. 외부 패키지, CDN, 빌드 단계가 없다. 뷰어가 PDF를 벡터로 그릴 때 쓰는 PDF.js는 패키지 안 `src/limn/vendor/pdfjs/`에, 인터페이스 글꼴 Pretendard는 `src/limn/vendor/pretendard/`에 담겨 기본으로 제공된다. 그래서 가상환경 없이 시스템 Python 3.10으로도 돈다. 3.10은 하한이다. 3.9 이하는 `server.py`가 가져오는 `limn.*` 모듈(`match` 문, `typing.TypeAlias`)을 읽지 못해 시작하자마자 `ImportError`나 `SyntaxError`로 멈춘다. macOS의 `/usr/bin/python3`이 3.9다.
 
+로캘의 인코딩이 UTF-8이 아니면(`ko_KR.EUC-KR`, `en_US.ISO-8859-1`) `limn`과 서버는 시작할 때 자신을 Python의 UTF-8 모드로 다시 실행한다. 원고와 파일 이름, 로그가 UTF-8이라서, 그대로 두면 이름이 다른 글자로 읽히고 로캘에 없는 글자를 찍는 순간 서버가 끝난다. `PYTHONUTF8`을 직접 정했으면 그 값을 따른다. 실행 정본은 [`platform/utf8_mode.py`](../../src/limn/platform/utf8_mode.py)다.
+
 재빌드에는 외부 도구가 필요하다.
 
 - `latexmk`
@@ -24,6 +26,17 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 - `pdftoppm`·`pdfinfo` (poppler의 같은 패키지)
 - `pdftotext`
 - `rsync` (있으면 쓴다)
+
+실제로 써 본 가장 낮은 판은 Ubuntu 20.04의 것이다. Git 2.25.1, Poppler 0.86.1, latexmk 4.67, TeX Live 2019다. 더 낮은 판을 막지는 않는다. 배포판의 도구만으로 원고를 빌드하고, 고르고, 핀을 달고, 이력을 읽는 것까지 된 곳은 다음과 같다.
+
+| 배포판 | 패키지 |
+| --- | --- |
+| Debian 11·12, Ubuntu 20.04·24.04 | `git latexmk texlive-latex-extra poppler-utils` |
+| Fedora | `git latexmk texlive-synctex texlive-collection-latexrecommended texlive-collection-fontsrecommended poppler-utils` |
+| Arch | `git texlive-basic texlive-latex texlive-latexextra texlive-fontsrecommended texlive-binextra poppler` |
+| Alpine | `git bash texlive-full poppler-utils` |
+
+Fedora에서는 `synctex` 명령이 TeX 패키지와 따로 있다. 이 명령이 없으면 고른 자리의 줄은 찾지만 쪽 위에 표시가 나오지 않으며, 서버가 시작할 때 그렇게 알린다. Limn의 명령 가운데 `limn wait`와 인스턴스 명령은 `bash`를 쓰는데 Alpine에는 처음부터 있지 않다.
 
 LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX). HWP와 Word 문서를 그리는 도구도 같은 식으로 컨테이너에서 돈다. 원본 없는 PDF와 그림, Typst 문서에 드는 Poppler도 그렇다([build-sync.md](build-sync.md) §HWP·Word 문서).
 
@@ -54,7 +67,7 @@ uv run pytest -q -rs
 | `--manuscript`, `--main`, `--doc` | 원고 루트를 지정한다. `--main`과 `--doc`을 생략하면 읽을 수 있는 최상위 `.tex` 파일마다 처음 20,000자에서 주석 밖의 `\documentclass`를 찾고, 그런 파일이 없으면 최상위 `.typ` 파일을 찾는다. `\%`로 이스케이프하지 않은 `%`부터 줄 끝까지는 주석이며, 후보가 하나일 때만 기동한다. 이 탐지는 TeX 명령을 실행하지 않으므로 같은 줄의 `\verb!%!` 또는 `\url{a%20b}` 뒤에 클래스 선언이 있으면 놓칠 수 있다. 이때는 `--main`으로 직접 지정한다. `--main`은 원고 폴더 바로 아래의 LaTeX 또는 Typst 메인 파일이다. 하위 폴더의 메인이 심볼릭 링크를 푼 뒤에도 `.tex`이면 `--doc 'main=본문:.::paper/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 안내한다. `.sty`처럼 `--main`으로 빌드할 수 있는 다른 확장자는 파일이 있는 폴더를 `--manuscript`로 지정하고 파일 이름을 `--main`으로 준다. `.typ`은 Typst 메인으로 받는다. HWP·Word(`.hwp`·`.hwpx`·`.docx`), `.pdf`, `.md`, 그림 지도(`.limnmap.json`), 텍스트 문서의 확장자(`.py`·`.txt` 등. LaTeX 메인일 수 있는 `.bib`·`.sty`·`.cls`·`.bst`는 받는다)를 주면 빌드하지 않고 `--doc <키>=<이름>:<경로>` 꼴을 알리며 기동을 거절한다. 옛 Word 형식(`.doc`)은 `.docx`로 저장하라고 알린다. 메인(찾은 것도)이 심볼릭 링크를 푼 뒤 점으로 시작하는 이름 아래이면 `--doc` 경로처럼 기동을 거절한다. 메인 파일 이름 자체가 점으로 시작해도(`--main .py`, `--main .draft.tex`) 같다. 이전 판은 접미사가 없는 점 파일(`.py`)을 LaTeX 메인으로 받았으므로, 그런 메인으로 등록한 인스턴스는 이 판부터 `limn run` 에서 멈춘다. 파일 이름을 점으로 시작하지 않게 바꾸고(`git mv .py main.tex`) 그 이름으로 등록하면 된다([instances.md](instances.md) §점 파일 메인을 쓰던 설정). 찾을 때 점 파일(`.draft.tex`)은 후보가 아니다. 여러 문서와 Markdown·텍스트 문서는 `--doc`을 쓰며 `--main`과 함께 쓰지 않는다(§여러 문서 (`--doc`)) |
 | `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 첫 빌드가 도는 사이 다른 서버가 그 포트를 먼저 열면 다음 빈 포트로 옮기고, 요약과 `pins.md` 에는 실제로 연 포트를 적는다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
 | `--max-connections N` | 양의 정수 N을 주면 리스너별 admitted 연결 수를 제한한다. 생략하면 기존 무제한 입장과 worker 시작 실패 처리를 유지한다. 잘못된 값은 argparse가 리스닝 전에 거부하며 기본 숫자나 별도 숫자 최대값은 없다(§선택형 연결 입장 상한) |
-| `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug에는 원고 경로의 해시가 들어간다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
+| `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug는 원고 폴더의 이름과 원고 경로의 해시다. 이름이 길어 255바이트를 넘으면 앞부분만 쓴다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
 | `--tex` / `--tex-image` | `auto` / Limn의 이미지. LaTeX 도구를 호스트에서 돌릴지 Docker 컨테이너에서 돌릴지와 그 이미지를 정한다. `auto`는 `latexmk`가 PATH에 없을 때만 컨테이너를 쓴다. 상시 인스턴스는 `EXTRA_ARGS`로 준다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
 | `--build-timeout` | 초로 세는 양의 정수다. `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 도는 중에 서버가 Ctrl+C·`SIGTERM`·`SIGHUP`으로 끝나면 그 그룹도 함께 끝낸다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--dpi` | 양의 정수이고 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
@@ -67,6 +80,14 @@ uv run pytest -q -rs
 | `--allow`, `--no-origin-check` | 사람 입장 목록을 좁히거나 Host·Origin 검사를 끈다. 우회 범위와 경고는 아래에서 설명한다 |
 | `--instance-url URL`, `--ignore-claims` | 원고 저장소의 문서 담당 선언(`.limn/claims.json`, [ADR-0058](../adr/0058-document-claims.md))을 따른다. 기동은 문서를 고른 직후, 상태 폴더를 만들기 전에 문서마다 그 문서를 담은 저장소의 선언을 읽고, 다른 인스턴스가 맡은 문서가 있으면 그 주소·라벨과 할 일을 대고 거절한다. 이 서버의 주소는 `--instance-url`(기본 `$LIMN_INSTANCE_URL`, `limn run`이 테일넷에 공개되는 인스턴스에만 테일넷 주소로 채운다. tailscale이 답하지 않으면 설정 폴더에 기록된 테일넷 이름으로 채우고 기동 로그에 그렇다고 남긴다)과 `--public-host` 이름들의 `https` 출처다. 기록은 [instances.md](instances.md) §문서 담당 선언. 둘 다 없는 서버는 선언된 문서의 담당일 수 없다. 다른 인스턴스가 맡은 문서로 거절하면 상태 78로 끝난다. 유닛 템플릿의 `RestartPreventExitStatus=78`이 그 유닛을 다시 시작하지 않고 실패 상태로 두므로, 운영자는 `systemctl --user status limn@<이름>`에서 거절 메시지를 보고 `limn remove <이름>`으로 내리거나 담당을 되돌린 뒤 `limn start <이름>`으로 켠다. 자기가 닿는 주소를 다 알지 못하는 서버(`--auth tailscale` 인데 `--instance-url` 이 없거나, 주소가 하나도 없는 서버)의 거절은 상태 1이다. 선언이 아직 모르는 자기 주소를 가리킬 수 있고, 테일넷 이름이 보이면 다시 시작해 서야 하기 때문이다. `--ignore-claims`는 그 문서를 큰 경고로 알리고 뜬다. 선언 파일을 쓸 수 없으면(형식 위반, 64 KiB 초과, 링크, 읽기 실패) stderr에 큰 경고를 남기고 그 파일이 아무것도 맡지 않은 것처럼 뜬다. 담당 인스턴스가 오타 하나로 내려가지 않게 하려는 것이다. 선언이 있으면 기동 로그에 `claims` 한 줄(이 인스턴스가 맡은 문서 수와 파일)이 남는다. 선언 파일 형식은 [api.md](api.md) §문서 담당 선언 (`limn-claims/1`), 인스턴스 쪽 동작은 [instances.md](instances.md) §문서 담당 선언 |
 | `--ui-lang` | 뷰어 화면 언어의 인스턴스 기본값(`ko`·`en`)이다. 주지 않으면 기본값이 없고 브라우저 언어를 따른다. 사람이 [더보기]에서 고른 언어가 늘 이긴다. 거부된 첫 화면도 같은 순서를 쓴다([viewer.md](viewer.md) §뷰어 규칙을 바꿀 때). 인스턴스 설정 키는 `UI_LANG`이다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
+
+`--doc` 경로 앞뒤의 공백은 그 이름의 파일이 있을 때만 이름의 일부다. 없으면 떼고 찾는다.
+
+전할 수 없거나 빌드할 수 없는 이름은 시작할 때 거절한다. 거절문은 어느 이름이 왜 안 되는지와 그 이름을 댄다.
+
+- 문서의 표시 이름이나 `--label` 이 UTF-8이 아니면 거절한다. 원격 저장소 이름에서 온 기본 이름표는 거절하지 않고 그 바이트 자리에 U+FFFD를 둔다.
+- 원고 폴더, 문서, 상태 폴더의 경로에 UTF-8이 아닌 바이트나 줄을 끝내는 문자가 있으면 거절한다([domain.md](domain.md) §파일 이름을 가리는 법).
+- LaTeX 메인의 이름에 백틱이 있거나 접미사를 뺀 이름이 241바이트를 넘으면 거절한다(`limn.platform.tex_names.main_name_fault`). latexmk가 백틱을 받지 못하고, TeX이 메인 옆에 쓰는 `<이름>.synctex(busy)` 가 파일 이름의 한계 255바이트를 넘는다. 둘 다 빌드 로그로는 까닭을 알 수 없다. `%`·`$`·`~` 처럼 TeX이 받지 않는 다른 글자는 빌드 로그가 말한다.
 
 `--allow`와 `--members-only`는 **관리 모드가 아닌 인스턴스에서만** 입장을 정한다. 상태 폴더의 `access.json`이 관리 모드를 켜 두었으면 둘은 무시되고 `people.json`이 정본이다(아래 '접근 제어 인자'와 §상태 파일 배치). 아래 설명은 관리 모드가 아닌 인스턴스의 동작이다.
 
@@ -269,10 +290,10 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 
 > **주의**
 >
-> 서버를 내릴 때 `pkill -f "limn serve"`로 죽이지 않는다. 이 패턴은 자기 자신의 명령줄까지 매칭해 무관한 세션을 죽일 수 있다. 포트로 PID를 찾아 종료한다.
+> 서버를 내릴 때 `pkill -f "limn serve"`로 죽이지 않는다. 이 패턴은 자기 자신의 명령줄까지 매칭해 무관한 세션을 죽일 수 있다. 그 포트를 듣는 PID를 찾아 종료한다. `-sTCP:LISTEN`이 없으면 그 포트에 접속해 있는 브라우저까지 나온다.
 >
 > ```bash
-> pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid
+> pid=$(lsof -t -iTCP:<port> -sTCP:LISTEN); [ -n "$pid" ] && kill $pid
 > ```
 
 ## 설치와 버전 교체
@@ -304,7 +325,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 | 자원 | 규칙 |
 | --- | --- |
 | 포트 | 인스턴스마다 다른 `--port`를 쓴다. 비우면 자동 배정된다(위 '포트 충돌 회피' 절). 같은 포트를 두 인스턴스가 쓸 수 없다 |
-| 상태 디렉토리(`--state-dir`) | 인스턴스마다 다른 경로를 쓴다. 기본값의 `<slug>`는 원고 경로에서 나오므로 `--manuscript`가 다르면 자동으로 갈린다. 같은 원고를 다른 브랜치나 worktree로 두 번 열면 슬러그가 같아져 핀이 섞인다. 그때는 `--state-dir`을 명시해 분리한다 |
+| 상태 디렉토리(`--state-dir`) | 인스턴스마다 다른 경로를 쓴다. 기본값의 `<slug>`는 원고 경로에서 나오므로 `--manuscript`가 다르면 자동으로 갈린다. 같은 폴더에서 브랜치만 바꿔 열면 슬러그가 같아 핀이 섞인다. 그때는 `--state-dir`을 명시해 분리한다 |
 | 빌드 폴더(`<state_dir>/build/`) | `--state-dir`을 분리하면 자동으로 따라 갈린다. `latexmk` 두 개가 같은 `build/`를 밟으면 서로의 `.aux`를 덮어쓴다([build-sync.md](build-sync.md) §재빌드 (동기)) |
 
 `limn add <이름> --manuscript <dir>`(인스턴스 관리자, [instances.md](instances.md))를 쓰면 포트와 상태 디렉토리를 논문별로 자동 분리한다. 위 표는 `limn serve`를 직접 띄울 때만 손으로 맞춘다.
@@ -425,7 +446,7 @@ Host에서 포트를 보지 않는 이유도 SSH `-L`이다. `-L 9000:127.0.0.1:
 확인은 두 줄이면 된다.
 
 ```bash
-tr '\0' '\n' < /proc/$(pgrep -f 'limn serve' | head -1)/environ | grep ^PATH=
+tr '\0' '\n' < /proc/$(systemctl --user show -p MainPID --value limn@<이름>)/environ | grep ^PATH=
 curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 ok 여야 한다
 ```
 
@@ -531,4 +552,4 @@ GET은 상태·원고 파일과 폴더를 바꾸거나 쓰기 작업을 예약�
 
 유지 실행은 서버 시작과 완료 후 60초마다 핀 위치·파생 Markdown·휴지통을 맞추며, 요청과 독립된 2초 stat 검사에서 원고 변경을 찾으면 같은 실행을 당긴다. 열린 문서의 핀 대상·main 파일과 핀 집합 변경용 `pins.jsonl`만 검사하고 변화 없으면 본문을 읽지 않는다. 겹치지 않고 변경 없는 파일은 교체하지 않으며 실패하면 원본과 마지막 성공 기준을 보존하고 다음 검사에 재시도한다. GET은 저장된 위치·rev만 준다. GET 위치와 HTTP·디스크 `pins.md` 모두 원고 수정 뒤 검사 간격(2초) + 유지 실행 시간만큼 늦을 수 있고 긴 실행·실패에는 더 늦는다. 줄을 고치기 전 원문을 다시 읽는다. 출처: [ADR-0028](../adr/0028-saved-pin-positions.md) 결정 1–4. 이전 서버로 되돌리면 GET 쓰기도 돌아오므로 보안 개선을 유지하는 되돌리기가 아니다.
 
-로그는 GET 무쓰기 보장 밖이다. 반복 500·손상 핀 경고는 원인별 한 번, 프로세스당 최대 64개·각 8 KiB다. 운영 중 같은 원인의 추가 발생 횟수는 출력하지 않는다. 프로세스당 GET 계산 4개 상한은 읽기 프로세스 동시성을 제한할 뿐 연결 수·공정성·모든 읽기 DoS를 해결하지 않는다.
+로그는 GET 무쓰기 보장 밖이다. 반복 500·손상 핀 경고는 원인별 한 번, 프로세스당 최대 64개·각 8 KiB다. 운영 중 같은 원인의 추가 발생 횟수는 출력하지 않는다. **쓸 수 없는 로그는 일을 막지 않는다.** 로그 파일의 디스크가 찼거나, 파이프로 읽던 프로그램이 끝났거나, 터미널이 닫혔으면 그 줄만 버리고 요청에 답하며 감시도 계속한다([`platform/lasting_output.py`](../../src/limn/platform/lasting_output.py)). 자리가 다시 나면 다음 줄부터 남는다. 그동안의 경고는 어디에도 없다. **다 쓴 메모리는 운영체제에 돌려준다.** glibc는 큰 버퍼를 한 번 돌려받고 나면 스레드마다 그만한 빈 자리를 계속 쥔다. 서버는 시작할 때 그 조정을 끄고 128 KiB부터 돌려주게 한다([`platform/spare_memory.py`](../../src/limn/platform/spare_memory.py)). 이 설정이 없는 macOS와 musl에서는 그대로 둔다. 프로세스당 GET 계산 4개 상한은 읽기 프로세스 동시성을 제한할 뿐 연결 수·공정성·모든 읽기 DoS를 해결하지 않는다.

@@ -5,13 +5,13 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .application import RevisionSubsystem as RevisionSubsystem, assemble_revisions as assemble_revisions
-    from .core import RevisionJobs as RevisionJobs, ScopeCache as ScopeCache
+    from .context import RevisionJobs as RevisionJobs, ScopeCache as ScopeCache
 
 __all__ = ["RevisionJobs", "ScopeCache", "RevisionSubsystem", "assemble_revisions"]
 
 _EXPORTS = {
-    "RevisionJobs": ("core", "RevisionJobs"),
-    "ScopeCache": ("core", "ScopeCache"),
+    "RevisionJobs": ("context", "RevisionJobs"),
+    "ScopeCache": ("context", "ScopeCache"),
     "RevisionSubsystem": ("application", "RevisionSubsystem"),
     "assemble_revisions": ("application", "assemble_revisions"),
 }

@@ -38,6 +38,6 @@ refused by default), a `<link>` in `src/limn/viewer/index.html` and a line in
 ## Trademark
 
 The Limn logo - the icon and the wordmark in these files - and the name Limn are trademarks of Dartwork
-([TRADEMARKS.md](../../../TRADEMARKS.md)). The software license does not cover them. A fork or modified version must
+([TRADEMARKS.md](../../../../TRADEMARKS.md)). The software license does not cover them. A fork or modified version must
 replace these files with its own. The wordmark's letters are outlines of the Limn Sans typeface (limn-sans, SIL Open
 Font License 1.1, based on Quicksand), set as a logo; these files are logo artwork, not a font.

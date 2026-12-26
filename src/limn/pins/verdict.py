@@ -92,7 +92,7 @@ class FigurePlacement:
 class PagePlacement:
     """A verdict pin of a view-only document (Doc.view_only, a view-only PDF): it is about a whole page or nothing. doc
     is the key of the document the pin belongs to; estimated is the API's `est` of the pin - its mark is only an
-    estimate on the PDF on screen (limn.pins.location.position.pin_est)."""
+    estimate on the PDF on screen (limn.pins.location.estimation.pin_est)."""
 
     doc: str
     estimated: bool = False

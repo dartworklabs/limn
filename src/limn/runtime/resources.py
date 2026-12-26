@@ -1,17 +1,21 @@
 """Process-owned locks, caches and long-lived thread registry."""
 
+import contextlib
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import Any, Generic, Protocol, TypeVar
 
 from limn.platform.effects import require_writer
 from limn.platform.files import FolderHold
 from limn.platform.high_water import HighWater
+from limn.platform.process import signals_later
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile
+
+MERGE_ENDS_S = 10.0  # how long the end of the server waits for a pull that writes the manuscript's checkout
 
 Viewer = TypeVar("Viewer", covariant=True)
 Scope = TypeVar("Scope", covariant=True)
@@ -42,7 +46,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     """Mutable resources owned by one server process, grouped by lifecycle. The feature resources (viewer ...
     counted_copies) are typed by the composition root, which makes them; this module imports no feature. pin_lines is
     what the run's read-only pin readers keep of the pin files' lines (limn.pins.store.PinLines), page_folders
-    what its build queries keep of the page folders on screen (limn.builds.artifacts.PageFolderCache), and pin_copies
+    what its build queries keep of the page folders on screen (limn.builds.page_folder_store.PageFolderCache), and pin_copies
     the lines each manuscript file had at its last pin re-sync (limn.pins.location.copies_store.SyncedCopies), and
     counted_copies the versions of each manuscript file whose line numbers the run answered (the same class): each
     is memory only, bounded where it is defined, gone with the run and never shared between two runs."""
@@ -59,6 +63,9 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     pin_copies: Copies
     counted_copies: Copies
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
+    # Held while a pull writes the manuscript's checkout (writing_checkout). An RLock, so that finish_merge can come twice.
+    checkout_lock: threading.RLock = field(default_factory=threading.RLock)
+    merge_outlasts: threading.Event = field(default_factory=threading.Event)  # finish_merge has waited in vain
     # The highest pin number of the run, under pin_lock (limn.pins.store.PinStore.next_id).
     pin_numbers: HighWater = field(default_factory=HighWater)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -101,11 +108,12 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         self.threads.append(thread)
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Stop the background work and let the state folder go (stop_writers), then run each closer once, even when
-        that failed."""
+        """Stop the background work and let the state folder go (stop_writers), then let a pull end (finish_merge) and
+        run each closer once, even when that failed."""
         try:
             self.stop_writers(timeout)
         finally:
+            self.finish_merge()
             while self.closers:
                 self.closers.pop()()
 
@@ -114,6 +122,23 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         people it concerns, and let none start: pin_lock, which every writer holds until the notice is written, stays
         taken. For a process about to exit, whose request threads end wherever they are."""
         self.pin_lock.acquire(timeout=timeout)
+
+    @contextlib.contextmanager
+    def writing_checkout(self) -> Generator[None]:
+        """What a pull holds while it writes the manuscript's checkout (limn.sync.run.pull): a stop of the server waits
+        for it (finish_merge). A run with one document pulls in the main thread, which would answer a signal in the middle
+        of the merge: there the signal waits as long as finish_merge does, and one that comes again does not."""
+        with signals_later(MERGE_ENDS_S), self.checkout_lock:
+            yield
+
+    def finish_merge(self, timeout: float = MERGE_ENDS_S) -> None:
+        """Wait, at most timeout seconds, until a pull that writes the manuscript's checkout is through or has put back
+        what it wrote, and let none start. systemd tells the git of a pull to end together with the server, and nobody
+        else would put its files back: a document may be missing, so that no server starts any more, and the rest reads as
+        somebody's own change, so that nothing is pulled. A git that nobody told to end goes on alone after that time,
+        and nobody waits for it again."""
+        if not self.checkout_lock.acquire(timeout=0 if self.merge_outlasts.is_set() else timeout):
+            self.merge_outlasts.set()
 
     def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go

@@ -5,7 +5,8 @@ from typing import Any, Protocol, TypeAlias
 
 from limn.pins.location import input as pick_input
 from limn.pins.location.figure import PickedElement, Rung
-from limn.pins.location.mapping import WEAK_SCORE, Level, MarkPiece, mark_wire
+from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.pick_values import WEAK_SCORE, Level, MarkPiece
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -16,6 +17,7 @@ from limn.pins.location.resolve import (
     Picked,
     PickedRegion,
     PickRefusal,
+    SourceNotNamed,
     SourceUnreadable,
     SynctexOutside,
 )
@@ -123,6 +125,10 @@ PICK_REFUSALS: dict[type[PickRefusal], tuple[str, str]] = {
     GeneratedIndex: ("빌드가 생성한 색인입니다. 원고에서 해당 \\index 항목을 고치세요.", "generated_file"),
     SynctexOutside: ("SyncTeX 가 원고 밖 파일을 가리킵니다(%s). PDF 재빌드 뒤 다시 골라 보세요.", "synctex_outside"),
     SourceUnreadable: ("원문 파일을 읽지 못했습니다: %s", "source_unreadable"),
+    SourceNotNamed: (
+        "원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다(%s). 이름을 바꾸고 다시 빌드한 뒤 고르세요.",
+        "source_unreadable",
+    ),
     NoSourceHere: ("그 자리에서 원문을 되짚지 못했습니다. 글자가 있는 쪽으로 조금 넓게 잡아 보세요.", "no_source_here"),
 }
 
@@ -140,7 +146,7 @@ def pick_build_gone() -> Body:
 def pick_answer(result: Picked | PickedElement | PickedRegion | PickRefusal) -> Body:
     """POST /api/pick for every outcome, always a 200 body: the traced range with its ladder, a figure element's lines,
     a view-only region, or {"error", "reason"} for a selection that cannot be traced (PICK_REFUSALS, the message filled
-    with the refusal's detail)."""
+    with the refusal's detail: of a path that is not UTF-8, the bytes that are not replaced)."""
     match result:
         case Picked():
             return _picked_body(result)
@@ -150,8 +156,8 @@ def pick_answer(result: Picked | PickedElement | PickedRegion | PickRefusal) -> 
             return _region_body(result)
         case GeneratedFile(suffix=suffix):
             return _pick_refusal(result, suffix)
-        case SynctexOutside(path=path) | SourceUnreadable(path=path):
-            return _pick_refusal(result, path)
+        case SynctexOutside(path=path) | SourceUnreadable(path=path) | SourceNotNamed(path=path):
+            return _pick_refusal(result, str(path).encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
         case NoSourceHere() | GeneratedCode() | GeneratedGlossary() | GeneratedIndex():
             return _pick_refusal(result)
 
@@ -196,7 +202,7 @@ def _levels_with_boxes(levels: list[Level], default: str, boxes: Sequence[MarkPi
     [{"page", "frac"}, ...].
 
     Only that rung gets them. A pick runs the forward pass for its default range alone, because each call costs a
-    process (limn.pins.location.mapping.FORWARD_LINES_MAX); the other rungs' pieces come from
+    process (limn.pins.location.mark_boxes.FORWARD_LINES_MAX); the other rungs' pieces come from
     GET /api/snippet?levels=1&boxes=1, which the composer sends for each range it settles on
     (limn.pins.location.range.snippet_api, snippet above). The rung
     is copied rather than written into: the list belongs to the resolver's Traced, and turning a body is not permission

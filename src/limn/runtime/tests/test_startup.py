@@ -40,6 +40,7 @@ from limn.administration.serve_documents import (
     DocMainAbsolute,
     DocMainOutsideRoot,
     DocNameEmpty,
+    DocNameNotText,
     DocNameTooLong,
     DocNameUnseparated,
     DocNotKeyed,
@@ -57,6 +58,7 @@ from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
 from helpers_folder_names import another_name
+from helpers_odd_names import LINE_ENDS, is_text, odd_names
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -460,6 +462,69 @@ class Documents(unittest.TestCase):
         )
         self.assertTrue(startup.state_slug(self.ms).startswith("ms-"))
 
+    def test_the_state_folder_of_any_manuscript_can_be_made(self):
+        """A folder with a name of 255 bytes, the longest there is, left no room for the mark after it, and the run ended in
+        a traceback. A name that leaves room is whole, as every folder made before has it."""
+        for name in (*filter(is_text, odd_names()), "a" * 255, "가" * 85, "a" + "가" * 84):
+            with self.subTest(name=name):
+                slug = startup.state_slug(Path("/m") / name)
+                self.assertLessEqual(len(slug.encode()), 255)
+                self.assertRegex(slug, "-[0-9a-f]{8}\\Z")
+                kept = slug[:-9]
+                self.assertTrue(kept == name or name.startswith(kept) and len(name.encode()) > 246, slug)
+                (self.ms / slug).mkdir()
+
+    def test_a_name_no_answer_can_tell_is_refused_and_any_other_is_not(self):
+        """The refusal is one line that names the document, the reason and the name, all of it printable; the name is
+        refused just when a JSON answer or a line of pins.md would lose it."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                got = startup.name_refusal("document m", Path("/m") / (name + ".tex"))
+                ended = [end for end in LINE_ENDS if end in name]
+                if is_text(name) and not ended:
+                    self.assertIsNone(got)
+                    continue
+                self.assertTrue(got.message.startswith("limn serve: the name of document m "), got.message)
+                self.assertEqual(got.message.count("\n"), 1)
+                self.assertTrue(got.message.isascii())
+                self.assertIn("line break" if is_text(name) else "not valid UTF-8", got.message)
+
+    def test_a_run_is_refused_for_such_a_name_before_it_makes_a_state_folder(self):
+        """A Latin-1 name of one document ended the whole run in a traceback; a line break in one gave agents another
+        name. The manuscript folder's own name is judged too."""
+        folder = self.ms / "one\u2028two"
+        folder.mkdir()
+        (folder / "main.tex").write_text(TEX, encoding="utf-8")
+        got = startup_documents.pick_documents(folder, [], None)
+        self.assertRegex(got.message, "the manuscript folder holds a line break .U.2028.")
+        for name, why in ((os.fsdecode(b"r\xe9sum\xe9.md"), "not valid UTF-8"), ("a\nb.md", "line break")):
+            try:
+                (self.ms / name).write_text("x\n", encoding="utf-8")
+            except OSError:
+                self.skipTest("this disk takes no such name")
+            got = startup_documents.pick_documents(self.ms, ["ok=Ok:main.tex", "m=Notes:" + name], None)
+            self.assertRegex(got.message, "the name of document m .*" + why)
+
+    def test_a_latex_main_no_build_can_end_with_is_refused_by_name(self):
+        """latexmk cannot take a backtick, and TeX leaves no SyncTeX beside a main file whose name is too long, which the
+        build's log put down to a switch. The longest name TeX takes is served, and so is a text document of any."""
+        for stem, why in (
+            ("a`b", "holds a backtick"),
+            ("a" * 242, "is 242 bytes long without its suffix"),
+            ("가" * 81, "is 243 bytes long without its suffix"),
+            ("a" * 241, None),
+        ):
+            with self.subTest(stem=stem[:4]):
+                for suffix in (".tex", ".txt"):
+                    (self.ms / (stem + suffix)).write_text(TEX, encoding="utf-8")
+                got = startup_documents.pick_documents(self.ms, [], stem + ".tex")
+                if why is None:
+                    self.assertEqual(got, RunDocuments(None, self.ms / (stem + ".tex")))
+                else:
+                    self.assertRegex(got.message, "the main file of document main " + why)
+                text = startup_documents.pick_documents(self.ms, ["t=T:%s.txt" % stem], None)
+                self.assertIsInstance(text, RunDocuments)
+
     def test_tighten_only_group_or_world_writable_people_json(self):
         """0666 becomes 0600; 0644 and a missing file are left alone."""
         p = self.ms / "people.json"
@@ -561,6 +626,17 @@ class LabelAndAccent(unittest.TestCase):
         self.assertLessEqual(len(label), startup.LABEL_MAX)
         self.assertEqual(startup.run_label(None, Path("/m/paper"), None), "paper")
         self.assertEqual(startup.run_label(" A\nB ", Path("/m"), None), "A B")
+
+    def test_every_label_can_be_told(self):
+        """A label given in bytes that are not UTF-8 is refused, and a remote's name of such bytes is told with a mark in
+        their place: with either as it was, each answer that holds the label failed."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                given = startup.run_label(name[:20], Path("/m"), None)
+                self.assertEqual(isinstance(given, StartupRefused), not is_text(name[:20]))
+                found = startup.run_label(None, Path("/m"), "ssh://git@example.com/x/%s.git" % name)
+                self.assertTrue(is_text(found))
+                self.assertLessEqual(len(found), startup.LABEL_MAX)
 
     def test_accent_given_lowercased_or_picked(self):
         """--accent is lowercased when #rrggbb, refused otherwise; absent, the label picks one from the palette."""
@@ -1186,6 +1262,34 @@ class DocArgs(unittest.TestCase):
     def test_absolute_path_inside_manuscript_is_accepted(self):
         d = startup_documents.parse_doc_arg("rr=답변서:%s" % (self.ms / "sub" / "rr" / "rr.tex"), self.ms)
         self.assertEqual(d["kind"], "tex")
+
+    def test_a_path_names_the_file_that_has_that_name(self):
+        """Every name a file can have opens that file: white space at its start, which was taken off, is part of it when
+        a file of that name is there, and is still a slip of the hand when none is."""
+        for name in filter(is_text, odd_names()):
+            for written in (name + ".md", "sub/" + name + ".md", "sub::" + name + ".limnmap.json"):
+                path = self.ms / written.replace("::", "/")
+                if ("::" in written and "::" in name) or len(os.fsencode(path.name)) > 255:
+                    continue
+                try:
+                    path.write_text("{}\n", encoding="utf-8")
+                except OSError:
+                    continue
+                with self.subTest(written=written):
+                    got = startup_documents.parse_doc_arg("m=Notes:" + written, self.ms)
+                    self.assertEqual(got["main"], path.resolve())
+        self.assertEqual(
+            startup_documents.parse_doc_arg("m=Notes: sub/rr/rr.tex ", self.ms)["main"],
+            (self.ms / "sub" / "rr" / "rr.tex").resolve(),
+        )
+
+    def test_a_display_name_that_is_not_utf8_is_refused(self):
+        """Served, it made every answer that lists the documents fail."""
+        got = startup_documents.parse_doc_arg("rr=r\udce9:sub/rr/rr.tex", self.ms)
+        self.assertEqual(got, DocNameNotText("rr", "r\udce9"))
+        self.assertEqual(
+            startup_documents.doc_refusal_message(got), "--doc rr: the display name is not valid UTF-8: 'r\\udce9'"
+        )
 
     def test_rejects_bad_specs(self):
         """Each malformed --doc returns the refusal naming the first rule it breaks (never raises), and

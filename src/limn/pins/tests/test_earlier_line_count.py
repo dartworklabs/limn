@@ -10,8 +10,9 @@ Run: uv run pytest -q src/limn/pins/tests/test_earlier_line_count.py
 import os
 import unittest
 
-from limn.pins.location import position
-from limn.pins.location.mapping import anchor_of, norm
+from limn.pins.location import anchor_resync, line_diff
+from limn.pins.location.line_anchors import anchor_of
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import parse_pin
 from limn.platform.text import split_lines
 from limn.runtime.documents import Doc
@@ -112,20 +113,20 @@ class Recount(unittest.TestCase):
         pin = parse_pin(
             {"id": 1, "file": "/ms/a.tex", "lo": lo, "hi": hi, "anchor": anchor, "synced_at": 100.0, "rev": 4, **extra}
         )
-        earlier = position.EarlierCount(lines)
+        earlier = line_diff.EarlierCount(lines)
         nlines = [norm(line) for line in lines]
-        new = position.resync(pin, pin.core.place, lines, nlines, mtime, "/ms/a.tex", earlier=earlier)
+        new = anchor_resync.resync(pin, pin.core.place, lines, nlines, mtime, "/ms/a.tex", earlier=earlier)
         return None if new is None else new.record
 
     def test_a_file_without_those_characters_is_not_counted_twice(self):
         """The earlier count is empty, and a pin whose anchor is gone from an unchanged file is left as it was."""
-        self.assertEqual(position.EarlierCount(["a", "", "b"]).lines, [])
+        self.assertEqual(line_diff.EarlierCount(["a", "", "b"]).lines, [])
         self.assertIsNone(self.sync("a\n\nb\n", 3, 3, "c", "c"))
 
     def test_the_earlier_count_ends_a_line_where_str_splitlines_does(self):
         """Each character it ended a line at, one at a line's end among them, against str.splitlines() itself."""
         text = "a\x0bb\x0c\nc\x1cd\x1de\x1ef\n\ng\x85h\u2028i\u2029j\n"
-        self.assertEqual(position.EarlierCount(split_lines(text)).lines, text.splitlines())
+        self.assertEqual(line_diff.EarlierCount(split_lines(text)).lines, text.splitlines())
 
     def test_one_such_character_anywhere_is_enough_for_the_earlier_count(self):
         """Every character of the first planes that str.splitlines() ends a line at, alone in a file, is counted; every
@@ -136,7 +137,7 @@ class Recount(unittest.TestCase):
             if end not in "\r\n":
                 earlier = text.splitlines()
                 expected = earlier if len(earlier) != 3 else []
-                self.assertEqual(position.EarlierCount(split_lines(text)).lines, expected, hex(code))
+                self.assertEqual(line_diff.EarlierCount(split_lines(text)).lines, expected, hex(code))
 
     def test_a_pin_that_stands_by_todays_count_is_left_alone(self):
         """The same line stands at the pin's number by both counts: nothing tells the pin was numbered before."""

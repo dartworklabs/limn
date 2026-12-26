@@ -7,6 +7,7 @@ The fast cases drive compile_tex and run_tracked with stand-ins on PATH; the `te
 Run: uv run pytest -q src/limn/builds/tests/test_warm.py
 """
 
+import itertools
 import json
 import os
 import re
@@ -20,9 +21,26 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
+import pytest
+
+from limn.builds import (
+    build_history_parse,
+    build_history_store,
+    cold_recipe,
+    document_store,
+    engine_ask_parse,
+    file_identity_queries,
+    freshness_queries,
+    latex_build,
+    latexmk_service,
+    manuscript_copy_service,
+    page_folder_store,
+    page_publication_service,
+    run as build_run,
+    warm,
+)
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.builds.values import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.documents.outline import toc_labels
 from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
 
@@ -91,11 +109,13 @@ class WarmDoc:
 # (none when LIMN_TEST_RECORDER=off), and $LIMN_TEST_FDB as its .fdb_latexmk and $LIMN_TEST_BLG as a .blg when set;
 # LIMN_TEST_LATEXMK=nopdf writes nothing and fails. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
 # is a link to that one afterwards, and with $LIMN_TEST_LINKED that output is a link into $LIMN_TEST_FOLDER_OF_LINKED.
+# With $LIMN_TEST_IDLE a warm run without -g compiles nothing and prints that.
 FAKE_LATEXMK = """#!/bin/sh
-for a; do main=$a; done
+for a; do [ "$a" = -g ] && forced=1; main=$a; done
 stem=${main%.tex}
 if [ -f "$stem.aux" ]; then echo warm >> "$LIMN_TEST_CALLS"; else echo cold >> "$LIMN_TEST_CALLS"; fi
 [ "$LIMN_TEST_LATEXMK" = nopdf ] && exit 12
+if [ -n "$LIMN_TEST_IDLE" ] && [ -z "$forced" ] && [ -f "$stem.aux" ]; then echo "$LIMN_TEST_IDLE"; exit 0; fi
 cp "$main" "$stem.pdf"
 printf 'synctex' > "$stem.synctex.gz"
 : > "$stem.log"
@@ -139,6 +159,7 @@ def stand_ins(case: unittest.TestCase, root: Path) -> Path:
             "LIMN_TEST_BLG": "",
             "LIMN_TEST_FOLDER": "",
             "LIMN_TEST_LINKED": "",
+            "LIMN_TEST_IDLE": "",
         },
     )
     env.start()
@@ -222,6 +243,8 @@ class KeptPaths(unittest.TestCase):
             with self.subTest(found):
                 self.assertFalse(warm.main_targets(found, "main", steps))
         self.assertTrue(warm.main_targets("main.pdf", "main", NO_FILES))
+        self.assertTrue(warm.main_targets("main.pdf, main.synctex.gz", "main", NO_FILES), "latexmk 4.90")
+        self.assertFalse(warm.main_targets("build/main.pdf, build/main.synctex.gz", "main", NO_FILES))
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", NO_FILES), "no main.xdv: not a step")
         jobname = {"main.xdv", "main.xdv main.pdf"}.__contains__
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", jobname), "one file of that whole name")
@@ -380,14 +403,14 @@ class ReadsDigest(unittest.TestCase):
 
 
 class RcFiles(unittest.TestCase):
-    """engine._rc_paths: the latexmkrc files latexmk 4.87 reads, as it picks them."""
+    """latexmk_service.rc_paths: the latexmkrc files latexmk 4.87 reads, as it picks them."""
 
     def test_the_system_list_is_latexmks_own(self):
         """For LatexMk then latexmkrc: /etc, /opt/local/share/latexmk, /usr/local/share/latexmk, /usr/local/lib/latexmk
         (latexmk.pl's UNIX branch), in that order."""
         dirs = ("/etc", "/opt/local/share/latexmk", "/usr/local/share/latexmk", "/usr/local/lib/latexmk")
         want = tuple("%s/%s" % (d, n) for n in ("LatexMk", "latexmkrc") for d in dirs)
-        self.assertEqual(build_engine.SYSTEM_RC_FILES, want)
+        self.assertEqual(latexmk_service.SYSTEM_RC_FILES, want)
 
     def test_only_the_first_existing_file_of_each_list_is_read(self):
         """The first system file that exists (or $LATEXMKRCSYS alone when set), the XDG user rc before ~/.latexmkrc, and
@@ -406,23 +429,23 @@ class RcFiles(unittest.TestCase):
             (D.build / "latexmkrc").write_text("", encoding="utf-8")
             env = {"XDG_CONFIG_HOME": str(xdg), "HOME": str(home)}
             with (
-                mock.patch.object(build_engine, "SYSTEM_RC_FILES", (str(sys_a), str(sys_b))),
+                mock.patch.object(latexmk_service, "SYSTEM_RC_FILES", (str(sys_a), str(sys_b))),
                 mock.patch.dict(os.environ, env),
             ):
                 os.environ.pop("LATEXMKRCSYS", None)
-                chosen = dict(build_engine._rc_paths(D))
+                chosen = dict(latexmk_service.rc_paths(D))
                 self.assertEqual(chosen["system"], sys_b)
                 self.assertEqual(chosen["user"], xdg / "latexmk" / "latexmkrc")
                 self.assertEqual(chosen["project"], D.out / ".latexmkrc")
                 self.assertEqual(chosen["root"], D.build / "latexmkrc")
                 with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "missing")}):
-                    self.assertIsNone(dict(build_engine._rc_paths(D))["system"])  # set but missing: none at all
+                    self.assertIsNone(dict(latexmk_service.rc_paths(D))["system"])  # set but missing: none at all
 
     @unittest.skipUnless(shutil.which("perl"), "needs perl")
     def test_limns_rc_stops_a_latexmk_without_its_routines(self):
         """Without latexmk's rc reading routines Limn's system rc reads no rc file and stops the build."""
         run = subprocess.run(
-            ["perl", "-e", "do $ARGV[0]; print $@", str(build_engine.ENGINE_RC_FILE)],
+            ["perl", "-e", "do $ARGV[0]; print $@", str(latexmk_service.ENGINE_RC_FILE)],
             capture_output=True,
             text=True,
             check=False,
@@ -444,7 +467,7 @@ class RcFiles(unittest.TestCase):
 
             def chosen(env: dict[str, str]) -> dict[str, Path | None]:
                 with mock.patch.dict(os.environ, env, clear=True):
-                    return dict(build_engine._rc_paths(D))
+                    return dict(latexmk_service.rc_paths(D))
 
             self.assertEqual(chosen({"LATEXMKRCSYS": "sys.rc"})["system"], D.out / "sys.rc")
             self.assertEqual(chosen({"HOME": str(home), "XDG_CONFIG_HOME": ""})["user"], home / ".latexmkrc")
@@ -465,8 +488,8 @@ class RcFiles(unittest.TestCase):
 
 
 class EngineLine(unittest.TestCase):
-    """engine_ask_parse.magic_pdf_mode and engine.latexmk_args: an editor's engine line in the main file chooses the engine when no
-    latexmkrc does."""
+    """engine_ask_parse.magic_pdf_mode and latexmk_service.latexmk_args: an editor's engine line in the main file
+    chooses the engine when no latexmkrc does."""
 
     def test_the_engine_line_spellings_editors_write(self):
         """TeXShop, TeXworks, TeXstudio and LaTeX Workshop spellings, in any case and spacing, after a BOM; only the
@@ -500,7 +523,7 @@ class EngineLine(unittest.TestCase):
             D.out.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
                 for line, switches in (
-                    ("xelatex", ("-pdfxe", "-xdv-")),
+                    ("xelatex", ("-pdfxe", "-e", "$xdv_mode = 0;")),
                     ("lualatex", ("-pdflua",)),
                     ("pdflatex", ("-pdf",)),
                     (None, ("-pdf",)),
@@ -508,14 +531,14 @@ class EngineLine(unittest.TestCase):
                     with self.subTest(line=line):
                         text = ("%% !TEX program = %s\n" % line if line else "") + "\\documentclass{article}\n"
                         (D.out / "main.tex").write_text(text, encoding="utf-8")
-                        args = build_engine.latexmk_args(D, build_engine.magic_mode(D))
-                        self.assertEqual(args, (*switches, *build_engine.LATEXMK_SWITCHES))
+                        args = latexmk_service.latexmk_args(D, latexmk_service.magic_mode(D))
+                        self.assertEqual(args, (*switches, *latexmk_service.LATEXMK_SWITCHES))
                 (D.out / ".latexmkrc").write_text("", encoding="utf-8")
                 (D.out / "main.tex").write_text("% !TEX program = xelatex\n", encoding="utf-8")
-                args = build_engine.latexmk_args(D, build_engine.magic_mode(D))
+                args = latexmk_service.latexmk_args(D, latexmk_service.magic_mode(D))
                 self.assertEqual(args[0], "-e")
                 self.assertIn("$pdf_mode = 5;", args[1])
-                self.assertIn(build_engine.OUTPUT_HERE, args[1])
+                self.assertIn(latexmk_service.OUTPUT_HERE, args[1])
 
     def test_an_engine_line_off_pdflatex_is_part_of_the_recipe(self):
         """The cold digest changes when an engine line moves the build to XeLaTeX or LuaLaTeX, and not for a pdflatex
@@ -525,10 +548,10 @@ class EngineLine(unittest.TestCase):
             D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
             D.out.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
-                plain = build_engine._cold_digest(D, [], None)
-                self.assertEqual(build_engine._cold_digest(D, [], 1), plain)
-                xe = build_engine._cold_digest(D, [], 5)
-                self.assertEqual(len({plain, xe, build_engine._cold_digest(D, [], 4)}), 3)
+                plain = cold_recipe.cold_digest(D, [], None)
+                self.assertEqual(cold_recipe.cold_digest(D, [], 1), plain)
+                xe = cold_recipe.cold_digest(D, [], 5)
+                self.assertEqual(len({plain, xe, cold_recipe.cold_digest(D, [], 4)}), 3)
 
     def test_the_engine_line_of_a_large_main_file_is_read(self):
         """Only the head of the main file is read, so a main file of any size names its engine; a folder, a FIFO or a
@@ -538,21 +561,21 @@ class EngineLine(unittest.TestCase):
             D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
             D.out.mkdir(parents=True)
             main = D.out / "main.tex"
-            self.assertIsNone(build_engine.magic_mode(D))
+            self.assertIsNone(latexmk_service.magic_mode(D))
             main.write_text("% !TEX program = xelatex\n" + "x" * (2 * 1024 * 1024) + "\n", encoding="utf-8")
-            self.assertEqual(build_engine.magic_mode(D), 5)
+            self.assertEqual(latexmk_service.magic_mode(D), 5)
             line = "% !TEX program = xelatex"
-            pad = "%" + "x" * (build_engine.MAGIC_HEAD - len(line) - 2) + "\n"
+            pad = "%" + "x" * (latexmk_service.MAGIC_HEAD - len(line) - 2) + "\n"
             for tail, mode in (("-dev\n", None), ("\n", 5)):  # a name the limit cuts is none; one it ends is whole
                 with self.subTest(tail=tail):
                     main.write_text(pad + line + tail, encoding="utf-8")
-                    self.assertEqual(build_engine.magic_mode(D), mode)
+                    self.assertEqual(latexmk_service.magic_mode(D), mode)
             main.unlink()
             os.mkfifo(main)
-            self.assertIsNone(build_engine.magic_mode(D))
+            self.assertIsNone(latexmk_service.magic_mode(D))
             main.unlink()
             main.mkdir()
-            self.assertIsNone(build_engine.magic_mode(D))
+            self.assertIsNone(latexmk_service.magic_mode(D))
 
     def test_switches_other_than_plain_pdf_are_part_of_the_recipe(self):
         """The -e code of a project rc is part of the cold digest, so another Limn's code goes cold; so is every other
@@ -562,13 +585,13 @@ class EngineLine(unittest.TestCase):
             D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
             D.out.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
-                plain = build_engine._cold_digest(D, [], None)
-                with mock.patch.object(build_engine, "LATEXMK_SWITCHES", ("-synctex=1", "-file-line-error")):
-                    self.assertNotEqual(build_engine._cold_digest(D, [], None), plain)
+                plain = cold_recipe.cold_digest(D, [], None)
+                with mock.patch.object(latexmk_service, "LATEXMK_SWITCHES", ("-synctex=1", "-file-line-error")):
+                    self.assertNotEqual(cold_recipe.cold_digest(D, [], None), plain)
                 (D.out / ".latexmkrc").write_text("", encoding="utf-8")
-                now = build_engine._cold_digest(D, [], None)
-                with mock.patch.object(build_engine, "OUTPUT_HERE", ""):
-                    self.assertNotEqual(build_engine._cold_digest(D, [], None), now)
+                now = cold_recipe.cold_digest(D, [], None)
+                with mock.patch.object(latexmk_service, "OUTPUT_HERE", ""):
+                    self.assertNotEqual(cold_recipe.cold_digest(D, [], None), now)
 
 
 class Included(unittest.TestCase):
@@ -627,7 +650,7 @@ class CopyKeeps(unittest.TestCase):
         for mode in modes:
             with self.subTest(copier=mode):
                 if mode == "copytree":
-                    with mock.patch.object(build_engine.shutil, "which", return_value=None):
+                    with mock.patch.object(shutil, "which", return_value=None):
                         yield
                 else:
                     yield
@@ -636,7 +659,7 @@ class CopyKeeps(unittest.TestCase):
         """The kept files keep their bytes; the committed main.pdf does not overwrite the build's; a file the source
         no longer has and a generated file not kept are removed; the source files arrive."""
         for _ in self.each_copier():
-            build_engine.copy_manuscript(self.src, self.dest, self.state, self.keep)
+            manuscript_copy_service.copy_manuscript(self.src, self.dest, self.state, self.keep)
             out = self.dest / "1st"
             self.assertEqual((out / "main.pdf").read_bytes(), b"BUILT")
             self.assertEqual((out / "main.aux").read_text(), "kept main.aux")
@@ -651,18 +674,18 @@ class CopyKeeps(unittest.TestCase):
         """An edit that keeps the file's size and its mtime second (a one-letter change right after the last copy)
         still reaches the copy: the copy compares content, not size and mtime."""
         for _ in self.each_copier():
-            build_engine.copy_manuscript(self.src, self.dest, self.state, self.keep)
+            manuscript_copy_service.copy_manuscript(self.src, self.dest, self.state, self.keep)
             tex = self.src / "1st" / "main.tex"
             st = (self.dest / "1st" / "main.tex").stat()
             tex.write_text("B" if tex.read_text() == "A" else "A", encoding="utf-8")
             os.utime(tex, ns=(st.st_atime_ns, st.st_mtime_ns))
-            build_engine.copy_manuscript(self.src, self.dest, self.state, self.keep)
+            manuscript_copy_service.copy_manuscript(self.src, self.dest, self.state, self.keep)
             self.assertEqual((self.dest / "1st" / "main.tex").read_text(), tex.read_text())
 
     def test_without_kept_paths_the_copy_mirrors_the_source_as_before(self):
         """No kept paths (a cold build): byproducts go and the committed PDF is copied, as the copy always did."""
         for _ in self.each_copier():
-            build_engine.copy_manuscript(self.src, self.dest, self.state)
+            manuscript_copy_service.copy_manuscript(self.src, self.dest, self.state)
             out = self.dest / "1st"
             self.assertFalse((out / "main.aux").exists())
             self.assertEqual((out / "main.pdf").read_bytes(), b"COMMITTED")
@@ -687,16 +710,16 @@ class Warm(unittest.TestCase):
         self.D.dir.mkdir(parents=True)
         self.calls = stand_ins(self, root)
         # A hang guard, not a measurement: the stand-in latexmk finishes in milliseconds (#532).
-        self.cfg = build.BuildConfig(state=self.state, dpi=72, timeout=60)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=72, timeout=60)
 
     def tracked(self, force: bool = False, dpi: int | None = None, **env: str):
         """One tracked build of the document (run_tracked over compile_tex), the stand-ins in the given modes."""
-        cfg = self.cfg if dpi is None else build.BuildConfig(state=self.state, dpi=dpi, timeout=60)
+        cfg = self.cfg if dpi is None else document_store.BuildConfig(state=self.state, dpi=dpi, timeout=60)
         with mock.patch.dict(os.environ, env):
             return build_run.run_tracked(
                 self.D,
                 self.state,
-                lambda: build_engine.compile_tex(self.D, cfg, None, force=force),
+                lambda: latex_build.compile_tex(self.D, cfg, None, force=force),
                 "t0",
                 build_failure_log,
             )
@@ -707,7 +730,7 @@ class Warm(unittest.TestCase):
 
     def page_dirs(self) -> list[str]:
         """The page folders of the document, by name."""
-        return sorted(p.name for p in self.D.dir.iterdir() if build.valid_build_name(p.name))
+        return sorted(p.name for p in self.D.dir.iterdir() if build_history_parse.valid_build_name(p.name))
 
     def outside_the_copy(self) -> Path:
         """A folder of the account beside the state folder that holds files of a build's names, none of them its own."""
@@ -721,9 +744,26 @@ class Warm(unittest.TestCase):
         """The build failed for want of a PDF, shows no line of folder's files, and left every one of them there."""
         self.assertIsInstance(result, BuildFailed)
         self.assertEqual(result.kind, "no_pdf")
-        self.assertNotIn("PRIVATE", repr(result) + json.dumps(build.state_snapshot(self.D)))
+        self.assertNotIn("PRIVATE", repr(result) + json.dumps(document_store.state_snapshot(self.D)))
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
         self.assertEqual(self.page_dirs(), [])
+
+    def test_a_run_that_compiled_nothing_ends_in_pages_with_every_latexmk(self):
+        """A rebuild that only changes the dpi: latexmk 4.87 and 4.90 vouch for the PDF in the copy, each in its own words.
+        4.67 (Ubuntu 20.04) names no target, and words nobody knows yet name none either: latexmk is then asked to
+        compile, and the build ends well too."""
+        self.assertIsInstance(self.tracked(), BuildOk)
+        for dpi, targets, runs in (
+            (80, "main.pdf", 1),
+            (90, "main.pdf, main.synctex.gz", 1),
+            (100, "", 2),
+            (110, "main.pdf and more", 2),
+        ):
+            with self.subTest(targets):
+                self.calls.unlink()
+                said = f"Latexmk: All targets ({targets}) are up-to-date"
+                self.assertIsInstance(self.tracked(dpi=dpi, LIMN_TEST_IDLE=said), BuildOk)
+                self.assertEqual(self.latexmk_runs(), ["warm"] * runs)
 
     def test_a_run_folder_that_became_a_link_gives_no_output_and_loses_no_file(self):
         """What latexmk left is taken from the build copy alone: a latexmkrc that puts a link to another folder in the
@@ -748,7 +788,9 @@ class Warm(unittest.TestCase):
         """The outputs taken out of the copy are gone when the build ends, well or not."""
         for mode in ("ok", "nopdf"):
             self.tracked(force=True, LIMN_TEST_LATEXMK=mode)
-            left = [p.name for p in self.D.dir.iterdir() if p.is_dir() and not build.valid_build_name(p.name)]
+            left = [
+                p.name for p in self.D.dir.iterdir() if p.is_dir() and not build_history_parse.valid_build_name(p.name)
+            ]
             self.assertEqual(left, ["build"])
 
     def test_a_second_build_finds_the_first_builds_byproducts(self):
@@ -764,16 +806,16 @@ class Warm(unittest.TestCase):
         state is ok with unchanged true."""
         first = self.tracked()
         self.assertIsInstance(first, BuildOk)
-        before = (self.page_dirs(), build.load_builds(self.D))
+        before = (self.page_dirs(), build_history_store.load_builds(self.D))
         again = self.tracked()
         self.assertIsInstance(again, BuildUnchanged)
         self.assertEqual((again.build, again.pages, again.src_hash), (first.build, first.pages, first.src_hash))
         self.assertEqual(self.latexmk_runs(), ["cold"])
         self.assertEqual(self.page_dirs(), before[0])
-        self.assertEqual(build.cur_pages(self.D).name, first.build)
-        after = build.load_builds(self.D)
+        self.assertEqual(document_store.cur_pages(self.D).name, first.build)
+        after = build_history_store.load_builds(self.D)
         self.assertEqual((after["seq"], after["last"], list(after["by"])), (1, before[1]["last"], [first.build]))
-        snap = build.state_snapshot(self.D)
+        snap = document_store.state_snapshot(self.D)
         self.assertEqual((snap["state"], snap["seq"], snap["unchanged"]), ("ok", 1, True))
 
     def test_the_next_build_clears_the_unchanged_mark(self):
@@ -782,7 +824,7 @@ class Warm(unittest.TestCase):
         self.assertIsInstance(self.tracked(), BuildUnchanged)
         self.D.main.write_text(self.D.main.read_text().replace("A", "C"), encoding="utf-8")
         self.assertIsInstance(self.tracked(), BuildOk)
-        self.assertNotIn("unchanged", build.state_snapshot(self.D))
+        self.assertNotIn("unchanged", document_store.state_snapshot(self.D))
 
     def test_a_changed_source_a_changed_dpi_or_a_failed_last_build_builds(self):
         """Each of these makes the rebuild a real one: an edited .tex, another dpi (the recipe), and a last build
@@ -803,7 +845,7 @@ class Warm(unittest.TestCase):
         first = self.tracked()
         recipe = self.D.dir / first.build / "recipe.json"
         self.assertEqual(json.loads(recipe.read_text())["dpi"], 72)
-        self.assertNotIn("recipe", build.load_builds(self.D)["by"][first.build])
+        self.assertNotIn("recipe", build_history_store.load_builds(self.D)["by"][first.build])
         recipe.unlink()
         again = self.tracked()
         self.assertIsInstance(again, BuildOk)
@@ -833,14 +875,25 @@ class Warm(unittest.TestCase):
         later = self.D.main.stat().st_mtime + 30
         os.utime(self.D.main, (later, later))
         self.D.mcache[2] = 0.0  # past the 2-second src_mtime memo
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
-        with mock.patch.object(build_engine, "_published_head", return_value="abc1234"):
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
+        with mock.patch.object(page_publication_service, "_published_head", return_value="abc1234"):
             again = self.tracked()
         self.assertIsInstance(again, BuildUnchanged)
-        self.assertEqual(build.source_newer(self.D, self.state), 0.0)
-        self.assertEqual(build.read_head(self.D), "abc1234")
+        self.assertEqual(freshness_queries.source_newer(self.D, self.state), 0.0)
+        self.assertEqual(document_store.read_head(self.D), "abc1234")
         self.assertEqual(again.head, "abc1234")
-        self.assertEqual(build.load_builds(self.D)["by"][first.build]["src_mtime"], later)
+        self.assertEqual(build_history_store.load_builds(self.D)["by"][first.build]["src_mtime"], later)
+
+    def test_a_build_names_the_commit_it_copied_when_the_checkout_moves_meanwhile(self):
+        """A pull or a commit can land while latexmk runs. The pages show the text the build copied, so the commit of
+        that moment is recorded, for new pages and for an unchanged rebuild alike: the later one is still to be built."""
+        for kind in (BuildOk, BuildUnchanged):
+            with self.subTest(kind=kind.__name__):
+                heads = itertools.chain(["abc1234"], itertools.repeat("def5678"))
+                with mock.patch.object(page_publication_service, "_published_head", side_effect=heads):
+                    built = self.tracked()
+                self.assertIsInstance(built, kind)
+                self.assertEqual((built.head, document_store.read_head(self.D)), ("abc1234", "abc1234"))
 
     def test_an_edited_file_the_build_read_is_rebuilt_even_outside_the_fingerprint(self):
         """data.csv is no source suffix, so the fingerprint does not see it; the build's .fls lists it as read. With
@@ -939,12 +992,12 @@ class Warm(unittest.TestCase):
         (self.D.out / "main.ilg").symlink_to("/dev/zero")
         self.D.main.write_text(self.D.main.read_text().replace("A", "I"), encoding="utf-8")
         ilg = self.D.out / "main.ilg"
-        with mock.patch.object(build_engine.os, "open", wraps=os.open) as opened:
+        with mock.patch.object(os, "open", wraps=os.open) as opened:
             self.assertIsInstance(self.run_bounded(), BuildOk)
         flags = [call.args[1] for call in opened.call_args_list if Path(call.args[0]).name == ilg.name]
         self.assertTrue(flags, "the build never looked at the .ilg")
         self.assertTrue(all(f & os.O_NOFOLLOW for f in flags), "the .ilg was opened in a way that follows the link")
-        self.assertIsNone(build_engine._read_text(ilg))
+        self.assertIsNone(file_identity_queries.read_text(ilg))
 
     def test_an_rc_linked_to_dev_zero_does_not_hang_the_build(self):
         """A latexmkrc that is a symlink to /dev/zero is compared by what stat says of it, never read: two builds finish,
@@ -984,7 +1037,7 @@ class Warm(unittest.TestCase):
         next one starts cold."""
         self.assertIsInstance(self.tracked(), BuildOk)
         self.D.main.write_text(self.D.main.read_text().replace("A", "H"), encoding="utf-8")
-        with mock.patch.object(build_engine, "render_pages", side_effect=RuntimeError("render died")):
+        with mock.patch.object(latex_build, "render_pages", side_effect=RuntimeError("render died")):
             died = self.tracked()
         self.assertEqual((type(died).__name__, died.kind), ("BuildAborted", "crashed"))
         self.assertEqual([n for n in BYPRODUCTS if (self.D.out / n).exists()], [])
@@ -1083,6 +1136,44 @@ ENGINE_DOC = r"""\documentclass{article}
 """
 
 
+# How latexmk 4.67 (Ubuntu 20.04; 4.70 of Debian 11 alike) reads its rc files: it imports no abs_path, and puts the file of
+# LATEXMKRCSYS last in the list of system files. Prints $pdf_mode, and "again" when that file is read a second time.
+OLD_LATEXMK = r"""
+use FileHandle; use Cwd;
+$My_name = 'Latexmk'; $auto_rc_use = 1; $pdf_mode = 0; $HOME = ''; $XDG_CONFIG_HOME = '';
+@rc_system_files = ('/nowhere/LatexMk');
+sub read_first_rc_file_in_list { foreach my $rc_file (@_) { if ( -e $rc_file ) { process_rc_file($rc_file); return; } } }
+sub process_rc_file {
+    my $rc_file = $_[0];
+    if ( $rc_file eq $ARGV[0] && $limn_reads++ ) { print "again "; return 0; }
+    my $RCH = new FileHandle; open $RCH, "<$rc_file"; { local $/; eval <$RCH>; } close $RCH;
+    if ($@) { die "Initialization file gave an error: $@"; }
+    return 0;
+}
+push @rc_system_files, $ENV{LATEXMKRCSYS};
+process_rc_file( $ENV{LATEXMKRCSYS} );
+print $pdf_mode;
+"""
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="needs perl")
+def test_limns_rc_reads_the_manuscripts_rc_with_an_older_latexmk(tmp_path):
+    """With latexmk 4.67 and 4.70 a manuscript that holds a latexmkrc builds with the engine it chooses: Limn's system rc
+    needs no routine they lack, and does not read itself where the machine has no system rc."""
+    (tmp_path / ".latexmkrc").write_text("$pdf_mode = 5;\n", encoding="utf-8")
+    (tmp_path / "latexmk").write_text(OLD_LATEXMK, encoding="utf-8")
+    rc = str(latexmk_service.ENGINE_RC_FILE)
+    ran = subprocess.run(
+        ["perl", "latexmk", rc],
+        cwd=tmp_path,
+        env=os.environ | {"LATEXMKRCSYS": rc},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (ran.stdout, ran.returncode) == ("5", 0), ran.stderr
+
+
 class WarmWithLatexmk(unittest.TestCase):
     """The real latexmk on a small manuscript: one pdflatex run per edit, labels that follow a rename, a committed PDF
     that never stands in for the build's, a failure the next build recovers from, and the cases where what latexmk left
@@ -1104,9 +1195,9 @@ class WarmWithLatexmk(unittest.TestCase):
 
     def tracked(self, dpi: int = 50):
         """One tracked real build at dpi."""
-        cfg = build.BuildConfig(state=self.state, dpi=dpi, timeout=120)
+        cfg = document_store.BuildConfig(state=self.state, dpi=dpi, timeout=120)
         return build_run.run_tracked(
-            self.D, self.state, lambda: build_engine.compile_tex(self.D, cfg, None), "t0", build_failure_log
+            self.D, self.state, lambda: latex_build.compile_tex(self.D, cfg, None), "t0", build_failure_log
         )
 
     def text_of(self, res) -> str:
@@ -1168,11 +1259,11 @@ class WarmWithLatexmk(unittest.TestCase):
         self.book()
         res = self.tracked()
         self.assertIsInstance(res, BuildOk)
-        rows = toc_labels((self.D.dir / res.build / build.CONTENTS_NAME).read_text(encoding="utf-8"))
+        rows = toc_labels((self.D.dir / res.build / page_folder_store.CONTENTS_NAME).read_text(encoding="utf-8"))
         self.assertEqual([(row["number"], row["title"]) for row in rows], [("1", "One"), ("2", "Two")])
         self.main.write_text(TEX_DOC, encoding="utf-8")
         res = self.tracked()
-        self.assertFalse((self.D.dir / res.build / build.CONTENTS_NAME).exists())
+        self.assertFalse((self.D.dir / res.build / page_folder_store.CONTENTS_NAME).exists())
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_chapter_that_left_the_book_leaves_no_aux_in_the_copy(self):
@@ -1186,14 +1277,14 @@ class WarmWithLatexmk(unittest.TestCase):
         self.assertIsInstance(self.tracked(), BuildOk)
         self.assertFalse((self.D.out / "part" / "ch2.aux").exists())
         (folder / "ch1.aux").write_text("\\relax\n", encoding="utf-8")
-        self.assertNotIn("1st/ch1.aux", build_engine._kept(self.D))
+        self.assertNotIn("1st/ch1.aux", latex_build._kept(self.D))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_clearing_the_byproducts_takes_the_chapters_too(self):
         """What a forced or failed build clears is all TeX could read back of the last run."""
         self.book()
         self.assertIsInstance(self.tracked(), BuildOk)
-        build_engine.clear_byproducts(self.D)
+        latex_build.clear_byproducts(self.D)
         self.assertEqual([str(p) for p in self.D.out.rglob("*.aux")], [])
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
@@ -1209,13 +1300,13 @@ class WarmWithLatexmk(unittest.TestCase):
         self.assertIsInstance(first, BuildOk)
         for path in (other, self.main.parent / "sec_en_new.tex"):
             path.write_text("Another sentence.\n", encoding="utf-8")
-            with mock.patch.object(build_engine, "_published_head", return_value="abc1234"):
+            with mock.patch.object(page_publication_service, "_published_head", return_value="abc1234"):
                 again = self.tracked()
             self.assertIsInstance(again, BuildUnchanged)
             self.assertEqual((again.build, again.pages, again.head), (first.build, first.pages, "abc1234"))
-            self.assertEqual(build.load_builds(self.D)["seq"], 1)
+            self.assertEqual(build_history_store.load_builds(self.D)["seq"], 1)
             self.D.mcache[2] = 0.0  # past the 2-second src_mtime memo
-            self.assertEqual(build.source_newer(self.D, self.state), 0.0)
+            self.assertEqual(freshness_queries.source_newer(self.D, self.state), 0.0)
         own.write_text("Hangul \\undefinedword.\n", encoding="utf-8")
         broken = self.tracked()
         self.assertIsInstance(broken, BuildOkWithErrors)
@@ -1403,8 +1494,8 @@ class WarmWithLatexmk(unittest.TestCase):
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
         stored = json.loads((self.D.dir / res.build / warm.RECIPE_NAME).read_text())
-        self.assertFalse(warm.goes_cold(stored, build_engine._cold_digest(self.D, [], 5)))
-        self.assertTrue(warm.goes_cold(stored, build_engine._cold_digest(self.D, [], 4)))
+        self.assertFalse(warm.goes_cold(stored, cold_recipe.cold_digest(self.D, [], 5)))
+        self.assertTrue(warm.goes_cold(stored, cold_recipe.cold_digest(self.D, [], 4)))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
     def test_a_build_on_screen_made_with_other_switches_goes_cold(self):
@@ -1412,7 +1503,7 @@ class WarmWithLatexmk(unittest.TestCase):
         output folders in place: the kept byproducts are cleared and latexmk compiles, instead of finding the targets
         that earlier run made up to date."""
         (self.main.parent / ".latexmkrc").write_text("$bibtex_use = 2;\n", encoding="utf-8")
-        with mock.patch.object(build_engine, "OUTPUT_HERE", ""):
+        with mock.patch.object(latexmk_service, "OUTPUT_HERE", ""):
             self.assertIsInstance(self.tracked(), BuildOk)
         self.assertIsInstance(self.tracked(), BuildOk)
         self.assertIn("Run number 1 of rule", (self.D.dir / "build.log").read_text())
@@ -1630,7 +1721,7 @@ class WarmWithLatexmk(unittest.TestCase):
         res = self.tracked()
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual(res.kind, "no_pdf")
-        self.assertEqual(build.cur_pages(self.D).name, first.build)
+        self.assertEqual(document_store.cur_pages(self.D).name, first.build)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_the_output_of_a_run_that_compiled_does_not_vouch(self):
@@ -1639,17 +1730,19 @@ class WarmWithLatexmk(unittest.TestCase):
         vouches."""
         self.assertIsInstance(self.tracked(), BuildOk)
         pdf = self.D.out / "main.pdf"
-        before = build_engine._signature(pdf)
+        before = file_identity_queries.signature(pdf)
         self.edit("WORD", "TERM")
         self.assertIsInstance(self.tracked(), BuildOk)
-        compiled, after = (self.D.dir / "build.log").read_text(), build_engine._signature(pdf)
+        compiled, after = (self.D.dir / "build.log").read_text(), file_identity_queries.signature(pdf)
         self.assertIn("Run number 1 of rule 'pdflatex'", compiled)
         self.assertEqual(warm.up_to_date_target(compiled), "main.pdf")
         self.assertFalse(warm.vouched(compiled, "main", True, 0, False, before, after, NO_FILES))
         self.assertIsInstance(self.tracked(dpi=60), BuildOk)
         idle = (self.D.dir / "build.log").read_text()
         self.assertNotIn("Run number", idle)
-        self.assertTrue(warm.vouched(idle, "main", True, 0, False, after, build_engine._signature(pdf), NO_FILES))
+        self.assertTrue(
+            warm.vouched(idle, "main", True, 0, False, after, file_identity_queries.signature(pdf), NO_FILES)
+        )
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
     def test_a_package_outside_the_tree_on_texinputs_rebuilds_when_it_changes(self):
@@ -1730,7 +1823,7 @@ class WarmWithLatexmk(unittest.TestCase):
     def test_an_unchanged_rebuild_with_latexmk_runs_nothing(self):
         """The second build of the same manuscript is BuildUnchanged and never starts latexmk."""
         self.assertIsInstance(self.tracked(), BuildOk)
-        with mock.patch.object(build_engine, "run_logged", side_effect=AssertionError("latexmk ran")):
+        with mock.patch.object(latex_build, "run_logged", side_effect=AssertionError("latexmk ran")):
             self.assertIsInstance(self.tracked(), BuildUnchanged)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
@@ -1749,7 +1842,7 @@ class WarmWithLatexmk(unittest.TestCase):
                 self.assertIsInstance(rebuilt, BuildOk)
                 self.assertNotEqual(rebuilt.build, published.name)
                 published = self.D.dir / rebuilt.build
-                self.assertEqual(build.cur_pages(self.D), published)
+                self.assertEqual(document_store.cur_pages(self.D), published)
                 self.assertTrue((published / "main.pdf").is_file())
                 self.assertTrue((published / "main.synctex.gz").is_file())
 

@@ -1,4 +1,4 @@
-"""A range of the lines a build was made from, carried over to the file as it is now (mapping.carry_range).
+"""A range of the lines a build was made from, carried over to the file as it is now (synctex_lines.carry_range).
 
 SyncTeX of a build numbers the lines of the source that build read. A pick against a build whose source was edited
 since must answer where that text stands now, or that it stands nowhere
@@ -9,7 +9,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_carry.py
 
 from hypothesis import given, strategies as st
 
-from limn.pins.location.mapping import Carried, carry_range, paired_lines
+from limn.pins.location.synctex_lines import Carried, carry_range, paired_lines
 
 BUILT = [
     "\\section{Intro}",

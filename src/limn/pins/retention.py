@@ -10,7 +10,7 @@ and still is TRASH_HOLD_S later by the same clock.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limn.pins.location.position import epoch as parse_epoch
+from limn.pins.location.estimation import epoch as parse_epoch
 from limn.pins.model import Pin, TrashedPin
 
 TRASH_DAYS = 30  # how long a deleted pin can be restored

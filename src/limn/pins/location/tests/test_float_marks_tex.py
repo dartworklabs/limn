@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from limn.pins.location import mapping, source
+from limn.pins.location import mark_boxes, source
 
 from helpers import needs_tex
 
@@ -74,7 +74,7 @@ class FloatMarksTex(unittest.TestCase):
             sizes = [tuple(map(float, re.findall(r'(?:width|height)="([\d.]+)"', sheet)[:2])) for sheet in sheets]
             for k, (lo, hi) in enumerate(ranges, 1):
                 with self.subTest(engine=engine, ends=ENDS[k - 1]):
-                    pieces = source.boxes_for_range(pdf, str(tex), lines, lines, lo, hi, sizes, mapping.BOX_LIMIT)
+                    pieces = source.boxes_for_range(pdf, str(tex), lines, lines, lo, hi, sizes, mark_boxes.BOX_LIMIT)
                     self.assertEqual(len(pieces), 1, pieces)
                     page, (left, top, wide, high) = pieces[0]
                     width, height = sizes[page - 1]

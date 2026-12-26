@@ -28,11 +28,20 @@ from unittest import mock
 from hypothesis import given, strategies as st
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts as build, built_source, engine, figure, figure_map as figmap
+from limn.builds import (
+    build_history_store,
+    built_source,
+    document_store,
+    figure,
+    figure_map as figmap,
+    pdf_document_service,
+    published_maps,
+)
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import BuildAborted, BuildConfig, BuildFailed, BuildOk, BuildSkipped
+from limn.builds.document_store import BuildConfig
 from limn.builds.figure_map import FigureMap
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import MINI_PDF, Base, figure_map, map_bytes, ps, req, split_resp
@@ -356,7 +365,7 @@ class Deferral(FigureTree):
         self.assertEqual(err.getvalue().count("pdf_mismatch"), 1)
         self.assertEqual(list(self.doc.dir.glob("pages-*")), [])
         self.assertFalse((self.doc.dir / "builds.json").exists())
-        self.assertEqual(build.state_snapshot(self.doc)["seq"], 0)
+        self.assertEqual(document_store.state_snapshot(self.doc)["seq"], 0)
         self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
         ready = self.pending()
         self.assertIsInstance(ready, figure.FigureImport)
@@ -376,7 +385,7 @@ class Deferral(FigureTree):
         not read again while unchanged, and the fixed map is imported."""
         self.producer.write(self.pdf, MINI_PDF)
         broken = figure_map(MINI_PDF)
-        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0.1]
+        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0]
         self.producer.write(self.map, map_bytes(broken))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -525,7 +534,7 @@ class OneLookPerChange(FigureTree):
     def rule_broken(self) -> contextlib.AbstractContextManager[object]:
         """map_rejected: the map breaks a rule of its own (a box of zero width)."""
         broken = figure_map(MINI_PDF)
-        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0.1]
+        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0]
         self.producer.write(self.pdf, MINI_PDF)
         self.producer.write(self.map, map_bytes(broken))
         return contextlib.nullcontext()
@@ -659,7 +668,7 @@ class OneLookPerChange(FigureTree):
         """The same map registered twice: fig with folder figs/, fig2 with the map's own folder figs/out/. The map
         names ../figures.pdf, a PDF inside figs/ but outside figs/out/, so fig imports it and fig2 defers it
         pdf_outside. The parse is the map's bytes alone and is shared through one memo, while the PDF is judged per
-        document (build.figure_pdf): over three rounds of ticks, fig imports once and fig2 logs once - a judgement is
+        document (published_maps.figure_pdf): over three rounds of ticks, fig imports once and fig2 logs once - a judgement is
         never borrowed from the other document."""
         self.producer.write(self.figs / "figures.pdf", MINI_PDF)
         self.producer.write(self.map, map_bytes(figure_map(MINI_PDF, "../figures.pdf")))
@@ -703,19 +712,19 @@ class Render(FigureTree):
         self.producer.render()
         res = self.imported()
         self.assertIsInstance(res, BuildOk)
-        pdir = build.cur_pages(self.doc)
+        pdir = document_store.cur_pages(self.doc)
         self.assertEqual((res.build, res.pages, res.log, res.src_mtime), (pdir.name, 1, "", None))
         self.assertEqual(
             sorted(p.name for p in pdir.iterdir()),
-            [build.FIGMAP_NAME, "figures.pdf", "page-1.png", built_source.SOURCE_NAME],
+            [published_maps.FIGMAP_NAME, "figures.pdf", "page-1.png", built_source.SOURCE_NAME],
         )
         self.assertEqual((pdir / "figures.pdf").read_bytes(), self.pdf.read_bytes())
-        self.assertEqual((pdir / build.FIGMAP_NAME).read_bytes(), self.map.read_bytes())
+        self.assertEqual((pdir / published_maps.FIGMAP_NAME).read_bytes(), self.map.read_bytes())
         pair_hash = figure.figure_src_hash(self.pdf.read_bytes(), self.map.read_bytes())
         self.assertEqual(res.src_hash, figure.registered_figure_hash(self.doc, pair_hash))
         self.assertEqual(figure.settled_signature(self.doc), figure.watch_signature(self.doc, self.looks))
         self.assertFalse((self.doc.dir / figure.STAGE_DIR).exists())
-        self.assertIsInstance(build.load_build_map(self.doc, pdir.name), FigureMap)
+        self.assertIsInstance(published_maps.load_build_map(self.doc, pdir.name), FigureMap)
 
     def script(self, rel: str, text: str = "one\ntwo\n") -> Path:
         """Write text as the file rel below the figure folder, making its folders; its path."""
@@ -726,7 +735,7 @@ class Render(FigureTree):
 
     def record(self) -> dict:
         """The files of the source record in the page directory on screen."""
-        text = (build.cur_pages(self.doc) / built_source.SOURCE_NAME).read_text(encoding="utf-8")
+        text = (document_store.cur_pages(self.doc) / built_source.SOURCE_NAME).read_text(encoding="utf-8")
         return json.loads(text)["files"]
 
     def test_an_import_keeps_the_lines_of_the_scripts_its_map_names(self):
@@ -739,7 +748,7 @@ class Render(FigureTree):
         self.assertIsInstance(self.imported(), BuildOk)
         self.assertEqual(self.record(), {"src/B2_calendar.py": ["draw()", "more()"]})
         script.write_text("edited()\n", encoding="utf-8")
-        pages = build.cur_pages(self.doc)
+        pages = document_store.cur_pages(self.doc)
         self.assertEqual(built_source.built_lines(pages, "src/B2_calendar.py"), ("draw()", "more()"))
         self.assertEqual(built_source.source_key(self.doc.src, script), "src/B2_calendar.py")
 
@@ -803,7 +812,7 @@ class Render(FigureTree):
         self.imported()
         self.assertIsNone(self.pending())
         self.assertIsNone(self.pending(first=True))
-        for page in build.cur_pages(self.doc).glob("page-*.png"):
+        for page in document_store.cur_pages(self.doc).glob("page-*.png"):
             page.unlink()
         self.assertIsNone(self.pending())
         self.assertIsInstance(self.pending(first=True), figure.FigureImport)
@@ -831,7 +840,7 @@ class Render(FigureTree):
         self.producer.write(self.map, map_bytes(m))
         res = self.imported()
         self.assertEqual(res.pages, 1)
-        self.assertEqual([p.page for p in build.load_build_map(self.doc, res.build).pages], [1, 2])
+        self.assertEqual([p.page for p in published_maps.load_build_map(self.doc, res.build).pages], [1, 2])
 
     def test_the_fingerprint_follows_either_file_and_their_boundary(self):
         """32 hex digits that change with the PDF bytes, the map bytes, and a byte moved from one to the other."""
@@ -888,7 +897,7 @@ class FigureShownHook(FigureTree):
 
     def shown(self) -> None:
         """The hook: note which page directory pages.cur names at the moment it is called."""
-        self.calls.append(build.cur_pages(self.doc).name)
+        self.calls.append(document_store.cur_pages(self.doc).name)
 
     def test_a_landed_import_calls_the_hook_once_after_pages_cur_moved(self):
         """build_all imports the agreeing pair: BuildOk, and the hook ran once, when pages.cur already named the new
@@ -933,8 +942,8 @@ class FigureShownHook(FigureTree):
         with contextlib.redirect_stderr(err):
             res = self.requests.build_all(self.doc)
         self.assertIsInstance(res, BuildOk)
-        self.assertEqual(build.cur_pages(self.doc).name, res.build)
-        self.assertEqual(build.state_snapshot(self.doc)["state"], "ok")
+        self.assertEqual(document_store.cur_pages(self.doc).name, res.build)
+        self.assertEqual(document_store.state_snapshot(self.doc)["state"], "ok")
         self.assertIn("hook broke", err.getvalue())
 
     def test_a_latex_or_view_only_build_does_not_call_the_hook(self):
@@ -945,7 +954,7 @@ class FigureShownHook(FigureTree):
         pdf = Doc("rv", "리뷰", "pdf", self.ms, self.ms / "review.pdf", paths=self.doc.paths)
         with (
             mock.patch.object(self.requests, "compile", return_value=ok),
-            mock.patch.object(engine, "render_pdf_doc", return_value=ok),
+            mock.patch.object(pdf_document_service, "render_pdf_doc", return_value=ok),
         ):
             for doc in (tex, pdf):
                 with self.subTest(kind=doc.kind):
@@ -1095,7 +1104,7 @@ class FigureDocumentThroughTheServer(Base):
         source = "figs::out/figures.limnmap.json"
         first = self.restart(source)
         self.assertIsInstance(first, BuildOk)
-        path = self.fig.dir / build.HISTORY_FILE
+        path = self.fig.dir / build_history_store.HISTORY_FILE
         history = json.loads(path.read_bytes())
         history["builds"][0]["src_hash"] = figure.figure_src_hash(MINI_PDF, self.map.read_bytes())
         path.write_text(json.dumps(history), encoding="utf-8")
@@ -1110,7 +1119,7 @@ class FigureDocumentThroughTheServer(Base):
         source = "figs::out/figures.limnmap.json"
         first = self.restart(source)
         self.assertIsInstance(first, BuildOk)
-        path = self.fig.dir / build.HISTORY_FILE
+        path = self.fig.dir / build_history_store.HISTORY_FILE
         history = json.loads(path.read_bytes())
         history["builds"][0]["seeded"] = True
         path.write_text(json.dumps(history), encoding="utf-8")
@@ -1142,18 +1151,18 @@ class FigureDocumentThroughTheServer(Base):
         self.producer.write(self.map, map_bytes(figure_map(b"a pdf not written yet")))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ps.APP.build_requests.init_doc(self.fig, no_build=False, wait=True), BuildSkipped())
-        self.assertEqual(build.state_snapshot(self.fig)["state"], "idle")
-        self.assertEqual(build.load_builds(self.fig)["seq"], 0)
+        self.assertEqual(document_store.state_snapshot(self.fig)["state"], "idle")
+        self.assertEqual(build_history_store.load_builds(self.fig)["seq"], 0)
 
     def test_startup_imports_settled_files_again_when_their_page_images_are_gone(self):
         """The pair on disk is the one already settled, but the page images on screen are gone: startup imports it
         again. The import's check under the lock (figure.still_pending) compares the settled signature with the one
         read with the files - here the files' own signature - so the import is not mistaken for one already done."""
         self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
-        for image in build.cur_pages(self.fig).glob("*.png"):
+        for image in document_store.cur_pages(self.fig).glob("*.png"):
             image.unlink()
         self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
 
     def test_the_watch_imports_a_figure_once_its_map_catches_up(self):
         """A new PDF alone starts nothing and leaves build_seq; once its map lands, the tick starts a background
@@ -1162,13 +1171,13 @@ class FigureDocumentThroughTheServer(Base):
         self.producer.write(self.pdf, OTHER_PDF)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(ps.APP.build_requests.refresh_watched(self.fig))
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 1)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 1)
         self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
         self.assertTrue(ps.APP.build_requests.refresh_watched(self.fig))
         self.assertTrue(self.fig.lock.acquire(timeout=10))  # the background import holds the lock until it is done
         self.fig.lock.release()
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
 
     def test_a_tick_while_the_figure_is_building_reads_nothing_and_starts_nothing(self):
         """While fig's build lock is held (an import is running), a tick with a new agreeing pair on disk opens no
@@ -1181,17 +1190,19 @@ class FigureDocumentThroughTheServer(Base):
             with mock.patch.object(figure, "_read_file", wraps=figure._read_file) as reads:
                 self.assertFalse(ps.APP.build_requests.refresh_watched(self.fig))
             self.assertEqual(reads.call_count, 0)
-            self.assertEqual((build.state_snapshot(self.fig)["seq"], figure.settled_signature(self.fig)), (1, settled))
+            self.assertEqual(
+                (document_store.state_snapshot(self.fig)["seq"], figure.settled_signature(self.fig)), (1, settled)
+            )
         self.assertTrue(ps.APP.build_requests.refresh_watched(self.fig))
         self.assertTrue(self.fig.lock.acquire(timeout=10))  # the background import holds the lock until it is done
         self.fig.lock.release()
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
 
     def test_a_latex_document_is_not_refreshed_by_the_watch(self):
         """refresh_watched answers False for a document built from source and starts nothing."""
         self.assertFalse(ps.APP.build_requests.refresh_watched(ps.APP.docs[0]))
-        self.assertEqual(build.state_snapshot(ps.APP.docs[0])["state"], "idle")
+        self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "idle")
 
     def test_a_refresh_now_imports_a_changed_pair_before_it_returns(self):
         """refresh_watched_now starts the watch's import and waits for it: when it returns True the new PDF is on screen
@@ -1199,8 +1210,8 @@ class FigureDocumentThroughTheServer(Base):
         ps.APP.build_requests.init_doc(self.fig, no_build=False, wait=True)
         self.producer.render(OTHER_PDF)
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.fig, 10))
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
 
     def test_a_refresh_now_waits_for_an_import_already_running(self):
         """While another thread holds the figure's build lock (the watch's own import) refresh_watched_now waits for it,
@@ -1212,11 +1223,11 @@ class FigureDocumentThroughTheServer(Base):
         released.start()
         self.addCleanup(released.cancel)
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.fig, 10))
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
         self.producer.render(MINI_PDF)
         with self.fig.lock:
             self.assertFalse(ps.APP.build_requests.refresh_watched_now(self.fig, 0.05))
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
 
     def test_a_refresh_now_returns_at_its_wait_while_a_slow_import_goes_on(self):
         """An import whose render outlasts the wait: refresh_watched_now returns False when the wait is over, and the
@@ -1229,7 +1240,7 @@ class FigureDocumentThroughTheServer(Base):
             self.assertLess(time.monotonic() - began, 0.3 + 0.5)
             self.assertTrue(self.fig.lock.acquire(timeout=10))  # the import runs on until it is done
         self.fig.lock.release()
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), OTHER_PDF)
 
     def test_a_refresh_now_of_unchanged_or_unwatched_files_does_nothing(self):
         """Nothing changed since the import, or a document built from source: False, and no build is counted."""
@@ -1238,7 +1249,8 @@ class FigureDocumentThroughTheServer(Base):
             with self.subTest(doc=doc.key):
                 self.assertFalse(ps.APP.build_requests.refresh_watched_now(doc, 10))
         self.assertEqual(
-            (build.state_snapshot(self.fig)["seq"], build.state_snapshot(ps.APP.docs[0])["state"]), (1, "idle")
+            (document_store.state_snapshot(self.fig)["seq"], document_store.state_snapshot(ps.APP.docs[0])["state"]),
+            (1, "idle"),
         )
 
     def test_rebuild_refuses_a_figure_document_and_its_changes_answer_carries_the_overlay(self):

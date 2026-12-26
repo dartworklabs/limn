@@ -1170,6 +1170,7 @@ function templatePattern(template, place) {
 }
 const SERVER_LINES = [
   '원고 사본을 만들지 못했습니다: {detail}',
+  '원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다({file}). 이름을 바꾸고 다시 빌드한 뒤 고르세요.',
   '{seconds}초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요.',
   '시간 한도를 넘겨 멈췄습니다. 원고가 커서 오래 걸린다면 서버를 시작할 때 --build-timeout(초)을 늘리세요.',
   '새 PDF 가 나오지 않았습니다.',
@@ -2988,7 +2989,7 @@ async function requestApi(
   } catch (error) {
     clearTimeout(timer);
     if (options.signal && options.signal.aborted) throw error;
-    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+    if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
   clearTimeout(timer);
@@ -3058,9 +3059,12 @@ async function copyText(text, control) {
 
 function copyWithSelection(text) {
   const focused = focusedElement(),
+    host = focused?.closest('dialog') || findMaybe(document, 'dialog:modal', HTMLElement) || document.body,
     textarea = document.createElement('textarea');
   textarea.value = text;
-  document.body.appendChild(textarea);
+  textarea.style.position = 'fixed';
+  textarea.style.top = '0';
+  host.appendChild(textarea);
   try {
     textarea.select();
     return document.execCommand('copy');
@@ -9735,6 +9739,25 @@ function searchFold(text) {
   at.push(text.length);
   return { t: folded.join(''), at };
 }
+const PLACED = {
+  '\u0010': '\u201C',
+  '\u0011': '\u201D',
+  '\u0012': '\u201E',
+  '\u0013': '\u00AB',
+  '\u0014': '\u00BB',
+  '\u0015': '\u2013',
+  '\u0016': '\u2014',
+  '\u0019': '\u0131',
+  '\u001A': '\u0237',
+  '\u001B': 'ff',
+  '\u001C': 'fi',
+  '\u001D': 'fl',
+  '\u001E': 'ffi',
+  '\u001F': 'ffl',
+};
+function placedLetters(text) {
+  return text.replace(/[\u0010-\u001F]/g, (place) => PLACED[place] ?? place);
+}
 
 function isFrac(box) {
   return (
@@ -10713,7 +10736,10 @@ async function pageText(
   const page = await doc.getPage(pageNumber),
     textContent = await page.getTextContent(),
     viewport = page.getViewport({ scale: 1 });
-  return { items: textContent.items, styles: textContent.styles, vp: viewport };
+  const items = textContent.items.map((item) =>
+    typeof item.str === 'string' ? { ...item, str: placedLetters(item.str) } : item,
+  );
+  return { items, styles: textContent.styles, vp: viewport };
 }
 const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 async function readTextPage(doc, number, bounded = false) {
@@ -11798,7 +11824,7 @@ function showGlyphs(state, shown, spots) {
     advance(state, entry.width * state.size * state.advance);
     const [endX, endY] = pen(state);
     if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
-      spots.push({ text: entry.unicode, x, y, endX, endY });
+      spots.push({ text: placedLetters(entry.unicode), x, y, endX, endY });
     advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
   }
 }
@@ -13552,13 +13578,16 @@ function dragPage(number) {
   return read;
 }
 const waitingDrafts = new WeakMap();
+function isPageUp(host) {
+  return host.classList.contains('drawn') || host.classList.contains('pictured');
+}
 function restoreDrag(host, selection, downhill, after) {
   const resume = () => {
     void prepareDrag(selection, downhill, true).then(() => {
       if (dragChoice(selection)) after();
     });
   };
-  if (host.classList.contains('drawn')) resume();
+  if (isPageUp(host)) resume();
   else {
     waitingDrafts.set(host, resume);
     host.dataset.quotePending = '1';
@@ -13696,7 +13725,7 @@ function measuredPage(number) {
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
   if (page) return page;
   const host = document.getElementById('p' + number);
-  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  if (host && isPageUp(host)) readMarkedPage(number);
   else if (host) host.dataset.quotePending = '1';
   return null;
 }
@@ -16176,6 +16205,94 @@ function releaseAllReferences() {
   for (const host of [...layers.keys()]) releaseReferences(host);
 }
 
+const CELLS_ACROSS = 48;
+const PAPER = 250,
+  INK = 12;
+const DEEP_INK = 128;
+const LOST_SHARE = 0.25,
+  LOST_CELLS = 24;
+
+function isFlat(cells) {
+  for (let i = 4; i < cells.length; i++) if (cells[i] !== cells[i % 4]) return false;
+  return true;
+}
+
+function isEmpty(cells) {
+  return cells[0] + cells[1] + cells[2] === 0 && isFlat(cells);
+}
+
+function lacksInk(drawn, picture) {
+  let inked = 0,
+    lost = 0;
+  for (let i = 0; i < picture.length; i += 4) {
+    const ink = 255 - Math.min(picture[i], picture[i + 1], picture[i + 2]);
+    if (ink <= INK) continue;
+    inked++;
+    if (Math.min(drawn[i], drawn[i + 1], drawn[i + 2]) < PAPER) continue;
+    if (ink >= DEEP_INK) return true;
+    lost++;
+  }
+  return lost >= Math.max(LOST_CELLS, inked * LOST_SHARE);
+}
+
+const READ_ACROSS = CELLS_ACROSS * 32;
+
+function readWidth(width) {
+  let across = CELLS_ACROSS;
+  while (across * 2 <= Math.min(width, READ_ACROSS)) across *= 2;
+  return across;
+}
+function inkCells(source, rows) {
+  let from = source;
+  for (let across = readWidth(source.width); ; across /= 2) {
+    const canvas = document.createElement('canvas');
+    canvas.width = across;
+    canvas.height = (rows * across) / CELLS_ACROSS;
+    const context = canvas.getContext('2d', { alpha: false, willReadFrequently: across === CELLS_ACROSS });
+    if (!context) return null;
+    context.drawImage(from, 0, 0, canvas.width, canvas.height);
+    if (from instanceof HTMLCanvasElement && from !== source) from.width = from.height = 0;
+    if (across === CELLS_ACROSS) return context.getImageData(0, 0, canvas.width, canvas.height).data;
+    from = canvas;
+  }
+}
+function rowsOf(height, width) {
+  return Math.max(1, Math.round((CELLS_ACROSS * height) / width));
+}
+function isBare(canvas) {
+  const drawn = canvas.width ? inkCells(canvas, rowsOf(canvas.height, canvas.width)) : null;
+  return !!drawn && isFlat(drawn);
+}
+const PICTURE_READS = 5;
+async function pictureCells(picture, rows) {
+  const width = readWidth(picture.naturalWidth);
+  for (let read = 1; read <= PICTURE_READS; read++) {
+    const bitmap = await createImageBitmap(picture, {
+        resizeWidth: width,
+        resizeHeight: (rows * width) / CELLS_ACROSS,
+        resizeQuality: 'high',
+      }),
+      cells = inkCells(bitmap, rows);
+    bitmap.close();
+    if (!cells || !isEmpty(cells)) return cells;
+    await new Promise(requestAnimationFrame);
+  }
+  return null;
+}
+async function lacksPicture(canvas, picture) {
+  try {
+    const rows = rowsOf(canvas.height, canvas.width),
+      drawn = inkCells(canvas, rows),
+      shown = await pictureCells(picture, rows);
+    return !!drawn && !!shown && lacksInk(drawn, shown);
+  } catch (error) {
+    return false;
+  }
+}
+function isPictureThere(picture) {
+  return picture.complete && picture.naturalWidth > 0;
+}
+
 function closeVectorDocument(doc) {
   if (!doc) return;
   try {
@@ -16208,7 +16325,18 @@ function failVector(message, cause) {
 function pageDrawState(pageNumber) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = {
+      page: null,
+      base: null,
+      bw: 0,
+      bh: 0,
+      dt: null,
+      reg: null,
+      dtCw: 0,
+      dtK: 0,
+      stale: false,
+      picture: false,
+    };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -16229,7 +16357,7 @@ function releasePageCanvases(pageNumber) {
   if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
-  if (pageElement) pageElement.classList.remove('drawn');
+  if (pageElement) pageElement.classList.remove('drawn', 'pictured');
 }
 function releaseAllVectorPages() {
   dismissReference();
@@ -16313,6 +16441,120 @@ function pageBackingTarget(pageElement) {
     cssHeight = pageElement.clientHeight;
   return cssWidth && cssHeight ? canvasBackingTarget(cssWidth, cssHeight, backingScale(), VECTOR_PIXEL_CAP) : null;
 }
+const LACKING = new WeakMap();
+function lackingPages(doc) {
+  let pages = LACKING.get(doc);
+  if (!pages) LACKING.set(doc, (pages = new Map()));
+  return pages;
+}
+function pagePicture(pageElement) {
+  return findMaybe(pageElement, ':scope>img', HTMLImageElement);
+}
+function pageIsUp(pageElement, doc, page) {
+  void readReferences(pageElement, doc, page, page.getViewport({ scale: 1 }));
+  if (!pageElement.dataset.quotePending) return;
+  delete pageElement.dataset.quotePending;
+  readMarkedPage(Number(pageElement.dataset.page));
+}
+function showPicture(pageElement, doc, page) {
+  const pageState = pageDrawState(Number(pageElement.dataset.page));
+  dropCanvas(pageState.base);
+  dropCanvas(pageState.dt);
+  Object.assign(pageState, { base: null, dt: null, reg: null, stale: false, picture: true });
+  pageElement.classList.remove('drawn');
+  pageElement.classList.add('pictured');
+  pageIsUp(pageElement, doc, page);
+}
+async function compareCanvas(
+  pageNumber,
+  canvas,
+  picture,
+  doc,
+) {
+  const isLacking = await lacksPicture(canvas, picture);
+  if (canvas.dataset.lost) return false;
+  lackingPages(doc).set(pageNumber, isLacking);
+  return isLacking;
+}
+function withPicture(
+  pageElement,
+  pageNumber,
+  doc,
+  work,
+) {
+  const picture = pagePicture(pageElement);
+  if (!picture) return;
+  if (isPictureThere(picture)) work(picture);
+  else
+    picture.addEventListener(
+      'load',
+      () => {
+        if (VECTOR_PDF.doc === doc && VECTOR_PDF.st.has(pageNumber) && pageElement.isConnected) work(picture);
+      },
+      { once: true },
+    );
+}
+async function isPictureBetter(pageElement, canvas, doc) {
+  if (!isBare(canvas)) return false;
+  const pageNumber = Number(pageElement.dataset.page),
+    known = lackingPages(doc).get(pageNumber),
+    picture = pagePicture(pageElement);
+  if (known !== undefined || !picture) return !!known;
+  if (isPictureThere(picture)) return compareCanvas(pageNumber, canvas, picture, doc);
+  withPicture(pageElement, pageNumber, doc, () => {
+    pageDrawState(pageNumber).picture = false;
+    scheduleVectorDraw(0);
+  });
+  return true;
+}
+function compareShown(pageElement, doc, page) {
+  const pageNumber = Number(pageElement.dataset.page);
+  if (lackingPages(doc).has(pageNumber)) return;
+  withPicture(pageElement, pageNumber, doc, (picture) => {
+    const pageState = VECTOR_PDF.st.get(pageNumber);
+    if (!pageState?.base) return;
+    void compareCanvas(pageNumber, pageState.base, picture, doc).then((isLacking) => {
+      if (isLacking && VECTOR_PDF.doc === doc && VECTOR_PDF.st.get(pageNumber) === pageState)
+        showPicture(pageElement, doc, page);
+    });
+  });
+}
+const LOSSES = { gen: 0, count: 0, at: 0 };
+const LOSSES_MAX = 4;
+const LOSS_REST = 300;
+function countLoss() {
+  const now = performance.now();
+  if (LOSSES.gen !== VECTOR_PDF.gen) Object.assign(LOSSES, { gen: VECTOR_PDF.gen, count: 0, at: -Infinity });
+  if (now - LOSSES.at > LOSS_REST / 2) LOSSES.count++;
+  LOSSES.at = now;
+  return LOSSES.count >= LOSSES_MAX;
+}
+function watchCanvas(canvas, pageNumber) {
+  canvas.addEventListener('contextlost', () => {
+    canvas.dataset.lost = '1';
+    const isTooOften = countLoss(),
+      pageState = VECTOR_PDF.st.get(pageNumber);
+    if (isTooOften) {
+      failVector('쪽을 그리지 못했습니다');
+      return;
+    }
+    if (!pageState || (pageState.base !== canvas && pageState.dt !== canvas)) return;
+    releasePageCanvases(pageNumber);
+    scheduleVectorDraw(LOSS_REST);
+  });
+}
+function letHiddenDataGo() {
+  const area = $('#left').getBoundingClientRect();
+  VECTOR_PDF.st.forEach((pageState, pageNumber) => {
+    const page = pageState.page,
+      pageElement = document.getElementById('p' + pageNumber);
+    if (!page || !pageElement || VECTOR_PDF.cur?.n === pageNumber) return;
+    const pageRect = pageElement.getBoundingClientRect();
+    if (pageRect.bottom > area.top && pageRect.top < area.bottom) return;
+    pageState.page = null;
+    releasePageData(page);
+  });
+}
 function visiblePagePortion(pageElement, margin) {
   const pdfArea = $('#left'),
     areaRect = pdfArea.getBoundingClientRect(),
@@ -16368,7 +16610,7 @@ function nextDrawJob() {
   for (const candidate of list) {
     const pageState = pageDrawState(candidate.n),
       target = pageBackingTarget(candidate.pg);
-    if (!target) continue;
+    if (!target || pageState.picture) continue;
     if (!pageState.base || pageState.stale || pageState.bw !== target.bw || pageState.bh !== target.bh)
       return { n: candidate.n, kind: 'base' };
     if (target.capped && candidate.vis) {
@@ -16394,6 +16636,7 @@ async function pumpDrawJobs() {
   setVectorPumping(true);
   try {
     for (let i = 0; i < 400 && !heldUntil; i++) {
+      letHiddenDataGo();
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -16421,6 +16664,10 @@ async function runDrawJob(job) {
   const target = pageBackingTarget(pageElement);
   if (!target) return;
   pageDrawState(pageNumber).page = page;
+  if (lackingPages(doc).get(pageNumber)) {
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -16452,7 +16699,11 @@ async function runDrawJob(job) {
   }
   const canvasContext = canvas.getContext('2d', { alpha: false }),
     startedAt = performance.now();
-  if (!canvasContext) throw new Error('the page canvas has no 2D context');
+  if (!canvasContext) {
+    failVector('쪽을 그리지 못했습니다', new Error('the page canvas has no 2D context'));
+    return;
+  }
+  watchCanvas(canvas, pageNumber);
   const task = page.render({
     canvasContext: canvasContext,
     viewport: page.getViewport({ scale }),
@@ -16469,6 +16720,11 @@ async function runDrawJob(job) {
     return;
   }
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.task === task) setVectorCurrent(null);
+  const isPicture = job.kind === 'base' && (await isPictureBetter(pageElement, canvas, doc));
+  if (canvas.dataset.lost) {
+    dropCanvas(canvas);
+    return;
+  }
   const targetAfter =
     gen === VECTOR_PDF.gen && VECTOR_PDF.near.has(pageNumber) && document.contains(pageElement)
       ? pageBackingTarget(pageElement)
@@ -16485,6 +16741,11 @@ async function runDrawJob(job) {
     h: canvas.height,
   });
   if (VECTOR_PDF.stats.length > 200) VECTOR_PDF.stats.splice(0, VECTOR_PDF.stats.length - 200);
+  if (isPicture) {
+    dropCanvas(canvas);
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const pageState = pageDrawState(pageNumber);
   if (job.kind === 'base') {
     dropCanvas(pageState.base);
@@ -16494,12 +16755,10 @@ async function runDrawJob(job) {
     pageState.stale = false;
     canvas.className = 'vb';
     pageElement.prepend(canvas);
+    pageElement.classList.remove('pictured');
     pageElement.classList.add('drawn');
-    void readReferences(pageElement, doc, page, unitViewport);
-    if (pageElement.dataset.quotePending) {
-      delete pageElement.dataset.quotePending;
-      readMarkedPage(pageNumber);
-    }
+    pageIsUp(pageElement, doc, page);
+    compareShown(pageElement, doc, page);
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     const drawnRegion = region;
@@ -16544,6 +16803,60 @@ function watchVectorViewport() {
     viewport.addEventListener('resize', () => {
       if (VECTOR_PDF.doc) scheduleVectorDraw(300);
     });
+}
+
+const FIRST_WAIT_MS = 2000,
+  LONGEST_WAIT_MS = 30000;
+function askAgain(work) {
+  let timer = 0,
+    wait = FIRST_WAIT_MS;
+  const run = () => {
+    clearTimeout(timer);
+    timer = 0;
+    work();
+  };
+  window.addEventListener('online', () => {
+    if (timer) run();
+  });
+  return {
+    later() {
+      if (timer) return;
+      timer = setTimeout(run, wait);
+      wait = Math.min(wait * 2, LONGEST_WAIT_MS);
+    },
+    came() {
+      wait = FIRST_WAIT_MS;
+    },
+  };
+}
+const missing = new Set();
+const pictures = askAgain(() => {
+  const asked = [...missing].filter((picture) => picture.isConnected);
+  missing.clear();
+  for (const picture of asked) picture.src = picture.src;
+});
+function keepPicturesComing(column) {
+  const pagePicture = (event) =>
+    event.target instanceof HTMLImageElement && event.target.parentElement?.classList.contains('pg')
+      ? event.target
+      : null;
+  column.addEventListener(
+    'error',
+    (event) => {
+      const picture = pagePicture(event);
+      if (!picture) return;
+      missing.add(picture);
+      pictures.later();
+    },
+    { capture: true },
+  );
+  column.addEventListener(
+    'load',
+    (event) => {
+      if (pagePicture(event)) pictures.came();
+    },
+    { capture: true },
+  );
 }
 
 
@@ -16842,6 +17155,7 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
+keepPicturesComing($('#doc'));
 function goSheetPage() {
   const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
   if (page === null) return;
@@ -17147,6 +17461,7 @@ async function loadOutline(doc, gen) {
 }
 
 const PDFJS_VERSION = '__PDFJS_VERSION__';
+const HAS_SOUND_DECODER = !navigator.vendor.startsWith('Apple');
 const VECTOR_CACHE_MAX = 3,
   VECTOR_CACHE_BYTES = 128 << 20;
 const PDF_BYTES = new WeakMap();
@@ -17190,6 +17505,17 @@ async function importPdfLibrary() {
   loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   return loaded;
 }
+class PdfUnanswered extends Error {}
+async function fetchPdf(url, signal) {
+  try {
+    const response = await fetch(url, { signal });
+    if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
+    if (!response.ok) throw new Error('PDF HTTP ' + response.status);
+    return new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  }
+}
 async function loadPdfBuild(
   library,
   documentKey,
@@ -17198,15 +17524,19 @@ async function loadPdfBuild(
   current,
   signal,
 ) {
-  const response = await fetch(
-    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
-    { signal },
-  );
-  if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer()),
+  const data = await fetchPdf(
+      withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+      signal,
+    ),
     bytes = data.length;
   if (!current() || signal?.aborted) return null;
-  const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const task = library.getDocument({
+    data,
+    isEvalSupported: false,
+    useWasm: false,
+    enableXfa: false,
+    isImageDecoderSupported: HAS_SOUND_DECODER,
+  });
   const release = () => {
     void task.destroy().catch(() => {});
   };
@@ -17221,6 +17551,13 @@ async function loadPdfBuild(
     throw error;
   }
 }
+const reopening = askAgain(() => {
+  if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+  api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
+    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => reopening.later(),
+  );
+});
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
@@ -17276,7 +17613,10 @@ async function openVectorDocument() {
       if (!opened) return;
       doc = opened;
     } catch (error) {
-      if (gen === VECTOR_PDF.gen) failVector('PDF 를 벡터로 열지 못했습니다', error);
+      if (gen === VECTOR_PDF.gen) {
+        failVector('PDF 를 벡터로 열지 못했습니다', error);
+        if (error instanceof PdfUnanswered) reopening.later();
+      }
       return;
     }
     if (gen !== VECTOR_PDF.gen) {
@@ -17300,6 +17640,7 @@ async function openVectorDocument() {
   setVectorDocument(doc);
   setVectorBuild(build);
   setVectorFailed(null);
+  reopening.came();
   setVectorOpenedAt(performance.now());
   $('#vec-chip').hidden = true;
   loadOutline(doc, gen);
@@ -25929,7 +26270,13 @@ async function loadRevisionPdf(id, seq, docKey) {
     const lib = VECTOR_PDF.lib || (await importPdfLibrary());
     if (!revisionCurrent(seq, docKey, id)) return;
     lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
-    const loading = lib.getDocument({ data: bytes, isEvalSupported: false, useWasm: false, enableXfa: false });
+    const loading = lib.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+      useWasm: false,
+      enableXfa: false,
+      isImageDecoderSupported: HAS_SOUND_DECODER,
+    });
     setComparisonLoading(loading);
     const pdf = await loading.promise;
     if (!revisionCurrent(seq, docKey, id)) {

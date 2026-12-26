@@ -71,6 +71,36 @@ class GeneratedDocumentsTex(unittest.TestCase):
         wrong = [(text, found) for text, found in said if not found or not set(found) <= lines]
         self.assertEqual(wrong, [], f"written on {sorted(lines)}")
 
+    @needs_tex("pdflatex", "pdftotext", "mktexpk")
+    def test_letters_in_one_piece_are_read_without_the_outlines_of_a_font(self) -> None:
+        """A TeX without the outlines of its T1 fonts (Debian's cm-super) draws them as bitmaps, and pdftotext answers
+        the place of "fi" or a quotation mark in the font, a control character, for the letters."""
+        text = (
+            "\\pdfmapfile{}\n\\documentclass{article}\n\\usepackage[T1]{fontenc}\n\\begin{document}\n"
+            "The first offer was a ``difficult'' one --\n\nan efficient flow, a baffled office.\n\\end{document}\n"
+        )
+        page = answers(text)
+        self.assertEqual(
+            [word for word, _ in page][:13],
+            [
+                "The",
+                "first",
+                "offer",
+                "was",
+                "a",
+                "“difficult”",
+                "one",
+                "–",
+                "an",
+                "efficient",
+                "flow,",
+                "a",
+                "baffled",
+            ],
+        )
+        self.assert_from(page, "first offer", {5})
+        self.assert_from(page, "efficient flow,", {7})
+
     @needs_tex("pdflatex", "pdftotext")
     def test_a_paragraph_is_told_line_by_line(self) -> None:
         """What the tests below ask, of a document that has nothing to trip over: the helper reads the answers right."""

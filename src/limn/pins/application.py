@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from limn.pins.contracts import PinCountQueries, RevisionPinQuery
-from limn.pins.location import mapping
+from limn.pins.location import other_files, tex_blocks, tex_lines, tex_words
 from limn.pins.maintenance import PinMaintenance
 from limn.pins.model import Pin
 from limn.pins.pairing.reading_service import LatexParser
@@ -77,26 +77,26 @@ HEADING_LEVELS = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsu
 
 def heading_level(line: str) -> int | None:
     """The level of the heading a line of LaTeX code starts (HEADING_LEVELS; \\subparagraph 6), read by the pick
-    path's own patterns (mapping.SECTION_RE, mapping.RUN_IN_HEADING_RE), or None for a line that starts none."""
-    sectioning = mapping.SECTION_RE.match(line)
+    path's own patterns (tex_lines.SECTION_RE, tex_lines.RUN_IN_HEADING_RE), or None for a line that starts none."""
+    sectioning = tex_lines.SECTION_RE.match(line)
     if sectioning is not None:
         return HEADING_LEVELS[sectioning.group(1)]
-    if mapping.RUN_IN_HEADING_RE.match(line) is not None:
+    if tex_lines.RUN_IN_HEADING_RE.match(line) is not None:
         return 6 if line.lstrip().startswith("\\subparagraph") else 5
     return None
 
 
 def latex_parser() -> LatexParser:
-    """The existing LaTeX line parser (limn.pins.location.mapping) bound for the translation pair reader
+    """The existing LaTeX line parser (limn.pins.location's tex_blocks, tex_words and other_files) bound for the translation pair reader
     (limn.pins.pairing.reading_service), which may not import it itself."""
     return LatexParser(
-        env_spans=mapping.env_spans,
-        document_body=mapping.document_body,
-        candidate_lines=mapping.text_candidate_lines,
-        input_names_by_line=mapping.input_names_by_line,
+        env_spans=tex_blocks.env_spans,
+        document_body=tex_blocks.document_body,
+        candidate_lines=tex_words.text_candidate_lines,
+        input_names_by_line=other_files.input_names_by_line,
         heading_level=heading_level,
-        is_item=lambda line: mapping.ITEM_RE.match(line) is not None,
-        is_comment=mapping.is_comment,
+        is_item=lambda line: tex_lines.ITEM_RE.match(line) is not None,
+        is_comment=tex_lines.is_comment,
     )
 
 

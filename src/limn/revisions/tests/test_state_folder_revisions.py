@@ -17,7 +17,7 @@ from unittest import mock
 from limn.administration.serve_documents import make_docs
 from limn.platform.files import StateNames, state_names
 from limn.platform.git import run_git
-from limn.revisions import core as revisions, execution
+from limn.revisions import comparison, comparison_spec, execution, pathspec_service
 
 from helpers import ps, set_config
 from helpers_access import ALICE, CAROL, AccessBase, member_add
@@ -87,8 +87,8 @@ class CommittedStateFolder(AccessBase):
 
     def spec(self, commit):
         """The comparison of commit, which must be one."""
-        spec = revisions.revision_spec(ps.APP.docs[0], commit, None, ps.APP.revision_context())
-        self.assertIsInstance(spec, revisions.RevisionSpec)
+        spec = comparison_spec.revision_spec(ps.APP.docs[0], commit, None, ps.APP.revision_context())
+        self.assertIsInstance(spec, comparison.RevisionSpec)
         return spec
 
     def snapshot(self, name):
@@ -132,7 +132,7 @@ class CommittedStateFolder(AccessBase):
 
     def files_listed(self, names):
         """Every file of the current line's history but those of the folder called names."""
-        excludes = revisions.state_excludes(self.src, names)
+        excludes = pathspec_service.state_excludes(self.src, names)
         listed = self.git("log", "--full-history", "--format=", "--name-only", "-z", "--", ".", *excludes)
         return set(listed.replace("\n", "\0").strip("\0").split("\0"))
 
@@ -175,7 +175,7 @@ class CommittedStateFolder(AccessBase):
         and one that cannot be is still the manuscript's."""
         names = StateNames(("\u00e9t\u00e9",), any_case=True)
         self.commit_names("line", "\u00c9t\u00e9/notes.tex", "a.md")
-        with mock.patch.object(revisions, "STATE_FOLDER_FILES_MAX", 1):
+        with mock.patch.object(pathspec_service, "STATE_FOLDER_FILES_MAX", 1):
             self.assertEqual(self.files_listed(names), {"a.md"})
 
     def test_a_snapshot_leaves_the_state_folder_out(self):
@@ -192,7 +192,7 @@ class CommittedStateFolder(AccessBase):
     def test_a_pdf_of_a_comparison_with_the_folder_is_not_the_one_without_it(self):
         """The cache tells the two apart, and an instance with its state folder elsewhere keeps its cached PDFs."""
         spec = self.spec(self.both)
-        plain = revisions.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head)
+        plain = comparison.comparison_key(spec.repo, spec.source, spec.main, spec.base, spec.head)
         self.assertNotEqual(spec.key, plain)
         set_config(state=self.src.with_name("state-elsewhere"))
         elsewhere = self.spec(self.both)
@@ -217,7 +217,7 @@ class CommittedStateFolder(AccessBase):
         docs = make_docs(["ms=본문:main.tex", "nt=표:table.txt"], self.src, ps.APP.C.paths)
         self.assertIsInstance(docs, list, docs)
         for name, found in (("limn-state/figures.pdf", ""), ("table.txt", self.first)):
-            _, paths = revisions.revision_scope(docs[1], [docs[1].src / name])
+            _, paths = pathspec_service.revision_scope(docs[1], [docs[1].src / name])
             self.assertEqual(self.git("log", "--format=%H", "--", *paths), found, name)
 
 

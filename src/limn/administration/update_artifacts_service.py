@@ -20,6 +20,7 @@ from .update_artifacts_parse import (
     wheel_name,
 )
 from .update_journal_store import private_dir, write
+from .update_trial_service import release_fault
 
 _MAX_WHEEL_BYTES = 64 * 1024 * 1024
 
@@ -219,7 +220,8 @@ def _package(distribution: Path) -> dict[Path, bytes]:
 
 
 def _probe(wheel: Path, version: str, uv: Path, python: Path, installed: Path | None = None) -> None:
-    """Check an isolated, cache-free offline install, its actual command and, for rollback, its installed files."""
+    """Check an isolated, cache-free offline install, its actual command and, for rollback, its installed files. A candidate,
+    which has none, must also start a server that answers: no running one is stopped for a release that cannot serve."""
     with tempfile.TemporaryDirectory(dir=wheel.parent) as tmp:
         root = Path(tmp)
         _run(
@@ -249,6 +251,8 @@ def _probe(wheel: Path, version: str, uv: Path, python: Path, installed: Path | 
             raise RuntimeError("staged Limn version mismatch")
         if installed is not None and _package(distribution) != _package(_site(installed, version)):
             raise RuntimeError("installed files differ from the verified rollback package")
+        if installed is None and (fault := release_fault(command, root)) is not None:
+            raise RuntimeError(f"Limn {version} does not work here: {fault}")
 
 
 def prepare(

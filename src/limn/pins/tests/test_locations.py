@@ -21,8 +21,8 @@ from hypothesis import given, settings, strategies as st
 
 from limn.pins.listing import projection
 from limn.pins.location import lookup
+from limn.pins.location.line_anchors import pin_rel_path
 from limn.pins.location.lookup import Locations, locate_file
-from limn.pins.location.mapping import pin_rel_path
 from limn.pins.model import parse_pin
 from limn.platform import files
 from limn.platform.files import PATH_MAX_CHARS

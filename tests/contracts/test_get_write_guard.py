@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts
+from limn.builds import document_store
 from limn.pins.maintenance import PinMaintenance
 from limn.platform import files, git as gitrun
 from limn.platform.diagnostics import BoundedDiagnostics
@@ -113,7 +113,7 @@ class TestReadContract(Base):
             "/api/meta?after=bad",
             "/api/pins/" + "9" * 5000,
         ]
-        pages = artifacts.cur_pages(ps.APP.docs[0])
+        pages = document_store.cur_pages(ps.APP.docs[0])
         pages.mkdir(parents=True, exist_ok=True)
         (pages / ps.APP.docs[0].pdf_name).write_bytes(minimal_pdf())
         (pages / "page-1.png").write_bytes(blank_png(10, 10))
@@ -482,7 +482,7 @@ class TestComparisonReads(ScopedRepo):
                     with gitrun.open_git(["blame", self.fix, "--", "ms/main.tex"], clone) as proc:
                         proc.communicate(timeout=10)
                         self.assertNotEqual(proc.returncode, 0)
-                    from limn.revisions.core import git_exec
+                    from limn.revisions.git_service import git_exec
 
                     self.assertNotEqual(git_exec(["show", self.fix + ":ms/main.tex"], clone, 10, 4096)[0], 0)
                 self.assertEqual(tree(clone / ".git"), before)

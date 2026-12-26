@@ -117,7 +117,7 @@ USER_UNIT_DIR="${LIMN_USER_UNIT_DIR:-$_XDG_CONFIG/systemd/user}"
 LEDGER="${LIMN_LEDGER:-$_XDG_CONFIG/served/reserved-ports.txt}"
 LEDGER_GEN="${LIMN_LEDGER_GEN:-}"
 LEDGER_UNITS_DIR="${LIMN_LEDGER_UNITS_DIR:-$USER_UNIT_DIR}"
-# Auto-assign band: pairs tailnet port N with local port N+100 (18004↔18104) — the pairing is obvious from the address alone.
+# Auto-assign band: pairs tailnet port N with local port N+100 (18005↔18105) — the pairing is obvious from the address alone.
 TS_MIN="${LIMN_TS_MIN:-18005}"
 TS_MAX="${LIMN_TS_MAX:-18099}"
 LOCAL_OFFSET="${LIMN_LOCAL_OFFSET:-100}"
@@ -231,6 +231,19 @@ sysu() {
         return
     fi
     systemctl --user "$@"
+}
+
+# need_service_manager — stops where this account has no systemd user service manager, before a command writes or reserves
+# anything for an instance that could not run.
+need_service_manager() {
+    local said
+    if ! command -v systemctl > /dev/null 2>&1; then
+        said="systemctl is not installed"
+    else
+        said=$(sysu show-environment 2>&1 > /dev/null) && return 0
+        said=${said%%$'\n'*}
+    fi
+    die "an instance is a systemd user service, and there is none for this account (${said:-systemctl --user fails}) — run the server in a terminal instead: limn serve (limn doctor <folder> prints the whole command)"
 }
 
 # matches_ascii <text> <regex> — whether the text matches, with [a-z] meaning the 26 letters: in a locale such as en_US.UTF-8 it
@@ -403,14 +416,27 @@ char_count() {
     )
 }
 
-safe_value() { # is this value safe to write to a config file?
+# safe_value <value> — is this value safe to write to a config file? Not one with a sign the config's readers take for their
+# own, nor one the server refuses in a name (startup.name_refusal): bytes that are not UTF-8, or a character that Python
+# ends a line at.
+safe_value() {
     # '\' below is a pattern for one literal backslash, not an attempt to escape a quote.
     # shellcheck disable=SC1003
     case "$1" in
         *'"'* | *"'"* | *'\'* | *'$'* | *'`'* | *$'\n'* | *$'\r'*) return 1 ;;
     esac
-    return 0
+    matches_ascii "$1" '[^ -~]' || return 0
+    "$PYTHON" -S -X utf8 -c 'import sys
+text = sys.argv[1]
+sys.exit(len((text + "x").splitlines()) > 1 or text != text.encode("utf-8", "replace").decode())' "$1"
 }
+
+# option_args <option> <value> — fills OPTION_ARGS with the two as the server's parser takes them: in one word
+# (--main=-x.tex) for a value that begins with a dash, which it reads as another option when it stands alone.
+option_args() {
+    if [[ "$2" == -* ]]; then OPTION_ARGS=("$1=$2"); else OPTION_ARGS=("$1" "$2"); fi
+}
+
 emit() { # emit <KEY> <value> — emits no line at all if empty
     [[ -n "$2" ]] || return 0
     # Values containing whitespace or `#` get quoted (some parsers read `#` as a comment).
@@ -677,7 +703,7 @@ instance_url() {
 # the installed limn's Python in isolated mode (-I: nothing from the current folder, which may be a manuscript, is
 # imported).
 claims_py() {
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.document_claims_application import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
@@ -686,7 +712,7 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
 # redact_url <url> — the origin URL without the credentials it may embed, by the server's own rule
 # (limn.runtime.startup.redact_remote_url, docs/adr/0062): the snippet is pasted into a repository's AGENTS.md.
 redact_url() {
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.runtime.startup import redact_remote_url
 print(redact_remote_url(sys.argv[2]))' "$_PKG_ROOT" "$1"
@@ -709,9 +735,13 @@ doc_server_args() {
     SERVER_ARGS+=(--manuscript "$1")
     if [[ -n "$2" ]]; then
         IFS=';' read -ra specs <<< "$2"
-        for d in "${specs[@]}"; do SERVER_ARGS+=(--doc "$d"); done
+        for d in "${specs[@]}"; do
+            option_args --doc "$d"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     elif [[ -n "$3" ]]; then
-        SERVER_ARGS+=(--main "$3")
+        option_args --main "$3"
+        SERVER_ARGS+=("${OPTION_ARGS[@]}")
     fi
 }
 
@@ -734,11 +764,17 @@ config_server_args() {
     fi
     if [[ -n "$docs" && -n "$C_DOC_BUILDS" ]]; then
         IFS=';' read -ra builds <<< "$C_DOC_BUILDS"
-        for b in "${builds[@]}"; do SERVER_ARGS+=(--doc-build "$b"); done
+        for b in "${builds[@]}"; do
+            option_args --doc-build "$b"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     fi
     if [[ -n "$docs" && -n "$C_PAIRS" ]]; then
         IFS=';' read -ra pairs <<< "$C_PAIRS"
-        for b in "${pairs[@]}"; do SERVER_ARGS+=(--pair "$b"); done
+        for b in "${pairs[@]}"; do
+            option_args --pair "$b"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     fi
     while IFS= read -r line; do
         [[ -n "$line" ]] && SERVER_ARGS+=("$line")
@@ -1050,14 +1086,19 @@ probe_auth() {
     fi
 }
 
+# ask_local <curl argument>... — curl to a server on this machine: silent, 5 s at most, and never through a proxy of the
+# environment (http_proxy, all_proxy), which has no way to this machine's loopback and would be handed the agent token.
+ask_local() {
+    curl -s -m 5 --noproxy '*' "$@" 2> /dev/null
+}
 # probe_code <local port> [token] — HTTP code of a read-only route. The token goes to curl on stdin (-H @-), never
 # on its command line, where other accounts could read it (ps).
 probe_code() {
     local url="http://127.0.0.1:$1/api/meta?light=1"
     if [[ -n "${2:-}" ]]; then
-        curl -s -o /dev/null -m 5 -w '%{http_code}' -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $2" || true
+        ask_local -o /dev/null -w '%{http_code}' -H @- "$url" <<< "Authorization: Bearer $2" || true
     else
-        curl -s -o /dev/null -m 5 -w '%{http_code}' "$url" 2> /dev/null || true
+        ask_local -o /dev/null -w '%{http_code}' "$url" || true
     fi
 }
 http_code() { # http_code <name> <local port> — probe_code, with the token file's token when probe_auth sends it
@@ -1292,7 +1333,7 @@ default_label() { # manuscript git repo name — the tail of the origin URL, or 
 # main_detection_py <one|candidates> <dir> — use the server's TeX detector from the installed package. Round
 # detection receives NUL-delimited paths so it can apply its date tie-break without splitting filenames.
 main_detection_py() {
-    "$PYTHON" -I -c 'import os
+    "$PYTHON" -I -X utf8 -c 'import os
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -1325,7 +1366,15 @@ with_lock() {
     mkdir -p "$CONFIG_DIR" || die "could not create dir: $CONFIG_DIR"
     command -v flock > /dev/null 2>&1 || return 0
     { exec 9> "$f"; } 2> /dev/null || die "could not open the lock file: $f (no permission, or no room on the disk)"
-    flock -w 30 9 || rc=$?
+    # Asked again and again, not with -w, which the flock of BusyBox does not have.
+    local left=150
+    while :; do
+        rc=0
+        flock -n 9 || rc=$?
+        [[ $rc -eq 1 && $left -gt 0 ]] || break
+        left=$((left - 1))
+        sleep 0.2
+    done
     case $rc in
         0) ;;
         1) die "another limn holds the lock: $f" ;;

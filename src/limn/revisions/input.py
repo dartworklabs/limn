@@ -4,7 +4,7 @@ import re
 from typing import NamedTuple
 
 from limn.platform.values import is_int
-from limn.revisions.core import REVISION_ID_RE, REVISION_PAGE_MAX, REVISION_RECENT, HistoryPage
+from limn.revisions.history_parse import REVISION_ID_RE, REVISION_PAGE_MAX, REVISION_RECENT, HistoryPage
 from limn.web.errors import InputRejected
 from limn.web.parse import Json, Query, query_first
 from limn.web.request_input import query_names

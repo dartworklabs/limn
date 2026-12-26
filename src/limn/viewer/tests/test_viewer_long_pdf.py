@@ -26,10 +26,13 @@ from limn.viewer.tests.test_viewer_search import (
 
 from helpers_browser import clock_still, settle, until
 
-# The pages PDF.js keeps operators of, and the pages with a canvas up, both in page order.
+# The pages PDF.js keeps operators of, the pages with a canvas up and the pages on screen, each in page order.
 KEPT = """async () => {const kept = []; for (let n = 1; n <= VECTOR_PDF.doc.numPages; n++)
     if ((await VECTOR_PDF.doc.getPage(n))._intentStates.size) kept.push(n);
-  return {kept, drawn: [...document.querySelectorAll('.pg:has(> canvas)')].map(e => +e.dataset.page)};}"""
+  const area = $('#left').getBoundingClientRect(), pages = [...document.querySelectorAll('.pg')];
+  const onScreen = e => {const box = e.getBoundingClientRect(); return box.bottom > area.top && box.top < area.bottom;};
+  return {kept, drawn: pages.filter(e => e.matches(':has(> canvas)')).map(e => +e.dataset.page),
+    seen: pages.filter(onScreen).map(e => +e.dataset.page)};}"""
 
 
 class LongPdf(SearchBase):
@@ -49,7 +52,8 @@ class LongPdf(SearchBase):
 
 
 class PageData(LongPdf):
-    """PDF.js holds a page's operators and images only while the page's canvas is up."""
+    """PDF.js holds a page's operators and images only while the page is on screen; its canvas stays for as long as the
+    page is near the view."""
 
     def test_a_page_scrolled_away_leaves_nothing_in_pdfjs(self):
         """Read to the end, the document costs what the pages near the view cost, not what every page read so far did."""
@@ -59,7 +63,25 @@ class PageData(LongPdf):
         got = page.evaluate(KEPT)
         self.assertIn(N_LONG, got["drawn"])
         self.assertNotIn(1, got["drawn"])  # out of reach by now
-        self.assertEqual(got["kept"], got["drawn"])
+        self.assertLessEqual(set(got["kept"]), set(got["seen"]))
+
+    def test_a_page_near_the_view_keeps_its_canvas_alone(self):
+        """The strokes and pictures of the pages above and below the screen cost several times their canvases, so they
+        go; a scroll onto such a page draws nothing, and a zoom there reads the page again."""
+        page = self.view()
+        self.go(page, 5)
+        got = page.evaluate(KEPT)
+        self.assertLess(set(got["seen"]), set(got["drawn"]))
+        self.assertLessEqual(set(got["kept"]), set(got["seen"]))
+        page.evaluate("() => {document.querySelector('#p6 > canvas').marked = true;}")
+        self.go(page, 6)
+        self.assertTrue(page.evaluate("document.querySelector('#p6 > canvas').marked"))
+        page.evaluate("zoom(1)")
+        page.wait_for_function(
+            "() => document.querySelector('#p6 > canvas.vb')?.width === Math.round($('#p6').clientWidth * devicePixelRatio)"
+        )
+        page.wait_for_function(PDF_READY)
+        self.assertIn(6, page.evaluate(KEPT)["kept"])
 
     def test_a_page_left_while_it_is_drawn_leaves_nothing_in_pdfjs(self):
         """A jump past a page whose drawing has begun cancels the drawing; the page is let go once that has ended."""
@@ -72,7 +94,7 @@ class PageData(LongPdf):
                 number,
             )
         self.go(page, N_LONG)
-        until(page, "(%s)().then(({kept, drawn}) => kept.length > 0 && kept.every(n => drawn.includes(n)))" % KEPT)
+        until(page, "(%s)().then(({kept, seen}) => kept.length > 0 && kept.every(n => seen.includes(n)))" % KEPT)
 
     def test_a_page_read_for_its_letters_alone_leaves_nothing_in_pdfjs(self):
         """A quotation that lost its place is looked for on every page, drawn or not; the reading leaves the letters."""
@@ -81,7 +103,7 @@ class PageData(LongPdf):
         page.evaluate("async () => {for (let n = 1; n <= VECTOR_PDF.doc.numPages; n++) await dragPage(n).settled;}")
         got = page.evaluate(KEPT)
         self.assertNotIn(N_LONG, got["drawn"])
-        self.assertEqual(got["kept"], got["drawn"])
+        self.assertLessEqual(set(got["kept"]), set(got["seen"]))
         self.assertTrue(page.evaluate("dragPage(14).page.edges.some(Boolean)"))
 
     def test_the_page_of_a_closed_preview_leaves_nothing_in_pdfjs(self):
@@ -98,7 +120,7 @@ class PageData(LongPdf):
         page.locator(".ref-preview canvas").wait_for()
         page.keyboard.press("Escape")
         page.locator(".ref-preview").wait_for(state="detached")
-        self.assertEqual(page.evaluate(KEPT), {"kept": [1], "drawn": [1]})
+        self.assertEqual(page.evaluate(KEPT), {"kept": [1], "drawn": [1], "seen": [1]})
 
 
 # Records in window.__gaps the ms from the start of the zoom step before it to every page.render(), and zooms

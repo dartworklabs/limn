@@ -87,7 +87,8 @@ def test_a_command_hands_its_arguments_and_folder_to_the_container(private_env):
 
 
 def test_a_command_file_changes_with_the_image_only(private_env):
-    """The build recipe counts the file's stat (limn.builds.engine): a restart must keep it, a new image must not."""
+    """The build recipe counts the file's stat (limn.builds.cold_recipe): a restart must keep it, a new image must
+    not."""
     commands = tex.command_folder(private_env / "state")
 
     def written(image_id: str) -> os.stat_result:
@@ -203,6 +204,25 @@ def test_docker_is_not_asked_when_latexmk_is_installed(private_env, monkeypatch)
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not available")
+def test_a_tex_without_the_synctex_command_is_named_at_the_start(private_env, monkeypatch, capsys):
+    """Fedora has the command in a package of its own. Without it a drag finds its line and no place is marked on the
+    page, so the start says what is missing - to a server of a LaTeX document, and only then."""
+    tools = private_env / "tools"
+    tools.mkdir()
+    for name in ("latexmk", "synctex"):
+        (tools / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    builds = [private_env / "state" / "build"]
+    assert tex.start_tex("auto", None, private_env / "state", builds) is None
+    assert capsys.readouterr().out == ""
+    (tools / "synctex").unlink()
+    assert tex.start_tex("auto", None, private_env / "state", []) is None
+    assert capsys.readouterr().out == ""
+    assert tex.start_tex("auto", None, private_env / "state", builds) is None
+    assert capsys.readouterr().out.startswith("warning     synctex not found")
+
+
 def test_a_server_of_another_test_reaches_no_docker(private_env):
     """CI's runners have Docker and no latexmk: without conftest.py's DOCKER_HOST, any test's server starts containers."""
     refused = tex.start_tex("docker", None, private_env / "state", [private_env / "state" / "build"])
@@ -436,8 +456,8 @@ def test_the_build_container_sees_the_build_copy_only(running):
 
 @needs_docker
 def test_a_build_that_runs_out_of_time_stops_in_the_container(running):
-    """engine.run_logged kills the client's group. The tool must not go on writing the copy the next build uses."""
-    from limn.builds.engine import run_logged
+    """run_logged kills the client's group. The tool must not go on writing the copy the next build uses."""
+    from limn.platform.process import run_logged
 
     _state, build = running
     (build / "main.tex").write_text("x")
@@ -469,6 +489,21 @@ def test_the_image_has_the_packages_papers_commonly_use(running, package):
         check=False,
     )
     assert done.returncode == 0, [line for line in done.stdout.splitlines() if line.startswith("! ")]
+
+
+@needs_docker
+def test_the_image_has_the_outlines_of_the_t1_fonts(running):
+    """Without them (cm-super) TeX draws the letters of every paper that loads T1 as bitmaps, a second of each first
+    build, and the PDF names them by number alone: nobody finds "first" or copies it."""
+    _state, build = running
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\usepackage[T1]{fontenc}\\begin{document}The first efficient flow\\end{document}"
+    )
+    make = ["latexmk", "-pdf", "-interaction=nonstopmode", "main.tex"]
+    subprocess.run(make, cwd=build, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+    assert (
+        "The first efficient flow" in tool_route.run_text_tool(["pdftotext", str(build / "main.pdf"), "-"], 20).stdout
+    )
 
 
 @needs_docker
@@ -517,8 +552,9 @@ def test_the_containers_end_with_the_server(docker_reached, private_env):
 def test_a_link_a_latexmkrc_leaves_in_the_copy_shows_no_file_of_the_account(running):
     """The container cannot read the account's files, and what it leaves in the copy must not make Limn read them for it:
     a latexmkrc that puts a link in the place of the folder it runs in ends in a failed build that shows nothing."""
-    from limn.builds.artifacts import BuildConfig, BuildFailed
-    from limn.builds.engine import compile_tex
+    from limn.builds.document_store import BuildConfig
+    from limn.builds.latex_build import compile_tex
+    from limn.builds.values import BuildFailed
     from limn.runtime.documents import Doc, RunPaths
 
     state, build = running

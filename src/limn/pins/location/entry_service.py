@@ -21,7 +21,7 @@ LINES_MAX = 1000  # a page with more lines of print is no page of text
 PLACES_MAX = 2  # an entry breaks over one column or page end at most; more places are not one entry's
 
 PrintedWord: TypeAlias = tuple[Edges, str]  # a word of a page: its box as the page is displayed, and its text
-Piece: TypeAlias = tuple[int, tuple[float, float, float, float]]  # a box on a page, as mapping.MarkPiece
+Piece: TypeAlias = tuple[int, tuple[float, float, float, float]]  # a box on a page, as mark_boxes.MarkPiece
 
 
 @dataclass(frozen=True)
@@ -111,7 +111,7 @@ def entry_marks(
 ) -> EntryMarks:
     """The asker for where the entries of a .bib print on one build (resolve.entry_marks). The bibliography is read on
     the first entry asked for and words, every page's in order, on the first one computed, both once. One thread asks;
-    several may compute at the same time (builds.artifacts.MarkBacklog), and each then waits for that one reading."""
+    several may compute at the same time (builds.mark_store.MarkBacklog), and each then waits for that one reading."""
     read: list[Bibliography | None] = []
     printed: list[list[list[PrintedLine]]] = []
     reading = threading.Lock()

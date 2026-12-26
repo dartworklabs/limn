@@ -21,7 +21,8 @@ from pathlib import Path
 from unittest import mock
 
 from limn.builds import figure
-from limn.builds.artifacts import BuildAborted, BuildOk, BuildStarted, cur_pages, state_snapshot
+from limn.builds.document_store import cur_pages, state_snapshot
+from limn.builds.values import BuildAborted, BuildOk, BuildStarted
 from limn.runtime.documents import Doc, RunPaths
 from limn.security.access import LOCAL_ACTOR
 from limn.sync.rules import Pulled
@@ -86,6 +87,7 @@ class RefreshWatched(unittest.TestCase):
                 refresh_now=refresh,
                 git=git or not_git,
                 git_until=lambda stop, args, cwd, timeout, silence: None,
+                writing=contextlib.nullcontext,
                 refresh_budget=budget,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),

@@ -22,7 +22,7 @@ process gets:
 
 run_git() is the one call for commands whose whole output is read; open_git() starts one whose output is streamed;
 git_until() runs one that may take minutes and has to end with the server;
-git_command() and git_env() are for limn.revisions.core' bounded reader, which runs git and the comparison-build sandbox
+git_command() and git_env() are for limn.revisions.git_service's bounded reader, which runs git and the comparison-build sandbox
 through the same pipe loop. Credential helpers and filters (Git LFS) configured in git keep working; only prompts, hooks
 and the file monitor are off.
 
@@ -65,7 +65,8 @@ PLAIN_OUTPUT = (
     "diff.submodule=short",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
-    "log.diffMerges=separate",  # what -m means: git's own default, a merge against each parent (git 2.32 and later)
+    "log.diffMerges=separate",  # what -m means: git's own default, a merge against each parent (git 2.32 and later). It
+    # is asked for as -m, which every git has; --diff-merges=separate needs git 2.31
     "log.follow=false",
     "log.showRoot=true",
     "log.showSignature=false",

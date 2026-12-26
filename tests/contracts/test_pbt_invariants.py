@@ -16,10 +16,12 @@ from collections.abc import Sequence
 from hypothesis import given, strategies as st
 
 from limn.pins.lifecycle.rules import AlreadyDone, PinClosed, PinStillOpen, confirm, evolve_close, reopens_on_reply
-from limn.pins.location.mapping import densest, flat, norm, truncate_quote
-from limn.pins.location.position import _reverse_rel, range_rel
+from limn.pins.location.overlaps import _reverse_rel, range_rel
+from limn.pins.location.synctex_lines import densest
+from limn.pins.location.tex_lines import norm
 from limn.pins.model import Actor, Agent, DonePin, OpenPin, Person, Pin, ReviewPin, parse_pin
 from limn.pins.thread import CLAIM_FIELDS, rev_after
+from limn.platform.text import flat, truncate_quote
 from limn.platform.values import is_finite_num, is_int, is_num
 
 # -----------------------------------------------------------------------------

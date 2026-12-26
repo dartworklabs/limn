@@ -1040,13 +1040,14 @@ function offReadKey(endpoint,url){return endpoint==='GET /api/pins'&&url==='/api
 // its signal ends it, and for ever if it was given none (a tailnet with no internet behind it), 'half' answers with a
 // head whose body never comes (a connection lost while the answer is on its way), 'cut' with a body the connection drops
 // in the middle of (the browser says so at once, as of a request it could not make), 'page' with a whole body that is
-// not JSON.
+// not JSON, 'safari' with the same as WebKit says it: a DOMException named SyntaxError, which is no SyntaxError.
 var NET='down',ASKED=0;
 globalThis.fetch=function(url,init){ASKED++;
   if(NET==='half')return Promise.resolve({status:200,json:function(){return new Promise(function(res,rej){
     if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});}});
   if(NET==='cut')return Promise.resolve({status:200,json:function(){return Promise.reject(new TypeError('Failed to fetch'));}});
   if(NET==='page')return Promise.resolve({status:200,json:function(){return Promise.reject(new SyntaxError('Unexpected token'));}});
+  if(NET==='safari')return Promise.resolve({status:200,json:function(){return Promise.reject(new DOMException('no match','SyntaxError'));}});
   if(NET==='mute')return new Promise(function(res,rej){if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});
   return NET==='down'?Promise.reject(new TypeError('Failed to fetch'))
   :Promise.resolve({status:200,json:function(){return Promise.resolve(['fresh']);}});};
@@ -1150,11 +1151,14 @@ class StoredReadsServe(unittest.TestCase):
 
     def test_a_whole_body_that_is_not_json_is_an_answer_with_no_data(self):
         """The server was reached and answered something this viewer cannot read: the connection is not out."""
-        got = self._run(
-            "NET='page'; api('GET /api/pins',{query:'?all=1',what:'핀 읽기'}).then(function(r){"
-            "console.log(JSON.stringify({status:r.status,data:r.data,said:SAID.length,out:API_OUT}));});"
-        )
-        self.assertEqual(got, {"status": 200, "data": None, "said": 0, "out": False})
+        for net in ("page", "safari"):
+            with self.subTest(net):
+                got = self._run(
+                    "NET='" + net + "'; api('GET /api/pins',{query:'?all=1',what:'핀 읽기'}).then(function(r){"
+                    "console.log(JSON.stringify({status:r.status,data:r.data,said:SAID.length,out:API_OUT}));},"
+                    "function(e){console.log(JSON.stringify({failed:e.name,said:SAID.length,out:API_OUT}));});"
+                )
+                self.assertEqual(got, {"status": 200, "data": None, "said": 0, "out": False})
 
     def test_once_a_request_went_unanswered_the_first_reads_do_not_ask(self):
         """A visit's first reads are made one after another. After one that got no answer the store answers the rest
@@ -2428,7 +2432,8 @@ class OfflineKeys(unittest.TestCase):
             [
                 extract_js_fn("withDocQuery"),
                 extract_js_fn("offlineDocFiles"),
-                "const PDF_BYTES=new WeakMap();",
+                "const PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true; class PdfUnanswered extends Error {}",
+                extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 """
                 var DOC='ms';

@@ -10,24 +10,40 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from limn.builds import artifacts as build, engine, figure, holds, run
-from limn.builds.artifacts import (
+from limn.builds import (
+    build_history_store,
+    document_store,
+    figure,
+    file_identity_queries,
+    freshness_queries,
+    hold_store,
+    latex_build,
+    manuscript_copy_service,
+    mapped_build,
+    page_folder_store,
+    page_publication_service,
+    page_validity,
+    pdf_document_service,
+    run,
+    source_list_queries,
+    source_mtime_store,
+)
+from limn.builds.compiler_run import CompilerRun
+from limn.builds.document_store import BuildConfig
+from limn.builds.failed_input_service import Attempt, FailedInputs
+from limn.builds.office_build_service import draw_office
+from limn.builds.office_container_service import tools_signature
+from limn.builds.source_scan_queries import ScannedSource
+from limn.builds.values import (
     BuildAborted,
     BuildBusy,
-    BuildConfig,
     BuildOk,
     BuildSkipped,
     BuildStarted,
     Describe,
     FinishedBuild,
-    ScannedSource,
     ViewOnlyNoRebuild,
 )
-from limn.builds.compiler_run import CompilerRun
-from limn.builds.failed_input_service import Attempt, FailedInputs
-from limn.builds.figure import FigureImport
-from limn.builds.office_build_service import draw_office
-from limn.builds.office_container_service import tools_signature
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
@@ -39,7 +55,7 @@ Json = dict[str, Any]
 
 def _signed(doc: Doc, files: bytes) -> bytes:
     """The commit checked out now and the signature of doc's files, as one."""
-    return hashlib.sha256(engine.checked_out_head(doc).encode() + b"\0" + files).digest()
+    return hashlib.sha256(page_publication_service.checked_out_head(doc).encode() + b"\0" + files).digest()
 
 
 def _tools(doc: Doc, outside: frozenset[str]) -> bytes:
@@ -48,9 +64,9 @@ def _tools(doc: Doc, outside: frozenset[str]) -> bytes:
         case "hwp" | "word" as kind:
             return tools_signature(kind)
         case "typst":
-            return engine.tool_token("limn-typst")
+            return file_identity_queries.tool_token("limn-typst")
         case "tex" | "pdf" | "figure" | "markdown" | "text":
-            return engine.latex_tools(doc, outside)
+            return page_validity.latex_tools(doc, outside)
 
 
 class BuildRequests:
@@ -59,7 +75,7 @@ class BuildRequests:
     def __init__(
         self,
         settings: Callable[[], RunConfig],
-        pull: engine.Checkout,
+        pull: page_publication_service.Checkout,
         docs: Callable[[], Sequence[Doc]],
         now: Callable[[], str],
         describe: Describe,
@@ -103,7 +119,10 @@ class BuildRequests:
         """The signature of what a build of doc, a document built from source, would take now."""
         state = self.settings().state
         return _signed(
-            doc, engine.mapped_signature(doc, state) if doc.has_line_map else engine.copied_signature(doc, state)
+            doc,
+            mapped_build.mapped_signature(doc, state)
+            if doc.has_line_map
+            else manuscript_copy_service.copied_signature(doc, state),
         )
 
     def compile(self, doc: Doc, force: bool = False) -> FinishedBuild:
@@ -145,12 +164,12 @@ class BuildRequests:
                         """Draw the snapshot with the tools for its kind."""
                         return draw_office(kind, doc.main_rel.as_posix(), doc.dir, out, root, config.timeout)
 
-                    return engine.compile_mapped(doc, config, pull, attempted, kind, draw)
+                    return mapped_build.compile_mapped(doc, config, pull, attempted, kind, draw)
                 case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
-                    return engine.compile_typst(doc, self.config(), pull, attempted)
-        return engine.compile_tex(doc, self.config(), pull, force, took, read_outside)
+                    return mapped_build.compile_typst(doc, self.config(), pull, attempted)
+        return latex_build.compile_tex(doc, self.config(), pull, force, took, read_outside)
 
-    def tracked(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
+    def tracked(self, doc: Doc, ready: figure.FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """Run one build of doc (build_step) and commit its status and page history (run.run_tracked). ready is a
         figure document's verified pair (figure.pending_import); without it such a document reads and checks its files
         itself. force is a LaTeX document's forced cold build."""
@@ -158,7 +177,7 @@ class BuildRequests:
             doc, self.settings().state, lambda: self.build_step(doc, ready, force), self.now(), self.describe
         )
 
-    def build_step(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
+    def build_step(self, doc: Doc, ready: figure.FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """One untracked build of doc, chosen by capability: latexmk for a document built from source (force: cold, no
         skip); for a document with an element map, its build command and then the import of what it left when the
         instance owner gave it one and no verified pair was handed in (figure.command_build; force: import even an
@@ -176,7 +195,7 @@ class BuildRequests:
             if isinstance(imported, BuildOk):
                 self.announce_figure_shown()
             return imported
-        return engine.render_pdf_doc(doc, self.config())
+        return pdf_document_service.render_pdf_doc(doc, self.config())
 
     def announce_figure_shown(self) -> None:
         """Tell the composition root (figure_shown) that pages.cur of a figure document now names a new build. The one
@@ -190,7 +209,7 @@ class BuildRequests:
         except Exception:  # noqa: BLE001 — the import has landed; a failed refresh must not turn it into a failed build
             traceback.print_exc(file=sys.stderr)
 
-    def watch_read(self, doc: Doc, *, first: bool, wait: float = 0.0) -> FigureImport | None:
+    def watch_read(self, doc: Doc, *, first: bool, wait: float = 0.0) -> figure.FigureImport | None:
         """The verified pair the watch - or startup, first - should import for figure document doc, read under doc's
         build lock (figure.pending_import), or None: when its files did not change (figure.files_changed, which only
         reads and takes no lock), or when the lock is not free within `wait` seconds - a build is running, and it
@@ -207,7 +226,9 @@ class BuildRequests:
         finally:
             doc.lock.release()
 
-    def import_figure(self, doc: Doc, ready: FigureImport, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy:
+    def import_figure(
+        self, doc: Doc, ready: figure.FigureImport, wait: bool
+    ) -> FinishedBuild | BuildStarted | BuildBusy:
         """Import a verified figure pair (watch_read) through the tracked build: now when wait, else on a daemon thread.
         BuildBusy when doc is already building; nothing was settled then, so the watch tries again on its next tick.
         The lock was let go between the read and now, so once it is held again figure.still_pending is asked, and the
@@ -225,12 +246,13 @@ class BuildRequests:
 
     def command_due(self, doc: Doc) -> bool:
         """Whether doc is a figure document whose build command is due (figure.command_due against the commit checked
-        out now, engine.checked_out_head, and the command configured now): what synchronization asks wherever it may
-        see a new HEAD, and startup (docs/adr/0059-figure-document-builds.md D4). False for every other document."""
+        out now, page_publication_service.checked_out_head, and the command configured now): what synchronization asks
+        wherever it may see a new HEAD, and startup (docs/adr/0059-figure-document-builds.md D4). False for every other
+        document."""
         command = doc.build_command
         if not doc.runs_build_command or command is None:
             return False
-        return figure.command_due(doc, engine.checked_out_head(doc), command)
+        return figure.command_due(doc, page_publication_service.checked_out_head(doc), command)
 
     def worth_building(self, doc: Doc) -> bool:
         """Whether a build of doc that nobody asked for may find anything new (FailedInputs.worth_building): what a
@@ -264,15 +286,15 @@ class BuildRequests:
         return run.request_rebuild(doc, lambda d: self.build_async(d, force))
 
     def hold(
-        self, doc: Doc, authority: PostAuthority, name: str, days: float, holder: str = holds.ANONYMOUS
+        self, doc: Doc, authority: PostAuthority, name: str, days: float, holder: str = hold_store.ANONYMOUS
     ) -> datetime | None:
         """Hold build `name` of doc for `days` days on behalf of `holder` (0 releases that holder's share) and answer
-        until when the build is held, None once no share is left (POST /api/hold, limn.builds.holds.set_hold). The
-        caller has checked the name, the length and the holder; holds.HoldBuildGone when the build directory is not
+        until when the build is held, None once no share is left (POST /api/hold, limn.builds.hold_store.set_hold). The
+        caller has checked the name, the length and the holder; hold_store.HoldBuildGone when the build directory is not
         there under the holds lock. The hold records the requester's login, and the request counts as a real change."""
         require_authority(authority, self.authority_scope, "hold", document_authority_target(doc))
         by = authority.get("login")
-        until = holds.set_hold(doc, name, days, by if isinstance(by, str) else "", holder=holder)
+        until = hold_store.set_hold(doc, name, days, by if isinstance(by, str) else "", holder=holder)
         changed()  # a real change: the handler records the requester, as after a rebuild
         return until
 
@@ -281,9 +303,9 @@ class BuildRequests:
         A manuscript, PDF or figure cannot inherit a different registration's pages under the same key. Its own pages
         stay on screen while it builds and when that build fails. A LaTeX document whose rc files or tools changed, or
         that an older Limn built with other switches, or a Typst one whose text did, is built with no_build too
-        (engine.OutdatedPages).
-        So is any document whose cropped pages an older Limn drew whole (engine.shows_whole_papers): what was recorded
-        of them is forgotten, and this start's build, import or command draws them once more.
+        (page_validity.OutdatedPages).
+        So is any document whose cropped pages an older Limn drew whole (page_validity.shows_whole_papers): what was
+        recorded of them is forgotten, and this start's build, import or command draws them once more.
         A document with an element map first has what a build command's run cut short by the server stopping left rejected
         (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
         is dropped too). One with a build command then runs that command (and imports what it leaves) when
@@ -293,17 +315,17 @@ class BuildRequests:
         missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
-            build.migrate_pages(doc)
-        shown: engine.StartupPages = engine.RegisteredPages()
+            page_folder_store.migrate_pages(doc)
+        shown: page_validity.StartupPages = page_validity.RegisteredPages()
         if doc.builds_from_source or doc.watches_files:
-            shown = engine.check_startup_publication(
+            shown = page_validity.check_startup_publication(
                 doc, self.settings().state, figure_matches=figure.matches_registration
             )
-        build.seed_builds(doc, self.settings().state)
-        engine.restate_publication(doc, shown)
-        redraw = (doc.builds_from_source or doc.watches_files) and engine.shows_whole_papers(doc, self.config())
+        build_history_store.seed_builds(doc, self.settings().state)
+        page_validity.restate_publication(doc, shown)
+        redraw = (doc.builds_from_source or doc.watches_files) and page_validity.shows_whole_papers(doc, self.config())
         if redraw and not doc.has_element_map:
-            engine.forget_drawing(doc)
+            page_validity.forget_drawing(doc)
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:
@@ -319,7 +341,9 @@ class BuildRequests:
         if doc.has_element_map:
             ready = self.watch_read(doc, first=True)
             return BuildSkipped() if ready is None else self.import_figure(doc, ready, wait)
-        if not run.needs_build(doc, no_build and not redraw and not engine.must_build(shown), self.settings().dpi):
+        if not run.needs_build(
+            doc, no_build and not redraw and not page_validity.must_build(shown), self.settings().dpi
+        ):
             return BuildSkipped()
         return self.build_all(doc) if wait else self.build_async(doc)
 
@@ -337,14 +361,14 @@ class BuildRequests:
     def watch_sources(
         self,
         stop: threading.Event,
-        every: float = build.SRC_WATCH_EVERY_S,
+        every: float = source_mtime_store.SRC_WATCH_EVERY_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """The manuscript watch: until this run's stop event is set, give every document of the run a turn
         (watch_sources_round), a round starting `every` seconds after the one before it started - or at once when
         that round took longer - and the first one `every` seconds from now. clock times the rounds; it never goes
         back. The summaries of a poll read what the rounds measured instead of walking the manuscripts themselves
-        (limn.builds.artifacts.shown_src_mtime)."""
+        (limn.builds.source_mtime_store.shown_src_mtime)."""
         wait = every
         while not stop.wait(wait):
             began = clock()
@@ -352,7 +376,7 @@ class BuildRequests:
             wait = max(0.0, every - (clock() - began))
 
     def watch_sources_round(self, stop: threading.Event) -> None:
-        """One round of the manuscript watch: each document of the run gets its turn (limn.builds.artifacts.
+        """One round of the manuscript watch: each document of the run gets its turn (limn.builds.source_mtime_store.
         watch_src_mtime), which measures the manuscript of a document a summary asked about lately and nothing else.
         The round ends early, between two documents, once stop is set. Nothing a round raises ends the watch: a turn
         that raises costs that document its turn, the run's settings or document list failing costs the round, and
@@ -364,31 +388,34 @@ class BuildRequests:
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
             self._report_watch_failure("the run", error)
             return
-        listings: dict[Path, build.SourceListing] = {}
+        listings: dict[Path, source_list_queries.SourceListing] = {}
         for doc in docs:
             if stop.is_set():
                 return
             try:
                 if doc.has_line_map and not doc.lock.locked():
-                    seen = engine.mapped_signature(doc, state)
+                    seen = mapped_build.mapped_signature(doc, state)
                     changed = self.watched_attempts.setdefault(doc.key, seen) != seen
                     if changed and not self._reaches_the_pages(doc):
                         self.watched_attempts[doc.key], changed = seen, False
                     if changed or self.failures.due(doc):
                         self.build_async(doc)
-                if build.watch_src_mtime(doc, state, listings):
-                    build.watch_outdated(doc, engine.outdated)
+                if source_mtime_store.watch_src_mtime(doc, state, listings):
+                    freshness_queries.watch_outdated(doc, page_validity.outdated)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)
 
     def _reaches_the_pages(self, doc: Doc) -> bool:
         """Can a change in the folder of a document with a line map have changed its pages? Not when all they were made
         from is as it was. What a failed build would have read is not known, so after one every change counts."""
-        return build.last_build_failed(doc) or engine.outdated(doc, build.cur_pages(doc)) is not False
+        return (
+            document_store.last_build_failed(doc)
+            or page_validity.outdated(doc, document_store.cur_pages(doc)) is not False
+        )
 
     def _report_watch_failure(self, what: str, error: Exception) -> None:
         """Say on standard error, once per kind of failure, that the manuscript watch could not measure `what`. The
-        summaries then measure for themselves, as they do without a watch (limn.builds.artifacts.shown_src_mtime)."""
+        summaries then measure for themselves, as they do without a watch (limn.builds.source_mtime_store.shown_src_mtime)."""
         self.diagnostics.emit(
             "manuscript watch:%s:%s" % (what, type(error).__name__),
             lambda: "warning: manuscript watch failed for %s: %s: %s" % (what, type(error).__name__, error),
@@ -420,10 +447,11 @@ class BuildRequests:
         """The watch tick for doc, waited for within `wait` seconds: first doc's build lock (an import or redraw the
         watch thread already started finishes first), then, when doc's files changed, the watch's own background
         import of its map and PDF (watch_read, import_figure) or redraw of its view-only PDF
-        (engine.refresh_pdf_doc), until it is done. True when an import or redraw this call started finished within
-        `wait`; False when doc's files are not watched, nothing changed, or a build of doc is still running when the
-        wait is over - that build goes on by itself and nothing is cancelled. An agent's close calls this through the
-        sync service so the author's notice comes after the new pages (docs/handbook/api.md §닫을 때 사유 남기기)."""
+        (pdf_document_service.refresh_pdf_doc), until it is done. True when an import or redraw this call started
+        finished within `wait`; False when doc's files are not watched, nothing changed, or a build of doc is still
+        running when the wait is over - that build goes on by itself and nothing is cancelled. An agent's close calls
+        this through the sync service so the author's notice comes after the new pages (docs/handbook/api.md §닫을 때 사유
+        남기기)."""
         deadline = time.monotonic() + wait
 
         def free() -> bool:
@@ -439,7 +467,7 @@ class BuildRequests:
             ready = self.watch_read(doc, first=False, wait=max(0.0, deadline - time.monotonic()))
             started = ready is not None and not isinstance(self.import_figure(doc, ready, wait=False), BuildBusy)
         else:
-            started = engine.refresh_pdf_doc(doc, self.build_async)
+            started = pdf_document_service.refresh_pdf_doc(doc, self.build_async)
         return started and free()
 
     def refresh_watched(self, doc: Doc) -> bool:
@@ -450,8 +478,8 @@ class BuildRequests:
         and settles a deferral under the lock (watch_read), so a build cannot start, write and fail in the middle of
         that read; the import then checks again under the lock that the pair is still the one to import (import_figure):
         what a failed command left is never imported. A view-only PDF re-renders when its file changed
-        (engine.refresh_pdf_doc). True when a build started; False for a document whose files are not watched, or a
-        figure document that is building."""
+        (pdf_document_service.refresh_pdf_doc). True when a build started; False for a document whose files are not
+        watched, or a figure document that is building."""
         if not doc.watches_files:
             return False
         if doc.has_element_map:
@@ -459,4 +487,4 @@ class BuildRequests:
                 return False
             ready = self.watch_read(doc, first=False)
             return ready is not None and isinstance(self.import_figure(doc, ready, wait=False), BuildStarted)
-        return engine.refresh_pdf_doc(doc, self.build_async)
+        return pdf_document_service.refresh_pdf_doc(doc, self.build_async)

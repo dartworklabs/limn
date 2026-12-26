@@ -14,7 +14,7 @@ import shutil
 from unittest import mock
 
 from limn.platform.git import run_git
-from limn.revisions import core as revisions
+from limn.revisions import window_service
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -135,7 +135,7 @@ class MarkdownHistory(AccessBase):
         self.git("commit", "--quiet", "-F", str(message))
         self.md.write_text("after\n", encoding="utf-8")
         self.commit("after", ".")
-        with mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+        with mock.patch.object(window_service, "HISTORY_ROWS_MAX", 6000):
             self.assertEqual(self.subjects("nt"), ["after", "가" * 180, *expected])
 
     def test_a_message_git_does_not_cut_costs_the_texts_and_no_row(self):
@@ -146,7 +146,7 @@ class MarkdownHistory(AccessBase):
             self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given
             self.md.write_text("%d\n" % len(message), encoding="utf-8")
             self.commit(message, ".")
-            with self.subTest(length=len(message)), mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+            with self.subTest(length=len(message)), mock.patch.object(window_service, "HISTORY_ROWS_MAX", 6000):
                 code, body = self.call("GET", "/api/revisions?doc=nt")
                 self.assertEqual(code, 200, body)
                 listed = self.git("log", "--format=%H %cI", "--", "plan.md").splitlines()

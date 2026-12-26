@@ -48,7 +48,7 @@ SyncTeX로, Typst라면 컴파일러의 배치 정보로 찾습니다. 한글과
 
 TeX 대신 [Docker](https://docs.docker.com/get-started/get-docker/)만 있어도 됩니다. 이때는 아래의 TeX와 Poppler 설치를
 건너뜁니다. `limn serve`는 `latexmk`를 찾지 못하면 TeX를 컨테이너에서 실행합니다. 처음에는 이미지를 만드느라 몇 분이
-걸리고(회선이 느리면 더 걸립니다) 디스크를 1.3 GB쯤 씁니다. 다음부터는 만들어 둔 이미지를 씁니다.
+걸리고(회선이 느리면 더 걸립니다) 디스크를 1.4 GB쯤 씁니다. 다음부터는 만들어 둔 이미지를 씁니다.
 원본 없이 PDF만 열 때도 Poppler 대신 Docker를 쓸 수 있습니다. 이때 만드는 이미지는 0.7 GB쯤입니다.
 
 ### macOS
@@ -73,10 +73,14 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 이 패키지들은 `pdflatex`로 빌드합니다. 원고가 다른 엔진을 쓰면 그 엔진도 설치합니다. 설치가 끝나면 셸이 `uv`를 찾도록
 새 터미널을 엽니다.
 
+Limn을 실제로 써 본 가장 오래된 시스템은 Ubuntu 20.04와 Debian 11입니다. 배포판에 들어 있는 Git 2.25, Poppler 0.86,
+latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 패키지는
+[운영 문서](docs/handbook/operations.md#요구-환경)에 있습니다.
+
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.2
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.3
 limn version
 ```
 
@@ -84,7 +88,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.2
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.3
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -120,9 +124,6 @@ Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마�
 지정한 소유자 중 한 명이 승인하면 이 계정에서 실행 중인 관리 서버를 함께 업데이트하고 재시작합니다.
 다시 지정하면 전체 명단을 교체합니다. 모두의 허가를 철회하려면 `limn auto-update deny-viewer`를 실행합니다.
 
-프록시와 포트 번호를 공유한다면 먼저 `limn update --ref v0.4.82`로 한 번 갱신하세요.
-자동 업데이트는 에이전트 토큰 없이 각 서버의 실행 버전만 확인합니다.
-
 ## 서버 하나 띄우기
 
 어느 파일이 메인인지, 무엇이 없는지 모르겠다면 원고 폴더에서 `limn doctor`를 실행하세요. 바꾸는 것은 없습니다. 문서를
@@ -141,6 +142,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **주소를 엽니다.** 터미널은 열어 둡니다. `address` 옆의 주소를 브라우저에서 열고 PDF가 뜰 때까지 기다립니다.
+   Safari 17.4(iOS 17.4), Chrome·Edge 119, Firefox 122나 그보다 새 브라우저를 쓰세요. 더 옛 브라우저에서는 쪽이
+   흐린 채 남고 검색이 아무것도 찾지 못합니다.
 
    <img src="docs/assets/walkthrough/terminal.ko.png" width="376" alt="limn serve를 실행한 터미널에서 address 옆의 주소에 테두리를 둘렀습니다.">
 
@@ -233,7 +236,7 @@ limn serve --manuscript . --auth local \
 | 상위 폴더의 파일도 읽는 하위 폴더 원고 | `--doc 'main=Manuscript:.::paper/main.tex'`로 원고 폴더 전체를 빌드에 포함합니다. |
 | 노트나 코드 | `--doc 'notes=Notes:notes.md'`는 Markdown을 화면에 그립니다. `--doc 'code=Code:plot.py'`는 원문을 줄 단위로 보여 줍니다. 두 경우 모두 핀은 해당 파일의 줄을 가리킵니다. |
 | 원본 소스가 없는 PDF | `--doc 'review=Review:review.pdf'`로 보기 전용 탭을 엽니다. |
-| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
+| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 처음에 쓸 코드는 [안내](skills/limn/references/figure-map.md)(영어)에 있습니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
 
 ### 판정 버튼 두기
 
@@ -332,7 +335,7 @@ mkdir -p "$base" &&
 
 **`--allow`를 쓰지 않으면 이 컴퓨터에 접속할 수 있는 테일넷 사용자는 누구나 공동 작업에 참여할 수 있습니다.**
 `--allow`는 목록에 적은 로그인만 들어오게 합니다. `--members-only`는 `limn member list`에 나오는 사람,
-곧 `limn member add`로 등록한 사람과 두 옵션 없이 열려 있던 검토에 들어온 적이 있는 사람을 들어오게 합니다.
+곧 `limn member add`로 등록한 사람과 두 옵션 없이 열려 있던 검토에 핀이나 답글을 남긴 사람을 들어오게 합니다.
 두 옵션을 함께 쓰면 어느 한쪽 목록에만 있어도 들어올 수 있습니다. 사람마다 역할이 있습니다.
 
 | 역할 | 할 수 있는 일 |

@@ -3,7 +3,7 @@
 A light poll asks every LaTeX document of the run for its manuscript mtime, and measuring one walks its build root: a
 listing per folder and a stat per file, each of which gives the interpreter up to whichever thread is computing. So the
 walk is taken off the request: a watch measures the documents a summary asked about, and a summary answers what the
-watch keeps (limn.builds.artifacts.shown_src_mtime, watch_src_mtime; docs/handbook/build-sync.md §원고 변화 감지).
+watch keeps (limn.builds.source_mtime_store.shown_src_mtime, watch_src_mtime; docs/handbook/build-sync.md §원고 변화 감지).
 
 Work is counted, never timed (docs/handbook/verification.md §불안정한 테스트): the file-system builtins one call made.
 The order of two threads is fixed by a lock the test holds or by an event raised inside the walk, never by sleeping.
@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from limn.builds import artifacts
+from limn.builds import freshness_queries, source_list_queries, source_mtime_store
 from limn.builds.service import BuildRequests
 from limn.platform.diagnostics import BoundedDiagnostics
 from limn.runtime.documents import ApartPaths, Doc, RunPaths
@@ -174,7 +174,7 @@ class OneMeasurementAtATime(Manuscript):
         self.doc.mcache_measuring = Contended(waiting.set)
         self.doc.mcache_measuring.acquire()  # "another measurement is running"
         with self.frozen():
-            thread, box = self.in_thread(lambda: artifacts.src_mtime(self.doc, self.state))
+            thread, box = self.in_thread(lambda: source_mtime_store.src_mtime(self.doc, self.state))
             self.assertTrue(waiting.wait(10))
             self.doc.mcache[0], self.doc.mcache[1], self.doc.mcache[2] = (str(self.src), None), 123.0, time.time()
             self.doc.mcache_measuring.release()
@@ -187,7 +187,7 @@ class OneMeasurementAtATime(Manuscript):
         waiting = threading.Event()
         self.doc.mcache_measuring = Contended(waiting.set)
         self.doc.mcache_measuring.acquire()
-        thread, box = self.in_thread(lambda: artifacts.src_mtime(self.doc, self.state, force=True))
+        thread, box = self.in_thread(lambda: source_mtime_store.src_mtime(self.doc, self.state, force=True))
         self.assertTrue(waiting.wait(10))
         self.doc.mcache[0], self.doc.mcache[1], self.doc.mcache[2] = (str(self.src), None), 123.0, time.time()
         self.doc.mcache_measuring.release()
@@ -199,7 +199,7 @@ class OneMeasurementAtATime(Manuscript):
     def test_a_measurement_that_started_first_cannot_overwrite_a_later_one(self):
         """A measurement walked the tree before an edit and is still on its way to storing; a forced measurement
         starts after the edit. What the memo holds in the end is the later measurement's value."""
-        real = artifacts.iter_sources
+        real = source_list_queries.iter_sources
         walked, release, first = threading.Event(), threading.Event(), []
 
         def held(*args, **kwargs):
@@ -211,12 +211,12 @@ class OneMeasurementAtATime(Manuscript):
                 release.wait(10)
 
         self.doc.mcache_measuring = Contended(release.set)  # a second measurer that has to wait lets the first go on
-        with mock.patch.object(artifacts, "iter_sources", held):
-            early = threading.Thread(target=lambda: artifacts.src_mtime(self.doc, self.state))
+        with mock.patch.object(source_mtime_store, "iter_sources", held):
+            early = threading.Thread(target=lambda: source_mtime_store.src_mtime(self.doc, self.state))
             early.start()
             self.assertTrue(walked.wait(10))
             newer = self.edit()
-            late = threading.Thread(target=lambda: artifacts.src_mtime(self.doc, self.state, force=True))
+            late = threading.Thread(target=lambda: source_mtime_store.src_mtime(self.doc, self.state, force=True))
             late.start()
             late.join(10)
             release.set()
@@ -232,10 +232,10 @@ class OneMeasurementAtATime(Manuscript):
             raise AssertionError("a memo hit waited for the measurement lock")
 
         with self.frozen():
-            first = artifacts.src_mtime(self.doc, self.state)
+            first = source_mtime_store.src_mtime(self.doc, self.state)
             self.doc.mcache_measuring = Contended(fail)
             self.doc.mcache_measuring.acquire()
-            self.assertEqual(artifacts.src_mtime(self.doc, self.state), first)
+            self.assertEqual(source_mtime_store.src_mtime(self.doc, self.state), first)
 
 
 NEVER = float("-inf")
@@ -258,11 +258,11 @@ class Watched(Manuscript):
 
     def read(self, doc: Doc | None = None) -> float:
         """The manuscript mtime as a document summary asks for it."""
-        return artifacts.shown_src_mtime(doc or self.doc, self.state)
+        return source_mtime_store.shown_src_mtime(doc or self.doc, self.state)
 
     def turn(self, doc: Doc | None = None) -> bool:
         """The manuscript watch's turn for one document; True when it measured."""
-        return artifacts.watch_src_mtime(doc or self.doc, self.state)
+        return source_mtime_store.watch_src_mtime(doc or self.doc, self.state)
 
     def watched_at(self, seconds: float, doc: Doc | None = None) -> None:
         """A summary asks at `seconds` and the watch then measures, so the watch keeps the document from then on."""
@@ -296,7 +296,7 @@ class Watched(Manuscript):
         (doc.dir / B2).mkdir()
         (doc.dir / B2 / "main.fls").write_text("INPUT ./figs/a.pdf\n", encoding="utf-8")
         (doc.dir / "pages.cur").write_text(B2, encoding="utf-8")
-        artifacts.expire_src_mtime(doc)
+        source_mtime_store.expire_src_mtime(doc)
 
 
 class SummaryReadsTheWatch(Watched):
@@ -365,7 +365,7 @@ class SummaryReadsTheWatch(Watched):
     def test_a_page_swap_forgets_what_the_watch_measured(self):
         """After a build swapped the page pointer, the value the watch measured before it is not answered."""
         self.watched_at(100)
-        artifacts.expire_src_mtime(self.doc)
+        source_mtime_store.expire_src_mtime(self.doc)
         with self.at(100.5):
             self.assertGreaterEqual(walk_calls(self.read), 1)
 
@@ -386,7 +386,7 @@ class SummaryReadsTheWatch(Watched):
         self.watched_at(100)
         newer = self.edit()
         with self.at(101):
-            self.assertEqual(artifacts.src_mtime(self.doc, self.state, force=True), newer)
+            self.assertEqual(source_mtime_store.src_mtime(self.doc, self.state, force=True), newer)
             forget_memo_age(self.doc)
             self.assertEqual(self.read(), newer)
 
@@ -398,7 +398,7 @@ class SummaryReadsTheWatch(Watched):
         (self.doc.dir / "built_src_mtime.txt").write_text("%f" % self.old, encoding="utf-8")
         self.watched_at(100)
         with self.at(105):
-            self.assertGreaterEqual(walk_calls(lambda: artifacts.source_newer(self.doc, self.state, B1)), 1)
+            self.assertGreaterEqual(walk_calls(lambda: freshness_queries.source_newer(self.doc, self.state, B1)), 1)
 
     def test_a_named_measurement_in_the_memo_is_not_answered_as_the_build_on_screen(self):
         """A pick measured a document that sets files apart against a build by name, which takes the memo's one cell.
@@ -408,7 +408,7 @@ class SummaryReadsTheWatch(Watched):
         self.swap_to_a_build_that_read_the_figure(doc)
         self.watched_at(101, doc)
         with self.at(102):
-            self.assertEqual(artifacts.src_mtime(doc, self.state, force=True, build=B1), self.old)
+            self.assertEqual(source_mtime_store.src_mtime(doc, self.state, force=True, build=B1), self.old)
             forget_memo_age(doc)
             self.assertEqual(self.read(doc), self.figure_time)
 
@@ -480,7 +480,9 @@ class WatchTurn(Watched):
         with self.at(100):
             self.read()
         forget_memo_age(self.doc)
-        self.doc.hook = lambda: artifacts.expire_src_mtime(self.doc)  # a page swap lands inside the measurement
+        self.doc.hook = lambda: source_mtime_store.expire_src_mtime(
+            self.doc
+        )  # a page swap lands inside the measurement
         with self.at(101):
             self.assertTrue(self.turn())
         self.assertEqual((self.doc.mcache_watched, self.doc.mcache[2]), (NEVER, 0.0))
@@ -594,7 +596,7 @@ class WatchLoop(Watched):
             path.write_text("x\n", encoding="utf-8")
             os.utime(path, (self.old + 10 * rank, self.old + 10 * rank))
             with self.subTest(newest=name):
-                want = [artifacts.src_mtime(doc, self.state, force=True) for doc in docs]
+                want = [source_mtime_store.src_mtime(doc, self.state, force=True) for doc in docs]
                 with self.at(100):
                     for doc in docs:
                         doc.mcache[0], doc.mcache[2], doc.mcache_asked = None, 0.0, 100
@@ -609,17 +611,17 @@ class WatchLoop(Watched):
         leaves that newer answer. One dated in the future, by a clock set back since, is measured again."""
         first, second, _third = self.twins()
         began = time.time()
-        listings = {self.src: artifacts.list_sources(self.src, self.state, began)}
+        listings = {self.src: source_list_queries.list_sources(self.src, self.state, began)}
         newest = self.old + 500
         for dated, want in ((began + 1, 777.0), (began + 9000, newest)):
             with self.subTest(dated=dated - began), self.at(100):
                 os.utime(first.main, (newest, newest))
                 os.utime(second.main, (newest, newest))
-                listings[self.src] = artifacts.list_sources(self.src, self.state, began)
+                listings[self.src] = source_list_queries.list_sources(self.src, self.state, began)
                 second.mcache_asked = 100
                 second.mcache[:] = [(str(self.src), None), 777.0, dated]
                 self.clock.wall_at = began + 2
-                artifacts.watch_src_mtime(second, self.state, listings)
+                source_mtime_store.watch_src_mtime(second, self.state, listings)
                 self.clock.wall_at = None
                 self.assertEqual(second.mcache[1], want)
 

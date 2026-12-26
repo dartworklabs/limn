@@ -44,7 +44,7 @@ EVENTS_KEEP = 5000  # number of recent events kept in events.jsonl. seq only inc
 # `cleared` and `purged` are written by the Trash service directly and are never notified.
 NOTIFY_TYPES: tuple[EventType, ...] = get_args(EventType)
 EVENTS_SINCE_MAX = 20
-EXCERPT_CHARS = 140  # a notice's excerpt, on one line (limn.pins.location.mapping.flat)
+EXCERPT_CHARS = 140  # a notice's excerpt, on one line (limn.platform.text.flat)
 
 
 # ---------------------------------------------------------------- Pure: building and picking notices

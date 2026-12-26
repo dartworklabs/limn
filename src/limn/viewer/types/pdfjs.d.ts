@@ -22,12 +22,14 @@ interface PdfWorkerOptions {
 }
 
 // What getDocument is given: the bytes of the PDF, with the three features the viewer turns off (eval for fonts, the
-// WebAssembly decoders, XFA forms).
+// WebAssembly decoders, XFA forms), and whether its worker may decode pictures with the browser's ImageDecoder
+// (pdf/flow-open.ts HAS_SOUND_DECODER).
 interface PdfDocumentSource {
   data: Uint8Array;
   isEvalSupported: boolean;
   useWasm: boolean;
   enableXfa: boolean;
+  isImageDecoderSupported: boolean;
 }
 
 // The load of a document (PDFDocumentLoadingTask): its promise, and destroy(), which also frees the worker's side of an

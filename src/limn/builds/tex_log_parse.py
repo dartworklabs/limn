@@ -7,8 +7,8 @@ latexmk runs TeX with -file-line-error, so an error begins with the file and the
                     word.
 
 One that TeX meets with no file open, or that LaTeX only prints, still begins with "! ". The lines are the log's own:
-the build has TeX break none of them (limn.builds.engine.latexmk_env). Where in the manuscript the mistake itself is, is
-for limn.builds.mistake_parse.
+the build has TeX break none of them (limn.builds.latexmk_service.latexmk_env). Where in the manuscript the mistake
+itself is, is for limn.builds.mistake_parse.
 """
 
 import re

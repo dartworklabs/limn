@@ -343,8 +343,20 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
+      # The suite runs on 3.10 and 3.12. A module that another version cannot load would stop every server there.
+      - name: Load every module on each supported Python
+        run: |
+          for python in 3.10 3.11 3.12 3.13 3.14; do
+            uv run --no-project --python "$python" python -W error tools/check_imports.py
+          done
       - name: Install as a uv tool from the checkout
         run: uv tool install .
+      # The trial `limn update` makes of a release before it installs it, so that no release can stop the servers it replaces.
+      - name: Serve a document with the installed version
+        run: |
+          "$(uv tool dir)/dartwork-limn/bin/python" -I -c 'import sys
+          from limn.administration.update_trial_service import main
+          sys.exit(main(sys.argv[1:]))' "$(command -v uv)" "$PWD"
       - name: Smoke-test the installed command
         run: |
           limn version
@@ -399,7 +411,7 @@ jobs:
               APP_NAME = 'Limn'
               def viewer(self): return v
           class Request:
-              path = '/viewer.js'
+              path, query = '/viewer.js', {}
           reply = routes.get(Request(), App())
           assert reply.code == 200 and reply.body == v.script.encode() and reply.ctype.startswith('text/javascript')
           print('viewer script served without node:', len(reply.body), 'bytes, key', key)

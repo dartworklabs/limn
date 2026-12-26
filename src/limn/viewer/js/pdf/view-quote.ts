@@ -110,13 +110,17 @@ function dragPage(number: number): PageRead | null {
 // A tab draft can arrive before the PDF worker has opened the document. Restore on
 // that page's first draw, without polling or holding onto a discarded page.
 const waitingDrafts = new WeakMap<HTMLElement, () => void>();
+// Whether a page has come up, drawn or as the server's picture (view-draw.ts pageIsUp).
+function isPageUp(host: HTMLElement) {
+  return host.classList.contains('drawn') || host.classList.contains('pictured');
+}
 function restoreDrag(host: HTMLElement, selection: PagePick, downhill: boolean, after: () => void) {
   const resume = () => {
     void prepareDrag(selection, downhill, true).then(() => {
       if (dragChoice(selection)) after();
     });
   };
-  if (host.classList.contains('drawn')) resume();
+  if (isPageUp(host)) resume();
   else {
     waitingDrafts.set(host, resume);
     host.dataset.quotePending = '1';
@@ -273,7 +277,7 @@ function measuredPage(number: number) {
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
   if (page) return page;
   const host = document.getElementById('p' + number);
-  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  if (host && isPageUp(host)) readMarkedPage(number);
   else if (host) host.dataset.quotePending = '1';
   return null;
 }

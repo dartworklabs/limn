@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from limn.pins.listing import projection as view
-from limn.pins.location.position import EstContext
+from limn.pins.location.estimation import EstContext
 from limn.pins.model import Pin, PinNotFound, Record
 from limn.pins.needs import BoxesFor, FollowElement
 from limn.pins.retention import expires_ts, unexpired, without_live_shadows

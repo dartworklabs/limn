@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ from limn.platform.files import executable_in_tree, listed_path, read_below, res
 from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
 from limn.platform.paragraphs import read_paragraphs
+from limn.platform.tex_names import main_name_fault
+from limn.platform.text import is_utf8
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -32,7 +35,7 @@ from limn.runtime.documents import (
     kind_has_element_map,
     name_suffix,
 )
-from limn.runtime.startup import APP_NAME, StartupRefused
+from limn.runtime.startup import APP_NAME, StartupRefused, name_refusal
 
 # ---------------------------------------------------------------- document selection (§Multiple documents)
 
@@ -81,6 +84,14 @@ class DocNameEmpty:
 @dataclass(frozen=True)
 class DocNameTooLong:
     """The display name (whitespace collapsed) is longer than DOC_NAME_MAX characters."""
+
+    key: str
+    name: str
+
+
+@dataclass(frozen=True)
+class DocNameNotText:
+    """The display name is not valid UTF-8, so no JSON answer can hold it."""
 
     key: str
     name: str
@@ -214,6 +225,7 @@ DocSpecRefusal: TypeAlias = (
     | DocNameUnseparated
     | DocNameEmpty
     | DocNameTooLong
+    | DocNameNotText
     | DocPathEmpty
     | DocOutsideManuscript
     | DocExtendedMalformed
@@ -300,10 +312,16 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         return DocNameEmpty(key)
     if len(name) > DOC_NAME_MAX:
         return DocNameTooLong(key, name)
-    path = path.strip()
-    if not path:
+    if not is_utf8(name):
+        return DocNameNotText(key, name)
+    if not path.strip():
         return DocPathEmpty(key)
     ms = ms.resolve()
+
+    def written(text: str, folder: Path) -> str:
+        """The path in text: as it is written when a file or a folder of that name is there, else without the white space
+        around it."""
+        return text if text != text.strip() and os.path.lexists(folder / text) else text.strip()
 
     def inside(p: Path, part: Literal["root", "path"]) -> Path | DocOutsideManuscript:
         """p resolved against --manuscript, or the refusal when it lands outside the manuscript tree."""
@@ -317,14 +335,14 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         root_s, main_s = path.split("::", 1)
         if "::" in main_s or not root_s.strip() or not main_s.strip():
             return DocExtendedMalformed(key, path)
-        root = inside(Path(root_s.strip()), "root")
+        root = inside(Path(written(root_s, ms)), "root")
         if isinstance(root, DocOutsideManuscript):
             return root
         if not root.is_dir():
             return DocRootMissing(key, root)
         if (dot := dot_part(root, ms)) is not None:
             return DocDotNamed(key, "root", dot, root)
-        mp = Path(main_s.strip())
+        mp = Path(written(main_s, root))
         if mp.is_absolute():
             return DocMainAbsolute(key, mp)
         try:
@@ -334,7 +352,7 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
             return DocExtendedWrongKind(key, main)
     else:
-        found = inside(Path(path), "path")
+        found = inside(Path(written(path, ms)), "path")
         if isinstance(found, DocOutsideManuscript):
             return found
         main, root = found, found.parent
@@ -380,6 +398,8 @@ def doc_refusal_message(r: DocsRefusal) -> str:
             return "--doc %s: the display name is empty" % key
         case DocNameTooLong(key=key, name=name):
             return "--doc %s: the display name must be %d characters or fewer: %r" % (key, DOC_NAME_MAX, name)
+        case DocNameNotText(key=key, name=name):
+            return "--doc %s: the display name is not valid UTF-8: %r" % (key, name)
         case DocPathEmpty(key=key):
             return "--doc %s: the path is empty" % key
         case DocOutsideManuscript(key=key, part=part, manuscript=ms, path=path):
@@ -872,10 +892,10 @@ def main_refusal(main: str) -> StartupRefused | None:
     return StartupRefused("%s - %s document is served with --doc <key>=<name>:%s" % (MAIN_TAKES, opened, main))
 
 
-def pick_documents(
+def chosen_documents(
     src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
 ) -> RunDocuments | StartupRefused:
-    """The documents of a command line with manuscript folder src (already resolved), or the refusal, in this order: a
+    """The documents a command line with manuscript folder src (already resolved) names, or the refusal, in this order: a
     missing manuscript folder, --doc together with --main, a bad --doc, an unsupported --main suffix, no unique
     detected main, a missing or dot-named main, or a --main outside the manuscript root folder. The run's main file is
     the first --doc document whose kind builds from source, else the first document's.
@@ -928,6 +948,36 @@ def pick_documents(
             [DocSpec(key=DEFAULT_DOC_KEY, name="본문", kind="typst", src=src, main=main_file)], main_file
         )
     return RunDocuments(None, main_file)
+
+
+def pick_documents(
+    src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
+) -> RunDocuments | StartupRefused:
+    """The documents of a command line with manuscript folder src (already resolved), or the refusal: the one chosen_documents
+    gives, else that of a name no document can be served by - the manuscript folder's or a document's that no answer can
+    tell (startup.name_refusal), or a LaTeX main file's that no build can end with (latex_name_refusal)."""
+    match chosen_documents(src, specs, main, builds):
+        case StartupRefused() as refused:
+            return refused
+        case RunDocuments() as picked:
+            pass
+    other = {doc["key"] for doc in picked.docs or () if doc["kind"] != "tex"}
+    named = [("the manuscript folder", src), *(("document %s" % key, file) for key, file in served_files(picked))]
+    refusals = [name_refusal(what, path) for what, path in named]
+    refusals += [latex_name_refusal(key, file) for key, file in served_files(picked) if key not in other]
+    return next(filter(None, refusals), picked)
+
+
+def latex_name_refusal(key: str, main: Path) -> StartupRefused | None:
+    """The refusal of LaTeX document key whose main file has a name no build can end with (tex_names.main_name_fault), or
+    None. Pure."""
+    fault = main_name_fault(main.name)
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of the main file of document %s %s: %s\nRename it, and start again."
+        % (key, fault, main.name)
+    )
 
 
 def served_files(picked: RunDocuments) -> list[tuple[str, Path]]:

@@ -26,11 +26,11 @@
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`para`·`auto-update`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 읽기만 하는 명령도 받지 않는 인자가 있으면 `unknown argument: <인자>`로 끝난다. `limn status a b`가 `a`만 보여 주고 성공한 것처럼 보이지 않게 하려는 것이다. 없는 명령은 `unknown command: <이름>`과 `limn --help`를 가리키는 한 줄로 2로 끝난다.
 
-모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말을 잡는다.
+모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말과 아래 표에 없는 명령, README·스킬·Handbook이 적은 없는 명령과 옵션을 잡는다.
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -40,6 +40,7 @@
 | `limn stop <이름>` | 유닛만 끄고 비활성화한다. 설정·포트·serve 항목은 남는다 |
 | `limn update [--ref <tag\|branch>] [--from <설치 원본>] [--dry-run] [--force] [--no-restart]` | `limn`을 다시 설치하고 켜져 있던 인스턴스를 재시작한다. 재시작이나 준비 확인이 실패한 인스턴스가 있으면 3으로 끝난다. 아래 '업데이트와 되돌리기' 절, `limn update --help` |
 | `limn auto-update enable` · `disable` · `check` · `status` | 현재 계정의 자동 업데이트를 켜고 끈다. 설치 없이 후보를 확인하거나 예약과 최근 결과를 본다. |
+| `limn auto-update allow-viewer <이름> <인증 방식> <로그인> […]` · `deny-viewer` | 설정 화면에서 업데이트를 승인할 소유자를 정하거나 모두 거둔다 |
 | `limn list` (`ls`) | 인스턴스 표. 이름, 이름표, 로컬 포트, 테일넷 포트, 상태, 열린 핀 수, 문서 수, 원고 폴더를 보여 준다 |
 | `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목(tailscale이 답하지 않거나 답을 읽을 수 없으면 `unknown`), 문서 목록, 상태 폴더와 열린 핀 수, 그 폴더에 탈이 있으면 무엇이 잘못됐고 무엇을 할지([operations.md](operations.md) §백업과 되살리기), 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
@@ -59,6 +60,10 @@
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
 | `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
+| `limn para show`·`set`·`insert`·`delete`·`setup …` | HWP·Word 문서의 문단을 읽고 고친다([operations.md](operations.md) §문단 고치기) |
+| `limn serve` · `limn demo` | 원고 하나나 예제를 터미널에서 연다([operations.md](operations.md) §실행 인자) |
+| `limn migrate [--dry-run] [<이름> …]` | 예전 이름으로 설치한 인스턴스의 설정을 옮긴다. 옛 파일은 지우지 않는다 |
+| `limn version` | 설치된 판을 출력한다 |
 
 명령은 0으로 끝나면 된 것, 1이면 하지 못한 것(없는 인스턴스, 쓸 수 없는 폴더 등), 2면 명령줄을 잘못 쓴 것이다(모르는 인자나 하위 명령, 빠진 이름, 값이 없는 옵션). 이유는 stderr의 `limn: …` 줄에 나온다. 잘못된 인자를 1로 답하는 `limn update`([종료 코드](#종료-코드))와 78로 끝나는 `limn run`·`limn serve`의 담당 충돌처럼 따로 정한 명령은 그 절을 따른다.
 
@@ -70,7 +75,7 @@
 
 > **주의**
 >
-> 설정 파일은 **셸로 source하지 않는다.** 설정 한 줄이 코드가 되면 안 되기 때문이다. 그러니 값에 셸 문법을 쓰지 않는다. 따옴표, 역슬래시, `$`, 백틱, 줄바꿈은 `limn add`가 거부한다.
+> 설정 파일은 **셸로 source하지 않는다.** 설정 한 줄이 코드가 되면 안 되기 때문이다. 그러니 값에 셸 문법을 쓰지 않는다. 따옴표, 역슬래시, `$`, 백틱, 줄을 끝내는 문자, UTF-8이 아닌 바이트는 `limn add`가 거부한다. 뒤의 둘은 서버도 이름에 받지 않는다([domain.md](domain.md) §파일 이름을 가리는 법).
 
 설정 파일과 유닛은 옆에 새로 써서 디스크까지 내린 뒤 제자리로 옮긴다. 디스크가 가득 차거나 전원이 끊겨도 옛 파일이나 새 파일 가운데 하나가 온전히 남는다.
 
@@ -118,7 +123,7 @@
 | --- | --- |
 | 문서 | 폴더 맨 위에서 `\documentclass`가 있는 `.tex`, `.typ` 순으로 찾고, 없으면 하위 폴더에서 찾는다. 그래도 없으면 그림의 요소 지도, HWP·Word, PDF, Markdown 순이다. HWP·Word 파일과 이름이 같은 PDF는 그 파일을 내보낸 것으로 보고 넘기고, 이름이 다른 PDF는 함께 보인다. 문서를 여는 동안 Word와 LibreOffice가 옆에 두는 잠금 파일(`~$…`, `.~lock.…#`)은 세지 않고, 그 파일을 직접 주면 잠금 파일이라고 말하며 옆의 문서를 댄다. 후보가 여럿이면 `main`이라는 이름이 하나뿐일 때만 그것을 고르고 나머지도 함께 보인다. 아니면 목록을 보이고 사람이 고르게 한다. 절 파일을 주면 그 파일을 읽는 메인을 위쪽 폴더에서 찾는다 |
 | 원고 폴더 | 메인의 폴더다. 원고가 `../`로 위 폴더의 파일을 읽으면 그 파일까지 담는 폴더로 넓힌다. 저장소 뿌리보다 위로는 넓히지 않는다. 홈 폴더와 그 위는 원고 폴더로 쓰지 않는다. 메인이 홈 폴더에 바로 있거나 홈 자체가 저장소여도 같다. 빌드마다 그 폴더를 복사하기 때문이다. 이때는 파일을 옮기라고 말한다 |
-| 이름 | 서버나 `limn add`가 받지 않는 이름(점이나 `-`로 시작, `::`, 설정 파일에 쓸 수 없는 따옴표·`$`·`;`)이면 명령을 내지 않고 바꾸라고 말한다 |
+| 이름 | 서버나 `limn add`가 받지 않는 이름(점이나 `-`로 시작, `::`, 설정 파일에 쓸 수 없는 따옴표·`$`·`;`, 줄을 끝내는 문자, UTF-8이 아닌 바이트, LaTeX 메인의 백틱이나 너무 긴 이름)이면 명령을 내지 않고 바꾸라고 말한다 |
 | 이미 열려 있는지 | 이 계정의 인스턴스 설정, 손으로 띄운 이 계정의 서버(루프백 18300–18399), 저장소의 `.limn/claims.json`을 본다. 하나라도 있으면 새 서버를 권하지 않는다. 핀이 둘로 갈라지기 때문이다. `.limn/claims.json`을 읽을 수 없으면 누가 맡았는지 알 수 없으므로 그 파일부터 고치라고 말한다 |
 | 도구 | 그 문서 종류가 쓰는 것만 본다. TeX이 없거나 HWP·Word 문서를 그리는 도구가 하나라도 없고 Docker가 답하면 컨테이너로 여는 길을 알린다([build-sync.md](build-sync.md) §컨테이너의 TeX, §HWP·Word 문서). Poppler만 드는 문서도 같다. Docker가 이 계정을 거절하면 권한을 주는 길을 알린다. 서비스로 뜨는 서버는 이미지를 만들지 않으므로, 이미지가 없으면 `limn add` 앞에 할 명령을 함께 보인다. HWP·Word는 `limn para setup`, LaTeX은 `limn serve` 한 번이다 |
 | 핀 폴더 | `limn serve`는 상태 폴더의 이름을 원고 폴더에서 만든다. 그래서 한 폴더의 두 문서를 차례로 띄우면 서로의 핀이 보인다. 그 폴더에 다른 문서의 핀만 있거나 다른 서버가 그 폴더를 쓰면, 명령에 `--state-dir`로 따로 쓸 폴더를 넣고 그 까닭을 적는다. 누구의 핀인지는 아래 '핀 폴더의 주인'대로 가린다 |
@@ -389,7 +394,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 - `MAIN` 파일(링크를 따라간 실제 파일)과 `DOCS` 의 경로·`::` 빌드 루트가 원고 폴더 기준으로 점으로 시작하는 이름 아래가 아니다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)).
 - `PORT`가 1024–65535 안의 값이다. 비어 있어도 자동으로 고르지 않는다.
 - `ACCENT`가 `#rrggbb` 형식이다.
-- 접근 설정 키가 위 '접근 설정 키 (v0.2)' 표의 규칙을 지킨다. 예를 들어 loopback이 아닌 `BIND`에는 `AUTH=trusted-proxy`가 있고, `AGENT_LOOPBACK=1`은 `tailscale` 방식과 loopback `BIND`에서만 쓴다. `TAILNET_AGENT=1`도 같은 조건에 `AGENT_LOOPBACK=0`이 아니어야 한다.
+- 접근 설정 키가 위 '접근 설정 키' 표의 규칙을 지킨다. 예를 들어 loopback이 아닌 `BIND`에는 `AUTH=trusted-proxy`가 있고, `AGENT_LOOPBACK=1`은 `tailscale` 방식과 loopback `BIND`에서만 쓴다. `TAILNET_AGENT=1`도 같은 조건에 `AGENT_LOOPBACK=0`이 아니어야 한다.
 
 ### 점 파일 메인을 쓰던 설정
 
@@ -417,9 +422,10 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 `limn update`는 다음 순서로 돈다.
 
 1. `--ref`가 없으면 원격에서 가장 높은 `v*` 태그를 읽는다. 정식 판(`v1.0.0`)은 그 판의 후보(`v1.0.0-rc1`)보다 높다.
-2. `uv tool install --force git+https://github.com/dartworklabs/limn@<ref>`를 실행한다. `LIMN_REPO`로 원본을, `LIMN_UV`로 쓸 `uv`를 바꾼다. SSH로 받으려면 `LIMN_REPO=git+ssh://git@github.com/dartworklabs/limn`을 준다.
-3. 유닛 템플릿을 다시 쓴다.
-4. 업데이트 직전에 켜져 있던(active) `limn@*` 인스턴스를 모두 재시작하고, 인스턴스마다 HTTP 200을 기다린다. 한 인스턴스가 실패해도 나머지를 끝까지 처리한 뒤 결과를 종합한다.
+2. 그 판을 `~/.cache/limn` 아래 임시 환경에 따로 설치하고, 한 줄짜리 Markdown 문서로 서버를 한 번 띄워 `/api/version`이 그 판으로 답하는지 본다([`update_trial_service.py`](../../src/limn/administration/update_trial_service.py)). 답하지 않으면 아무것도 설치하지 않는다.
+3. `uv tool install --force git+https://github.com/dartworklabs/limn@<ref>`를 실행한다. `LIMN_REPO`로 원본을, `LIMN_UV`로 쓸 `uv`를 바꾼다. SSH로 받으려면 `LIMN_REPO=git+ssh://git@github.com/dartworklabs/limn`을 준다.
+4. 유닛 템플릿을 다시 쓴다.
+5. 업데이트 직전에 켜져 있던(active) `limn@*` 인스턴스를 모두 재시작하고, 인스턴스마다 HTTP 200과 새 판의 답을 기다린다. 한 인스턴스가 실패해도 나머지를 끝까지 처리한 뒤 결과를 종합한다.
 
 설치하는 동안 도는 서버는 그대로이고, 재시작할 때 새 판으로 바뀐다. **상태 폴더는 건드리지 않는다.**
 
@@ -430,11 +436,15 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 - `--ref`와 `--from`은 함께 쓰지 않는다.
 - 이미 그 태그가 설치돼 있으면(`--ref`가 설치된 판과 같거나, `--ref`가 없을 때 가장 높은 태그가 설치된 판일 때) `already vX — not reinstalling`을 찍고 **설치도 재시작도 하지 않은 채 0으로 끝난다.** 이미 돌고 있는 서버는 메모리에 올린 판 그대로이므로, 앞선 `--no-restart` 업데이트, 재시작 전에 끊긴 업데이트, 실패한 재시작으로 옛 판에 남은 인스턴스도 이 길로는 바뀌지 않는다. 대신 켜진 인스턴스에 실행 중인 판을 물어, 다른 판이면 `<이름> still runs limn <판>`이라고 경고한다. 답하지 않는 서버는 이름을 대지 않는다. `--force`를 주면 다시 설치하고 재시작한다. `--from`에는 이 검사가 없다.
 - 재시작하는 것은 업데이트 직전에 켜져 있던 인스턴스뿐이다. 꺼진 인스턴스는 꺼진 채로 두며, `limn start`로 켤 때 새 판으로 뜬다.
+- **시험 기동은 계정의 것을 쓰지 않는다.** 임시 홈 폴더와 루프백의 빈 포트를 쓰고, 환경 변수는 `PATH`와 언어 설정만 넘긴다. 계정의 설정·상태·스킬 폴더, systemd 알림 주소, 토큰은 새 판이 보지 못한다. 문서가 Markdown인 까닭은 LaTeX 문서면 답하기 전에 빌드하기 때문이다. 그러면 TeX가 없는 머신은 멀쩡한 판을 거절하고, Docker로 빌드하는 머신은 이미지부터 만든다. Markdown을 모르는 판(`v0.4.48` 이전)으로 되돌릴 때는 `limn version`만 본다. 설치는 되지만 서버가 뜨지 않는 판이 켜진 서버를 차례로 모두 내리는 일을 막는다. 한 문서로만 보므로 특정 원고나 빌드에서만 실패하는 판은 걸러 내지 못한다. 그런 인스턴스는 재시작 뒤 3으로 알린다. 임시 환경을 만들지 못하거나 그 자리에서 프로그램을 실행할 수 없으면(`noexec`) 시험 없이 설치로 넘어간다. `--force`는 시험에 실패한 판도 설치한다.
+- **설치를 시작한 뒤에는 터미널이 끊겨도 끝까지 간다.** SSH 접속이 끊기거나 터미널을 닫아도 남은 서버를 재시작한다. Ctrl-C는 멈춘다.
+- 업데이트 직전에 systemd가 되풀이해 다시 띄우던 인스턴스(`activating`)는 재시작 대상이 아니지만 이름을 대고 `limn status`로 확인하라고 알린다.
+- 설치한 `limn` 명령이 돌지 않으면 서버를 하나도 재시작하지 않고 `limn` 없이 되돌리는 `uv` 명령을 알린다.
 - `--no-restart`를 주면 설치만 하고 인스턴스를 재시작하지 않는다.
 - `uv tool`로 설치한 `limn`만 바꾼다. pip 등으로 설치한 패키지(`site-packages`에 있고 `uv-receipt.toml`이 없는 환경)에서는 아무것도 설치하지 않고, 설치한 방법으로 올리라고 알리며 1로 끝난다. `uv`가 옆에 사본을 하나 더 만들어도 돌던 `limn`과 유닛은 옛 패키지를 계속 쓰기 때문이다.
 - 설치가 실패하면 현재 판에 머문다. `limn` 명령까지 사라진 실패라면 그 사실과 다시 설치하는 명령을 알린다. 돌던 서버는 계속 돈다.
 - **중간에 끊긴 업데이트는 다시 실행하면 이어진다.** `uv`는 옛 판의 파일과 그 목록(`RECORD`)을 지운 뒤 새 판을 놓는다. 그 사이에 SSH 접속이 끊기거나 머신이 꺼지면 목록 없는 메타데이터 폴더가 남는다. 이후의 `uv tool install`은 `limn` 명령을 지운 다음 `failed to open file …/RECORD`로 실패한다. 그래서 `limn update`와 자동 업데이트의 설치·복구는 설치 직전에 `uv` 도구 폴더에서 목록 없는 Limn 메타데이터만 치운다([`update_leftovers_service.py`](../../src/limn/administration/update_leftovers_service.py)). `limn` 명령이 이미 없으면 `uv tool uninstall dartwork-limn`을 실행하고 [operations.md](operations.md)의 설치 명령으로 다시 설치한다. 설정과 핀은 그대로다.
-- 한 계정에서 `limn update`는 한 번에 하나만 돈다. 다른 수동 업데이트나 자동 업데이트가 도는 동안에는 아무것도 하지 않고 `another Limn update is running`으로 끝난다. 한쪽이 패키지를 바꾸는 사이에 다른 쪽이 서버를 재시작하지 않게 하기 위해서다. 잠금은 `<설정 폴더>/.update-lock`에 건다. 설정 폴더가 없으면 재시작할 인스턴스도 없으므로 걸지 않는다. 잠금이 없는 파일 시스템이면 경고하고 잠금 없이 업데이트한다. 업데이트가 부른 `git`이나 `uv`가 남긴 데몬(`git credential-cache` 등)은 잠금을 이어받지 않으므로 다음 업데이트를 막지 않는다. `--dry-run`은 잠금 없이 돈다.
+- 한 계정에서 `limn update`는 한 번에 하나만 돈다. 다른 수동 업데이트나 자동 업데이트가 도는 동안에는 아무것도 하지 않고 `another Limn update is running`으로 끝난다. 매시간의 자동 검사가 수동 업데이트와 겹치면 실패로 남기지 않고 다음 검사로 미룬다. 한쪽이 패키지를 바꾸는 사이에 다른 쪽이 서버를 재시작하지 않게 하기 위해서다. 잠금은 `<설정 폴더>/.update-lock`에 건다. 설정 폴더가 없으면 재시작할 인스턴스도 없으므로 걸지 않는다. 잠금이 없는 파일 시스템이면 경고하고 잠금 없이 업데이트한다. 업데이트가 부른 `git`이나 `uv`가 남긴 데몬(`git credential-cache` 등)은 잠금을 이어받지 않으므로 다음 업데이트를 막지 않는다. `--dry-run`은 잠금 없이 돈다.
 
 되돌리기는 이전 태그를 다시 설치하는 것이다. `limn update --ref v<이전 판>`을 실행한다. 업데이트할 때마다 이 명령을 찍어 준다. 수동 업데이트는 별도 앱 사본을 남기지 않는다. 설치된 태그가 곧 판이다. **`--ref`가 지금보다 낮은 정식 판이면 설치하기 전에 그 판이 여기 있는 것을 감당하는지 본다.** 규칙은 [`older_version_service.py`](../../src/limn/administration/older_version_service.py)에 있다. 걸리면 아무것도 설치하지 않고, 인스턴스마다 무엇을 먼저 해야 하는지 알린 뒤 1로 끝난다. `--force`를 주면 알리기만 하고 되돌린다. `--dry-run`도 같은 내용을 보여 준다. 브랜치·커밋·후보 판과 `--from`은 판을 알 수 없어 보지 않는다.
 
@@ -455,16 +465,17 @@ limn auto-update status
 limn auto-update disable
 ```
 
-- `check`는 설치 없이 현재 버전과 후보, 보류 사유를 보여 준다. `enable`은 사용자 유닛 폴더에 `limn-auto-update.service`와 `limn-auto-update.timer`를 등록한다. 매시 정각부터 5분 안에 검사하고 놓친 검사는 사용자 systemd가 다시 실행될 때 보충한다. 등록만으로 원고 서버를 재시작하지 않는다. `status`는 예약과 다음 실행 시각, 최근 결과와 미완료 작업을 보여 준다. `disable`은 이후 예약을 끄며 진행 중인 교체나 복구를 중단하지 않는다.
+- `check`는 설치 없이 현재 버전과 후보, 보류 사유를 보여 준다. `enable`은 사용자 유닛 폴더에 `limn-auto-update.service`와 `limn-auto-update.timer`, `limn-update-recovery.service`를 등록한다. 매시 정각부터 5분 안에 검사하고 놓친 검사는 사용자 systemd가 다시 실행될 때 보충한다. 등록만으로 원고 서버를 재시작하지 않는다. `status`는 예약과 다음 실행 시각, 최근 결과와 미완료 작업을 보여 준다. `disable`은 이후 예약을 끄며 진행 중인 교체나 복구를 중단하지 않는다.
 - 계정 전체가 같은 설치를 쓴다. 실행 중인 관리 인스턴스 중 하나라도 시작, 전체 메타 조회(문서 열기·초안 입력 반영), 허용된 쓰기 요청 뒤 15분이 지나지 않았으면 다음 검사까지 기다린다. 버전 확인과 가벼운 상태·알림 조회는 사용으로 세지 않는다. 그 밖의 읽기는 응답을 보낼 때까지만, 빌드와 비교 작업은 진행 중에 교체를 막는다. 강제 적용 기한은 없다. 기동 중이거나 실패한 유닛, 출처·설정·버전·PID 불일치, 누락되거나 20초가 지난 신호도 교체를 막는다. 교체 직전에 대상과 사용 여부를 다시 읽는다. 그 직후의 새 요청까지 보호하는 무중단 전환은 보장하지 않는다.
-- 공식 GitHub Latest Release에서 현재 버전보다 높은 정식 `vX.Y.Z`만 고른다. 공식 태그가 가리키는 커밋으로 고정하고 현재 설치와 복구용 패키지의 파일을 대조한다. 두 버전 모두 격리한 환경에서 오프라인 설치와 실행을 먼저 확인한다. 출처가 다른 개발 설치는 수동으로 관리한다.
+- 공식 GitHub Latest Release에서 현재 버전보다 높은 정식 `vX.Y.Z`만 고른다. 공식 태그가 가리키는 커밋으로 고정하고 현재 설치와 복구용 패키지의 파일을 대조한다. 두 버전 모두 격리한 환경에서 오프라인 설치와 실행을 먼저 확인하고, 후보는 수동 업데이트와 같은 시험 기동까지 통과해야 한다. 출처가 다른 개발 설치는 수동으로 관리한다.
 - 수동 교체와 같은 계정 잠금을 잡고 원래 실행 중이던 인스턴스만 순서대로 재시작한다. 새 PID와 버전, 해당 프로세스의 루프백 HTTP 200을 확인한다. 401도 실패다. 하나라도 실패하면 이전 설치와 유닛 템플릿을 복원하고 실패로 멈춘 대상을 포함해 원래 실행 목록 전체를 다시 확인한다. 자동 복구를 거친 후보는 건너뛴다. 다음 정식 버전은 다시 검사한다.
 - systemd와의 연결이 잠깐 끊긴 것은 교체 실패로 세지 않는다. `systemctl --user`가 연결이 끊겼거나 받아 주지 않는다고 답하면(`Transport endpoint is not connected`, `Connection refused`, `Connection timed out` 등) 2초, 10초, 30초 뒤에 다시 묻고 네 번째도 실패하면 그 이유와 함께 실패로 끝낸다. 목록·상태 조회와 유닛 다시 읽기는 제한 시간 안에 답이 없을 때도 같다. 재시작은 답만 잃었을 수 있어, 다시 시키기 전에 유닛이 전이를 마치고 새 PID로 떠 있는지 본다. 떠 있으면 다시 시키지 않고 준비 확인으로 넘어간다. 다시 시키기 전에 사용 여부를 또 보지는 않는다. 제한 시간(120초)을 넘긴 재시작도 다시 시키지 않는다. 권한 거절이나 없는 유닛, 실패한 작업처럼 systemd가 답한 오류는 바로 실패다. 복구에도 같은 규칙을 쓴다. 예약이 켜져 있는지 보는 매시간의 첫 조회와 설정 화면이 답을 기다리는 요청의 조회는 다시 묻지 않는다. 앞의 것은 그 회차만 건너뛰고, 뒤의 것은 화면이 바로 실패를 알린다. 승인을 받은 뒤의 설치는 화면이 기다리지 않으므로 다시 묻는다.
-- 후보를 설치하기 전에 실행 중인 모든 대상의 현재 버전을 같은 준비 검사로 확인한다. 관리자는 설정의 포트로 127.0.0.1에 직접 연결하고 그 연결을 받은 소켓의 소유 계정과 유닛의 MainPID를 대조한다. 다른 주소에 같은 포트 번호를 쓰는 프록시가 있어도 된다. 확인이 안 되면 인증 자료를 보내지 않고 교체를 보류한다. 수동 업데이트의 일반 토큰 전송 규칙은 유지한다.
+- 후보를 설치하기 전에 실행 중인 모든 대상의 현재 버전을 같은 준비 검사로 확인한다. 관리자는 설정의 포트로 127.0.0.1에 직접 연결하고 그 연결을 받은 소켓의 소유 계정과 유닛의 MainPID를 대조한다. 다른 주소에 같은 포트 번호를 쓰는 프록시가 있어도 된다. 확인이 안 되면 인증 자료를 보내지 않고 교체를 보류한다. 돌고 있지만 원고 폴더가 사라진 인스턴스가 있어도 보류하고 그 이름을 알린다. 그런 서버는 재시작하면 어느 판으로도 뜨지 않아 복구까지 실패하기 때문이다. 폴더를 되돌리거나 `limn stop <이름>`으로 끄면 다음 검사부터 교체한다. 수동 업데이트의 일반 토큰 전송 규칙은 유지한다.
 - 공유 포트를 쓰는 기존 설치는 먼저 `limn update --ref <태그>`로 관리 서버를 한 번 갱신하고 재시작한다. 실행 버전을 확인하고 `limn auto-update enable`로 복구 프로그램과 예약을 갱신한다. 준비 검사에 에이전트 토큰을 발급할 필요가 없다. [ADR-0072](../adr/0072-shared-port-readiness.md) D1–D3을 따른다.
 - `$XDG_STATE_HOME/limn/auto-update`(기본 `~/.local/state/limn/auto-update`)에 복구 프로그램, 설치한 wheel과 해시, 최근 결과를 둔다. 교체 중에는 두 패키지와 원래 유닛, 복구 기록 `pending.json`을 보관한다. 이 폴더는 0700, 생성 파일은 0600이다. 예약을 꺼도 현재 설치의 출처 확인에 필요한 자료는 남는다. 원고별 설정과 핀 파일은 교체 대상에서 제외한다.
-- 교체 도중 중단되면 다음 실행에서 별도 복구 프로그램이 먼저 동작한다. `limn` 실행 파일을 잃어도 사용자 systemd, 등록한 Python과 uv, 보관 자료가 남아 있으면 네트워크 없이 복구할 수 있다. 바로 복구하려면 미완료 기록을 확인하고 `systemctl --user start limn-auto-update.service`를 실행한다.
-- 복구까지 실패한 `failed` 상태에서는 새 교체를 멈춘다. `systemctl --user disable --now limn-auto-update.timer`로 예약을 끄고 `journalctl --user -u limn-auto-update.service`에서 원인을 확인한다. 서비스 종료를 확인한 뒤 복구 폴더를 다른 이름으로 보존한다. 기록의 `previous`에 해당하는 공식 태그를 uv로 재설치하고 `names`에 적힌 각 인스턴스를 `limn start <이름>`으로 다시 확인한 뒤 예약을 켠다.
+- 교체 도중 중단되면 다음 실행에서 별도 복구 프로그램이 먼저 동작한다. `limn` 실행 파일을 잃어도 사용자 systemd, 등록한 Python과 uv, 보관 자료가 남아 있으면 네트워크 없이 복구할 수 있다. 머신이 꺼져 중단됐으면 `limn-update-recovery.service`가 사용자 systemd가 뜰 때 바로 복구한다. 이 유닛은 `pending.json`이 있을 때만 돌고, 매시간의 검사가 먼저 복구를 마쳤으면 새 판을 찾지 않고 끝난다. 이 유닛이 없던 판에서 예약을 켠 계정에는 다음 검사가 등록하고, 예약을 꺼도 중단된 교체를 복구하도록 남는다. 켜진 채로 바로 복구하려면 미완료 기록을 확인하고 `systemctl --user start limn-auto-update.service`를 실행한다.
+- 복구 중 uv가 이전 판을 설치하지 못하면(디스크 부족, uv의 강제 종료 등) 기록을 `recovering`으로 남기고 다음 검사나 다음 기동 때 다시 복구한다. 보관한 패키지가 기록과 다르거나 이전 판의 서버가 돌아오지 않으면 `failed`로 끝낸다.
+- 복구까지 실패한 `failed` 상태에서는 새 교체를 멈춘다. `limn auto-update status`가 아래 순서를 그 계정의 판과 인스턴스 이름을 넣은 명령으로 보여 준다. `systemctl --user disable --now limn-auto-update.timer`로 예약을 끄고 `journalctl --user -u limn-auto-update.service`에서 원인을 확인한다. 서비스 종료를 확인한 뒤 복구 폴더를 다른 이름으로 보존한다(`<폴더>.failed`). 기록의 `previous`에 해당하는 공식 태그를 uv로 재설치하고 `names`에 적힌 각 인스턴스를 `limn start <이름>`으로 다시 확인한 뒤 예약을 켠다.
 
 예약과 복구 자료를 계정 단위로 두는 이유는 [ADR-0071](../adr/0071-account-auto-update.md) D1–D3에 있다.
 
@@ -480,7 +491,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 
 - 계정당 서버 한 곳과 인증 방식 하나를 지정한다. 지정한 소유자 중 한 명이 승인하면 **같은 설치를 쓰는 실행 중인 관리 서버 전체**가 재시작된다. 사용자 systemd의 `limn-viewer-update.service`가 서버와 별도로 실행한다. 예약 경로와 같은 잠금, 준비 확인, 패키지 검증, 복구와 격리를 적용한다.
 - 지정 소유자가 수동으로 승인한 서버에서 본인의 최근 이용만 유휴 대기에서 제외한다. 기동 직후, 다른 사람·에이전트의 최근 사용, 다른 서버의 최근 사용, 진행 중인 요청과 빌드·비교는 계속 교체를 막는다. 보류된 요청은 재실행하지 않는다. 사유가 사라지면 다시 확인해 승인한다.
-- 계정 업데이트 폴더에 `viewer-grant`(허가), `viewer-job`(한 번 소비할 요청), `viewer-result`(최근 결과)를 계정 전용 파일로 교체한다. 웹에서 허가를 추가하거나 설치 출처를 고를 수 없다. 한 명을 지정하면 단일 허가를 저장한다. 여러 명을 지정하면 로그인별로 서로 다른 허가 식별자를 저장한다. [ADR-0075](../adr/0075-viewer-updates.md) D1–D3과 [ADR-0076](../adr/0076-update-owners.md) D1–D2를 따른다.
+- 계정 업데이트 폴더에 `viewer-grant`(허가), `viewer-job`(한 번 소비할 요청), `viewer-result`(최근 결과)를 계정 전용 파일로 교체한다. 웹에서 허가를 추가하거나 설치 출처를 고를 수 없다. 설치하던 서비스가 결과를 남기지 못하고 끝났으면 설정 화면은 남은 복구 기록, 격리한 판과 최근 결과로 `failed`·`rolled_back`·`updated`를 답한다. 복구가 남아 있는 동안은 `preparing`이다. 한 명을 지정하면 단일 허가를 저장한다. 여러 명을 지정하면 로그인별로 서로 다른 허가 식별자를 저장한다. [ADR-0075](../adr/0075-viewer-updates.md) D1–D3과 [ADR-0076](../adr/0076-update-owners.md) D1–D2를 따른다.
 
 ### 설치한 스킬은 서버를 따라간다
 
@@ -501,8 +512,8 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 실패한 것이 없다. `already vX` 단축, `--dry-run`, `--no-restart`, 켜진 인스턴스가 없는 경우, 재시작한 인스턴스가 401을 답한 경우도 0이다 |
-| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, `uv tool`로 설치하지 않은 `limn`, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
-| 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
+| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, `uv tool`로 설치하지 않은 `limn`, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 시험 기동에 실패한 판, 설치 실패(현재 판에 머문다), 설치했지만 돌지 않는 `limn` 명령, 유닛 파일을 쓰지 못함이 해당한다 |
+| 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 200을 답한 것이 새 판의 Limn이 아닌 경우(`port answered by another`)와 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
 
 3으로 끝날 때도 모든 인스턴스를 끝까지 시도하며, 마지막에 실패한 인스턴스와 이유를 한 줄로 알린다(`limn: update installed, but 2 of 3 running instance(s) did not come back: paper-a (restart failed), paper-b (not responding)`). 이어서 `limn status <이름>`과 `journalctl --user -u limn@<이름>`으로 원인을 보고, 되돌리려면 위의 `limn update --ref v<이전 판>`을 쓴다. 첫 빌드가 `LIMN_WAIT`보다 오래 걸리는 인스턴스는 서버가 정상이어도 `not responding`으로 센다.
 
@@ -528,7 +539,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 - 유닛이 꺼져 있을 때 `limn start`는 더 넓게 본다. 위 두 경우가 아니어도 어느 주소에서든 그 로컬 포트를 듣는 서버가 있으면 유닛을 켜지 않고 `local port <포트> is already in use`로 끝난다. `BIND`를 정한 인스턴스도 같다.
 - 포트가 겹쳐 멈췄으면 `limn remove <이름>`으로 지우고 다시 추가해 다른 포트를 받는다. 설정도 지워지므로 추가할 때 옵션을 다시 준다. 원고 저장소의 `.limn/claims.json`이 옛 주소를 담당으로 적고 있으면 `limn add`가 거절한다. 이때는 그 파일의 주소를 비어 있는 테일넷 포트로 고치고, `limn add … --ts-port <그 포트>`로 추가한 뒤, 고친 파일을 커밋한다(위 '문서 담당 선언' 절). 부팅이나 `limn update`로 유닛이 다시 뜰 때는 이 검사를 하지 않는다.
 - 포트는 1024–65535 안이어야 하고, 로컬 포트와 테일넷 포트가 같으면 안 된다.
-- 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18004 ↔ 18104). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
+- 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18005 ↔ 18105). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
 - 기기 공용 포트 장부(선택): `~/.config/served/reserved-ports.txt`(`LIMN_LEDGER`)가 있으면 그 `<포트> <주인>` 줄도 피한다.
 - `LIMN_LEDGER_GEN=<스크립트>`를 주면 `add`와 `remove`가 장부를 다시 만든다. 스크립트는 `<스크립트> <유닛 폴더> <설정 폴더>`로 불리고 `<포트> <주인>` 줄을 찍는다. `LIMN_SOURCE_DIR`가 설정 폴더와 다르면 설정 폴더 자리에 그 폴더를 주어 한 번 더 부르고, 두 번 나온 줄은 한 번만 적는다. 생성기가 없으면 장부를 읽기만 한다. 남의 파일을 반쯤 덮어쓰지 않으려는 것이다.
 
@@ -704,7 +715,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 
 `XDG_CONFIG_HOME`이 없으면 `~/.config`, `XDG_DATA_HOME`이 없으면 `~/.local/share`를 쓴다.
 
-인스턴스 관리자 스크립트는 GNU(Linux)와 BSD(macOS) 명령 모두에서 돈다. `stat`은 두 형식을 차례로 쓰고, `timeout`이 없으면(macOS 기본) `gtimeout`이나 `perl`로 `limn update`의 원격 태그 읽기를 끊는다. macOS의 `/bin/bash` 3.2에서도 돈다. 유닛은 systemd 사용자 유닛이므로 상시 인스턴스는 Linux용이다. CI의 macOS 작업이 이 이식성을 확인한다([verification.md](verification.md) §2).
+인스턴스 관리자 스크립트는 GNU(Linux)와 BSD(macOS) 명령 모두에서 돈다. `stat`은 두 형식을 차례로 쓰고, `timeout`이 없으면(macOS 기본) `gtimeout`이나 `perl`로 `limn update`의 원격 태그 읽기를 끊는다. macOS의 `/bin/bash` 3.2에서도 돈다. BusyBox(Alpine)의 `flock`에는 `-w`가 없으므로 잠금은 `flock -n`을 되풀이해 기다린다. 확장자의 대소문자는 로캘과 무관하게 접는다(튀르키예어 로캘에서 `I`의 소문자는 `i`가 아니다). 유닛은 systemd 사용자 유닛이므로 상시 인스턴스는 Linux용이다. 이 계정에 systemd 사용자 관리자가 없으면(`systemctl`이 없거나 `systemctl --user`가 답하지 않는 컨테이너·`su` 세션) `limn add`와 `limn start`는 설정과 포트를 남기기 전에 그 이유와 `limn serve`를 한 줄로 알리고 멈춘다. `limn add --no-start`는 설정만 쓰므로 그대로 된다. CI의 macOS 작업이 이 이식성을 확인한다([verification.md](verification.md) §2).
 
 ## 예전 설치에서 옮겨 오기
 

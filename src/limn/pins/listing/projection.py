@@ -30,8 +30,9 @@ from typing import Any, TypeAlias
 
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD
-from limn.pins.location.mapping import anchor_stands, mark_wire
-from limn.pins.location.position import EstContext, epoch, pin_est
+from limn.pins.location.estimation import EstContext, epoch, pin_est
+from limn.pins.location.line_anchors import anchor_stands
+from limn.pins.location.mark_boxes import mark_wire
 from limn.pins.mentions import addressed_to, fyi_mentions_to
 from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, state_of
 from limn.pins.needs import BoxesFor, FollowElement
@@ -167,7 +168,7 @@ def line_marks(anchor: Row | None, shown: Json, boxes: BoxesFor | None) -> Json:
     record's, None when it has none) still stands on those lines of the file as boxes reads it; else {"boxes": [...]}
     as mark_wire shapes them.
 
-    boxes runs the anchor check (limn.pins.location.mapping.anchor_stands: its head at lo, its tail at hi) on the very
+    boxes runs the anchor check (limn.pins.location.line_anchors.anchor_stands: its head at lo, its tail at hi) on the very
     lines it measures, before it measures. Line matching follows open pins alone and a lost anchor keeps its old
     numbers, so a closed or lost pin's lo..hi can name text it never held, and the mark of those numbers would sit on
     that text. A pin whose text is not on its lines gets no key and costs no process. Every state follows this one
@@ -176,7 +177,7 @@ def line_marks(anchor: Row | None, shown: Json, boxes: BoxesFor | None) -> Json:
     The file is the one the answer itself names, not the one the record stores: a pin written in another checkout
     carries that checkout's path, and the mark must describe the file this answer points the reader at. A range with
     no pieces leaves the key out rather than carrying [], the same rule as a pick's default rung and a snippet's
-    (limn.pins.location.mapping.mark_wire). Never stored; never changes shown."""
+    (limn.pins.location.mark_boxes.mark_wire). Never stored; never changes shown."""
     file, lo, hi = _shown_file(shown.get("file")), shown.get("lo"), shown.get("hi")
     if boxes is None or file is None or not is_int(lo) or not is_int(hi):
         return {}
@@ -344,7 +345,7 @@ def pins_payload(
     come parsed from the store and are not parsed again: this answer is the one every open viewer reads after every
     change, closed pins included.
 
-    rel is the overlaps of all live pins (limn.pins.location.position.overlaps_by_id; a listed pin without an entry has []).
+    rel is the overlaps of all live pins (limn.pins.location.overlaps.overlaps_by_id; a listed pin without an entry has []).
     superseded is the supersession of all live pins (limn.pins.verdict.superseded_by: {pin id: current verdict's id}), so
     an open verdict pin is told it is superseded by a closed newer one that the default list does not show.
     doc_of names a pin's document and est_context gives the estimation facts of a document by key, or None when the

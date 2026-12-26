@@ -49,7 +49,7 @@ Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need nei
 
 Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
 `limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
-several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+several minutes, longer on a slow connection, and about 1.4 GB of disk; later starts reuse it.
 A PDF without its source opens the same way without Poppler; its image takes about 0.7 GB.
 
 ### macOS
@@ -74,10 +74,14 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 These packages build with `pdflatex`. If your manuscript uses another engine, install that too. Then open a new
 terminal so the shell finds `uv`.
 
+Ubuntu 20.04 and Debian 11 are the oldest systems Limn has been tried on, with their own Git 2.25, Poppler 0.86,
+latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in the
+[operations chapter](docs/handbook/operations.md#요구-환경) (in Korean).
+
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.2
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.3
 limn version
 ```
 
@@ -85,7 +89,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.2
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.3
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -122,9 +126,6 @@ the operator can list one or more existing owners in a single command, for examp
 Either owner can approve an update that restarts the account’s running servers. Each command replaces the list.
 Use `limn auto-update deny-viewer` to revoke access for everyone.
 
-If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
-The updater checks each running version without an agent token.
-
 ## Run one server
 
 Not sure which file is the main one, or what is missing? In the manuscript folder, run `limn doctor`. It changes
@@ -143,6 +144,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **Open the address.** Leave the terminal open. Open the URL next to `address` in your browser and wait for the PDF.
+   Use Safari 17.4 (iOS 17.4), Chrome or Edge 119, Firefox 122 or newer. In an older one, pages stay blurred and
+   search finds nothing.
 
    <img src="docs/assets/walkthrough/terminal.en.png" width="376" alt="The terminal after limn serve starts, with the URL next to address framed.">
 
@@ -237,7 +240,7 @@ To compare two open documents, use [Side by side](docs/README.md#compare-documen
 | A nested paper that needs files from the project root | `--doc 'main=Manuscript:.::paper/main.tex'` keeps the root available during the build. |
 | Notes or code | `--doc 'notes=Notes:notes.md'` renders Markdown. `--doc 'code=Code:plot.py'` shows the original lines. Pins point into those files. |
 | A PDF without its source | `--doc 'review=Review:review.pdf'` opens a view-only tab. |
-| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
+| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both; [this guide](skills/limn/references/figure-map.md) has the code to start from. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
 
 ### Offer verdicts
 
@@ -339,7 +342,7 @@ mkdir -p "$base" &&
 
 **Without `--allow`, everyone on your tailnet who can reach this computer can collaborate.**
 `--allow` admits only the listed logins. `--members-only` admits the people `limn member list` shows:
-those you added with `limn member add`, and anyone who opened the review while it had neither option.
+those you added with `limn member add`, and anyone who left a pin or a reply while it had neither option.
 With both options, a person on either list can join. Each person has a role:
 
 | Role | What they can do |

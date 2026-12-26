@@ -18,7 +18,16 @@ from xml.etree import ElementTree
 import pytest
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts, engine, source_parse, typst_parse
+from limn.builds import (
+    build_history_store,
+    build_inputs_queries,
+    document_store,
+    mapped_build,
+    source_mtime_store,
+    source_parse,
+    source_scan_queries,
+    typst_parse,
+)
 from limn.builds.queries import LineMapGeometry
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
@@ -101,23 +110,23 @@ class Typst(Base):
 
     def test_missing_tool_preserves_source_and_requires_no_download(self):
         """Failure is actionable and the original manuscript has no build output."""
-        with patch("limn.builds.engine.shutil.which", return_value=None):
+        with patch("limn.builds.mapped_build.shutil.which", return_value=None):
             result = self.builds.build_all(self.doc)
         self.assertIsInstance(result, BuildFailed)
         self.assertIn("cargo install", result.detail)
-        self.assertEqual(result.src_hash, artifacts.doc_fingerprint(self.doc, ps.APP.C.state))
+        self.assertEqual(result.src_hash, source_scan_queries.doc_fingerprint(self.doc, ps.APP.C.state))
         self.assertFalse((self.src / "paper.pdf").exists())
 
     def test_the_copy_a_killed_build_left_goes_with_the_next_build(self):
         """The copy may be hundreds of MB, and a server that was killed cannot remove it itself."""
         paths = ps.APP.C.paths
         code = (
-            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import artifacts, engine\n"
+            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import document_store, mapped_build\n"
             "from limn.runtime.documents import Doc, RunPaths\nsrc, main, state = map(Path, sys.argv[1:])\n"
             "doc = Doc('paper', 'Typst', 'typst', src, src / 'paper.typ', paths=RunPaths(src, main, state))\n"
-            "engine.shutil.which = lambda name: '/bin/limn-typst'\n"
-            "engine.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
-            "engine.compile_typst(doc, artifacts.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
+            "mapped_build.shutil.which = lambda name: '/bin/limn-typst'\n"
+            "mapped_build.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "mapped_build.compile_typst(doc, document_store.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
         )
         killed = subprocess.run(
             [sys.executable, "-c", code, str(paths.src), str(paths.main), str(paths.state)],
@@ -128,7 +137,7 @@ class Typst(Base):
         )
         self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
         self.assertEqual(len([p for p in self.doc.dir.iterdir() if p.is_dir()]), 1)
-        with patch("limn.builds.engine.shutil.which", return_value=None):
+        with patch("limn.builds.mapped_build.shutil.which", return_value=None):
             self.assertIsInstance(self.builds.build_all(self.doc), BuildFailed)
         self.assertEqual([p for p in self.doc.dir.iterdir() if p.is_dir()], [])
 
@@ -141,14 +150,14 @@ class Typst(Base):
             main = root / "paper.typ"
             main.write_text("Same text.")
             doc = Doc("paper", "Paper", "typst", root, main, paths=ps.APP.C.paths)
-            hashes.add(artifacts.doc_fingerprint(doc, ps.APP.C.state))
+            hashes.add(source_scan_queries.doc_fingerprint(doc, ps.APP.C.state))
         self.assertEqual(len(hashes), 2)
 
     def test_timeout_and_protocol_mismatch_keep_the_screen(self):
         """A timed-out helper and a mismatched installation fail without publishing any pages."""
-        with patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"):
+        with patch("limn.builds.mapped_build.shutil.which", return_value="/bin/limn-typst"):
             for response, kind in [((None, "too slow", True), "timeout"), ((1, "usage: limn-typst", False), "typst")]:
-                with patch("limn.builds.engine.run_logged", return_value=response):
+                with patch("limn.builds.mapped_build.run_logged", return_value=response):
                     result = self.builds.build_all(self.doc)
                 self.assertIsInstance(result, BuildFailed)
                 self.assertEqual(result.kind, kind)
@@ -168,8 +177,8 @@ class Typst(Base):
             'Error: "Typst compilation failed"\n'
         )
         with (
-            patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"),
-            patch("limn.builds.engine.run_logged", return_value=(1, printed, False)),
+            patch("limn.builds.mapped_build.shutil.which", return_value="/bin/limn-typst"),
+            patch("limn.builds.mapped_build.run_logged", return_value=(1, printed, False)),
         ):
             result = self.builds.build_all(self.doc)
         self.assertIsInstance(result, BuildFailed)
@@ -192,7 +201,10 @@ class Typst(Base):
             self.section.write_text("Pulled a different revision.")
             yield {}
 
-        with patch.object(self.builds, "pull", checkout), patch("limn.builds.engine.shutil.which", return_value=None):
+        with (
+            patch.object(self.builds, "pull", checkout),
+            patch("limn.builds.mapped_build.shutil.which", return_value=None),
+        ):
             self.assertIsInstance(self.builds.compile(self.doc), BuildFailed)
         with patch.object(self.builds, "build_async") as start:
             self.builds.watch_sources_round(threading.Event())
@@ -222,7 +234,7 @@ class Typst(Base):
         (self.src / "other").mkdir()
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
-        scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
+        scan = mapped_build._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -232,7 +244,7 @@ class Typst(Base):
         kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
         for name in kinds:
             (self.src / name).write_text("x")
-        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        scan = mapped_build._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
         self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
 
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
@@ -241,7 +253,7 @@ class Typst(Base):
         if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
             self.skipTest("this file system refuses a name that is not UTF-8")
         dest = self.src.parent / "copy"
-        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, dest)
+        scan = mapped_build._mapped_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -249,26 +261,26 @@ class Typst(Base):
         """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
         manuscript, which no rebuild could clear, nor has the watch build again."""
         saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
-        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        watched = mapped_build.mapped_signature(self.doc, ps.APP.C.state)
         folder = os.fsencode(self.src)
         os.mkdir(folder + b"/a\\b")
         made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
         self.assertEqual(made[-2:], [b"/a\\c.png", b"/a\\b/d.typ"])  # the first is a name some file systems refuse
         for name in made:
             os.utime(folder + name, (saved + 3600, saved + 3600))
-        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(mapped_build.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_the_file_word_keeps_beside_an_open_one_is_no_change_of_the_manuscript(self):
         """Opening the text a Typst manuscript reads in Word writes `~$notes.txt` beside it. Nothing was edited."""
         (self.src / "notes.txt").write_text("n")
-        saved = artifacts.src_mtime(self.doc, ps.APP.C.state, force=True)
-        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        saved = source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True)
+        watched = mapped_build.mapped_signature(self.doc, ps.APP.C.state)
         lock = self.src / "~$notes.txt"
         lock.write_text("alice")
         os.utime(lock, (saved + 3600, saved + 3600))
-        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(source_mtime_store.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(mapped_build.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
@@ -276,7 +288,7 @@ class Typst(Base):
         (out / "document.pdf").write_bytes(b"%PDF-1.4")
         (out / "typst.json").write_text('{"pdf_sha256":"different"}')
         with self.assertRaisesRegex(ValueError, "do not match"):
-            engine._typst_companions(out, self.src, {}, "paper.typ")
+            mapped_build._typst_companions(out, self.src, {}, "paper.typ")
 
     def test_a_published_map_is_in_the_files_own_lines(self):
         """A build of a source with a form feed publishes the map, the record and the page count of one numbering: the
@@ -293,8 +305,8 @@ class Typst(Base):
             "marks": [["section.typ", 3, 1, 0.1, 0.1, 0.2, 0.1]],
         }
         (out / "typst.json").write_text(json.dumps(made))
-        scan = {name: artifacts.ScannedSource(b"", 0.0) for name in made["inputs"]}
-        got = engine._typst_companions(out, self.src, scan, "paper.typ")
+        scan = {name: source_scan_queries.ScannedSource(b"", 0.0) for name in made["inputs"]}
+        got = mapped_build._typst_companions(out, self.src, scan, "paper.typ")
         self.assertEqual(json.loads(got.lines)["marks"], [["section.typ", 2, 1, 0.1, 0.1, 0.2, 0.1]])
         self.assertEqual(got.sources["section.typ"], ["First.", "Second\x0cstill second."])
 
@@ -317,7 +329,7 @@ class Typst(Base):
             doc = Doc("paper", "Paper", "typst", folder, folder / "main.typ", paths=ps.APP.C.paths)
             self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildOk)
             self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildSkipped)
-            pdf = artifacts.cur_pages(doc) / doc.pdf_name
+            pdf = document_store.cur_pages(doc) / doc.pdf_name
             self.assertIn(folder.name, subprocess.check_output(["pdftotext", pdf, "-"], text=True))
 
     @unittest.skipUnless(
@@ -351,7 +363,7 @@ class Typst(Base):
                 self.assertEqual(code, 200)
                 self.assertEqual(body, original)
                 self.assertIsInstance(result, BuildSkipped)
-                self.assertEqual(artifacts.state_snapshot(restart)["state"], "fail")
+                self.assertEqual(document_store.state_snapshot(restart)["state"], "fail")
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
@@ -367,7 +379,7 @@ class Typst(Base):
             ps.APP.set_docs([doc])
             result = self.builds.init_doc(doc, no_build=no_build, wait=True)
             code, _, body = split_resp(self.talk(req("GET", "/pdf?doc=paper")))
-            return result, artifacts.state_snapshot(doc)["state"], body if code == 200 else None
+            return result, document_store.state_snapshot(doc)["state"], body if code == 200 else None
 
         other = self.src.parent / "elsewhere"
         shutil.copytree(self.src, other)
@@ -415,12 +427,12 @@ class Typst(Base):
         not pass for what the pages show."""
         self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
         state = ps.APP.C.state
-        built = artifacts.doc_fingerprint(self.doc, state)
+        built = source_scan_queries.doc_fingerprint(self.doc, state)
         path = self.doc.dir / "builds.json"
         history = json.loads(path.read_text())
         history["builds"][-1]["src_hash"] = self.mixed()
         path.write_text(json.dumps(history))
-        real = artifacts.scan_sources
+        real = source_scan_queries.scan_sources
 
         def scan_then_save(*args, **kwargs):
             """Scan the manuscript, then save an edit as an editor would right after."""
@@ -428,15 +440,17 @@ class Typst(Base):
             self.section.write_text("Saved during the check.\n")
             return found
 
-        with patch.object(artifacts, "scan_sources", scan_then_save):
+        with patch.object(source_scan_queries, "scan_sources", scan_then_save):
             self.builds.init_doc(self.doc, no_build=True, wait=True)
-        self.assertEqual(artifacts.load_builds(self.doc)["builds"][0]["src_hash"], built)
-        self.assertNotEqual(artifacts.doc_fingerprint(self.doc, state), built)
+        self.assertEqual(build_history_store.load_builds(self.doc)["builds"][0]["src_hash"], built)
+        self.assertNotEqual(source_scan_queries.doc_fingerprint(self.doc, state), built)
 
     def mixed(self):
         """The fingerprint a release before the binding would have recorded for the manuscript as it is now."""
-        scan = artifacts.scan_sources(self.doc, self.src, ps.APP.C.state, artifacts.build_inputs(self.doc))
-        return artifacts.mixed_typst_fingerprint(self.doc, scan)
+        scan = source_scan_queries.scan_sources(
+            self.doc, self.src, ps.APP.C.state, build_inputs_queries.build_inputs(self.doc)
+        )
+        return source_scan_queries.mixed_typst_fingerprint(self.doc, scan)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
@@ -462,8 +476,8 @@ class Typst(Base):
             return type(result), split_resp(self.talk(req("GET", "/pdf?doc=paper")))[0]
 
         self.assertEqual(restart(), (BuildSkipped, 200))
-        restated = {entry["src_hash"] for entry in artifacts.load_builds(self.doc)["builds"]}
-        self.assertEqual(restated, {artifacts.doc_fingerprint(self.doc, ps.APP.C.state)})
+        restated = {entry["src_hash"] for entry in build_history_store.load_builds(self.doc)["builds"]}
+        self.assertEqual(restated, {source_scan_queries.doc_fingerprint(self.doc, ps.APP.C.state)})
         self.section.write_text("#let half-written = (\n")
         self.assertEqual(restart(), (BuildFailed, 200))
         self.section.write_text(written)
@@ -488,7 +502,7 @@ class Typst(Base):
             doc = Doc("paper", "Paper", "typst", self.src, main, paths=ps.APP.C.paths)
             ps.APP.set_docs([doc])
             result = self.builds.init_doc(doc, no_build=True, wait=True)
-            pdf = artifacts.cur_pages(doc) / doc.pdf_name
+            pdf = document_store.cur_pages(doc) / doc.pdf_name
             return result, subprocess.check_output(["pdftotext", pdf, "-"], text=True)
 
         original, text = start(first)
@@ -506,7 +520,7 @@ class Typst(Base):
     def printed(self) -> list[str]:
         """Build the manuscript and return the words of each page of its PDF, a page's words joined by one space."""
         self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
-        text = subprocess.check_output(["pdftotext", artifacts.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
+        text = subprocess.check_output(["pdftotext", document_store.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
         return [" ".join(page.split()) for page in text.split("\f")[:-1]]
 
     @unittest.skipUnless(
@@ -601,7 +615,7 @@ class Typst(Base):
         """Equal printed words on separate rows are independent source spans, even after a Unicode prefix."""
         self.section.write_text("#table(columns: 2,\n  [café], [Equal],\n  [beta], [Equal],\n)\n")
         self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
-        pdf = artifacts.cur_pages(self.doc) / "paper.pdf"
+        pdf = document_store.cur_pages(self.doc) / "paper.pdf"
         xml = subprocess.check_output(["pdftotext", "-bbox", pdf, "-"])
         rows = []
         for word in ElementTree.fromstring(xml).iter():
@@ -613,7 +627,7 @@ class Typst(Base):
 
     def dragged(self, words: str) -> dict:
         """The answer to a drag over the first place where the PDF prints these words in a row."""
-        pdf = artifacts.cur_pages(self.doc) / "paper.pdf"
+        pdf = document_store.cur_pages(self.doc) / "paper.pdf"
         xml = subprocess.check_output(["pdftotext", "-bbox", pdf, "-"])
         found = [w for w in ElementTree.fromstring(xml).iter() if w.tag.endswith("word")]
         want = words.split()
@@ -664,8 +678,8 @@ class Typst(Base):
         """Derive the drag independently from the PDF, then exercise old builds and the watch."""
         first = self.builds.build_all(self.doc)
         self.assertIsInstance(first, BuildOk)
-        pages = artifacts.cur_pages(self.doc)
-        self.assertEqual(artifacts.build_reads(self.doc), {"paper.typ", "section.typ"})
+        pages = document_store.cur_pages(self.doc)
+        self.assertEqual(build_inputs_queries.build_reads(self.doc), {"paper.typ", "section.typ"})
         xml = subprocess.check_output(["pdftotext", "-bbox", pages / "paper.pdf", "-"])
         word = next(e for e in ElementTree.fromstring(xml).iter() if e.text == "Second")
         x, y, r, b = [float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")]
@@ -687,7 +701,7 @@ class Typst(Base):
         with patch.object(self.builds, "build_async", side_effect=self.builds.build_all) as watched:
             self.builds.watch_sources_round(threading.Event())
             watched.assert_called_once_with(self.doc)
-            moved = artifacts.cur_pages(self.doc)
+            moved = document_store.cur_pages(self.doc)
             self.assertNotEqual(pages, moved)
             ps.APP.assembly.pins.startup.maintain()
             self.assertEqual(pick(drag, doc=self.doc)["lo"], 4)
@@ -699,8 +713,8 @@ class Typst(Base):
             self.builds.watch_sources_round(threading.Event())
             self.builds.watch_sources_round(threading.Event())
             self.assertEqual(watched.call_count, 2)
-            self.assertEqual(artifacts.cur_pages(self.doc), moved)
+            self.assertEqual(document_store.cur_pages(self.doc), moved)
             self.assertEqual(pick(drag, doc=self.doc)["kind"], "region")
             self.section.write_text("Recovered.")
             self.builds.watch_sources_round(threading.Event())
-            self.assertNotEqual(artifacts.cur_pages(self.doc), moved)
+            self.assertNotEqual(document_store.cur_pages(self.doc), moved)

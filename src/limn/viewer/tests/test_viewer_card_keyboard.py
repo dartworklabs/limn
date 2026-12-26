@@ -233,3 +233,37 @@ class CardKeyboard(TimelineFixture):
                     page.locator('#list .pin.card[data-id="%d"]' % pid).wait_for()
                     settle(page)
                     self.assertEqual(page.evaluate(AT), ["view", pid] if key else ["BODY", None])
+
+
+class CopyInADialog(TimelineFixture):
+    """A copy without the Clipboard API, which a plain http address of another host does not have (test pages have none).
+    In WebKit, whose copy command says when it copied nothing; Chromium's and Firefox's say it copied."""
+
+    BROWSER_ENGINE = "webkit"
+
+    def test_a_line_range_copied_in_the_trash_is_on_the_clipboard(self):
+        """The line range of a row in the Trash, by its button: a paste gives it, and the Trash keeps the focus on the
+        button and its scroll. The text was selected outside the modal dialog, where nothing can be: nothing was copied."""
+        rows = [self.pin() for _ in range(12)]
+        for pid in rows:
+            ps.APP.pin_trash.drop_pin(
+                pid, post_authority(ps.APP.pin_trash.context().store, actor(self.WHO), "drop", pid)
+            )
+        page = self.show(0)
+        page.evaluate("openTrash()")
+        place = page.locator("#trash-list .loc").nth(5)
+        place.wait_for()
+        place.focus()
+        scrolls = "()=>[...document.querySelectorAll('#trash, #trash *')].reduce((sum, e) => sum + e.scrollTop, 0)"
+        before = page.evaluate(scrolls)
+        page.keyboard.press("Enter")
+        page.wait_for_function("document.querySelector('#sr-news').textContent.startsWith('복사함')", timeout=5000)
+        self.assertTrue(place.evaluate("e=>e===document.activeElement"))
+        self.assertEqual(page.evaluate(scrolls), before)
+        page.keyboard.press("Escape")
+        page.evaluate(
+            "()=>{const t=document.createElement('textarea'); t.id='pasted'; document.body.append(t); t.focus();}"
+        )
+        page.keyboard.press("Control+v")
+        page.wait_for_function("document.querySelector('#pasted').value!==''", timeout=5000)
+        self.assertRegex(page.input_value("#pasted"), r"^main\.tex L\d+-L\d+$")

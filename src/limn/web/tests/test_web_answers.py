@@ -1,6 +1,6 @@
 """limn.revisions.answer.revision_refused - the HTTP answer to every refusal of the revision routes, as one table.
 
-GET /api/revision-diff|-build|-pdf and POST /api/revision-build answer each refusal value of limn.revisions.core (and the
+GET /api/revision-diff|-build|-pdf and POST /api/revision-build answer each refusal value of limn.revisions.refusal_values (and the
 pin-scoping refusals of limn.revisions.scope) with a fixed status, the Korean `error` text agents read and a stable `reason`
 (docs/handbook/api.md §변경 보기와 비교 PDF, §오류 응답). Most of these refusals need a git failure, a symlinked cache, a
 held lock or a vanished file to reach through a route, so the table builds each value directly and checks the whole
@@ -14,8 +14,8 @@ import json
 import typing
 import unittest
 
-from limn.revisions import answer as revision_answer, core as revisions
-from limn.revisions.core import (
+from limn.revisions import answer as revision_answer, refusal_values
+from limn.revisions.refusal_values import (
     AllSlotsBusy,
     BaseAfterHead,
     BaseTooOld,
@@ -31,13 +31,14 @@ from limn.revisions.core import (
     NoMergeBase,
     NoParent,
     NotInRepo,
+    PinNotInDoc,
     RepositoryUnreadable,
     RevisionNotReady,
     RevisionPdfMissing,
     TooManyFiles,
     UnsafeCache,
 )
-from limn.revisions.scope import PinNotInDoc, ScopeMismatch, ScopeRefusal, ScopeUnreadable, ScopeUnwritable, UnsafePath
+from limn.revisions.scope import ScopeMismatch, ScopeRefusal, ScopeUnreadable, ScopeUnwritable, UnsafePath
 from limn.web.errors import HTTPError
 
 from helpers import Base, req, split_resp
@@ -73,9 +74,9 @@ REFUSALS = {
 
 
 def refusal_types() -> set[type]:
-    """Every member of limn.revisions.core.RevisionRefusal, its nested unions flattened."""
+    """Every member of limn.revisions.refusal_values.RevisionRefusal, its nested unions flattened."""
     seen: set[type] = set()
-    todo = list(typing.get_args(revisions.RevisionRefusal))
+    todo = list(typing.get_args(refusal_values.RevisionRefusal))
     while todo:
         t = todo.pop()
         args = typing.get_args(t)
@@ -108,8 +109,8 @@ class RangeRefusalTable(unittest.TestCase):
     """A range's own refusals have their own table and are answered by every route answer the range reaches."""
 
     def test_the_table_names_every_range_refusal(self):
-        """RANGE_REJECTIONS covers exactly limn.revisions.core.RangeRefusal, with the pinned texts and codes."""
-        self.assertEqual(set(typing.get_args(revisions.RangeRefusal)), set(RANGE_REFUSALS))
+        """RANGE_REJECTIONS covers exactly limn.revisions.refusal_values.RangeRefusal, with the pinned texts and codes."""
+        self.assertEqual(set(typing.get_args(refusal_values.RangeRefusal)), set(RANGE_REFUSALS))
         self.assertEqual(revision_answer.RANGE_REJECTIONS, RANGE_REFUSALS)
 
     def test_a_range_refusal_is_answered_with_its_status_reason_and_text(self):
@@ -129,7 +130,7 @@ class RevisionRefusalTable(unittest.TestCase):
         """A refusal type added to RevisionRefusal (or to the scoping refusals revision_refused also answers) without
         a row here would go unpinned: the sets must agree."""
         self.assertEqual(refusal_types() | set(typing.get_args(ScopeRefusal)), set(REFUSALS))
-        self.assertEqual(len([t for t in REFUSALS if t.__module__ == "limn.revisions.core"]), 16)
+        self.assertEqual(len([t for t in REFUSALS if t.__module__ == "limn.revisions.refusal_values"]), 17)
 
     def test_each_refusal_gets_its_status_reason_and_text(self):
         """revision_refused raises HTTPError(status, text, reason) and nothing more: no extra body field, no page."""

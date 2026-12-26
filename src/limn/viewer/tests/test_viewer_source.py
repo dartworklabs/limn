@@ -20,12 +20,13 @@ import unittest
 from pathlib import Path
 from typing import get_args
 
-from limn.builds import artifacts as build, figure_map
+from limn.builds import figure_map
+from limn.builds.values import BUILD_STATES
 from limn.collaboration import events
 from limn.pins import model, suggestion
 from limn.pins.editing import values as edit
 from limn.pins.listing.projection import pin_state
-from limn.pins.location import mapping, position
+from limn.pins.location import overlaps, range_choice
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.place_answer import place_answer
 from limn.revisions import scope
@@ -318,9 +319,9 @@ class CommentsHoldNoCode(unittest.TestCase):
 
 
 def build_states() -> set[str]:
-    """Every value GET /api/build's `state` can hold: limn.builds.artifacts's closed set of build states, which includes the idle
+    """Every value GET /api/build's `state` can hold: limn.builds.values's closed set of build states, which includes the idle
     state the server starts each document with."""
-    return set(build.BUILD_STATES)
+    return set(BUILD_STATES)
 
 
 def written_states(path: Path) -> set[str]:
@@ -390,11 +391,11 @@ SERVER_SETS = {
     "SCOPE_MODE": lambda: set(get_args(scope.ScopeMode)),
     "SCOPE_SOURCE": lambda: set(get_args(scope.ScopeSource)),
     "THREAD_EVENT": lambda: set(get_args(model.ThreadEv)),
-    "RANGE_REL": lambda: set(get_args(position.RangeRel)) | {"equal"},  # selection_rel adds 'equal' to RangeRel
+    "RANGE_REL": lambda: set(get_args(overlaps.RangeRel)) | {"equal"},  # selection_rel adds 'equal' to RangeRel
     "REQUEST_KIND": lambda: set(get_args(model.KindReq)),
     "ROLE": lambda: set(access.ROLES),
     "EVENT_TYPE": lambda: set(get_args(events.EventType)),
-    "VIA": lambda: set(get_args(mapping.Via)),
+    "VIA": lambda: set(get_args(range_choice.Via)),
     "DOC_KIND": lambda: set(get_args(documents.DocKind)),
     "ELEMENT_SYNC": lambda: set(get_args(figure_map.ElSync)),
     "SUGGEST_STATE": lambda: set(get_args(suggestion.SuggestState)),

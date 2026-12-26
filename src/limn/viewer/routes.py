@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from limn.viewer.assemble import ServedViewer, VendorLibrary
+from limn.viewer.assemble import ServedViewer, VendorLibrary, script_key
 from limn.viewer.mark import ICON_ROUTES
+from limn.viewer.page_again_answer import page_again
 from limn.web.csp import page_policy
 from limn.web.errors import HTTPError
+from limn.web.parse import query_first
 from limn.web.reply import Reply, json_reply
 from limn.web.routes import GetRequest
 
@@ -77,6 +79,13 @@ def _page_policy(page: str) -> str:
     return page_policy(page)
 
 
+@functools.lru_cache(maxsize=8)
+def _script_key(script: str) -> str:
+    """The content key of the script this run serves (assemble.script_key), hashed once: a run serves one script object,
+    whose hash Python keeps."""
+    return script_key(script)
+
+
 def _text_file(body: bytes, media: str, cache: str) -> Reply:
     """One of the viewer's own text files - a script, a module or a stylesheet: compressed for a browser that takes it,
     and tagged with its content, so a browser that still holds it gets a 304 instead of the file. The tag is weak: it
@@ -115,7 +124,8 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
 
     GET /viewer.js answers the page's script (assemble.viewer_script), revalidated on every load: a browser that holds
     this very script is told so (_text_file) and does not download it again. The page names it with its content key
-    (?v=), so a page kept for offline reading finds the script it was served with.
+    (?v=), so a page kept for offline reading finds the script it was served with. A page that names another key came
+    from another version, before the server was replaced: it gets a script that loads the page again (page_again_answer).
 
     An ICON_ROUTES path answers the run's vendored icon file unchanged, publicly cacheable for a day. The page's links
     carry a content key (?v=), so a new drawing gets a new URL there; only those linked URLs are busted - the bare
@@ -138,6 +148,8 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
         script = app.viewer().script
         if not script:
             raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
+        if query_first(request.query, "v", _script_key(script)) != _script_key(script):
+            return page_again()
         return _text_file(script.encode(), "text/javascript; charset=utf-8", "no-cache")
     if path == "/md-parse.mjs":
         worker = app.viewer().md_worker

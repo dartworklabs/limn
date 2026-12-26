@@ -48,7 +48,7 @@ from typing import TypeAlias
 from limn.platform.effects import require_writer
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
-from limn.platform.text import manuscript_text, name_among, split_lines
+from limn.platform.text import is_utf8, manuscript_text, name_among, split_lines
 
 SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
@@ -256,7 +256,8 @@ def hold_exclusively(path: Path) -> FolderHold | HeldElsewhere:
 
 @dataclass(frozen=True)
 class BadPath:
-    """Not a usable path: not a string, empty, longer than PATH_MAX_CHARS, or containing a NUL."""
+    """Not a usable path: not a string, empty, longer than PATH_MAX_CHARS, containing a NUL, or a name no answer can
+    tell (limn.platform.text.is_utf8)."""
 
 
 @dataclass(frozen=True)
@@ -639,7 +640,7 @@ def file_within(p: object, bounds: TreeBounds | None) -> ManuscriptFile | TreePa
     folder could not be resolved - refuses every usable path as OutsideTree. p's own symlinks are resolved now, on
     every call; only the two folders of bounds are as they were when the bounds were taken. Reads file metadata
     only, never contents."""
-    if not isinstance(p, str) or not p or "\x00" in p or len(p) > PATH_MAX_CHARS:
+    if not isinstance(p, str) or not p or "\x00" in p or len(p) > PATH_MAX_CHARS or not is_utf8(p):
         return BadPath()
     if bounds is None:
         return OutsideTree()

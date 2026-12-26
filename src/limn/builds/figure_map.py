@@ -12,7 +12,7 @@ src.file and impl.file are judged by their shape only (canonical relative paths)
 document's folder or not, readable or not - is decided by its reader when the pick opens it (read_source in
 limn.pins.location.figure), so a script that links out costs only its own elements. impl.file is data: a pin
 stores it and pins.md prints it, and nothing opens it, so its shape is all that is ever checked. The top-level pdf is
-placed by the import (limn.builds.artifacts.figure_pdf).
+placed by the import (limn.builds.published_maps.figure_pdf).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ MAP_FORMAT = "limn-figure-map/1"
 
 # The largest map read. A figure repository of about fifty figures and fourteen thousand elements writes about 4 MB,
 # so this leaves room for one that keeps every element of its candidates. The watch reads and hashes the map on every
-# tick (a few ms at this size) and parses it only when it changes; limn.builds.artifacts.BuildMapCache bounds what
+# tick (a few ms at this size) and parses it only when it changes; limn.builds.published_maps.BuildMapCache bounds what
 # the parses held by a run add up to.
 MAP_MAX_BYTES = 16 * 1024 * 1024
 MAP_MAX_ELEMENTS = 5000  # per page
@@ -38,7 +38,10 @@ MAP_MAX_LINE = 1_000_000  # the highest lo or hi of src and impl: a pin stores i
 MAP_MAX_DEPTH = 64  # ids from a page's root down to an element, both counted: a pin stores them as its path
 Frac: TypeAlias = tuple[float, float, float, float]  # x, y, w, h; top-left origin; page fractions
 
-FRAC_EPS = 1e-6  # how far past the page edge a producer's float rounding may put x + w or y + h
+FRAC_EPS = 1e-6  # how far past a page edge a producer's float rounding may put x, y, x + w or y + h
+# The width or height given to a box that has none: an axis, a grid line or a threshold is a line without an extent to the
+# program that drew it, and has a stroke on the page. About a pixel on a phone, and far below PICK_MIN_SIDE.
+LINE_THICKNESS = 0.001
 FULL_PAGE: Frac = (0.0, 0.0, 1.0, 1.0)  # the root element's box: the whole page
 DETAIL_TEXT_MAX = 80  # how much of the map's own text a rejection's detail quotes
 _HEX = frozenset("0123456789abcdef")
@@ -180,7 +183,7 @@ def parse_map(raw: bytes) -> FigureMap | MapRejected:
     part, label - are at most MAP_MAX_TEXT characters (bad_shape), src and impl paths at most MAP_MAX_PATH characters
     and canonical, their lines at most MAP_MAX_LINE (_source), and an element at most MAP_MAX_DEPTH ids from its
     root (_tree_rejection). pdf is relative to the map's folder and may climb out of it with '..': where it lands is
-    the import's check (limn.builds.artifacts.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
+    the import's check (limn.builds.published_maps.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
     is kept whatever it would lead to (a link out of the folder, a dot-named folder, a file that does not exist):
     src.file's reader decides when it opens the script, and impl.file is never opened. The verdict depends on raw alone.
     Unknown keys are ignored everywhere. Never raises."""
@@ -322,7 +325,8 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
     characters (bad_shape) not used earlier in the map (duplicate_id); parent absent, null or a non-empty string
     (bad_shape); frac (_frac: bad_frac); src and impl (_source: bad_shape, path_outside for a path that is not
     canonical); part and label absent or strings of at most MAP_MAX_TEXT characters (bad_shape). The id is added to
-    ids."""
+    ids. Once the id is read, a rejection ends with it: a map is generated, so its author knows the id and not the
+    index."""
     if not isinstance(v, dict):
         return MapRejected("bad_shape", "%s is not an object" % where)
     el_id = _name(v.get("id"))
@@ -330,42 +334,61 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
         return MapRejected(
             "bad_shape", "%s.id must be a non-empty string of at most %d characters" % (where, MAP_MAX_TEXT)
         )
+
+    def named(broken: MapRejected) -> MapRejected:
+        """The rejection with this element's id after its detail."""
+        return MapRejected(broken.reason, "%s (element %r)" % (broken.detail, el_id[:DETAIL_TEXT_MAX]))
+
     if el_id in ids:
-        return MapRejected("duplicate_id", "%s.id %r is used earlier in the map" % (where, el_id[:DETAIL_TEXT_MAX]))
+        return named(MapRejected("duplicate_id", "%s.id is used earlier in the map" % where))
     ids.add(el_id)
     parent: str | None = None
     if v.get("parent") is not None:
         parent = _text(v.get("parent"))
         if not parent:
-            return MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where)
+            return named(MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where))
     frac = _frac(v.get("frac"), where + ".frac")
     if isinstance(frac, MapRejected):
-        return frac
+        return named(frac)
     src = _source(v.get("src"), where + ".src")
     if isinstance(src, MapRejected):
-        return src
+        return named(src)
     impl = _source(v.get("impl"), where + ".impl")
     if isinstance(impl, MapRejected):
-        return impl
+        return named(impl)
     part = _opt_text(v.get("part"), where + ".part")
     if isinstance(part, MapRejected):
-        return part
+        return named(part)
     label = _opt_text(v.get("label"), where + ".label")
     if isinstance(label, MapRejected):
-        return label
+        return named(label)
     return MapElement(el_id, parent, frac, src, impl, part, label)
 
 
 def _frac(v: object, where: str) -> Frac | MapRejected:
     """[x, y, w, h] as page fractions with the origin at the top left, or bad_frac: four finite JSON numbers
-    (limn.platform.values.is_finite_num) with 0 <= x, 0 <= y, w > 0, h > 0, x + w <= 1 + FRAC_EPS and
-    y + h <= 1 + FRAC_EPS."""
+    (limn.platform.values.is_finite_num) of a box with an area whose four edges lie on the page, each at most FRAC_EPS
+    past it. A left or top edge past it is put on it, the opposite edge staying where it is: what a pin stores starts
+    at 0 (limn.pins.editing.location.parse_frac). A box without a width or without a height, but not without both, is
+    a straight line and gets LINE_THICKNESS there (_stroke)."""
     if not (isinstance(v, list) and len(v) == 4 and all(is_finite_num(n) for n in v)):
         return MapRejected("bad_frac", "%s must be four finite numbers" % where)
     x, y, w, h = float(v[0]), float(v[1]), float(v[2]), float(v[3])
-    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 1 + FRAC_EPS or y + h > 1 + FRAC_EPS:
+    left, top = max(0.0, x), max(0.0, y)
+    on_page = x >= -FRAC_EPS and y >= -FRAC_EPS and x + w <= 1 + FRAC_EPS and y + h <= 1 + FRAC_EPS
+    if not on_page or w < 0 or h < 0 or w + h <= 0 or x + w < 0 or y + h < 0:
         return MapRejected("bad_frac", "%s = [%g, %g, %g, %g] is not a box on the page" % (where, x, y, w, h))
-    return x, y, w, h
+    left, width = _stroke(left, w if left == x else x + w - left)
+    top, height = _stroke(top, h if top == y else y + h - top)
+    return left, top, width, height
+
+
+def _stroke(start: float, extent: float) -> tuple[float, float]:
+    """One axis of a box, unchanged when it has an extent; else LINE_THICKNESS around start, moved onto the page where
+    the line runs along its edge."""
+    if extent > 0:
+        return start, extent
+    return min(max(0.0, start - LINE_THICKNESS / 2), 1.0 - LINE_THICKNESS), LINE_THICKNESS
 
 
 def _source(v: object, where: str) -> SourceRef | None | MapRejected:

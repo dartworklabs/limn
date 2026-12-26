@@ -34,6 +34,7 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 | A pin is marked `판정 <낱말>` or `#N로 대체됨`, or its document has verdict words (`verdicts` in `GET <base>/api/docs`) and its repository uses a first-word rule | [references/verdict-pins.md](references/verdict-pins.md) |
 | `pins.md` has a `번역 짝:` line, or the user asks about a translation pair | [references/translation-pairs.md](references/translation-pairs.md) |
 | A subsection title ends with `— 그림(요소 지도)`, a manuscript pin's range is `env:figure` or `env:figure*`, or a request came from a design tool's comments | [references/figure-pins.md](references/figure-pins.md) |
+| A figure repository should write the PDF and element map of a figure document, or a figure document does not appear or change | [references/figure-map.md](references/figure-map.md) |
 | A subsection title ends with `— Markdown(쪽 없음)` or `— 텍스트(쪽 없음)` | [references/markdown-text-pins.md](references/markdown-text-pins.md) |
 | A subsection title ends with `— 번호는 문단 번호` (a `.hwp`, `.hwpx` or `.docx` file) | [references/hwp-word-pins.md](references/hwp-word-pins.md) |
 | The user asks you to keep watching for pins | [references/watching.md](references/watching.md) |

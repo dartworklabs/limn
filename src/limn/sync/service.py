@@ -26,7 +26,8 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given and reports the local publication for a figure. ticks is a clock that never
     goes back; with refresh_budget it bounds a close's refresh. build_timeout (--build-timeout, seconds) is added to
-    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due
+    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. writing
+    is held while a pull writes the checkout (run.pull). command_due
     says whether a figure document's build command is due (the builds' command_due: its last run was for another commit
     than the one checked out); by default none is. worth_building says whether a document built from source is worth a
     build nobody asked for (the builds' worth_building: not while the input is the one that just failed); by default
@@ -43,6 +44,7 @@ class SyncContext:
     refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
     git_until: run.GitUntil
+    writing: run.Writing
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
@@ -70,7 +72,7 @@ class SyncService:
         pulled: Json | None = None
         try:
             with run.held_checkout(
-                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git)
+                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing)
             ) as record:
                 pulled = record
                 yield record
@@ -96,7 +98,7 @@ class SyncService:
         return c.watch.once(
             c.docs,
             c.enabled,
-            lambda: run.pull(c.manuscript, main_only=True, git=c.git),
+            lambda: run.pull(c.manuscript, main_only=True, git=c.git, writing=c.writing),
             c.share,
             c.start_build,
             c.stamp,
@@ -130,7 +132,7 @@ class SyncService:
             lambda: c.watch.once(
                 c.docs,
                 c.enabled,
-                lambda: run.pull(c.manuscript, main_only=True, git=bounded),
+                lambda: run.pull(c.manuscript, main_only=True, git=bounded, writing=c.writing),
                 c.share,
                 c.start_build,
                 c.stamp,

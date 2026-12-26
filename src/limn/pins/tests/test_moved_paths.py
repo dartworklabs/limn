@@ -3,14 +3,14 @@
 Pins stored the manuscript file only as an absolute path, so moving the checkout left every pin outside the tree: no
 line re-sync, no range edit, no «…» quote, and a bare file name in pins.md. Records now also store `file_rel`
 (relative to --manuscript) when the server writes that pin, and every record - old ones included - is located on
-read by one rule (mapping.pin_rel_path, tested on its own in test_mapping.PinRelPathRule). MovedManuscript,
+read by one rule (line_anchors.pin_rel_path, tested on its own in test_mapping.PinRelPathRule). MovedManuscript,
 OutsideTheTree and ScopedChangesAfterAClone pin that; RollbackToV030 and RollbackToV031 check that the released
 0.3.0 and 0.3.1 servers read this version's state (skipped in a shallow clone).
 
 The ADR-0006 follow-ups (issue #24), the two paths a moved manuscript still lost:
 
 1. The paths in a closed pin's `changes` (ADR-0005) are absolute. After the checkout moves they are now located on read
-   by the same rule as the pin's own file (mapping.pin_rel_path), so pin-scoped [View changes] still uses the lines the
+   by the same rule as the pin's own file (line_anchors.pin_rel_path), so pin-scoped [View changes] still uses the lines the
    agent recorded instead of falling back to inference. Nothing is rewritten, nothing outside the tree is read.
 2. In a multi-document instance, the tail guess for a moved legacy record is searched in the pin's own document folder
    (its build root), so a same-named file of another document is never picked; a renamed document folder is followed.
@@ -30,7 +30,7 @@ import unittest
 from pathlib import Path
 
 from limn.administration import serve_documents as startup_documents
-from limn.pins.location import mapping
+from limn.pins.location import line_anchors
 from limn.pins.location.lookup import locate_file
 from limn.pins.store import dump_jsonl
 from limn.security.access import LOCAL_ACTOR
@@ -61,11 +61,11 @@ RR_MAIN = (
 
 
 class ScopedTailRule(unittest.TestCase):
-    """mapping.pin_rel_path(scope=...): the legacy tail guess is searched under the document folder."""
+    """line_anchors.pin_rel_path(scope=...): the legacy tail guess is searched under the document folder."""
 
     def rel(self, file, existing, scope, file_rel=None, under=None):
         """pin_rel_path with the existence check answered from a set of root-relative paths."""
-        return mapping.pin_rel_path(file, file_rel, under, set(existing).__contains__, scope)
+        return line_anchors.pin_rel_path(file, file_rel, under, set(existing).__contains__, scope)
 
     def test_a_tail_of_another_document_is_never_picked(self):
         """The shorter tail response/main.tex belongs to another document: with the pin's folder as scope it is skipped."""

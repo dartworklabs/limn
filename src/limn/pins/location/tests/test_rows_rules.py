@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from hypothesis import given, settings, strategies as st
 
 from limn.pins.location.cells_rules import frame_of
-from limn.pins.location.position import line_diff
+from limn.pins.location.line_diff import line_diff
 from limn.pins.location.rows_rules import same_rows
 from limn.pins.location.words_rules import LineText
 from limn.platform.text import SourceLine

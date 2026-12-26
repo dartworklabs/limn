@@ -4,7 +4,7 @@ What traces a drag back to code numbers the lines of the files its build read: S
 map for a figure. Once a file is edited, those numbers name other text in it as it is now, and a pick against that
 build - a pin queued offline, a drag on a PDF older than the manuscript - would land on it. So a build publishes, next
 to its PDF, the lines of the source files it read (SOURCE_NAME); a pick carries a range from those lines over to
-today's (limn.pins.location.mapping.carry_range).
+today's (limn.pins.location.synctex_lines.carry_range).
 
     {"format": 1, "files": {"<path below the build root, POSIX>": ["<line>", ...]}}
 
@@ -29,16 +29,16 @@ from pathlib import Path
 
 from limn.builds import warm
 from limn.builds.contracts import References
-from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs
 from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
-from limn.platform.text import BibliographyText, SyncTeXInputName, manuscript_text, split_lines
+from limn.platform.text import BibliographyText, SyncTeXInputName, is_utf8, manuscript_text, split_lines
 from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
 _load_json: Callable[[bytes], object] = json.loads
-# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: an entry of a
+# The suffixes of the manuscript's source list (source_list_queries.SRC_TEX_EXTS) a pick answers lines in: an entry of a
 # .bib is found by its key and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
 # Never kept, even when a build's own line numbers name the file: a pick on a bibliography finds its entry by key in the

@@ -14,8 +14,9 @@ import os
 from collections import Counter
 from unittest import mock
 
-from limn.builds import artifacts as build
-from limn.builds.artifacts import BuildFailed, BuildOk
+from limn.builds import document_store, published_maps
+from limn.builds.figure_map import parse_map
+from limn.builds.values import BuildFailed, BuildOk
 from limn.pins.listing import render
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
@@ -120,6 +121,23 @@ class FigureReadTime(FigureBase):
         self.assertEqual([pins[i]["rev"] for i in (self.july, self.august)], [0, 0])
         self.assertEqual(ps.APP.C.pins_jsonl.read_bytes(), before)
 
+    def test_an_element_on_a_page_the_pdf_does_not_have_is_lost(self):
+        """The new map puts the figure on page 9 of a PDF of one page: the pin says that its element is lost, and is
+        not sent to a page that is not there."""
+        late = b2_map()
+        late["pages"][0]["page"] = 9
+        write_build(self.fig, BUILD2, late)
+        pin = self.listed()[self.july]
+        self.assertEqual((pin["el_sync"], pin.get("mark"), pin.get("mark_page")), ("lost", None, None))
+
+    def test_an_element_is_not_lost_while_the_pages_cannot_be_counted(self):
+        """The page pictures of the build cannot be found at this moment: that says nothing about how many pages the PDF
+        has, so the pin stays on its element."""
+        write_build(self.fig, BUILD2, b2_map())
+        for picture in (self.fig.dir / BUILD2).glob("page-*.png"):
+            picture.unlink()
+        self.assertNotEqual(self.listed()[self.july]["el_sync"], "lost")
+
     def test_an_editor_holding_the_pin_saves_after_its_element_is_lost(self):
         """An editor loaded rev before a re-render lost the element: its save with that base_rev is accepted."""
         rev = self.listed()[self.august]["rev"]
@@ -138,7 +156,7 @@ class FigureReadTime(FigureBase):
     def test_a_build_whose_map_the_parser_refuses_drops_the_fields(self):
         """The build on screen has a map copy that is not a map: the same as none - no element pin gets the fields."""
         d = write_build(self.fig, BUILD2, None)
-        (d / build.FIGMAP_NAME).write_text('{"format": "not-a-limn-map"}', encoding="utf-8")
+        (d / published_maps.FIGMAP_NAME).write_text('{"format": "not-a-limn-map"}', encoding="utf-8")
         pins = self.listed()
         for pid in (self.july, self.august):
             for key in FIELDS:
@@ -185,7 +203,7 @@ class FigureMapReads(FigureBase):
         cache = ps.APP.RT.figure_maps
         with (
             mock.patch.object(cache, "get", wraps=cache.get) as asked,
-            mock.patch.object(build, "parse_map", wraps=build.parse_map) as parsed,
+            mock.patch.object(published_maps, "parse_map", wraps=parse_map) as parsed,
         ):
             pins = self.listed()
             self.assertEqual([c.args[1] for c in asked.call_args_list], [BUILD2])
@@ -219,7 +237,7 @@ class FigureMapReads(FigureBase):
         cache = ps.APP.RT.figure_maps
         with (
             mock.patch.object(cache, "get", wraps=cache.get) as asked,
-            mock.patch.object(build, "cur_pages", wraps=build.cur_pages) as shown,
+            mock.patch.object(document_store, "cur_pages", wraps=document_store.cur_pages) as shown,
         ):
             self.assertIsNone(ps.APP.element_follower("ms"))
             self.assertIsNone(ps.APP.element_follower("gone"))
@@ -541,7 +559,7 @@ class FigureMarkdown(FigureBase):
         self.assertNotIn("요소 잃음", self.row(ps.APP.C.pins_md.read_text(encoding="utf-8"), self.august))
         done = import_build(ps.APP, self.fig, BUILD2, b2_map(july=(0.4, 0.18, 0.07, 0.12), august=False))
         self.assertIsInstance(done, BuildOk)
-        self.assertEqual(build.cur_pages(self.fig).name, BUILD2)
+        self.assertEqual(document_store.cur_pages(self.fig).name, BUILD2)
         on_disk = ps.APP.C.pins_md.read_text(encoding="utf-8")
         self.assertIn("요소 잃음", self.row(on_disk, self.august))
         self.assertNotIn("요소 잃음", self.row(on_disk, self.july))
@@ -562,7 +580,7 @@ class FigureMarkdown(FigureBase):
         aged = age_pins_md()
         done = import_build(ps.APP, self.fig, BUILD2, b2_map(august=False), renders=False)
         self.assertIsInstance(done, BuildFailed)
-        self.assertEqual(build.cur_pages(self.fig).name, BUILD1)
+        self.assertEqual(document_store.cur_pages(self.fig).name, BUILD1)
         self.assertEqual(pins_md_stamp(), aged)
 
     def test_an_import_rewrites_the_file_once(self):
@@ -582,8 +600,8 @@ class FigureMarkdown(FigureBase):
         ):
             done = import_build(ps.APP, self.fig, BUILD2, b2_map(august=False))
         self.assertIsInstance(done, BuildOk)
-        self.assertEqual(build.cur_pages(self.fig).name, BUILD2)
-        self.assertEqual(build.state_snapshot(self.fig)["state"], "ok")
+        self.assertEqual(document_store.cur_pages(self.fig).name, BUILD2)
+        self.assertEqual(document_store.state_snapshot(self.fig)["state"], "ok")
         self.assertEqual(pins_md_stamp(), aged)
         self.assertIn("render broke", err.getvalue())
 
@@ -642,7 +660,7 @@ class FigureMarkdownMapReads(FigureBase):
         cache = ps.APP.RT.figure_maps
         with (
             mock.patch.object(cache, "get", wraps=cache.get) as asked,
-            mock.patch.object(build, "parse_map", wraps=build.parse_map) as parsed,
+            mock.patch.object(published_maps, "parse_map", wraps=parse_map) as parsed,
         ):
             self.render()
             self.assertEqual([c.args[1] for c in asked.call_args_list], [BUILD2])

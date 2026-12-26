@@ -24,10 +24,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts as build, figure
+from limn.builds import build_history_store, document_store, figure, page_folder_store
 from limn.builds.answer import BUILD_FAILURES, build_failure_log
-from limn.builds.artifacts import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
 from limn.platform.git import git_env
 from limn.runtime.documents import Doc, RunPaths
 
@@ -140,7 +140,7 @@ class CommandTree(unittest.TestCase):
 
     def on_screen(self) -> bytes:
         """The PDF bytes of the page directory on screen."""
-        return (build.cur_pages(self.doc) / "figures.pdf").read_bytes()
+        return (document_store.cur_pages(self.doc) / "figures.pdf").read_bytes()
 
     def first_build(self) -> BuildOk:
         """A command that renders MINI_PDF, built once: the screen holds that render (seq 1)."""
@@ -160,10 +160,10 @@ class Runs(CommandTree):
         res = self.first_build()
         self.assertEqual(self.on_screen(), MINI_PDF)
         self.assertIn("rendered v1", res.log)
-        snap = build.state_snapshot(self.doc)
+        snap = document_store.state_snapshot(self.doc)
         self.assertEqual((snap["state"], snap["seq"], snap["phase"]), ("ok", 1, None))
         self.assertIn("rendered v1", snap["log_tail"])
-        self.assertIn("rendered v1", build.load_builds(self.doc)["last"]["log_tail"])
+        self.assertIn("rendered v1", build_history_store.load_builds(self.doc)["last"]["log_tail"])
 
     def test_a_command_that_fails_keeps_the_previous_import_and_records_its_exit_and_output(self):
         """A non-zero exit: BuildFailed figure_build with the exit status and the command's last lines, recorded as a
@@ -175,8 +175,8 @@ class Runs(CommandTree):
         res = self.requests.build_all(self.doc)
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual((res.kind, res.detail, res.output), ("figure_build", "exit 3", "boom"))
-        self.assertEqual((build.cur_pages(self.doc).name, self.on_screen()), (first.build, MINI_PDF))
-        snap = build.state_snapshot(self.doc)
+        self.assertEqual((document_store.cur_pages(self.doc).name, self.on_screen()), (first.build, MINI_PDF))
+        snap = document_store.state_snapshot(self.doc)
         self.assertEqual((snap["state"], snap["seq"]), ("fail", 2))
         self.assertEqual(snap["log_tail"], BUILD_FAILURES["figure_build"].format(detail="exit 3") + "\nboom")
 
@@ -194,7 +194,7 @@ class Runs(CommandTree):
         self.assertEqual((res.kind, res.detail), ("timeout", ""))
         self.assertIn("started", res.output)
         self.assertIn("[시간 초과 %d초" % HANG_TIMEOUT, res.output)
-        self.assertEqual(build.cur_pages(self.doc).name, first.build)
+        self.assertEqual(document_store.cur_pages(self.doc).name, first.build)
 
     def test_a_command_whose_files_do_not_agree_fails_figure_unready_and_settles_nothing(self):
         """The command succeeds but leaves a map describing another PDF: BuildFailed figure_unready with the deferral and
@@ -209,7 +209,9 @@ class Runs(CommandTree):
         self.assertEqual(res.kind, "figure_unready")
         self.assertTrue(res.detail.startswith("pdf_mismatch: "), res.detail)
         self.assertEqual(res.output, "half")
-        self.assertEqual((build.cur_pages(self.doc).name, figure.settled_signature(self.doc)), (first.build, settled))
+        self.assertEqual(
+            (document_store.cur_pages(self.doc).name, figure.settled_signature(self.doc)), (first.build, settled)
+        )
 
     def test_a_command_that_left_the_pair_on_screen_is_an_unchanged_rebuild_unless_forced(self):
         """The command leaves the very pair already on screen: BuildUnchanged - no render, no new seq, state ok with
@@ -218,12 +220,12 @@ class Runs(CommandTree):
         res = self.requests.build_all(self.doc)
         self.assertIsInstance(res, BuildUnchanged)
         self.assertEqual((res.build, res.pages), (first.build, 1))
-        snap = build.state_snapshot(self.doc)
+        snap = document_store.state_snapshot(self.doc)
         self.assertEqual((snap["state"], snap["seq"], snap["unchanged"]), ("ok", 1, True))
         forced = self.requests.build_all(self.doc, force=True)
         self.assertIsInstance(forced, BuildOk)
         self.assertNotEqual(forced.build, first.build)
-        self.assertEqual(build.state_snapshot(self.doc)["seq"], 2)
+        self.assertEqual(document_store.state_snapshot(self.doc)["seq"], 2)
 
     def test_a_command_that_is_no_longer_runnable_fails_figure_build_without_running(self):
         """The file lost its execute bit, or became a link out of the tree, after the instance started: checked again
@@ -261,13 +263,13 @@ class Runs(CommandTree):
         self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
         try:
             self.wait_for(self.figs / "runs.txt")
-            phase = build.state_snapshot(self.doc)["phase"]
+            phase = document_store.state_snapshot(self.doc)["phase"]
         finally:
             (self.figs / "go").touch()
         self.assertTrue(self.doc.lock.acquire(timeout=10))
         self.doc.lock.release()
         self.assertEqual(phase, figure.COMMAND_PHASE)
-        self.assertEqual(build.state_snapshot(self.doc)["state"], "ok")
+        self.assertEqual(document_store.state_snapshot(self.doc)["state"], "ok")
 
 
 class Contract(CommandTree):
@@ -392,7 +394,7 @@ class WhenItRuns(CommandTree):
     def test_an_unchanged_command_keeps_a_verified_legacy_publication(self):
         """A matching legacy import keeps its name and fingerprint when a command reproduces both files."""
         first = self.first_build()
-        path = self.doc.dir / build.HISTORY_FILE
+        path = self.doc.dir / build_history_store.HISTORY_FILE
         history = json.loads(path.read_bytes())
         legacy = figure.figure_src_hash(MINI_PDF, self.doc.main.read_bytes())
         history["builds"][0]["src_hash"] = legacy
@@ -414,7 +416,7 @@ class WhenItRuns(CommandTree):
         and nothing is imported anew."""
         self.first_build()
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
-        self.assertEqual(build.read_head(self.doc), "-")
+        self.assertEqual(document_store.read_head(self.doc), "-")
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
         self.assertEqual(self.runs(), "")
 
@@ -473,7 +475,7 @@ class WhenItRuns(CommandTree):
         (self.figs / "go").touch()
         self.assertTrue(self.doc.lock.acquire(timeout=10))
         self.doc.lock.release()
-        self.assertEqual(build.state_snapshot(self.doc)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.doc)["state"], "fail")
         self.assertEqual(figure.command_record(self.doc), ("-", "figs/build.sh"))
         self.assertFalse(figure.command_run_unfinished(self.doc))
         self.assertFalse(self.requests.command_due(self.doc))
@@ -507,7 +509,7 @@ class WhenItRuns(CommandTree):
         self.stage(MINI_PDF)
         self.command(COPY_STAGED)
         self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
-        self.assertEqual(build.read_head(self.doc), started)
+        self.assertEqual(document_store.read_head(self.doc), started)
         self.command(MOVE_HEAD + COPY_STAGED)
         for staged in (MINI_PDF, OTHER_PDF):  # the pair on screen first: only the check at exit sees that one
             with self.subTest(staged=staged[-40:]):
@@ -519,14 +521,14 @@ class WhenItRuns(CommandTree):
                 assert isinstance(res, BuildFailed)
                 self.assertEqual(res.kind, "figure_build")
                 self.assertTrue(res.detail.startswith("superseded: "), res.detail)
-                self.assertEqual((self.on_screen(), build.read_head(self.doc)), (MINI_PDF, started))
+                self.assertEqual((self.on_screen(), document_store.read_head(self.doc)), (MINI_PDF, started))
                 self.assertTrue(self.requests.command_due(self.doc))
                 self.assertFalse(self.requests.refresh_watched(self.doc))
         self.command(COPY_STAGED)
         self.stage(OTHER_PDF)
         res = self.requests.build_all(self.doc)
         self.assertIsInstance(res, BuildOk)
-        self.assertEqual((self.on_screen(), build.read_head(self.doc)), (OTHER_PDF, self.head()))
+        self.assertEqual((self.on_screen(), document_store.read_head(self.doc)), (OTHER_PDF, self.head()))
         self.assertFalse(self.requests.command_due(self.doc))
 
     def test_an_import_whose_checkout_left_the_runs_commit_publishes_nothing(self):
@@ -546,7 +548,7 @@ class WhenItRuns(CommandTree):
         assert isinstance(res, BuildFailed)
         self.assertEqual(res.kind, "figure_build")
         self.assertTrue(res.detail.startswith("superseded: the checkout moved from %s to %s" % (started, self.head())))
-        self.assertEqual((self.on_screen(), build.read_head(self.doc)), (MINI_PDF, started))
+        self.assertEqual((self.on_screen(), document_store.read_head(self.doc)), (MINI_PDF, started))
         self.assertTrue(figure.settled_rejected(self.doc))
         self.assertTrue(self.requests.command_due(self.doc))
         self.assertFalse(self.requests.refresh_watched(self.doc))
@@ -586,7 +588,7 @@ class FailedRunLeftovers(CommandTree):
     def assert_still_failed(self) -> None:
         """The screen holds the first render and the build state is the failure."""
         self.assertEqual(self.on_screen(), MINI_PDF)
-        self.assertEqual(build.state_snapshot(self.doc)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.doc)["state"], "fail")
 
     def test_a_pair_written_before_a_later_step_failed_is_never_imported_by_the_watch(self):
         """The command writes a map and a PDF that agree and then exits 3: the watch does nothing while it runs (the
@@ -609,7 +611,7 @@ class FailedRunLeftovers(CommandTree):
         self.assertTrue(self.requests.refresh_watched(self.doc))
         self.assertTrue(self.doc.lock.acquire(timeout=10))
         self.doc.lock.release()
-        self.assertEqual((self.on_screen(), build.state_snapshot(self.doc)["state"]), (OTHER_PDF, "ok"))
+        self.assertEqual((self.on_screen(), document_store.state_snapshot(self.doc)["state"]), (OTHER_PDF, "ok"))
 
     def test_a_pair_left_by_a_command_that_ran_out_of_time_is_never_imported(self):
         """The same for a command that wrote the pair and was killed at the timeout."""
@@ -802,7 +804,7 @@ class FreshClone(CommandTree):
         rebuild request that succeeds imports the render."""
         self.command("exit 3\n")
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildFailed)
-        self.assertEqual(build.page_list(build.cur_pages(self.doc), 72), [])
+        self.assertEqual(page_folder_store.page_list(document_store.cur_pages(self.doc), 72), [])
         self.assertFalse(self.requests.refresh_watched(self.doc))
         self.command(RENDER_FRESH)
         self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
@@ -819,7 +821,7 @@ class FreshClone(CommandTree):
         self.doc.build_command = None
         self.assertFalse(figure.files_changed(self.doc, self.requests.figure_looks, 72, first=True))
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
-        self.assertEqual(build.page_list(build.cur_pages(self.doc), 72), [])
+        self.assertEqual(page_folder_store.page_list(document_store.cur_pages(self.doc), 72), [])
         self.assertFalse(self.requests.refresh_watched(self.doc))
         self.place(OTHER_PDF)
         self.assertTrue(self.requests.refresh_watched(self.doc))
@@ -885,7 +887,7 @@ class FreshCloneThroughTheServer(Base):
             "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build", printed
         )
         self.wait_built(fig)
-        self.assertEqual((build.cur_pages(fig) / "figures.pdf").read_bytes(), MINI_PDF)
+        self.assertEqual((document_store.cur_pages(fig) / "figures.pdf").read_bytes(), MINI_PDF)
 
     def test_startup_builds_the_fresh_clone_and_notes_it(self):
         """Without --no-build the startup build runs the command first."""
@@ -915,7 +917,7 @@ class FreshCloneThroughTheServer(Base):
         code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig")))
         self.assertEqual((code, json.loads(body)["state"]), (200, "ok"), body)
         served = ps.APP.request_doc("fig")
-        self.assertEqual((build.cur_pages(served) / "figures.pdf").read_bytes(), MINI_PDF)
+        self.assertEqual((document_store.cur_pages(served) / "figures.pdf").read_bytes(), MINI_PDF)
 
 
 class RebuildThroughTheServer(Base):
@@ -961,14 +963,14 @@ class RebuildThroughTheServer(Base):
         the command's output; ?async=1 answers 202 and the build finishes in the background."""
         code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig")))
         self.assertEqual((code, json.loads(body)["state"]), (200, "ok"), body)
-        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), MINI_PDF)
+        self.assertEqual((document_store.cur_pages(self.fig) / "figures.pdf").read_bytes(), MINI_PDF)
         code, _, body = split_resp(self.talk(req("GET", "/api/build?doc=fig&log=1")))
         self.assertIn("rendered", json.loads(body)["log_tail"])
         code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig&async=1&force=1")))
         self.assertEqual(code, 202, body)
         self.assertTrue(self.fig.lock.acquire(timeout=10))
         self.fig.lock.release()
-        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+        self.assertEqual(document_store.state_snapshot(self.fig)["seq"], 2)
 
     def test_a_figure_document_without_a_command_is_still_refused(self):
         """POST /api/rebuild?doc=plain is 400 view_only_no_rebuild, as before."""

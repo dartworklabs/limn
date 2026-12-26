@@ -14,11 +14,11 @@ import threading
 from datetime import datetime, timedelta
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, holds
-from limn.builds.artifacts import BuildOk
+from limn.builds import build_history_store, document_store, hold_store, page_folder_store, page_publication_service
+from limn.builds.values import BuildOk
 from limn.pins.location import source as pick_source
 from limn.platform import files, synctex_pieces
-from limn.platform.tool_route import run_text_tool
+from limn.platform.tool_route import run_tool
 
 from helpers import blank_png, needs_tex, pick, ps
 from helpers_access import CAROL, TS_HOST, AccessBase
@@ -84,19 +84,19 @@ class Retention(AccessBase):
     def commit(self, name):
         """Make page folder `name` and commit it (pages.cur moves to it)."""
         d = self.make(name)
-        with mock.patch.object(build_engine, "run_git", no_git):
-            build_engine.commit_pages(self.D, d)
+        with mock.patch.object(page_publication_service, "run_git", no_git):
+            page_publication_service.commit_pages(self.D, d)
         return d
 
     def stored_holds(self):
         """holds.json as stored, or {} when absent."""
-        p = self.D.dir / holds.HOLDS_NAME
+        p = self.D.dir / hold_store.HOLDS_NAME
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
     def test_a_hold_keeps_the_build_slimmed_across_later_commits(self):
         """B1 held: after B2 it is previous and whole; after B3 and B4 it is still there without page images but with
         its PDF, SyncTeX, .aux, .fls and recipe; B2, not held, is deleted as before."""
-        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        hold_store.set_hold(self.D, B1, 7, "alice@example.com")
         self.commit(B2)
         self.assertTrue((self.D.dir / B1 / "page-1.png").is_file())
         self.commit(B3)
@@ -106,29 +106,29 @@ class Retention(AccessBase):
         self.assertEqual(sorted(d.glob("page-*.png")), [])
         for f in KEPT:
             self.assertTrue((d / f).is_file(), f)
-        self.assertTrue(build.is_slimmed(d))
+        self.assertTrue(page_folder_store.is_slimmed(d))
         self.assertFalse((self.D.dir / B2).exists())
         # the recorded sizes answer what the images would have
         self.assertEqual(
-            [(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)],
+            [(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)],
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
     def test_a_slimming_cut_short_loses_no_page_size(self):
         """A server that stops after the sizes were recorded and before every image was removed leaves some images: the
         build still answers every page's size, and the next commit removes the rest without recording fewer pages."""
-        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        hold_store.set_hold(self.D, B1, 7, "alice@example.com")
         d = self.D.dir / B1
         whole = [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)]
         left = d / "page-2.png"
         image = left.read_bytes()
-        build.slim_pages(d)
+        page_folder_store.slim_pages(d)
         left.write_bytes(image)  # as it stands when the process ends between the two removals
-        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)], whole)
         self.commit(B2)
         self.commit(B3)
         self.assertFalse(left.exists())
-        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)], whole)
 
     def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
         """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
@@ -139,21 +139,21 @@ class Retention(AccessBase):
         self.D.holds_lock = AskedLock(real, asked)
         self.addCleanup(setattr, self.D, "holds_lock", real)
         with real:
-            writer = threading.Thread(target=holds.set_hold, args=(self.D, B1, 1.0, "alice"), daemon=True)
+            writer = threading.Thread(target=hold_store.set_hold, args=(self.D, B1, 1.0, "alice"), daemon=True)
             writer.start()
             self.assertTrue(asked.wait(5), "set_hold never asked for the document's holds lock")
             writer.join(0.1)
             self.assertTrue(writer.is_alive())
-            self.assertFalse((self.D.dir / holds.HOLDS_NAME).exists())
+            self.assertFalse((self.D.dir / hold_store.HOLDS_NAME).exists())
         writer.join(5)
         self.assertFalse(writer.is_alive())
-        self.assertIn(B1, holds.held_builds(self.D))
+        self.assertIn(B1, hold_store.held_builds(self.D))
         self.assertIn(self.D.holds_lock, self.D.write_fences())
 
     def test_an_expired_hold_keeps_nothing(self):
         """A hold that ended is dropped from holds.json and its build is deleted on the next commit, as unheld."""
         past = datetime.now().astimezone() - timedelta(days=3)
-        holds.set_hold(self.D, B1, 1, "alice@example.com", now=past)
+        hold_store.set_hold(self.D, B1, 1, "alice@example.com", now=past)
         self.assertIn(B1, self.stored_holds())
         self.commit(B2)
         self.commit(B3)
@@ -165,12 +165,12 @@ class Retention(AccessBase):
         known page sizes, and new pages are still published. How deep that is depends on Python and its stack: 30,000
         levels up to 3.13, under 100,000 in 3.14. Only the size record can be that long, so holds.json has the fewer: past
         HOLDS_MAX_BYTES it would not be read at all."""
-        build.slim_pages(self.D.dir / B1)
-        (self.D.dir / B1 / build.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
-        self.assertEqual(build.page_sizes(self.D.dir / B1, 72), [])
-        (self.D.dir / holds.HOLDS_NAME).write_text("[" * 30_000, encoding="utf-8")
+        page_folder_store.slim_pages(self.D.dir / B1)
+        (self.D.dir / B1 / page_folder_store.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
+        self.assertEqual(page_folder_store.page_sizes(self.D.dir / B1, 72), [])
+        (self.D.dir / hold_store.HOLDS_NAME).write_text("[" * 30_000, encoding="utf-8")
         self.commit(B2)
-        self.assertEqual(build.cur_pages(self.D).name, B2)
+        self.assertEqual(document_store.cur_pages(self.D).name, B2)
         self.assertTrue((self.D.dir / "built_at.txt").exists())
         self.assertEqual(self.stored_holds(), {})
 
@@ -180,13 +180,13 @@ class Retention(AccessBase):
         names = ["pages-2026110109%04d" % i for i in range(8)]
         for i, name in enumerate(names):
             (self.D.dir / name).mkdir()
-            holds.set_hold(self.D, name, 7 - i * 0.5, "alice@example.com", now=now)
+            hold_store.set_hold(self.D, name, 7 - i * 0.5, "alice@example.com", now=now)
         self.assertEqual(set(self.stored_holds()), set(names))
         newest = "pages-20261101200000"
         (self.D.dir / newest).mkdir()
-        holds.set_hold(self.D, newest, 0.25, "bob@example.com", now=now)
+        hold_store.set_hold(self.D, newest, 0.25, "bob@example.com", now=now)
         kept = self.stored_holds()
-        self.assertEqual(len(kept), holds.MAX_HOLDS)
+        self.assertEqual(len(kept), hold_store.MAX_HOLDS)
         self.assertNotIn(names[-1], kept)  # 3.5 days: the soonest of the others
         self.assertIn(newest, kept)
         self.assertEqual(kept[newest]["by"], "bob@example.com")
@@ -194,23 +194,23 @@ class Retention(AccessBase):
     def test_a_slimmed_build_is_never_current_or_previous(self):
         """With B1 slimmed and the real previous gone, previous_pages has none rather than B1, and the screen stays on
         the newest build; a pick or a pin naming B1 still resolves against it (pages_dir_for)."""
-        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        hold_store.set_hold(self.D, B1, 7, "alice@example.com")
         self.commit(B2)
         self.commit(B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
-        self.assertEqual(build.cur_pages(self.D).name, B3)
-        self.assertEqual(build.previous_pages(self.D), self.D.dir / B2)
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
+        self.assertEqual(document_store.cur_pages(self.D).name, B3)
+        self.assertEqual(build_history_store.previous_pages(self.D), self.D.dir / B2)
         (self.D.dir / B2 / "page-1.png").unlink()
         for f in (self.D.dir / B2).iterdir():
             f.unlink()
         (self.D.dir / B2).rmdir()
-        self.assertIsNone(build.previous_pages(self.D))
-        self.assertEqual(build.cur_pages(self.D).name, B3)
-        self.assertEqual(build.pages_dir_for(self.D, B1), self.D.dir / B1)
+        self.assertIsNone(build_history_store.previous_pages(self.D))
+        self.assertEqual(document_store.cur_pages(self.D).name, B3)
+        self.assertEqual(document_store.pages_dir_for(self.D, B1), self.D.dir / B1)
         # another commit keeps B1 slimmed and never makes it the previous one
         self.commit(B4)
-        self.assertEqual(build.previous_pages(self.D), self.D.dir / B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
+        self.assertEqual(build_history_store.previous_pages(self.D), self.D.dir / B3)
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
 
     # ------------------------------------------------------------ POST /api/hold
 
@@ -274,12 +274,12 @@ class Retention(AccessBase):
         """set_hold checks the directory under the holds lock: a build removed after the request's check raises
         HoldBuildGone and writes no hold, and over HTTP that is the pdf_build_gone 404."""
         (self.D.dir / B1 / "page-1.png").unlink()
-        with self.assertRaises(holds.HoldBuildGone):
-            holds.set_hold(self.D, "pages-19990101000000", 7, "alice@example.com")
+        with self.assertRaises(hold_store.HoldBuildGone):
+            hold_store.set_hold(self.D, "pages-19990101000000", 7, "alice@example.com")
         self.assertEqual(self.stored_holds(), {})
-        real = holds.set_hold
+        real = hold_store.set_hold
 
-        def racing(D, name, days, by, now=None, holder=holds.ANONYMOUS):
+        def racing(D, name, days, by, now=None, holder=hold_store.ANONYMOUS):
             """The commit that removes the build lands between the HTTP check and the hold."""
             for f in (D.dir / name).iterdir():
                 f.unlink()
@@ -287,7 +287,7 @@ class Retention(AccessBase):
             return real(D, name, days, by, now, holder)
 
         self.commit(B2)  # B1 becomes previous, so a page folder other than the one removed stays on screen
-        with mock.patch.object(holds, "set_hold", racing):
+        with mock.patch.object(hold_store, "set_hold", racing):
             code, d = self.hold({"build": B1})
         self.assertEqual((code, d.get("reason"), d.get("pages_build")), (404, "pdf_build_gone", B2), d)
         self.assertEqual(self.stored_holds(), {})
@@ -305,13 +305,13 @@ class Retention(AccessBase):
             """The concurrent hold."""
             entered.wait(5)
             try:
-                outcome.append(holds.set_hold(self.D, B1, 7, "alice@example.com"))
-            except holds.HoldBuildGone:
+                outcome.append(hold_store.set_hold(self.D, B1, 7, "alice@example.com"))
+            except hold_store.HoldBuildGone:
                 outcome.append("gone")
 
         t = threading.Thread(target=hold_now)
         t.start()
-        with holds.retention(self.D) as held:
+        with hold_store.retention(self.D) as held:
             self.assertNotIn(B1, held)
             entered.set()
             t.join(0.3)
@@ -335,7 +335,7 @@ class Retention(AccessBase):
 
     def store(self, body):
         """Write holds.json as given (an older Limn's file, or a hand edit)."""
-        files.atomic_write(self.D.dir / holds.HOLDS_NAME, json.dumps(body))
+        files.atomic_write(self.D.dir / hold_store.HOLDS_NAME, json.dumps(body))
 
     def test_a_named_share_joins_an_older_entry_without_dropping_its_anonymous_share(self):
         """An entry an older Limn wrote (no holders) is the one share "": a holder joining it keeps that share, the
@@ -343,35 +343,35 @@ class Retention(AccessBase):
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
         old = now + timedelta(days=3)
         self.store({B1: {"until": iso(old), "at": iso(now), "by": "alice@example.com"}})
-        self.assertEqual(holds.set_hold(self.D, B1, 1, "bob@example.com", now=now, holder=HA), old)
+        self.assertEqual(hold_store.set_hold(self.D, B1, 1, "bob@example.com", now=now, holder=HA), old)
         stored = self.stored_holds()[B1]
         self.assertEqual(stored["holders"], {"": iso(old), HA: iso(now + timedelta(days=1))})
         self.assertEqual(stored["until"], iso(old))
-        self.assertEqual(holds.set_hold(self.D, B1, 0, "bob@example.com", now=now, holder=HA), old)
+        self.assertEqual(hold_store.set_hold(self.D, B1, 0, "bob@example.com", now=now, holder=HA), old)
         self.assertEqual(self.stored_holds()[B1]["holders"], {"": iso(old)})
 
     def test_releasing_one_of_two_shares_keeps_the_build_slimmed(self):
         """Two holders hold B1; one releases: the answer is the other share's end, the entry stays with that share, and
         later commits slim B1 rather than delete it."""
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
-        holds.set_hold(self.D, B1, 7, "alice@example.com", now=now, holder=HA)
-        holds.set_hold(self.D, B1, 2, "bob@example.com", now=now, holder=HB)
-        until = holds.set_hold(self.D, B1, 0, "alice@example.com", now=now, holder=HA)
+        hold_store.set_hold(self.D, B1, 7, "alice@example.com", now=now, holder=HA)
+        hold_store.set_hold(self.D, B1, 2, "bob@example.com", now=now, holder=HB)
+        until = hold_store.set_hold(self.D, B1, 0, "alice@example.com", now=now, holder=HA)
         self.assertEqual(until, now + timedelta(days=2))
         stored = self.stored_holds()[B1]
         self.assertEqual(stored["holders"], {HB: iso(now + timedelta(days=2))})
         self.assertEqual(stored["until"], iso(now + timedelta(days=2)))
         self.commit(B2)
         self.commit(B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
         for f in KEPT:
             self.assertTrue((self.D.dir / B1 / f).is_file(), f)
 
     def test_the_only_share_releasing_lets_the_next_commit_delete(self):
         """A build held by one holder alone is let go when that holder releases: the entry goes, and the commits that
         pass it delete the folder instead of slimming it."""
-        holds.set_hold(self.D, B1, 7, "alice@example.com", holder=HA)
-        self.assertIsNone(holds.set_hold(self.D, B1, 0, "alice@example.com", holder=HA))
+        hold_store.set_hold(self.D, B1, 7, "alice@example.com", holder=HA)
+        self.assertIsNone(hold_store.set_hold(self.D, B1, 0, "alice@example.com", holder=HA))
         self.assertEqual(self.stored_holds(), {})
         self.commit(B2)
         self.commit(B3)
@@ -381,18 +381,18 @@ class Retention(AccessBase):
         """until is the latest end over the shares: a shorter share set after a longer one does not shorten the build,
         and moving the longer one earlier does."""
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
-        self.assertEqual(holds.set_hold(self.D, B1, 7, "a", now=now, holder=HA), now + timedelta(days=7))
-        self.assertEqual(holds.set_hold(self.D, B1, 1, "b", now=now, holder=HB), now + timedelta(days=7))
+        self.assertEqual(hold_store.set_hold(self.D, B1, 7, "a", now=now, holder=HA), now + timedelta(days=7))
+        self.assertEqual(hold_store.set_hold(self.D, B1, 1, "b", now=now, holder=HB), now + timedelta(days=7))
         self.assertEqual(self.stored_holds()[B1]["until"], iso(now + timedelta(days=7)))
-        self.assertEqual(holds.set_hold(self.D, B1, 0.5, "a", now=now, holder=HA), now + timedelta(days=1))
+        self.assertEqual(hold_store.set_hold(self.D, B1, 0.5, "a", now=now, holder=HA), now + timedelta(days=1))
         self.assertEqual(self.stored_holds()[B1]["until"], iso(now + timedelta(days=1)))
 
     def test_releasing_a_share_that_is_not_there_is_no_error(self):
         """Releasing a holder that holds nothing answers the build's end as it stands, or None when unheld."""
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
-        self.assertIsNone(holds.set_hold(self.D, B1, 0, "a", now=now, holder=HA))
-        holds.set_hold(self.D, B1, 3, "a", now=now, holder=HA)
-        self.assertEqual(holds.set_hold(self.D, B1, 0, "b", now=now, holder=HB), now + timedelta(days=3))
+        self.assertIsNone(hold_store.set_hold(self.D, B1, 0, "a", now=now, holder=HA))
+        hold_store.set_hold(self.D, B1, 3, "a", now=now, holder=HA)
+        self.assertEqual(hold_store.set_hold(self.D, B1, 0, "b", now=now, holder=HB), now + timedelta(days=3))
         self.assertEqual(set(self.stored_holds()[B1]["holders"]), {HA})
 
     def test_expired_shares_go_and_live_ones_stay(self):
@@ -407,7 +407,7 @@ class Retention(AccessBase):
                 B2: {"until": iso(later), "at": "", "by": "", "holders": {HA: iso(past)}},
             }
         )
-        self.assertEqual(holds.held_builds(self.D, now), {B1})
+        self.assertEqual(hold_store.held_builds(self.D, now), {B1})
         stored = self.stored_holds()
         self.assertEqual(set(stored), {B1})
         self.assertEqual(stored[B1]["holders"], {HA: iso(soon)})
@@ -433,7 +433,7 @@ class Retention(AccessBase):
                 }
             }
         )
-        self.assertEqual(holds.held_builds(self.D, now), {B1})
+        self.assertEqual(hold_store.held_builds(self.D, now), {B1})
         self.assertEqual(self.stored_holds()[B1]["holders"], {HA: later})
 
     def test_holders_that_is_not_an_object_reads_as_the_older_single_share(self):
@@ -444,37 +444,37 @@ class Retention(AccessBase):
         for holders_value in ([HA], HA, 5, None):
             with self.subTest(holders=holders_value):
                 self.store({B1: {"until": later, "holders": holders_value}})
-                self.assertEqual(holds.held_builds(self.D, now), {B1})
+                self.assertEqual(hold_store.held_builds(self.D, now), {B1})
                 self.assertEqual(self.stored_holds()[B1]["holders"], {"": later})
         self.store({B1: {"until": iso(now - timedelta(hours=1)), "holders": "x"}})
-        self.assertEqual(holds.held_builds(self.D, now), set())
+        self.assertEqual(hold_store.held_builds(self.D, now), set())
         self.assertEqual(self.stored_holds(), {})
 
     def test_the_seventeenth_share_drops_the_one_expiring_soonest(self):
         """Past MAX_HOLDERS live shares of one build, the other share expiring soonest goes and the new one stays even
         when it is short; a full file (8 builds of 16 longest holders) stays well under HOLDS_MAX_BYTES."""
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
-        names = ["h%02d-0123456789abcd" % i for i in range(holds.MAX_HOLDERS)]
+        names = ["h%02d-0123456789abcd" % i for i in range(hold_store.MAX_HOLDERS)]
         for i, h in enumerate(names):
-            holds.set_hold(self.D, B1, 7 - i * 0.25, "a", now=now, holder=h)
+            hold_store.set_hold(self.D, B1, 7 - i * 0.25, "a", now=now, holder=h)
         self.assertEqual(set(self.stored_holds()[B1]["holders"]), set(names))
         newest = "h-new-0123456789abcd"
-        until = holds.set_hold(self.D, B1, 0.1, "a", now=now, holder=newest)
+        until = hold_store.set_hold(self.D, B1, 0.1, "a", now=now, holder=newest)
         self.assertEqual(until, now + timedelta(days=7))
         kept = self.stored_holds()[B1]["holders"]
-        self.assertEqual(len(kept), holds.MAX_HOLDERS)
+        self.assertEqual(len(kept), hold_store.MAX_HOLDERS)
         self.assertNotIn(names[-1], kept)  # 3.25 days: the soonest of the others
         self.assertIn(newest, kept)
         # the largest file the limits allow is read whole
-        builds_ = ["pages-2026110109%04d" % i for i in range(holds.MAX_HOLDS)]
+        builds_ = ["pages-2026110109%04d" % i for i in range(hold_store.MAX_HOLDS)]
         for name in builds_:
             (self.D.dir / name).mkdir()
-            for i in range(holds.MAX_HOLDERS):
-                holds.set_hold(self.D, name, 7, "x" * 200, now=now, holder="%02d" % i + "z" * 62)
-        size = (self.D.dir / holds.HOLDS_NAME).stat().st_size
-        self.assertLess(size, holds.HOLDS_MAX_BYTES // 2, size)
-        self.assertEqual(len(holds.held_builds(self.D, now)), holds.MAX_HOLDS)
-        self.assertEqual(len(self.stored_holds()[builds_[-1]]["holders"]), holds.MAX_HOLDERS)
+            for i in range(hold_store.MAX_HOLDERS):
+                hold_store.set_hold(self.D, name, 7, "x" * 200, now=now, holder="%02d" % i + "z" * 62)
+        size = (self.D.dir / hold_store.HOLDS_NAME).stat().st_size
+        self.assertLess(size, hold_store.HOLDS_MAX_BYTES // 2, size)
+        self.assertEqual(len(hold_store.held_builds(self.D, now)), hold_store.MAX_HOLDS)
+        self.assertEqual(len(self.stored_holds()[builds_[-1]]["holders"]), hold_store.MAX_HOLDERS)
 
     def test_post_hold_counts_a_hold_per_holder(self):
         """Over HTTP: two holders hold B1; the answer keeps {build, until}; one releases and the build stays held until
@@ -562,18 +562,18 @@ class HeldPick(AccessBase):
         """B1 held over HTTP, two forced rebuilds slim it; a pick naming B1 answers a quote and B1 as its build."""
         D = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-        b1 = build.cur_pages(D).name
-        p = build.page_list(build.cur_pages(D), ps.APP.C.dpi)[0]
+        b1 = document_store.cur_pages(D).name
+        p = page_folder_store.page_list(document_store.cur_pages(D), ps.APP.C.dpi)[0]
         before = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4, "pdf_build": b1})
         code, d = self.call("POST", "/api/hold", {"build": b1})
         self.assertEqual(code, 200, d)
         for _ in range(2):
             self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
         held = D.dir / b1
-        self.assertTrue(build.is_slimmed(held))
+        self.assertTrue(page_folder_store.is_slimmed(held))
         self.assertEqual(sorted(held.glob("page-*.png")), [])
-        self.assertNotIn(build.cur_pages(D).name, (b1,))
-        self.assertNotEqual(build.previous_pages(D), held)
+        self.assertNotIn(document_store.cur_pages(D).name, (b1,))
+        self.assertNotEqual(build_history_store.previous_pages(D), held)
         after = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4, "pdf_build": b1})
         self.assertNotIn("pdf_build_gone", after)
         self.assertEqual(after["pdf_build"], b1)
@@ -595,7 +595,7 @@ class HeldPick(AccessBase):
             """Note the path SyncTeX is asked with, and run it."""
             if command[0] == "synctex":
                 asked.append(command[-1])
-            return run_text_tool(command, timeout)
+            return run_tool(command, timeout)
 
         def ninth(name):
             """The lines of a pick on the words of page 9 of the build `name`, and what SyncTeX was asked with for it."""
@@ -607,10 +607,10 @@ class HeldPick(AccessBase):
             mock.patch.object(synctex_pieces, "_long_enough", return_value=True),
             mock.patch.object(synctex_pieces, "PIECE_PAGES", 4),
             mock.patch.object(synctex_pieces, "PIECE_SHARED", 1),
-            mock.patch.object(pick_source, "run_text_tool", run),
+            mock.patch.object(pick_source, "run_tool", run),
         ):
             self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-            b1 = build.cur_pages(D).name
+            b1 = document_store.cur_pages(D).name
             pieces = D.dir / b1 / "synctex-pages"
             kept = {"1-4.synctex.gz", "4-7.synctex.gz", "7-10.synctex.gz", "index"}
             self.assertEqual({path.name for path in pieces.iterdir()}, kept)
@@ -621,9 +621,9 @@ class HeldPick(AccessBase):
             with mock.patch.object(synctex_pieces.GzipFile, "writelines", side_effect=OSError("disk full")):
                 for _ in range(2):
                     self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
-            self.assertFalse((build.cur_pages(D) / "synctex-pages").exists())
-            self.assertEqual(ninth(build.cur_pages(D).name), ((line, line), {False}))
-            self.assertTrue(build.is_slimmed(D.dir / b1))
+            self.assertFalse((document_store.cur_pages(D) / "synctex-pages").exists())
+            self.assertEqual(ninth(document_store.cur_pages(D).name), ((line, line), {False}))
+            self.assertTrue(page_folder_store.is_slimmed(D.dir / b1))
             self.assertEqual({path.name for path in pieces.iterdir()}, kept)
             self.assertEqual(ninth(b1), ((line, line), {True}))
             shutil.rmtree(pieces)

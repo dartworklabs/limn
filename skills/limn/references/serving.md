@@ -78,11 +78,10 @@ General guidance on serving results to a user may allow other bindings; Limn is 
 
 ## 5. Install and update
 
-`uv tool install git+https://github.com/dartworklabs/limn@v0.8.2`, then check with `limn version`.
+`uv tool install git+https://github.com/dartworklabs/limn@v0.8.3`, then check with `limn version`.
 
 - LaTeX needs `latexmk`, `synctex` and Poppler, or Docker, in which Limn then runs them. Typst needs the matching `limn-typst` helper on PATH. Typst and a PDF without its source also need Poppler, or Docker in its place. Markdown and text need nothing.
 - On Linux, run `limn auto-update status` as the service owner to check the schedule. Only enable hourly updates with `limn auto-update enable` when the owner requests them. This affects all managed instances sharing that account's installation. Use `limn auto-update check` to inspect a candidate without installing it.
-- If a proxy shares a port number, first run `limn update --ref v0.4.82` once. The readiness check reads only the running version and needs no agent token.
 - For HWP or Word, the machine needs Docker. Run `limn para setup` once (minutes, about 0.7 GB); a managed instance never does it by itself. With `rhwp` and Poppler (HWP) or LibreOffice and Poppler (Word) on PATH, Docker is not used.
 
 ## 6. Several documents and other options
@@ -97,7 +96,7 @@ After `limn add`, `limn snippet <name>` prints the block to paste into the paper
 | `.typ` (`--doc paper=Paper:paper::src/main.typ`) | Typst |
 | `.hwp`, `.hwpx`, `.docx` | HWP or Word: pins carry paragraph numbers (not for `--main`; an old `.doc` must be saved as `.docx` first) |
 | `.pdf` | View-only |
-| ending in `.limnmap.json` (lower case) | Figure document: Limn imports the PDF its element map names |
+| ending in `.limnmap.json` (lower case) | Figure document: Limn imports the PDF its element map names. How to write both: [figure-map.md](figure-map.md) |
 | `.md` | Markdown: the viewer draws its source, with no build (not for `--main`) |
 | A plain-text or source-code file whose suffix is on a closed list of 48 (`.txt`, `.py`, `.json`, `.yaml`, `.toml`, `.bib`, `.sh`, `.js`, … in any case; never `.typ`, `.ipynb`, `.env`, `.pem`, `.key` or a file without a suffix) | Text: the viewer shows its lines as they are, with no build |
 

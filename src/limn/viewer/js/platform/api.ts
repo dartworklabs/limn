@@ -30,7 +30,7 @@ import { html, lucideIcon, setHtml } from './markup.ts';
 import { errText, translateTemplate, translate } from './i18n.ts';
 import { bannerNote, lineNote, quietNote, sourceOk } from './notices.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './tables.ts';
-import { focusedElement } from './dom.ts';
+import { findMaybe, focusedElement } from './dom.ts';
 // The copies kept for reading while cut off (offline/flow.ts): a document read's key, whether a stored answer may
 // serve, the stored answer, saying once how old it is, the connection back, a refusal, keeping an answer. Platform knows no
 // feature, so this is a seam: js/main.ts registers it once, before boot() runs (no code that runs while the script loads
@@ -219,9 +219,9 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   } catch (error) {
     clearTimeout(timer);
     // A body the caller's signal cut off is no answer, not an empty one. Nor is one the wait ran out on, or one the
-    // connection was lost in: only a body that came whole fails to parse.
+    // connection was lost in: only a body that came whole fails to parse. By its name: Safari's is a DOMException.
     if (options.signal && options.signal.aborted) throw error;
-    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+    if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
   clearTimeout(timer);
@@ -303,12 +303,17 @@ async function copyText(text: string, control?: HTMLElement | null): Promise<boo
   return true;
 }
 
-/** Try the legacy clipboard command when the Clipboard API is unavailable and restore the original focus. */
+/** Try the legacy clipboard command when the Clipboard API is unavailable and restore the original focus. The text is
+ * selected inside the open modal dialog, if there is one: nothing outside it can be, and Chromium and Firefox then say
+ * that they copied and copy nothing. */
 function copyWithSelection(text: string) {
   const focused = focusedElement(),
+    host = focused?.closest('dialog') || findMaybe(document, 'dialog:modal', HTMLElement) || document.body,
     textarea = document.createElement('textarea');
   textarea.value = text;
-  document.body.appendChild(textarea);
+  textarea.style.position = 'fixed'; // its focus scrolls nothing
+  textarea.style.top = '0';
+  host.appendChild(textarea);
   try {
     textarea.select();
     return document.execCommand('copy');

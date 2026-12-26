@@ -25,49 +25,30 @@ from limn.pins.location.box_lines_rules import (
     sides,
 )
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.drag_edges import last_words_above, leaves_paragraph, said_once, whole_blocks
 from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, entry_read, named_bbl
-from limn.pins.location.mapping import (
-    BOX_LIMIT,
-    NO_CALLS,
-    WEAK_SCORE,
-    Box,
-    BuiltRange,
+from limn.pins.location.mark_boxes import BOX_LIMIT, Box, BuiltRange, built_ranges, line_map_mark
+from limn.pins.location.other_files import (
     InOtherFile,
-    MacroCalls,
-    MarkPiece,
-    Traced,
     Weighed,
     bibliography_command,
     bibliography_commands,
-    built_ranges,
-    calling_lines,
-    carry_range,
-    held_share,
     input_names,
     input_spans,
-    known_range,
-    last_words_above,
-    leaves_paragraph,
-    line_map_mark,
-    macro_calls,
-    norm,
     other_file,
-    printed_words,
-    prints_no_word,
     prints_nothing,
-    reaching,
     reads_files,
-    said_once,
-    snippet,
-    stands_beside,
-    synctex_range,
-    trace_range,
-    truncate_quote,
-    whole_blocks,
 )
+from limn.pins.location.pick_values import WEAK_SCORE, MarkPiece
 from limn.pins.location.range import RangeBoxes, raw_rung
+from limn.pins.location.range_choice import Traced, known_range, stands_beside, trace_range
 from limn.pins.location.rotation_values import TurnedPage
 from limn.pins.location.source import TokenCache
+from limn.pins.location.synctex_lines import carry_range, reaching, synctex_range
+from limn.pins.location.tex_blocks import snippet
+from limn.pins.location.tex_lines import norm
+from limn.pins.location.tex_macros import NO_CALLS, MacroCalls, calling_lines, macro_calls
+from limn.pins.location.tex_words import held_share, printed_words, prints_no_word
 from limn.pins.needs import BuildAnswers, BuildOnScreen, LinesOfDrag, PrintedReferences
 from limn.platform.files import (
     BadPath,
@@ -78,7 +59,7 @@ from limn.platform.files import (
     file_in_tree,
     tex_lines,
 )
-from limn.platform.text import PageNumber, SourceLine
+from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
 from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source
 
@@ -162,7 +143,7 @@ class PageOnScreen:
 @dataclass(frozen=True)
 class Picked:
     """A selection traced to lines of a manuscript file: the file (inside the tree), the page, the range the paths
-    agreed on (limn.pins.location.mapping.Traced), the file's line count and the chosen range's text, the viewer's frac as sent, the
+    agreed on (limn.pins.location.range_choice.Traced), the file's line count and the chosen range's text, the viewer's frac as sent, the
     region's printed text as a short quote, the stored open pins that range overlaps, and the page directory it was
     traced in. stale: the manuscript was saved after the version that build compiled, and the answer is not SyncTeX's
     range read against that build's own lines and found standing whole in the file now - the one case where a rebuild
@@ -272,6 +253,13 @@ class SourceUnreadable:
 
 
 @dataclass(frozen=True)
+class SourceNotNamed:
+    """The source file the selection lands in has a name that is not UTF-8, so no answer and no pin can name it."""
+
+    path: Path
+
+
+@dataclass(frozen=True)
 class NoSourceHere:
     """Neither SyncTeX nor the region's text leads to a line of the file."""
 
@@ -285,6 +273,7 @@ PickRefusal: TypeAlias = (
     | GeneratedCode
     | SynctexOutside
     | SourceUnreadable
+    | SourceNotNamed
     | NoSourceHere
 )
 
@@ -308,11 +297,11 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     to the script as it is now the same way SyncTeX's are below, from that build's source record.
 
     This is the shell: it runs pdftotext and SyncTeX on the build's PDF, maps SyncTeX's file back to the checkout,
-    reads the file and weighs the region's tokens, then lets limn.pins.location.mapping.trace_range choose between the two paths.
+    reads the file and weighs the region's tokens, then lets limn.pins.location.range_choice.trace_range choose between the two paths.
     The build facts (a manuscript newer than the PDF, a running LaTeX build) and the overlaps are read after that.
 
     SyncTeX's lines are numbers in the file as that build read it. When the build kept those lines (its source record,
-    BuildOnScreen.built_lines), the range is first carried over to the file as it is now (mapping.carry_range), so an
+    BuildOnScreen.built_lines), the range is first carried over to the file as it is now (synctex_lines.carry_range), so an
     edit made since the build does not put the answer on whatever moved into those numbers. A range whose text is gone
     leaves SyncTeX without an answer: the text path may still find the words, and NoSourceHere is the answer when it
     does not. A build without the record (made by an older Limn) is answered with SyncTeX's numbers as they are.
@@ -416,7 +405,7 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
             return file != placed.file.path or placed.raw[0] <= lo <= hi <= placed.raw[1]
         case Picked() | GeneratedFile() | GeneratedIndex() | GeneratedGlossary() | GeneratedCode(), _:
             return False
-        case SynctexOutside() | SourceUnreadable() | NoSourceHere(), _:
+        case SynctexOutside() | SourceUnreadable() | SourceNotNamed() | NoSourceHere(), _:
             return False
 
 
@@ -437,6 +426,8 @@ def _pick_by_points(
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
         return GeneratedFile(src.suffix) if entry is None else _entry_pick(request, ctx, publication, turned, entry)
     found = file_in_tree(str(src), ctx.root, ctx.state)
+    if not is_utf8(str(src)) and sy and src != Path(sy[0]):
+        return SourceNotNamed(src)
     if not isinstance(found, ManuscriptFile):
         if found in (NotAFile(), OutsideTree()) and sy:
             generated = _build_output(sy[0], D.build)
@@ -577,7 +568,7 @@ class _Placed:
         return self.traced.raw_lo, self.traced.raw_hi
 
     def held(self, text: str) -> float | None:
-        """The share of the drag's words and numbers the default range holds (mapping.held_share)."""
+        """The share of the drag's words and numbers the default range holds (tex_words.held_share)."""
         return held_share(text, self.lines, self.traced.lo, self.traced.hi)
 
     def on(self, request: Selection) -> float:
@@ -597,7 +588,8 @@ def _box_lines(
     D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
 ) -> tuple[BoxLines, Mapping[int, str]]:
     """The lines the words in request's box came from, by the build's own record of the page, with the inputs' names by
-    their number. NotTold for a build that kept no record of the page or of the lines it read."""
+    their number. NotTold for a build that kept no record of the page or of the lines it read, and for one that read a
+    file whose name no record can hold: its paragraphs would be told by the ones most like them."""
     built: dict[str, Sequence[str] | None] = {}
 
     def read(name: str) -> Sequence[str] | None:
@@ -611,7 +603,7 @@ def _box_lines(
         return source.level_words(ctx.words.read(publication.pdf, request.page, turned), turned)
 
     page = ctx.traced.read(publication.pdf, request.page, printed, read)
-    if page is None:
+    if page is None or not all(map(is_utf8, page.names.values())):
         return NotTold(), {}
     box = request.box if turned is None else turned.source_rect(*request.box)
     words = [

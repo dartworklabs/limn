@@ -5,7 +5,7 @@ import unittest
 
 import pytest
 
-from limn.builds.artifacts import BuildMapCache
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries, _same_source, position_basis
 from limn.runtime.documents import Doc, RunPaths
 

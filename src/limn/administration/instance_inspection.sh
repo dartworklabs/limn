@@ -20,7 +20,7 @@ cmd_list() {
 # state_check <state dir> — what is wrong with the pins and the access files there, with what to do about it, by the rule
 # `limn doctor` uses (limn.cli.state_check); prints nothing when all is well. It reads the files, not the server.
 state_check() {
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from limn.cli import state_check

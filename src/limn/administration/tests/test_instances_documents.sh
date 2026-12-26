@@ -105,7 +105,34 @@ for d in 'x=A;B:main.tex' 'x=코드:a;b.py'; do
     chk "--doc refuses $d (';' separates the documents of DOCS)" \
         "[[ $drc -eq 1 ]] && grep -qF \"cannot contain ';'\" <<< \"\$dout\""
 done
+# A name the server would not start with is refused before the config is written, not by a unit that starts again and again.
+for f in $'a\u2028b.md' $'a\x0cb.md' $'r\xe9sum\xe9.md'; do
+    printf 'x\n' > "$ms/$f" 2> /dev/null || continue # macOS takes no name that is not UTF-8
+    dout=$("$PV" add docs-x --manuscript "$ms" --doc "x=X:$f" --no-start 2>&1)
+    drc=$?
+    chk "--doc refuses a file name with a line end or bytes that are not UTF-8: $(printf %q "$f")" \
+        "[[ $drc -eq 1 ]] && grep -aqF 'line break, or bytes that are not UTF-8' <<< \"\$dout\""
+    rm -f "$ms/$f"
+done
+# At the end of a name too, where splitting into lines gives one line all the same.
+for end in $'\u2028' $'\x0b' $'\u0085'; do
+    mkdir -p "$T/ends$end" && printf 'x\n' > "$T/ends$end/a.md"
+    dout=$("$PV" add docs-x --manuscript "$T/ends$end" --doc x=X:a.md --no-start 2>&1)
+    drc=$?
+    chk "add refuses a manuscript folder whose name ends with a line end: $(printf %q "$end")" "[[ $drc -eq 1 && ! -e '$T/src/docs-x.env' ]]"
+    "$PV" remove docs-x > /dev/null 2>&1
+done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
+
+# A key, and so a --doc, may begin with a dash, and a file name with white space.
+printf 'x\n' > "$ms/ odd.md"
+"$PV" add docs-odd --manuscript "$ms" --label "-odd" --no-serve --doc '-k=메모: odd.md' --no-start > "$T/odd.out" 2>&1
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-odd 2>> "$T/odd.out")
+rc=$?
+chk "run gives a value that begins with a dash in one word with its option" \
+    "[[ $rc -eq 0 ]] && grep -qxF -- '--doc=-k=메모: odd.md' <<< \"\$argv\" && grep -qxF -- '--label=-odd' <<< \"\$argv\""
+"$PV" remove docs-odd > /dev/null 2>&1
+rm -f "$ms/ odd.md"
 
 docs13=()
 for i in $(seq 1 13); do docs13+=(--doc "d$i=문서$i:main.tex"); done
@@ -180,7 +207,31 @@ out=$("$PV" add docs-tx --manuscript "$ms" --no-serve \
 rc=$?
 chk "text documents (.txt, an upper-case .PY) are accepted as plain paths" "[[ $rc -eq 0 ]]"
 chk "DOCS keeps the text entries as given" "grep -qx 'DOCS=\"ms=본문:main.tex;tx=노트:readme.txt;py=그림 코드:Plot.PY\"' '$T/src/docs-tx.env'"
+mkdir -p "$T/locales"
+# In Turkish the small letter of I has no dot: MAIN.INI would end in a suffix nobody knows.
+if localedef -c -i tr_TR -f UTF-8 "$T/locales/tr_TR.UTF-8" > /dev/null 2>&1 || [[ -d "$T/locales/tr_TR.UTF-8" ]]; then
+    : > "$ms/MAIN.INI"
+    out=$(LOCPATH="$T/locales" LC_ALL=tr_TR.UTF-8 "$PV" add turk-t --manuscript "$ms" --main MAIN.INI --no-start 2>&1)
+    rc=$?
+    chk "a suffix in capitals is read the same in a Turkish locale" "[[ $rc -eq 1 && ! -e '$T/src/turk-t.env' ]] && grep -q -- '--doc' <<< \"\$out\""
+    rm -f "$ms/MAIN.INI"
+fi
 "$PV" remove docs-tx > /dev/null 2>&1
+# A login in EUC-KR. `limn` sets PYTHONUTF8 for the programs of this script, and Python reads no variable of the
+# environment when it is started with -I. é is no letter of EUC-KR.
+if localedef -c -i ko_KR -f EUC-KR "$T/locales/ko_KR.EUC-KR" > /dev/null 2>&1 || [[ -d "$T/locales/ko_KR.EUC-KR" ]]; then
+    kr="$T/원고é"
+    mkdir -p "$kr"
+    printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$kr/본문é.tex"
+    for how in "" "--main 본문é.tex"; do
+        # shellcheck disable=SC2086 # two words
+        out=$(LOCPATH="$T/locales" LC_ALL=ko_KR.EUC-KR PYTHONUTF8=1 "$PV" add kr-t --manuscript "$kr" $how --no-start 2>&1)
+        rc=$?
+        chk "names outside an EUC-KR locale are read as they are (${how:-the main file found})" \
+            "[[ $rc -eq 0 ]] && grep -qF 'MAIN=본문é.tex' '$T/src/kr-t.env' && ! grep -q 'Unicode' <<< \"\$out\""
+        "$PV" remove kr-t > /dev/null 2>&1
+    done
+fi
 
 echo "── 8b. a name is measured in characters, whatever the locale ──"
 # Each Hangul syllable is three bytes: 20 of them are 60 bytes, and 40 characters are the limit.
@@ -327,6 +378,24 @@ if command -v flock > /dev/null 2>&1; then
     wait
     chk "remove waits for a doc add that is writing the config, so that it does not come back" \
         "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
+    # The flock of BusyBox (Alpine Linux), which has no -w and says so with the status of a lock that is held.
+    mkdir -p "$T/busybox"
+    cat > "$T/busybox/flock" << STUB
+#!/bin/sh
+case "\$1" in -[sxun]) exec $(command -v flock) "\$@" ;; esac
+echo "flock: unrecognized option: \${1#-}" >&2
+exit 1
+STUB
+    chmod +x "$T/busybox/flock"
+    out=$(PATH="$T/busybox:$PATH" ends_in 20 "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "add works with a flock that knows no -w" "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && ! grep -q 'lock' <<< \"\${out//lock-t/}\""
+    (flock 8; sleep 1; : > "$T/lock-freed") 8> "$T/config/.lock" &
+    sleep 0.3
+    PATH="$T/busybox:$PATH" ends_in 20 "$PV" remove lock-t > /dev/null 2>&1
+    rc=$?
+    chk "...and waits there for the command that holds the lock" "[[ $rc -eq 0 && -e '$T/lock-freed' && ! -e '$T/src/lock-t.env' ]]"
+    wait
     # flock on a file system that has no locks, such as some NFS mounts.
     mkdir -p "$T/nolocks"
     printf '#!/bin/sh\necho "flock: 9: No locks available" >&2\nexit 71\n' > "$T/nolocks/flock"
@@ -707,7 +776,7 @@ fi
 
 cat > "$T/bin/python-scan-fails" << 'STUB'
 #!/usr/bin/env bash
-if [[ "$1" == -I && "$2" == -c && "$3" == *'from limn.administration.serve_documents import detect_main'* && "$5" == "$SCAN_FAIL_MODE" ]]; then
+if [[ "$1" == -I && "$4" == -c && "$5" == *'from limn.administration.serve_documents import detect_main'* && "$7" == "$SCAN_FAIL_MODE" ]]; then
     printf 'scanner interpreter failed\n' >&2
     exit 23
 fi

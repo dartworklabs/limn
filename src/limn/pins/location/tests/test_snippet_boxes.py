@@ -25,7 +25,7 @@ from limn.pins.location import (
     resolve as pick_resolve,
     source as pick_source,
 )
-from limn.pins.location.mapping import BOX_LIMIT
+from limn.pins.location.mark_boxes import BOX_LIMIT
 from limn.runtime.documents import Doc
 
 import helpers_figure

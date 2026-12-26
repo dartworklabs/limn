@@ -21,14 +21,16 @@ from unittest import mock
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as limn_build, built_source
-from limn.builds.artifacts import BuildOk
+from limn.builds import built_source, document_store
+from limn.builds.values import BuildOk
 from limn.pins.location import (
     http as location_http,
     input as location_input,
-    mapping,
+    range_choice,
     resolve as pick_resolve,
     source as pick_source,
+    tex_macros,
+    tex_words,
 )
 from limn.pins.location.rotation_values import PageFrame, TurnedPage
 from limn.runtime.documents import Doc
@@ -44,12 +46,14 @@ def traced(
     synctex: tuple[int, int],
     defined: Sequence[Sequence[str]] = (),
     named: Sequence[int] = (),
-) -> mapping.Traced:
+) -> range_choice.Traced:
     """trace_range over lines for a drag that printed text, SyncTeX naming the lines synctex, and named for what the
     drag printed."""
     weights = pick_source.TokenCache().weights(text, lines, ("d.tex", 1, 1))
-    called = mapping.macro_calls(lines, synctex, defined)
-    found = mapping.trace_range(weights, lines, synctex, ENVS, mapping.printed_words(text), called=called, named=named)
+    called = tex_macros.macro_calls(lines, synctex, defined)
+    found = range_choice.trace_range(
+        weights, lines, synctex, ENVS, tex_words.printed_words(text), called=called, named=named
+    )
     assert found is not None
     return found
 
@@ -170,13 +174,15 @@ class MacroWords(unittest.TestCase):
             ("T_{in}T_{out} total", "T_{in}T_{out} total Tin Tout total"),
         ):
             with self.subTest(symbol=symbol):
-                called = mapping.macro_calls((r"\newcommand{\level}{%s}" % symbol, "", r"The \level{} is low."), (3, 3))
+                called = tex_macros.macro_calls(
+                    (r"\newcommand{\level}{%s}" % symbol, "", r"The \level{} is low."), (3, 3)
+                )
                 self.assertEqual(called.prose, {3: printed})
 
     def test_no_text_is_at_the_middle_of_a_drag_whose_points_are_unread(self):
         """A caller that knows only SyncTeX's range has every text of it stand on its own words and macros."""
         lines = (*self.LONE[:6], r"The visit to \plantname{} ended early.", *self.LONE[7:])
-        found = mapping.calling_lines(lines, (5, 9))
+        found = tex_macros.calling_lines(lines, (5, 9))
         self.assertEqual(
             {number: (caller.stands, caller.middle) for number, caller in found.items()},
             {5: ("alone", False), 7: ("prose", False), 9: ("alone", False)},
@@ -295,7 +301,7 @@ class MacroWords(unittest.TestCase):
             (4, 6, "Heron Marsh", True),
         ):
             with self.subTest(beside=beside, lo=lo):
-                self.assertEqual(mapping.stands_beside(lines, lo, hi, beside), told)
+                self.assertEqual(range_choice.stands_beside(lines, lo, hi, beside), told)
 
     EQUATION = (
         r"\begin{document}",
@@ -355,7 +361,7 @@ class MacroWords(unittest.TestCase):
                     found = traced(lines, printed, synctex)
                     self.assertEqual((found.via, found.lo <= 6 <= found.hi, found.weak), ("synctex", True, False))
                     self.assertEqual(found.score, 1.0)
-            self.assertEqual([mapping.formula_spans(lines, n, n) for n in (4, 6, 8)], [[], [(5, 7)], []])
+            self.assertEqual([tex_macros.formula_spans(lines, n, n) for n in (4, 6, 8)], [[], [(5, 7)], []])
         for line in (r"\[ \OracleMargin = \Mhdr \]", r"$$ \OracleMargin = \Mhdr $$. % the bound"):
             with self.subTest(line=line):
                 found = traced([*self.MACROS, "", line, "", "Nothing else was seen."], "Moracle = Mhdr", (5, 5))
@@ -388,7 +394,7 @@ class MacroWords(unittest.TestCase):
             (r"\textbf{#1}} & \end{pmatrix}", True),
         ):
             with self.subTest(text=text):
-                self.assertEqual(mapping.Macro("\\m", text, 1, 1).holds_text(), held)
+                self.assertEqual(tex_macros.Macro("\\m", text, 1, 1).holds_text(), held)
 
     def test_every_way_to_define_a_macro_is_read(self):
         """The commands that define one, a name in braces or bare, arguments with a default, a text over two lines, and
@@ -403,7 +409,7 @@ class MacroWords(unittest.TestCase):
             r"\providecommand{\open}{never closed",
         ]
         codes = ["" if line.startswith("%") else line for line in lines]
-        found = [(m.name, " ".join(m.text.split()), m.lo, m.hi) for m in mapping.macros_of(codes)]
+        found = [(m.name, " ".join(m.text.split()), m.lo, m.hi) for m in tex_macros.macros_of(codes)]
         self.assertEqual(
             found,
             [
@@ -424,13 +430,13 @@ class MacroWords(unittest.TestCase):
         reaches through calls, each once."""
         name = "abcdef".__getitem__
         macros = [
-            mapping.Macro("\\" + name(own), "".join("\\%s " % name(c) for c in calls) + "w%d" % i, i + 1, i + 1)
+            tex_macros.Macro("\\" + name(own), "".join("\\%s " % name(c) for c in calls) + "w%d" % i, i + 1, i + 1)
             for i, (own, calls) in enumerate(definitions)
         ]
         reached = set(called)
         while more := {c for own, calls in definitions if own in reached for c in calls} - reached:
             reached |= more
-        found = mapping.macros_called("".join("\\%s " % name(c) for c in called), macros)
+        found = tex_macros.macros_called("".join("\\%s " % name(c) for c in called), macros)
         self.assertCountEqual(
             [m.lo for m in found], [i + 1 for i, (own, _) in enumerate(definitions) if own in reached]
         )
@@ -438,7 +444,7 @@ class MacroWords(unittest.TestCase):
     @given(st.lists(st.text(alphabet="\\{}[]# def%newcommand\u00e9", max_size=40), max_size=6))
     def test_any_text_defines_macros_within_its_lines(self, lines):
         """Any lines give definitions whose lines are lines of the file, never an error."""
-        for macro in mapping.macros_of(lines):
+        for macro in tex_macros.macros_of(lines):
             self.assertTrue(1 <= macro.lo <= macro.hi <= len(lines), macro)
 
 
@@ -777,16 +783,16 @@ class HeldShare(unittest.TestCase):
         """Numbers count as whole numbers, words in any case and in pieces, commands and comments hold nothing, and a
         drag that printed neither has no share."""
         lines = [r"2020 & 63.85 & 19.48 \\", r"Seasonal \toprule % Boiler"]
-        self.assertEqual(mapping.held_share("2020 63.85", lines, 1, 1), 1.0)
-        self.assertEqual(mapping.held_share("63.8 9.48", lines, 1, 1), 0.0)
-        self.assertEqual(mapping.held_share("S EASONAL Boiler toprule", lines, 1, 2), 1 / 3)
-        self.assertIsNone(mapping.held_share("= ( x )", lines, 1, 2))
+        self.assertEqual(tex_words.held_share("2020 63.85", lines, 1, 1), 1.0)
+        self.assertEqual(tex_words.held_share("63.8 9.48", lines, 1, 1), 0.0)
+        self.assertEqual(tex_words.held_share("S EASONAL Boiler toprule", lines, 1, 2), 1 / 3)
+        self.assertIsNone(tex_words.held_share("= ( x )", lines, 1, 2))
 
     def test_the_names_of_files_and_environments_are_no_words_held(self):
         """\\input{results} prints no "results", nor \\begin{table} a "table": a row of such words is in another file."""
         lines = [r"\input{results}", r"\begin{table}[t]", r"\include{method}"]
-        self.assertEqual(mapping.held_share("method results table", lines, 1, 3), 0.0)
-        self.assertEqual(mapping.held_share("method results", ["The method and its results"], 1, 1), 1.0)
+        self.assertEqual(tex_words.held_share("method results table", lines, 1, 3), 0.0)
+        self.assertEqual(tex_words.held_share("method results", ["The method and its results"], 1, 1), 1.0)
 
 
 MAIN = (
@@ -1120,7 +1126,7 @@ class BuiltPage:
 def built_page(test: unittest.TestCase, D: Doc) -> BuiltPage:
     """Build D with LaTeX and read its first page."""
     test.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
-    pages = limn_build.cur_pages(D)
+    pages = document_store.cur_pages(D)
     context = ps.APP.location_service.context()
     pdf = context.builds.publication(D, pages.name, context.state).pdf
     return BuiltPage(pages.name, pick_source.PageWordsCache().read(pdf, 1, None))
@@ -1140,7 +1146,7 @@ class RealSplitManuscript(Base):
         for columns in ("Xrr", "XXX"):
             (self.src / "results.tex").write_text(RESULTS % columns, encoding="utf-8")
             self.assertIsInstance(ps.APP.build_requests.build_all(self.D, force=True), BuildOk)
-            pages = limn_build.cur_pages(self.D)
+            pages = document_store.cur_pages(self.D)
             context = ps.APP.location_service.context()
             pdf = context.builds.publication(self.D, pages.name, context.state).pdf
             words = pick_source.PageWordsCache().read(pdf, 1, None)

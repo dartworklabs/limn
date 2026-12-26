@@ -36,7 +36,14 @@ PURE_IMPORTS = {
     "limn.pins.guard_rules",  # a pin revision check shared by claim and close; checked below
     "limn.pins.model",
     "limn.pins.thread",
-    "limn.pins.location.position",
+    "limn.pins.location.estimation",
+    "limn.pins.location.overlaps",
+    "limn.pins.location.likeness",
+    "limn.pins.location.line_diff",
+    "limn.pins.location.rewordings",
+    "limn.pins.location.followed_lines",
+    "limn.pins.location.anchor_search",
+    "limn.pins.location.anchor_resync",
     "limn.pins.location.rows_rules",  # which row of a table a row became; pure, and itself checked below
     "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
     "limn.pins.location.cells_rules",  # what a line of a table says apart from its values; pure, and itself checked below
@@ -53,13 +60,24 @@ PURE_IMPORTS = {
     "limn.pins.pairing.model",  # translation pair values render.py and projection.py name; pure, and itself checked below
     "limn.pins.pairing.place_answer",  # a pair place's JSON shape projection.py gives; pure, and itself checked below
     "posixpath",  # record.py's isabs: string work only (os.path is posixpath on POSIX)
-    "bisect",  # position.py finds the ranges that start before another ends
+    "bisect",  # overlaps.py finds the ranges that start before another ends
     "difflib",  # rows_rules.py compares two names in memory; it opens nothing
     "unicodedata",  # mentions.py composes the letters of a text; a table in memory
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
     "limn.security.guidance",
-    "limn.pins.location.mapping",
-}  # the last two: pure text modules render.py uses (checked below)
+    "limn.pins.location.tex_lines",
+    "limn.pins.location.tex_math",
+    "limn.pins.location.tex_words",
+    "limn.pins.location.tex_blocks",
+    "limn.pins.location.drag_edges",
+    "limn.pins.location.tex_macros",
+    "limn.pins.location.range_choice",
+    "limn.pins.location.other_files",
+    "limn.pins.location.synctex_lines",
+    "limn.pins.location.mark_boxes",
+    "limn.pins.location.line_anchors",
+    "limn.pins.location.pick_values",
+}  # the last ones: pure text modules render.py uses (checked below)
 
 
 PURE_TEXT_IMPORTS = {
@@ -70,13 +88,15 @@ PURE_TEXT_IMPORTS = {
     "typing",
     "re",
     "shlex",
-    "difflib",  # compares two line lists in memory (mapping.carry_range); it opens nothing
+    "difflib",  # compares two line lists in memory (synctex_lines.carry_range); it opens nothing
     "pathlib",
     "limn.platform.values",
     "limn.platform.text",
     "limn.platform.paragraph_parts",
     "limn.security.values",
 }
+# The pure modules of limn.pins.location may use one another.
+PURE_TEXT_IMPORTS |= {name for name in PURE_IMPORTS if name.startswith("limn.pins.location.")}
 
 # What limn.pins.needs may import - declarations only: no feature, no effect.
 NEEDS_IMPORTS = {
@@ -107,7 +127,14 @@ class Purity(unittest.TestCase):
                     "guard_rules.py",
                     "retention.py",
                     "mentions.py",
-                    "location/position.py",
+                    "location/estimation.py",
+                    "location/overlaps.py",
+                    "location/likeness.py",
+                    "location/line_diff.py",
+                    "location/rewordings.py",
+                    "location/followed_lines.py",
+                    "location/anchor_search.py",
+                    "location/anchor_resync.py",
                     "location/rows_rules.py",
                     "location/cells_rules.py",
                     "location/words_rules.py",
@@ -137,11 +164,22 @@ class Purity(unittest.TestCase):
             self.assertLessEqual(imported, PURE_IMPORTS, path.name)
 
     def test_text_modules_the_package_imports_are_pure_too(self):
-        """limn.security.guidance, limn.pins.location.mapping (imported by render.py) and the paragraph_parts that mapping
-        imports do string work only; from pathlib only PurePath."""
+        """limn.security.guidance, the pure modules of limn.pins.location (render.py imports from them) and the paragraph_parts that they
+        import do string work only; from pathlib only PurePath."""
         for path in (
             PINS_DIR.parent / "security/guidance.py",
-            PINS_DIR.parent / "pins/location/mapping.py",
+            PINS_DIR.parent / "pins/location/tex_lines.py",
+            PINS_DIR.parent / "pins/location/tex_math.py",
+            PINS_DIR.parent / "pins/location/tex_words.py",
+            PINS_DIR.parent / "pins/location/tex_blocks.py",
+            PINS_DIR.parent / "pins/location/drag_edges.py",
+            PINS_DIR.parent / "pins/location/tex_macros.py",
+            PINS_DIR.parent / "pins/location/range_choice.py",
+            PINS_DIR.parent / "pins/location/other_files.py",
+            PINS_DIR.parent / "pins/location/synctex_lines.py",
+            PINS_DIR.parent / "pins/location/mark_boxes.py",
+            PINS_DIR.parent / "pins/location/line_anchors.py",
+            PINS_DIR.parent / "pins/location/pick_values.py",
             PINS_DIR.parent / "platform/paragraph_parts.py",
         ):
             tree = ast.parse(path.read_text(encoding="utf-8"))

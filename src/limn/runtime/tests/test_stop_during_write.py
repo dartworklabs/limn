@@ -1,8 +1,10 @@
-"""A server told to stop in the middle of a pin write ends that write first, with the notice that tells people of it.
+"""A server told to stop in the middle of a pin write ends that write first, with the notice that tells people of it and
+the answer that tells who asked for it.
 
 Run: uv run pytest -q src/limn/runtime/tests/test_stop_during_write.py
 """
 
+import contextlib
 import http.client
 import json
 import os
@@ -11,17 +13,20 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 SRC = Path(__file__).resolve().parents[3]
 
 # `limn serve` whose notices take a second to write, which says when one is on its way. LIMN_TEST_BUSY keeps a
-# document's writer at work, as a build does, so that the run cannot let its state folder go.
+# document's writer at work, as a build does, so that the run cannot let its state folder go. LIMN_TEST_SLOW_ANSWER has the
+# answer wait once the write has ended.
 SLOW_NOTICES = """
 import os, sys, threading, time
 from limn import server
 from limn.collaboration.notices import Notices
+from limn.web.handler import Handler
 
 write = Notices.emit_events
 
@@ -31,6 +36,14 @@ def slowly(self, notices):
     write(self, notices)
 
 Notices.emit_events = slowly
+if os.environ.get("LIMN_TEST_SLOW_ANSWER"):
+    answer = Handler._json
+
+    def later(self, *said):
+        time.sleep(0.5)
+        answer(self, *said)
+
+    Handler._json = later
 if os.environ.get("LIMN_TEST_BUSY"):
     begin = server.start
 
@@ -48,13 +61,18 @@ server.main()
 """
 
 
-@pytest.mark.parametrize(
-    ("name", "busy", "status"),
-    [("SIGTERM", "", -signal.SIGTERM), ("SIGHUP", "", -signal.SIGHUP), ("SIGINT", "1", None)],
-)
-def test_a_stop_during_a_write_keeps_its_notice(tmp_path, name, busy, status):
-    """The pin is gone from pins.jsonl, so the notice that it was deleted is in events.jsonl once the process has ended,
-    and the process ends as the signal ends it; also when a document's writer keeps the run's other locks."""
+class Stopped(NamedTuple):
+    """What a run told to stop in the middle of a deletion left: the state folder, the answer's status and body (None when
+    the connection ended without a whole one), the seconds it took to end and its exit status."""
+
+    state: Path
+    answer: tuple[int, object] | None
+    took: float
+    status: int
+
+
+def stopped_while_deleting(tmp_path: Path, name: str, **settings: str) -> Stopped:
+    """Serve one Markdown document with one pin, ask for its deletion and send the signal while its notice is written."""
     state = tmp_path / "state"
     (tmp_path / "paper").mkdir()
     (tmp_path / "paper" / "a.md").write_text("A line\n", encoding="utf-8")
@@ -69,7 +87,7 @@ def test_a_stop_during_a_write_keeps_its_notice(tmp_path, name, busy, status):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        env=kept | {"HOME": str(tmp_path), "PYTHONPATH": str(SRC), "LIMN_TEST_BUSY": busy},
+        env=kept | {"HOME": str(tmp_path), "PYTHONPATH": str(SRC)} | settings,
     ) as run:
         assert run.stdout is not None
         try:
@@ -81,12 +99,38 @@ def test_a_stop_during_a_write_keeps_its_notice(tmp_path, name, busy, status):
             run.send_signal(getattr(signal, name))
             run.communicate(timeout=20)
             took = time.monotonic() - asked
+            answer = None
+            with contextlib.suppress(http.client.HTTPException, OSError):
+                got = line.getresponse()
+                answer = got.status, json.loads(got.read())
         finally:
             run.kill()
             line.close()
-    assert (state / "pins.jsonl").read_text(encoding="utf-8") == ""
-    rows = [json.loads(row) for row in (state / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    return Stopped(state, answer, took, run.returncode)
+
+
+@pytest.mark.parametrize(
+    ("name", "busy", "status"),
+    [("SIGTERM", "", -signal.SIGTERM), ("SIGHUP", "", -signal.SIGHUP), ("SIGINT", "1", None)],
+)
+def test_a_stop_during_a_write_keeps_its_notice(tmp_path, name, busy, status):
+    """The pin is gone from pins.jsonl, so the notice that it was deleted is in events.jsonl once the process has ended,
+    and the process ends as the signal ends it; also when a document's writer keeps the run's other locks."""
+    left = stopped_while_deleting(tmp_path, name, LIMN_TEST_BUSY=busy)
+    assert (left.state / "pins.jsonl").read_text(encoding="utf-8") == ""
+    rows = [json.loads(row) for row in (left.state / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["type"] for row in rows] == ["dropped"]
-    assert took < 5
+    assert left.took < 5
     if status is not None:
-        assert run.returncode == status
+        assert left.status == status
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+def test_a_stop_during_a_write_sends_its_answer(tmp_path, name):
+    """Who asked for the write is told that it was made before the process ends: an agent that hears nothing asks again, and a
+    reply has no key by which the server knows it. A deletion's answer, held back half a second here, comes whole."""
+    left = stopped_while_deleting(tmp_path, name, LIMN_TEST_SLOW_ANSWER="1")
+    assert (left.state / "pins.jsonl").read_text(encoding="utf-8") == ""
+    assert left.answer is not None
+    assert left.answer[0] == 200
+    assert left.took < 5

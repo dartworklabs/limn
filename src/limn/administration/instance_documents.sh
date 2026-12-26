@@ -60,7 +60,7 @@ MAIN_LATEX_OWN_SUFFIXES=".bib .bst .cls .sty"
 # Whether a --main path names a figure map (any case): a figure document, added with --doc.
 main_is_figure_map() {
     local low
-    low=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')   # tr, not ${..,,}: macOS ships bash 3.2
+    low=$(printf '%s' "${1##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')   # tr, not ${..,,}: macOS ships bash 3.2
     [[ "${low%.limnmap.json}" != "$low" ]]
 }
 
@@ -74,7 +74,7 @@ main_is_text_doc() {
 
 doc_is_text() {
     local low suf
-    low=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')   # tr, not ${base,,}: macOS ships bash 3.2
+    low=$(printf '%s' "${1##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')   # tr, not ${base,,}: macOS ships bash 3.2
     [[ "${low%.limnmap.json}" == "$low" ]] || return 1
     suf=$(name_suffix "$low")
     [[ -n "$suf" && " $DOC_TEXT_SUFFIXES " == *" $suf "* ]]
@@ -86,7 +86,7 @@ name_suffix() {
     local base=${1##*/}
     while [[ "$base" == .* ]]; do base=${base#.}; done
     [[ "$base" == *.* && "$base" != *. ]] || return 0
-    printf '.%s' "$(printf '%s' "${base##*.}" | tr '[:upper:]' '[:lower:]')"
+    printf '.%s' "$(printf '%s' "${base##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
 }
 
 # physical_file <path> — the path of an existing file with every symlink resolved, as Python's Path.resolve() gives it
@@ -165,7 +165,7 @@ listed_file() {
         printf '%s' "$1"
         return 0
     fi
-    "$PYTHON" -I -c 'import os
+    "$PYTHON" -I -X utf8 -c 'import os
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -745,10 +745,10 @@ cmd_doc_add() {
     validate_doc_specs "$C_MANUSCRIPT" "${specs[@]}"
     local docs_str
     docs_str=$(join_semi "${specs[@]}")
-    safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+    safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
     for e in "${newbuilds[@]+"${newbuilds[@]}"}"; do
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$docs_str" "$C_STATE_DIR" "${e%%=*}" "${e#*=}"
-        safe_value "${e#*=}" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+        safe_value "${e#*=}" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
     done
     C_DOC_BUILDS=$builds_str
     # Every document the instance would serve after this, as its next start sees them (§Document claims).
@@ -845,7 +845,7 @@ cmd_doc_build() {
     else
         [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$key" "$path"
-        safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+        safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
         C_DOC_BUILDS=$(join_semi ${rest:+"$rest"} "$key=$path")
         # Every document the instance would serve with this command, as its next start sees them (§Document claims).
         config_server_args

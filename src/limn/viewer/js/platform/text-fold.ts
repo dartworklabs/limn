@@ -40,4 +40,27 @@ function searchFold(text: string): { t: string; at: number[] } {
   at.push(text.length);
   return { t: folded.join(''), at };
 }
-export { searchFold };
+// The letters and marks at the places 16 to 31 of TeX's T1 fonts, but for a part of a sign and a mark without ink.
+const PLACED: Readonly<Record<string, string>> = {
+  '\u0010': '\u201C',
+  '\u0011': '\u201D',
+  '\u0012': '\u201E',
+  '\u0013': '\u00AB',
+  '\u0014': '\u00BB',
+  '\u0015': '\u2013',
+  '\u0016': '\u2014',
+  '\u0019': '\u0131',
+  '\u001A': '\u0237',
+  '\u001B': 'ff',
+  '\u001C': 'fi',
+  '\u001D': 'fl',
+  '\u001E': 'ffi',
+  '\u001F': 'ffl',
+};
+/** The text a PDF page gives, with letters for the control characters in it. A TeX without the outlines of its T1 fonts
+ * makes fonts of bitmaps, whose PDF names a letter by its place in the font alone: "first" reads as U+001C and "rst".
+ * No text on a page has such a character by right. Pure. */
+function placedLetters(text: string): string {
+  return text.replace(/[\u0010-\u001F]/g, (place) => PLACED[place] ?? place);
+}
+export { placedLetters, searchFold };

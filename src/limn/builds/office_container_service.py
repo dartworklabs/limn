@@ -104,6 +104,19 @@ class OnHost:
         )
 
 
+# What runs /script.sh in a container and ends with its status, or as soon as the container's input ends. Nothing is
+# written to that input: it is a pipe that Limn holds through docker's client, so its end says that one of the two is
+# gone, and killing the client alone would leave the container running. The kill ends every process but the
+# container's first one (--init), which goes when the shell has.
+ENDS_WITH_LIMN = """exec 3<&0
+sh /script.sh "$@" < /dev/null 3<&- &
+work=$!
+(cat <&3 > /dev/null; kill -KILL -1) &
+exec 3<&-
+wait "$work"
+"""
+
+
 @dataclass(frozen=True)
 class InContainer:
     """The tools of the image, in a container for each run."""
@@ -117,10 +130,10 @@ class InContainer:
         return self.image_id
 
     def run(self, script: Path, arguments: Sequence[str], folder: Path, seconds: int) -> tuple[int | None, str, bool]:
-        """Run the shell script on folder in a new container, which is removed however the run ends. A server that is
-        killed leaves it to the script's own time limit."""
+        """Run the shell script on folder in a new container, which is removed however the run ends, that of a server
+        that is killed included (ENDS_WITH_LIMN)."""
         name = "limn-office-%s" % hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:16]
-        command = [self.docker.path, "run", "--rm", "--init", "--name", name, "--network", "none"]
+        command = [self.docker.path, "run", "--rm", "--interactive", "--init", "--name", name, "--network", "none"]
         command += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512"]
         command += ["--user", self.docker.user(), "--env", "HOME=/tmp", "--env", "TZ=%s" % time_zone()]
         command += [
@@ -129,8 +142,8 @@ class InContainer:
             "--mount",
             Mount(script, "/script.sh").argument(),
         ]
-        command += ["--entrypoint", "sh", self.image, "/script.sh", *_placed(arguments, "/work")]
-        done = run_logged(command, folder, seconds, stdin=subprocess.DEVNULL)
+        command += ["--entrypoint", "sh", self.image, "-c", ENDS_WITH_LIMN, "sh", *_placed(arguments, "/work")]
+        done = run_logged(command, folder, seconds, stdin=subprocess.PIPE)
         if done[0] != 0:
             self.docker.ask("rm", "--force", name)
         return done

@@ -207,6 +207,7 @@ chmod +x "$T/bin/"*
 PV="$T/bin/limn"
 # curl for the readiness checks of `update` only (the update tests put it first on PATH): it answers with the code in
 # STUB_HTTP_<port> for the port of the URL (its last argument), 000 when there is none - what curl prints when nothing listens.
+# Asked for its version, a server that answers 200 says STUB_RUNS_<port>, or without that the version of limn itself.
 mkdir -p "$T/curlstub"
 cat > "$T/curlstub/curl" << 'STUB'
 #!/usr/bin/env bash
@@ -216,6 +217,11 @@ p=${p%%/*}
 v=STUB_HTTP_$p
 c=${!v}
 c=${c:-000}
+if [[ "$u" == */api/version && "$c" == 200 ]]; then
+    v=STUB_RUNS_$p
+    printf '{"name": "limn", "version": "%s"}' "${!v-$LIMN_VERSION}"
+    exit 0
+fi
 printf '%s' "$c"
 [[ "$c" == 000 ]] && exit 7
 exit 0

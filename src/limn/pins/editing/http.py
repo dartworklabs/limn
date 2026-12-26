@@ -7,6 +7,7 @@ from typing import Any, NoReturn, TypeAlias
 from limn.pins.editing import input as editing_input
 from limn.pins.editing.moved_rules import AddOutcome, EditOutcome, MovedPin
 from limn.pins.editing.rules import (
+    AddRequest,
     ClosedPinReshaped,
     EditBaseChanged,
     NoteTooLong,
@@ -34,8 +35,8 @@ from limn.pins.model import DonePin, LineSpan, OpenPin, PinNotFound, Record, Rev
 from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.answers import accepted
-from limn.web.errors import HTTPError
-from limn.web.parse import DocumentFacts
+from limn.web.errors import HTTPError, InputRejected
+from limn.web.parse import DocumentFacts, Json
 
 Body: TypeAlias = dict[str, object]
 
@@ -47,6 +48,9 @@ SUGGEST_BASE_CHANGED = (
 # The 409 of a line place counted in another version of its file (src_mtime) whose text is not in the file now, or whose
 # version the server does not have: nothing was saved, and the place has to be picked again.
 SOURCE_CHANGED = "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요"
+# The refusals of a new pin's body that a well-formed body gets from the manuscript, the build or the people as they are
+# now. The first send of the same body may have been accepted before those changed, so they do not outrank its key.
+GONE_SINCE = frozenset({"file_not_found", "range_outside_file", "page_out_of_range", "unknown_assignee"})
 # The refusals of a new pin's verdict (docs/superpowers/specs/2026-10-26-verdict-pins.md §HTTP API): agent contract
 # strings, never reworded.
 VERDICT_HUMAN = "판정은 사람이 정합니다 — 에이전트는 판정 핀을 만들지 않습니다."
@@ -74,11 +78,32 @@ class EditingRequests:
 
 def add(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, Any]) -> Body:
     """Parse and create one pin after shared guards and document selection - or, for a body with `replay_only: true`,
-    only answer whether its idempotency key is held (replay)."""
+    only answer whether its idempotency key is held (replay). A body refused only by what is there now (GONE_SINCE)
+    whose key a pin holds is a resend, answered with that pin (docs/handbook/api.md §멱등 키 (`idem`))."""
     if body.get("replay_only") is True:
         return replay(app, document, actor, body)
-    request = accepted(editing_input.parse_add(body, app.assignee_people(body), app.document_facts(document)))
-    return add_answer(app.pin_editing.add_pin(document, request, actor))
+    parsed = editing_input.parse_add(body, app.assignee_people(body), app.document_facts(document))
+    match parsed:
+        case InputRejected(reason=reason) if reason in GONE_SINCE:
+            held = held_pin(app, document, actor, body)
+            if held is not None:
+                return replayed(held)
+        case InputRejected() | AddRequest():
+            pass
+    return add_answer(app.pin_editing.add_pin(document, accepted(parsed), actor))
+
+
+def held_pin(app: EditingRequests, document: Doc, actor: PostAuthority, body: Json) -> int | None:
+    """The id of the pin that holds the body's idempotency key, None when no pin does or the body has no key. 400
+    bad_idem for a malformed one."""
+    if body.get("idem") is None:
+        return None
+    return app.pin_editing.keyed_pin(document, accepted(editing_input.parse_replay_key(body)), actor)
+
+
+def replayed(pid: int) -> Body:
+    """The answer of a key that is already held: its pin's id, and that nothing was made."""
+    return {"id": pid, "replay": True}
 
 
 def replay(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, Any]) -> Body:
@@ -90,7 +115,7 @@ def replay(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict
     pid = app.pin_editing.keyed_pin(document, key, actor)
     if pid is None:
         raise HTTPError(409, "이 멱등 키(idem)로 만든 핀이 없습니다.", reason="idem_unknown")
-    return {"id": pid, "replay": True}
+    return replayed(pid)
 
 
 def edit(app: EditingRequests, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
@@ -128,7 +153,7 @@ def add_answer(result: AddOutcome) -> Body:
         case MovedPin(pin=OpenPin(core=core) | ReviewPin(core=core) | DonePin(core=core), lines=lines):
             return {"id": core.id, "moved": moved_lines(lines)}
         case PinReplayed(pid=pid):
-            return {"id": pid, "replay": True}
+            return replayed(pid)
         case SourceChanged():
             raise HTTPError(409, SOURCE_CHANGED, reason="source_changed")
         case SuggestBaseChanged(current=current):

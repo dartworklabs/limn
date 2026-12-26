@@ -121,10 +121,9 @@ def _run(cwd: Path, args: Sequence[str], budget: Budget) -> tuple[int, str] | La
 def repository(root: Path, budget: Budget) -> Repository | LagError:
     """The repository that holds the manuscript root: no_git when git does not take root as inside a working tree
     (no repository, a bare one, one git refuses to read), or the root is not below the top git names. top is spelled as
-    the root is: git on macOS answers it composed."""
-    got = _run(
-        root, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], budget
-    )
+    the root is: git on macOS answers it composed. The two git folders come relative to root where git spells them so
+    (--path-format=absolute needs git 2.31)."""
+    got = _run(root, ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], budget)
     match got:
         case str() as error:
             return error
@@ -133,7 +132,7 @@ def repository(root: Path, budget: Budget) -> Repository | LagError:
     names = out.removesuffix("\n").split("\n")  # a folder name may hold U+2028, where str.splitlines() ends a line
     if code != 0 or len(names) < 3:
         return "no_git"
-    top, git_dir, common_dir = Path(names[0]), Path(names[1]), Path(names[2])
+    top, git_dir, common_dir = Path(names[0]), (root / names[1]).resolve(), (root / names[2]).resolve()
     real, named = root.resolve(), top.resolve()
     top = next((at for at in (real, *real.parents) if same_name(str(at), str(named))), None)
     if top is None:

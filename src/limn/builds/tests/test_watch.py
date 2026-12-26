@@ -1,7 +1,7 @@
 """The view-only watch (limn.builds.service.BuildRequests.watch_pdf_docs) over real documents.
 
 One round of the watch starts a re-render only for a document it follows (limn.runtime.documents.Doc.watches_files) whose
-file changed (limn.builds.engine.refresh_pdf_doc). The build start is the watch's own injection point
+file changed (limn.builds.pdf_document_service.refresh_pdf_doc). The build start is the watch's own injection point
 (BuildRequests.build_async); the test records it instead of launching pdftoppm.
 
 Run: uv run pytest -q src/limn/builds/tests/test_watch.py
@@ -13,9 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine
-from limn.builds.artifacts import BuildAborted, BuildConfig, BuildFailed, BuildOk, BuildStarted
+from limn.builds import document_store, pdf_document_service
+from limn.builds.document_store import BuildConfig
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildStarted
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import MINI_PDF
@@ -109,12 +110,12 @@ class SameTickRewrites(unittest.TestCase):
     def draw(self, doc: Doc) -> BuildStarted:
         """The watch's build start: note the document, then render its pages now and record their signature."""
         self.started.append(doc.key)
-        self.assertIsInstance(engine.render_pdf_doc(doc, self.cfg), BuildOk)
+        self.assertIsInstance(pdf_document_service.render_pdf_doc(doc, self.cfg), BuildOk)
         return BuildStarted()
 
     def tick(self) -> bool:
         """One watch tick of the document: whether it started a render."""
-        return engine.refresh_pdf_doc(self.doc, self.draw)
+        return pdf_document_service.refresh_pdf_doc(self.doc, self.draw)
 
     def test_a_pdf_replaced_atomically_in_the_same_tick_with_the_same_size_is_drawn_again(self):
         """The pages of review.pdf are drawn and settled; the file is then replaced by a sibling of the same size with
@@ -138,21 +139,21 @@ class SameTickRewrites(unittest.TestCase):
     def test_an_undecodable_pdf_signature_counts_as_absent(self):
         """An unreadable signature calls for a redraw, as when the PDF has never been rendered."""
         self.doc.dir.mkdir(parents=True)
-        self.assertTrue(engine.pdf_changed(self.doc))
+        self.assertTrue(pdf_document_service.pdf_changed(self.doc))
         (self.doc.dir / "pdf_sig.txt").write_bytes(b"\xff")
-        self.assertTrue(engine.pdf_changed(self.doc))
+        self.assertTrue(pdf_document_service.pdf_changed(self.doc))
 
     def test_reading_or_changing_the_mode_of_the_pdf_leaves_its_signature(self):
         """Only the file's version moves the signature: a read (atime) and a chmod (ctime) do not."""
-        before = engine.pdf_signature(self.doc)
+        before = pdf_document_service.pdf_signature(self.doc)
         self.pdf.read_bytes()
         self.pdf.chmod(0o600)
-        self.assertEqual(engine.pdf_signature(self.doc), before)
+        self.assertEqual(pdf_document_service.pdf_signature(self.doc), before)
 
     def test_a_missing_pdf_has_no_signature_and_starts_nothing(self):
         """No file, no signature: pdf_signature is None and the tick has nothing to draw."""
         self.pdf.unlink()
-        self.assertIsNone(engine.pdf_signature(self.doc))
+        self.assertIsNone(pdf_document_service.pdf_signature(self.doc))
         self.assertFalse(self.tick())
         self.assertEqual(self.started, [])
 
@@ -170,15 +171,15 @@ class SameTickRewrites(unittest.TestCase):
         """A checkout can bring a link in the PDF's place. The document is the file it was registered with: a link to a
         PDF outside the manuscript is neither watched nor drawn, and the pages of the last version stay on screen."""
         self.assertTrue(self.tick())
-        shown = build.cur_pages(self.doc)
+        shown = document_store.cur_pages(self.doc)
         outside = Path(self.tmp.name).resolve() / "private.pdf"
         outside.write_bytes(OTHER_PDF)
         self.pdf.unlink()
         self.pdf.symlink_to(outside)
-        self.assertIsNone(engine.pdf_signature(self.doc))
+        self.assertIsNone(pdf_document_service.pdf_signature(self.doc))
         self.assertFalse(self.tick())
-        self.assertIsInstance(engine.render_pdf_doc(self.doc, self.cfg), BuildAborted)
-        self.assertEqual(build.cur_pages(self.doc), shown)
+        self.assertIsInstance(pdf_document_service.render_pdf_doc(self.doc, self.cfg), BuildAborted)
+        self.assertEqual(document_store.cur_pages(self.doc), shown)
         self.assertEqual((shown / "review.pdf").read_bytes(), MINI_PDF)
 
     def test_a_folder_of_the_pdf_replaced_by_a_link_is_a_missing_pdf(self):
@@ -194,16 +195,16 @@ class SameTickRewrites(unittest.TestCase):
         (elsewhere / "review.pdf").write_bytes(OTHER_PDF)
         inner.rename(inner.with_name("before"))
         inner.symlink_to(elsewhere)
-        self.assertIsNone(engine.pdf_signature(self.doc))
+        self.assertIsNone(pdf_document_service.pdf_signature(self.doc))
         self.assertFalse(self.tick())
 
     def test_a_pdf_that_becomes_a_link_while_it_is_drawn_is_not_copied(self):
         """The copy the pages are drawn from is made without following a link too, not only the look before it."""
         outside = Path(self.tmp.name).resolve() / "private.pdf"
         outside.write_bytes(OTHER_PDF)
-        with mock.patch.object(engine, "pdf_signature", return_value="1:2:3"):
+        with mock.patch.object(pdf_document_service, "pdf_signature", return_value="1:2:3"):
             self.pdf.unlink()
             self.pdf.symlink_to(outside)
-            result = engine.render_pdf_doc(self.doc, self.cfg)
+            result = pdf_document_service.render_pdf_doc(self.doc, self.cfg)
         self.assertIsInstance(result, BuildFailed)
         self.assertEqual(list(self.doc.dir.glob("pages-*")), [])

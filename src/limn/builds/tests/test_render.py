@@ -1,4 +1,4 @@
-"""limn.builds.engine.render_pages and limn.builds.png - the page images of one build.
+"""limn.builds.page_publication_service.render_pages and limn.builds.png_parse - the page images of one build.
 
 A build draws every page with its own pdftoppm process (a bounded pool) and turns each page's PPM into a PNG with the
 standard library. The images must stay what `pdftoppm -png` made before, pixel for pixel and name for name, and a page
@@ -21,9 +21,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, png
-from limn.builds.artifacts import PagesNotRendered
-from limn.builds.values import PagesDrawn
+from limn.builds import (
+    build_history_parse,
+    document_store,
+    page_drawing_service,
+    page_folder_store,
+    page_publication_service,
+    png_parse,
+)
+from limn.builds.values import PagesDrawn, PagesNotRendered
 
 from helpers import needs_tex
 from helpers_crash import Flushes
@@ -74,7 +80,7 @@ def rect_pdf(pages: int, size: tuple[int, int] = (200, 300)) -> bytes:
 
 def png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
     """The (type, body) chunks of a PNG, each CRC checked; fails on a bad signature or CRC."""
-    assert data[:8] == png.PNG_SIGNATURE, "not a PNG"
+    assert data[:8] == png_parse.PNG_SIGNATURE, "not a PNG"
     out, i = [], 8
     while i < len(data):
         (n,) = struct.unpack(">I", data[i : i + 4])
@@ -123,19 +129,20 @@ def ppm(w: int, h: int, pixels: bytes) -> bytes:
 
 
 class PngFromPpm(unittest.TestCase):
-    """png.parse_ppm reads pdftoppm's PPM and png.png_from_ppm writes it as a PNG with filter 0 and one zlib stream."""
+    """png_parse.parse_ppm reads pdftoppm's PPM and png_parse.png_from_ppm writes it as a PNG with filter 0 and one zlib
+    stream."""
 
     def test_a_ppm_comes_back_from_its_png_row_for_row(self):
         """The PNG holds the PPM's size (png_size reads it), a pHYs of the dpi in pixels per metre, and IDAT that
         inflates to every row behind filter byte 0 - the PPM's pixels unchanged."""
         pixels = bytes((i * 7) % 256 for i in range(5 * 3 * 3))
-        img = png.parse_ppm(ppm(5, 3, pixels))
+        img = png_parse.parse_ppm(ppm(5, 3, pixels))
         self.assertIsNotNone(img)
-        data = png.png_from_ppm(img, 150)
+        data = png_parse.png_from_ppm(img, 150)
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "page-1.png"
             f.write_bytes(data)
-            self.assertEqual(build.png_size(f), (5, 3))
+            self.assertEqual(page_folder_store.png_size(f), (5, 3))
         chunks = png_chunks(data)
         self.assertEqual([k for k, _ in chunks], [b"IHDR", b"pHYs", b"IDAT", b"IEND"])
         self.assertEqual(struct.unpack(">IIBBBBB", chunks[0][1]), (5, 3, 8, 2, 0, 0, 0))
@@ -148,16 +155,16 @@ class PngFromPpm(unittest.TestCase):
         """A page taller than one compression piece still inflates to every row in order."""
         w, h = 3, 5000
         pixels = bytes((y * 3 + x) % 251 for y in range(h) for x in range(w * 3))
-        img = png.parse_ppm(ppm(w, h, pixels))
-        with mock.patch.object(png, "PIECE_BYTES", 64):
-            data = png.png_from_ppm(img, 72)
+        img = png_parse.parse_ppm(ppm(w, h, pixels))
+        with mock.patch.object(png_parse, "PIECE_BYTES", 64):
+            data = png_parse.png_from_ppm(img, 72)
         self.assertEqual(decode_rgb_png(data), (w, h, pixels))
 
     def test_anything_but_an_8_bit_rgb_ppm_is_refused(self):
         """Another magic, another maxval, a zero or missing size, short or long pixel data, or no header at all are
         None - never a PNG of the wrong size."""
         good = ppm(2, 2, bytes(12))
-        self.assertIsNotNone(png.parse_ppm(good))
+        self.assertIsNotNone(png_parse.parse_ppm(good))
         for name, data in (
             ("grey P5", b"P5\n2 2\n255\n" + bytes(4)),
             ("16-bit", b"P6\n2 2\n65535\n" + bytes(24)),
@@ -169,16 +176,16 @@ class PngFromPpm(unittest.TestCase):
             ("no size", b"P6\n255\n" + bytes(12)),
         ):
             with self.subTest(name):
-                self.assertIsNone(png.parse_ppm(data))
+                self.assertIsNone(png_parse.parse_ppm(data))
 
     def test_images_one_behind_the_other_are_told_apart_by_their_sizes(self):
         """What pdftoppm writes for several pages: each image comes back whole, of its own size, pixel bytes that look
         like a header included; a number of images other than the one asked for is no answer."""
         first, second = ppm(2, 2, b"P6\n9 9\n255\n!"), ppm(3, 1, bytes(range(9)))
-        self.assertEqual(png.split_ppms(first + second, 2), [first, second])
+        self.assertEqual(png_parse.split_ppms(first + second, 2), [first, second])
         for data, count in ((first + second, 1), (first + second, 3), (first + second[:-1], 2), (first + b"x", 2)):
             with self.subTest(size=len(data), count=count):
-                self.assertIsNone(png.split_ppms(data, count))
+                self.assertIsNone(png_parse.split_ppms(data, count))
 
 
 # pdfinfo stand-in: LIMN_TEST_PAGES pages after LIMN_TEST_PDFINFO_SLEEP seconds, or exit 1 when LIMN_TEST_PDFINFO is
@@ -252,7 +259,7 @@ class RenderWithStandIns(unittest.TestCase):
     def render(self, workers: int | None = None, **env: str) -> Path | PagesNotRendered:
         """render_pages of the fake PDF at 72 dpi with the stand-ins in the given modes."""
         with mock.patch.dict(os.environ, env):
-            return build_engine.render_pages(self.D, self.pdf, [], 72, workers)
+            return page_publication_service.render_pages(self.D, self.pdf, [], 72, workers)
 
     def test_pages_are_named_as_pdftoppm_names_them(self):
         """Nine pages are page-1..page-9 and ten are page-01..page-10 - zero-padded to the page count's digits, as
@@ -265,7 +272,7 @@ class RenderWithStandIns(unittest.TestCase):
                 out = self.render(LIMN_TEST_PAGES=pages)
                 self.assertIsInstance(out, Path)
                 self.assertEqual(sorted(p.name for p in out.glob("page-*.png")), names)
-                self.assertEqual([p["name"] for p in build.page_list(out, 72)], names)
+                self.assertEqual([p["name"] for p in page_folder_store.page_list(out, 72)], names)
                 last = out / names[-1]
                 self.assertEqual(decode_rgb_png(last.read_bytes()), (4, 2, bytes([int(pages)]) * 24))
 
@@ -294,23 +301,23 @@ class RenderWithStandIns(unittest.TestCase):
         for allowed, cpus, want in ((range(64), 64, 8), (range(3), 64, 3), (range(1), 64, 1)):
             with (
                 self.subTest(allowed=len(allowed)),
-                mock.patch.object(build_engine.os, "sched_getaffinity", return_value=set(allowed), create=True),
-                mock.patch.object(build_engine.os, "cpu_count", return_value=cpus),
+                mock.patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True),
+                mock.patch.object(os, "cpu_count", return_value=cpus),
             ):
-                self.assertEqual(build_engine.render_workers(), want)
+                self.assertEqual(page_drawing_service.render_workers(), want)
         for cpus, want in ((64, 8), (8, 8), (3, 3), (1, 1), (None, 1)):
             with (
                 self.subTest(cpus=cpus),
-                mock.patch.object(build_engine.os, "sched_getaffinity", side_effect=AttributeError, create=True),
-                mock.patch.object(build_engine.os, "cpu_count", return_value=cpus),
+                mock.patch.object(os, "sched_getaffinity", side_effect=AttributeError, create=True),
+                mock.patch.object(os, "cpu_count", return_value=cpus),
             ):
-                self.assertEqual(build_engine.render_workers(), want)
+                self.assertEqual(page_drawing_service.render_workers(), want)
 
     def test_counting_pages_spends_the_renders_budget_not_a_fresh_one(self):
         """pdfinfo gets what is left of the render's time budget: with a one-second budget a pdfinfo that hangs ends the
         render as 'pdfinfo timed out' within that budget."""
         start = time.monotonic()
-        with mock.patch.object(build_engine, "RENDER_TIMEOUT_S", 1):
+        with mock.patch.object(page_drawing_service, "RENDER_TIMEOUT_S", 1):
             out = self.render(LIMN_TEST_PDFINFO_SLEEP="5")
         self.assertIsInstance(out, PagesNotRendered)
         self.assertEqual((out.kind, out.detail), ("render", "pdfinfo timed out"))
@@ -318,7 +325,7 @@ class RenderWithStandIns(unittest.TestCase):
 
     def test_a_render_past_its_time_says_the_limit_and_what_to_do(self):
         """Pages that take longer than the budget end the render with its seconds and the switch that shortens it."""
-        with mock.patch.object(build_engine, "RENDER_TIMEOUT_S", 1):
+        with mock.patch.object(page_drawing_service, "RENDER_TIMEOUT_S", 1):
             out = self.render(LIMN_TEST_PAGES="2", LIMN_TEST_SLEEP="5")
         self.assertIsInstance(out, PagesNotRendered)
         self.assertIn("시간 한도(1초)", out.detail)
@@ -353,7 +360,7 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertIsInstance(out, Path)
         listed = {ln.strip() for ln in self.seen.read_text().splitlines()} - {".", ".."}
         self.assertTrue(listed, "the stand-in never listed the folder")
-        self.assertFalse([n for n in listed if build.valid_build_name(n)], listed)
+        self.assertFalse([n for n in listed if build_history_parse.valid_build_name(n)], listed)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["main.pdf"] + ["page-%d.png" % i for i in range(1, 5)])
 
     def test_the_drawn_count_rises_one_page_at_a_time_from_none_to_all(self):
@@ -363,7 +370,7 @@ class RenderWithStandIns(unittest.TestCase):
         folder = self.D.dir / "drawn"
         folder.mkdir()
         with mock.patch.dict(os.environ, {"LIMN_TEST_PAGES": "6", "LIMN_TEST_SLEEP": "0.05"}):
-            why = build_engine.draw_pages(self.pdf, folder, 72, 2, seen.append)
+            why = page_drawing_service.draw_pages(self.pdf, folder, 72, 2, seen.append)
         self.assertIsNone(why)
         self.assertEqual(seen, [PagesDrawn(k, 6) for k in range(7)])
 
@@ -374,7 +381,7 @@ class RenderWithStandIns(unittest.TestCase):
         folder = self.D.dir / "drawn"
         folder.mkdir()
         with mock.patch.dict(os.environ, {"LIMN_TEST_PAGES": "5", "LIMN_TEST_FAIL_PAGE": "2"}):
-            why = build_engine.draw_pages(self.pdf, folder, 72, 1, seen.append)
+            why = page_drawing_service.draw_pages(self.pdf, folder, 72, 1, seen.append)
         self.assertIn("page 2", why or "")
         self.assertEqual(seen, [PagesDrawn(0, 5), PagesDrawn(1, 5)])
 
@@ -390,10 +397,10 @@ class RenderWithStandIns(unittest.TestCase):
         folder = self.D.dir / "drawn"
         folder.mkdir()
         with (
-            mock.patch.object(build_engine, "RUN_FROM", 9),
+            mock.patch.object(page_drawing_service, "RUN_FROM", 9),
             mock.patch.dict(os.environ, {"LIMN_TEST_PAGES": "10", "LIMN_TEST_PAPER": "595 842"}),
         ):
-            why = build_engine.draw_pages(self.pdf, folder, 72, 2, seen.append)
+            why = page_drawing_service.draw_pages(self.pdf, folder, 72, 2, seen.append)
         self.assertIsNone(why)
         self.assertEqual(self.asked(), [(1, 4), (5, 8), (9, 10)])
         self.assertEqual(seen, [PagesDrawn(k, 10) for k in range(11)])
@@ -406,17 +413,17 @@ class RenderWithStandIns(unittest.TestCase):
         """Up to RUN_FROM pages nothing is shared. Past it a poster still has its process to itself, and so has a page
         whose size pdfinfo did not tell: the images of a run are held in memory together."""
         for name, run_from, paper in (("short", 6, "595 842"), ("poster", 5, "3370 4768"), ("unknown", 5, "")):
-            with self.subTest(name), mock.patch.object(build_engine, "RUN_FROM", run_from):
+            with self.subTest(name), mock.patch.object(page_drawing_service, "RUN_FROM", run_from):
                 Path(os.environ["LIMN_TEST_ASKED"]).unlink(missing_ok=True)
-                with mock.patch.object(build_engine, "RUN_BYTES", 40_000_000):
+                with mock.patch.object(page_drawing_service, "RUN_BYTES", 40_000_000):
                     self.assertIsInstance(self.render(LIMN_TEST_PAGES="6", LIMN_TEST_PAPER=paper), Path)
                 self.assertEqual(self.asked(), [(page, page) for page in range(1, 7)])
 
     def test_a_run_is_of_pages_shown_alike(self):
         """pdftoppm crops all pages of one call or none, so a cropped page starts a run and the page behind it too."""
         report = b"".join(b"Page %d MediaBox: 0 0 100 100\n" % page for page in range(1, 8))
-        with mock.patch.object(build_engine, "RUN_FROM", 1):
-            runs = build_engine.page_runs(7, report, {3, 4}, 72)
+        with mock.patch.object(page_drawing_service, "RUN_FROM", 1):
+            runs = page_drawing_service.page_runs(7, report, {3, 4}, 72)
         self.assertEqual(runs, [range(1, 3), range(3, 5), range(5, 8)])
 
     def test_a_page_that_fails_in_a_run_is_named_and_the_ones_before_it_are_drawn(self):
@@ -426,8 +433,8 @@ class RenderWithStandIns(unittest.TestCase):
         folder = self.D.dir / "drawn"
         folder.mkdir()
         env = {"LIMN_TEST_PAGES": "10", "LIMN_TEST_PAPER": "595 842", "LIMN_TEST_FAIL_PAGE": "7"}
-        with mock.patch.object(build_engine, "RUN_FROM", 9), mock.patch.dict(os.environ, env):
-            why = build_engine.draw_pages(self.pdf, folder, 72, 1, seen.append)
+        with mock.patch.object(page_drawing_service, "RUN_FROM", 9), mock.patch.dict(os.environ, env):
+            why = page_drawing_service.draw_pages(self.pdf, folder, 72, 1, seen.append)
         self.assertEqual(why, "page 7: pdftoppm exit 3: Syntax Error: page 7")
         self.assertEqual(seen[-1], PagesDrawn(6, 10))
         self.assertEqual(self.asked(), [(1, 4), (5, 5), (5, 8), (6, 6), (7, 7)])
@@ -438,7 +445,7 @@ class RenderWithStandIns(unittest.TestCase):
             with self.subTest(env=env):
                 seen: list[PagesDrawn] = []
                 with mock.patch.dict(os.environ, env):
-                    why = build_engine.draw_pages(self.pdf, self.D.dir, 72, 2, seen.append)
+                    why = page_drawing_service.draw_pages(self.pdf, self.D.dir, 72, 2, seen.append)
                 self.assertIsNotNone(why)
                 self.assertEqual(seen, [])
 
@@ -447,7 +454,7 @@ class RenderWithStandIns(unittest.TestCase):
         3 of 3 once its three pages are written (state_snapshot, what GET /api/build serves)."""
         out = self.render(LIMN_TEST_PAGES="3")
         self.assertIsInstance(out, Path)
-        snap = build.state_snapshot(self.D)
+        snap = document_store.state_snapshot(self.D)
         self.assertEqual((snap["phase"], snap["progress"]), ("render", {"done": 3, "total": 3}))
 
     def test_a_name_from_the_history_is_never_used_again(self):
@@ -456,7 +463,7 @@ class RenderWithStandIns(unittest.TestCase):
         (self.D.dir / "builds.json").write_text(
             '{"seq": 1, "last": null, "builds": [{"build": "pages-20260927120000", "src_hash": "h"}]}'
         )
-        with mock.patch.object(build_engine.time, "strftime", return_value="20260927120000"):
+        with mock.patch.object(time, "strftime", return_value="20260927120000"):
             out = self.render()
         self.assertIsInstance(out, Path)
         self.assertEqual(out.name, "pages-20260927120000-1")
@@ -490,12 +497,12 @@ class RenderWithPoppler(unittest.TestCase):
         pixels of pdftoppm's own PNG; the PDF copy sits beside them."""
         self.ref.mkdir()
         subprocess.run(["pdftoppm", "-r", "72", "-png", str(self.pdf), str(self.ref / "page")], check=True)
-        out = build_engine.render_pages(self.D, self.pdf, [], 72)
+        out = page_publication_service.render_pages(self.D, self.pdf, [], 72)
         self.assertIsInstance(out, Path)
         ref_names = sorted(p.name for p in self.ref.glob("page-*.png"))
         self.assertEqual(ref_names[:2], ["page-01.png", "page-02.png"])
         self.assertEqual(sorted(p.name for p in out.glob("page-*.png")), ref_names)
-        self.assertEqual(build.page_list(out, 72), build.page_list(self.ref, 72))
+        self.assertEqual(page_folder_store.page_list(out, 72), page_folder_store.page_list(self.ref, 72))
         for name in ref_names:
             with self.subTest(page=name):
                 self.assertEqual(
@@ -509,8 +516,8 @@ class RenderWithPoppler(unittest.TestCase):
         alone, together = self.ref / "alone", self.ref / "together"
         for folder, run_from in ((alone, 10), (together, 9)):
             folder.mkdir(parents=True)
-            with mock.patch.object(build_engine, "RUN_FROM", run_from):
-                self.assertIsNone(build_engine.draw_pages(self.pdf, folder, 72, 2))
+            with mock.patch.object(page_drawing_service, "RUN_FROM", run_from):
+                self.assertIsNone(page_drawing_service.draw_pages(self.pdf, folder, 72, 2))
         names = sorted(p.name for p in alone.iterdir())
         self.assertEqual(len(names), 10)
         self.assertEqual(sorted(p.name for p in together.iterdir()), names)

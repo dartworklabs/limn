@@ -1,4 +1,4 @@
-"""limn.builds.artifacts.MarkBacklog: a list of pins waits a bounded time for marks nobody measured yet, the rest is
+"""limn.builds.mark_store.MarkBacklog: a list of pins waits a bounded time for marks nobody measured yet, the rest is
 measured beside the requests, and the count the polled token carries goes up once they are all known.
 
 Run: uv run pytest -q src/limn/builds/tests/test_mark_backlog.py
@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 
-from limn.builds.artifacts import MarkBacklog, RangeBoxCache
+from limn.builds.mark_store import MarkBacklog, RangeBoxCache
 
 PIECES = ((1, (0.1, 0.2, 0.3, 0.4)),)
 PAST = 0.0  # a time.monotonic() long gone: nothing more may be measured for the answer

@@ -19,7 +19,7 @@ from limn.pins.editing.values import (
 )
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD, is_idem
-from limn.pins.location.mapping import VIAS
+from limn.pins.location.range_choice import VIAS
 from limn.pins.model import Actor, DonePin, KindReq, LineSpan, OpenPin, Pin, Record, ReviewPin, is_kind_req
 from limn.pins.pages import PAGE_FIELDS, page_fields_kept
 from limn.pins.suggestion import Suggestion, lines_text
@@ -144,7 +144,7 @@ class LinePlace:
         self, fields: Record, named: frozenset[str], pages: bool = True, *, counted_in: float | None = None
     ) -> None:
         """Keep the field order and reject a place that would fail the service's required field reads (a via outside
-        mapping.VIAS or a scope outside edit.SCOPES included), or a page field on a document without pages."""
+        range_choice.VIAS or a scope outside edit.SCOPES included), or a page field on a document without pages."""
         if not isinstance(fields, dict):
             raise ValueError("line place fields must be a record")
         if not fields.keys() <= set(LOC_FIELDS + ("pdf_build",)):

@@ -24,11 +24,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import token_files
-from limn.builds import engine as build_engine
+from limn.builds import page_publication_service
 from limn.platform import git as gitrun
 from limn.platform.effects import reading
 from limn.platform.git import KEPT_GIT_VARS, git_command, git_env
-from limn.revisions import core as revisions
+from limn.revisions import commit_scope, git_service, source_diff, window_service
 from limn.runtime import startup
 from limn.runtime.documents import RunPaths
 from limn.sync import run as gitsync
@@ -687,17 +687,17 @@ class CallSites(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), str(repo))
         rc, out, _ = self.assert_hygienic("gitrun.git", lambda: gitrun.git(["rev-parse", "HEAD"], repo))
         self.assertEqual((rc, out.strip()), (0, second))
-        ran = self.assert_hygienic("git_exec", lambda: revisions.git_exec(["cat-file", "-t", first], repo, 10, 4096))
+        ran = self.assert_hygienic("git_exec", lambda: git_service.git_exec(["cat-file", "-t", first], repo, 10, 4096))
         self.assertEqual(ran[:2], (0, b"commit\n"))
 
-        history = self.assert_hygienic("revision_history", lambda: revisions.revision_history(doc))
+        history = self.assert_hygienic("revision_history", lambda: window_service.revision_history(doc))
         self.assertEqual([r["id"] for r in history["revisions"]], [second, first])
         # the request context's only part a plain diff reads is the run's window cache (its HEAD check runs git too)
-        context = SimpleNamespace(windows=revisions.WindowCache())
-        diff = self.assert_hygienic("revision_diff", lambda: revisions.revision_diff(doc, second, None, context))
+        context = SimpleNamespace(windows=window_service.WindowCache())
+        diff = self.assert_hygienic("revision_diff", lambda: source_diff.revision_diff(doc, second, None, context))
         self.assertIn("+two", diff["diff"])
         changes = self.assert_hygienic(
-            "revision_changes", lambda: revisions.revision_changes(repo, first, second, ["main.tex"])
+            "revision_changes", lambda: commit_scope.revision_changes(repo, first, second, ["main.tex"])
         )
         self.assertEqual([c.new_path for c in changes], ["main.tex"])
 
@@ -707,8 +707,8 @@ class CallSites(unittest.TestCase):
         state = Path(self.tmp.name) / "state"
         (state / "pages-1").mkdir(parents=True)
         head = self.assert_hygienic(
-            "build_engine.commit_pages",
-            lambda: build_engine.commit_pages(
+            "page_publication_service.commit_pages",
+            lambda: page_publication_service.commit_pages(
                 SimpleNamespace(dir=state, src=repo, holds_lock=threading.Lock()), state / "pages-1"
             ),
         )

@@ -5,10 +5,10 @@ change belonged to which pin. The commit's -U0 hunks ("blocks") are attributed t
 `changes` (new-side line ranges) pick them, or - for a pin without it - the pin's own range mapped through the commit
 does. The source diff then shows only those blocks, and the comparison PDF compiles old + only those blocks.
 
-Everything here is pure (coding rule R1): bytes and records in, values out - no file, clock, git or HTTP. The git
-edge that reads a commit into FileChange values, and the comparison build, are in limn/revisions/core.py. An expected
-refusal is a returned value of the ScopeRefusal set; limn.web.errors.SCOPE_REJECTIONS is the one table that turns
-each into a status, a Korean message and an API reason.
+Everything here is pure (coding rule R1): bytes and records in, values out - no file, clock, git or HTTP. The git edge
+that reads a commit into FileChange values is limn/revisions/commit_scope.py, and the comparison build is
+limn/revisions/execution.py. An expected refusal is a returned value of the ScopeRefusal set;
+limn.web.errors.SCOPE_REJECTIONS is the one table that turns each into a status, a Korean message and an API reason.
 """
 
 import re
@@ -18,6 +18,7 @@ from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
 from limn.platform.text import name_among, split_lines, split_lines_with_ends
 from limn.revisions.needs import LocatedPin
+from limn.revisions.refusal_values import PinNotInDoc
 
 SCOPE_CONTEXT = 3  # context lines around a scoped hunk, git's default
 REVISION_DIFF_MAX = 256 * 1024  # response/memory cap of a source diff. Review large changes in the repo instead.
@@ -40,11 +41,6 @@ def _find_line(lines: Sequence[str], needle: object, near: int) -> int | None:
     if not candidates:
         return None
     return min(candidates, key=lambda index: abs(index + 1 - near)) + 1
-
-
-@dataclass(frozen=True)
-class PinNotInDoc:
-    """The request names a pin that does not exist, or one that belongs to another document than the one asked about."""
 
 
 @dataclass(frozen=True)

@@ -48,7 +48,8 @@ class Reply(NamedTuple):
     whose every response carries fixed policies registers them instead (limn.web.routes.PathPolicy). compress lets the
     handler pack the body for a client that takes gzip (limn.web.compression): only for text that is the same for
     everyone, and with a weak ETag if any, since one tag then names both forms. A file is sent
-    in place of the body, which is empty then; it is never packed, and the handler closes it."""
+    in place of the body, which is empty then; it is never packed, and the handler closes it. once is for an answer that
+    fits only the request it is given to: it goes out as Vary: *, which no cache and no service worker may store."""
 
     code: int
     body: bytes
@@ -59,6 +60,7 @@ class Reply(NamedTuple):
     csp: str | None = None
     compress: bool = False
     file: FileBody | None = None
+    once: bool = False
 
 
 def etag_matches(header: str | None, etag: str) -> bool:

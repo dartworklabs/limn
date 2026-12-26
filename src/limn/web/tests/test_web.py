@@ -32,12 +32,12 @@ from limn.pins.editing.rules import StaleEdit
 from limn.pins.lifecycle import http as lifecycle_http
 from limn.pins.lifecycle.rules import AgentCannotConfirm, PinStillOpen, ThreadFull
 from limn.pins.listing import http as listing_http
-from limn.pins.location import http as location_http, mapping, resolve as pick_resolve
+from limn.pins.location import http as location_http, range_choice, resolve as pick_resolve
 from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
 from limn.pins.trash import http as trash_http
 from limn.pins.trash.rules import NotInTrash
 from limn.revisions import answer as revision_answer
-from limn.revisions.core import DocumentBusy
+from limn.revisions.refusal_values import DocumentBusy
 from limn.runtime.documents import DocNotFound
 from limn.security.access import MEMBER_OPERATIONS, UPDATE_OPERATIONS
 from limn.viewer.assemble import ServedViewer
@@ -551,6 +551,7 @@ class Answers(unittest.TestCase):
                     pick_resolve.GeneratedFile(".bbl"),
                     pick_resolve.SynctexOutside(Path("/elsewhere/x.tex")),
                     pick_resolve.SourceUnreadable(Path("/ms/bin.tex")),
+                    pick_resolve.SourceNotNamed(Path("/ms/r\udce9sum\udce9.tex")),
                     pick_resolve.NoSourceHere(),
                 )
             ],
@@ -565,6 +566,11 @@ class Answers(unittest.TestCase):
                 },
                 {"error": "원문 파일을 읽지 못했습니다: /ms/bin.tex", "reason": "source_unreadable"},
                 {
+                    "error": "원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다(/ms/r\ufffdsum\ufffd.tex). "
+                    "이름을 바꾸고 다시 빌드한 뒤 고르세요.",
+                    "reason": "source_unreadable",
+                },
+                {
                     "error": "그 자리에서 원문을 되짚지 못했습니다. 글자가 있는 쪽으로 조금 넓게 잡아 보세요.",
                     "reason": "no_source_here",
                 },
@@ -573,7 +579,7 @@ class Answers(unittest.TestCase):
 
     def test_pick_warning_joins_its_sentences_in_order(self):
         """stale first, then weak (or else split), then building, one space apart; a region: blank, then redrawing."""
-        traced = mapping.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
+        traced = range_choice.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
         picked = pick_resolve.Picked(
             Path("/ms/main.tex"), 1, traced, 20, "", None, "", [], "pages", True, True, src_mtime=1.0
         )

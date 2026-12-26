@@ -1,17 +1,18 @@
 """Build holds: keep one build's reverse-mapping material alive past the current + previous retention.
 
 A viewer that caches a document for offline use asks the server (POST /api/hold) to keep the build its pins will be
-drawn on. engine.commit_pages then slims a held directory (artifacts.slim_pages) instead of deleting it, so a pin
-queued offline still resolves on that build after later rebuilds. The holds live in <document state>/holds.json:
+drawn on. page_publication_service.commit_pages then slims a held directory (page_folder_store.slim_pages) instead of
+deleting it, so a pin queued offline still resolves on that build after later rebuilds. The holds live in
+<document state>/holds.json:
 
     {"<build name>": {"until": "<ISO 8601 with offset>", "at": "<ISO 8601>", "by": "<login>",
                       "holders": {"<holder>": "<ISO 8601 with offset>"}}}
 
 A build is held once per holder (a browser's own key, or "" for a request that names none), so one device releases
 its own share without letting go of another device's. The entry's `until` is the latest end of its live shares, the
-one field an older Limn and engine.commit_pages read. An entry without `holders` (an older Limn's) is the one share "".
-Expired and malformed shares are dropped whenever the file is read or written, and an entry with no live share goes
-with them. See docs/handbook/build-sync.md §쪽 폴더 보존과 빌드 붙잡기.
+one field an older Limn and page_publication_service.commit_pages read. An entry without `holders` (an older Limn's) is
+the one share "". Expired and malformed shares are dropped whenever the file is read or written, and an entry with no
+live share goes with them. See docs/handbook/build-sync.md §쪽 폴더 보존과 빌드 붙잡기.
 """
 
 import contextlib
@@ -23,7 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from limn.builds.artifacts import BuildDoc, valid_build_name
+from limn.builds.build_history_parse import valid_build_name
+from limn.builds.document_store import BuildDoc
 from limn.platform.files import atomic_write
 
 HOLDS_NAME = "holds.json"
@@ -153,11 +155,11 @@ def _write(D: BuildDoc, holds: dict[str, Hold]) -> None:
 @contextmanager
 def retention(D: BuildDoc, now: datetime | None = None) -> Iterator[set[str]]:
     """Hold D's holds lock (D.holds_lock) while the caller decides which of D's page directories to keep, and give it
-    the names of the builds held and unexpired at `now` (by any share). engine.commit_pages deletes and slims inside this block, and
-    set_hold checks that its build is still there under the same lock, so a hold answered 200 is never on a directory
-    that a commit then deletes: either the commit runs first and the hold finds the directory gone (HoldBuildGone), or
-    the hold runs first and the commit sees it. Rewrites the file when it held an expired or malformed entry or share;
-    a failed rewrite only leaves those for the next read to drop."""
+    the names of the builds held and unexpired at `now` (by any share). page_publication_service.commit_pages deletes
+    and slims inside this block, and set_hold checks that its build is still there under the same lock, so a hold
+    answered 200 is never on a directory that a commit then deletes: either the commit runs first and the hold finds the
+    directory gone (HoldBuildGone), or the hold runs first and the commit sees it. Rewrites the file when it held an
+    expired or malformed entry or share; a failed rewrite only leaves those for the next read to drop."""
     now = now or _now()
     with D.holds_lock:
         live, dropped = _read(D, now)

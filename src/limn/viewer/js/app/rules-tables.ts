@@ -27,12 +27,12 @@ const SCOPE_MODE = Object.freeze({ PIN: 'pin', COMMIT: 'commit' });
 const SCOPE_SOURCE = Object.freeze({ CHANGES: 'changes', INFERRED: 'inferred', NONE: 'none' });
 // a thread record's `ev` (pins.model.ThreadEv)
 const THREAD_EVENT = Object.freeze({ CLOSE: 'close', REOPEN: 'reopen', CONFIRM: 'confirm', ASSIGN: 'assign' });
-// how two line ranges overlap (pins.position.selection_rel)
+// how two line ranges overlap (pins.location.overlaps.selection_rel)
 const RANGE_REL = Object.freeze({ EQUAL: 'equal', INSIDE: 'inside', CONTAINS: 'contains', PARTIAL: 'partial' });
 const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a pin's `kind_req` (pins.model.KindReq)
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
-// how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
+// how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.range_choice.Via)
 const VIA = Object.freeze({
   SYNCTEX: 'synctex',
   TEXT: 'text',
