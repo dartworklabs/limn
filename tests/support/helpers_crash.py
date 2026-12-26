@@ -192,4 +192,37 @@ def _in_order(waiting: tuple[Change, ...], kept: tuple[int, ...]) -> bool:
     )
 
 
+class Flushes:
+    """Which files and folders were flushed (os.fsync) as they are now, for a step that must come after it."""
+
+    def __init__(self):
+        """Nothing was flushed yet."""
+        self.seen: dict[int, object] = {}
+
+    @staticmethod
+    def _look(path: Path) -> object:
+        """What a flush of path keeps: the bytes of a file, the names in a folder."""
+        return sorted(os.listdir(path)) if path.is_dir() else path.read_bytes()
+
+    def _flush(self, descriptor: int) -> None:
+        """Stand in for os.fsync."""
+        path = Path(os.readlink("/proc/self/fd/%d" % descriptor))
+        self.seen[os.fstat(descriptor).st_ino] = self._look(path)
+
+    @contextmanager
+    def watching(self) -> Iterator["Flushes"]:
+        """Watch the flushes of this process."""
+        with mock.patch.object(os, "fsync", self._flush):
+            yield self
+
+    def missing(self, *paths: Path) -> list[str]:
+        """The names of those of paths, and of everything below a folder among them, that a loss of power could take."""
+        every = [entry for path in paths for entry in (path, *(path.rglob("*") if path.is_dir() else ()))]
+        return [
+            entry.name
+            for entry in every
+            if not entry.is_symlink() and self.seen.get(entry.stat().st_ino) != self._look(entry)
+        ]
+
+
 REFUSALS = (errno.ENOSPC, errno.EIO)  # a full disk, a failing one

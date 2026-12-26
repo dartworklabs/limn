@@ -15,6 +15,8 @@ import pytest
 
 from limn.administration import migrate
 
+from helpers_crash import Flushes
+
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 
@@ -326,6 +328,48 @@ def test_a_state_folder_moves_to_another_file_system(two_file_systems):
     assert os.readlink(target / "build" / "latest") == "r1"
     assert read_env(box["cfg"] / "limn" / "paper-b.env")["STATE_DIR"] == str(target)
     assert not source.exists() and [p.name for p in target.parent.iterdir()] == ["paper-b"]
+
+
+def test_nothing_is_deleted_before_its_copy_is_on_the_disk(two_file_systems, monkeypatch):
+    """The copy is all there is of the pins once the old folder goes, so a loss of power must not take it then."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+    (source / "docs" / "ms").mkdir(parents=True)
+    (source / "docs" / "ms" / "builds.json").write_text("{}")
+    flushes, lost, real = Flushes(), [], shutil.rmtree
+
+    def deleted(folder, *args, **options):
+        """shutil.rmtree, after a look at what the disk has of the copy, its name and the config."""
+        if Path(folder) == source:
+            config = box["cfg"] / "limn" / "paper-b.env"
+            lost.append(flushes.missing(target, config) + flushes.missing(target.parent)[:1])
+        real(folder, *args, **options)
+
+    monkeypatch.setattr(shutil, "rmtree", deleted)
+    with flushes.watching():
+        assert migrate.main(["--move-state", "paper-b"]) == 0
+    assert lost == [[]]
+
+
+def test_the_config_names_the_new_folder_only_once_its_name_lasts(box, monkeypatch):
+    """A server that starts on a folder that is not there makes an empty one, with no pin in it."""
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "PATH", "STUB_ACTIVE"):
+        monkeypatch.setenv(key, box["env"][key])
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("LIMN_DATA_ROOT", raising=False)
+    assert migrate.main(["paper-b"]) == 0
+    target = box["data"] / "limn" / "paper-b"
+    flushes, kept, real = Flushes(), [], migrate._write_config
+
+    def written(file, text):
+        """The write of the config, after a look at whether the folder it names would be there after a loss of power."""
+        kept.append(flushes.seen.get(target.parent.stat().st_ino))
+        real(file, text)
+
+    monkeypatch.setattr(migrate, "_write_config", written)
+    with flushes.watching():
+        assert migrate.main(["--move-state", "paper-b"]) == 0
+    assert kept[-1] == ["paper-b"]
 
 
 def test_a_move_between_file_systems_killed_while_it_deletes_keeps_the_pins(two_file_systems, monkeypatch, capsys):
