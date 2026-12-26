@@ -482,11 +482,11 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 | `POST` | `/api/pin` | 새 핀 추가 → `{id}`. 선택 `src_mtime` 은 줄 번호를 센 파일의 판이다. 그 뒤에 파일이 바뀌었으면 고른 글이 옮겨 간 줄에 저장하고 `{id, moved:{lo,hi}}` 로 답하며, 그 글을 찾지 못하면 아무것도 쓰지 않고 `409 source_changed` 다(§고른 판 (`src_mtime`)). 같은 멱등 키(`idem`)를 가진 핀이 이미 있으면 아무것도 쓰지 않고 `{id, replay:true}` 다(§멱등 키 (`idem`)). 저장 필드 화이트리스트는 `file, name, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, note, scope, quote, pdf_build, el, suggest, verdict`. `el` 은 그림 문서에서만 저장한다(§그림 문서의 pick·핀). `suggest` 는 LaTeX·Typst·HWP·Word·Markdown·텍스트 문서의 줄 핀만 받고, 저장하기 전에 원문과 대조한다(§제안 수정 (`suggest`)). `verdict` 는 그 문서가 선언한 판정 낱말 하나이고, 사람만 보낸다(§판정 핀 (`verdict`)). 선택으로 `kind_req`(§스레드 (답글)), `mentions`(힌트), `assignee`(담당, §@태그·사람·이벤트)를 받는다. `pdf_build` 를 안 보내면(에이전트 `curl`) 지금 빌드로 찍는다. Markdown·텍스트 문서는 `page`·`frac`·`pdf_build` 를 저장하지 않는다(§Markdown 문서의 핀, §텍스트 문서의 핀). 선택 `idem` 은 다시 보내도 핀이 하나만 생기게 하는 멱등 키다. 형식이 틀리면 다른 필드보다 먼저 `400 bad_idem` 이다. `{idem, replay_only: true}` 는 아무것도 만들지 않고 그 키의 핀이 있는지만 답한다(`200 {id, replay:true}` 또는 `409 idem_unknown`, §멱등 키 (`idem`)) |
 | `POST` | `/api/pins/{id}/edit` | 제자리 수정 — §핀 수정 (`/api/pins/{id}/edit`) |
 | `POST` | `/api/pins/{id}/close` | 핀 한 건을 닫는다(`done: true`, `closed_by`). 에이전트가 닫으면 검토 대기(`review: true`), 사람이 닫으면 완료다 — §검토 대기. 선택 본문 `{"reply", "ref", "changes", "review", "base_rev"}` — §닫을 때 사유 남기기. 레코드는 남는다. `<state_dir>/pins.md` 에서는 열린 표에서 빠지고 머리줄 건수로만 남는다(§pins.md 형식). 응답은 `{ok, pin, state, publication?}`. 그 id가 없으면 `200 {"ok": false, "pin": null}` 이다(reopen도 같다). **이미 닫힌 핀을 다시 닫으면 `{ok: true, pin}` 을 그대로 돌려주고 아무 필드도 바꾸지 않는다.** `rev` 도 그대로다(규칙은 [domain.md](domain.md) §전이에 딸린 규칙) |
-| `POST` | `/api/pins/{id}/reopen` | 닫은 핀을 되돌린다(`reopened_by`). `close_reply`·`close_ref`·`changes`·`review`·`confirmed_*` 가 있었으면 지운다. 다시 닫을 때 새로 남기기 위해서다. 선택 본문 `{"reason", "base_rev"}`을 받는다. `reason`은 스레드에 남고 `base_rev`가 달라졌으면 `409 conflict`로 답한다(§검토 대기). 성공 응답은 `{ok, pin, state}`다. 뷰어에는 [다시 열기] 버튼이 없고 사람의 답글이 규칙으로 다시 연다(§스레드 (답글)). 이 경로는 에이전트와 뷰어의 [완료] 되돌리기가 쓴다 |
+| `POST` | `/api/pins/{id}/reopen` | 닫은 핀을 되돌린다(`reopened_by`). `close_reply`·`close_ref`·`changes`·`review`·`confirmed_*` 가 있었으면 지운다. 다시 닫을 때 새로 남기기 위해서다. 선택 본문 `{"reason", "base_rev"}`을 받는다. `reason`은 스레드에 남고 `base_rev`가 달라졌으면 `409 conflict`로 답한다(§검토 대기). 성공 응답은 `{ok, pin, state}`다. 이미 열린 핀이면 같은 응답으로 지금 핀을 돌려주고 아무 필드도 바꾸지 않으며 `reason`은 버린다([domain.md](domain.md) §전이에 딸린 규칙). 뷰어에는 [다시 열기] 버튼이 없고 사람의 답글이 규칙으로 다시 연다(§스레드 (답글)). 이 경로는 에이전트와 뷰어의 [완료] 되돌리기가 쓴다 |
 | `POST` | `/api/pins/{id}/confirm` | 검토 대기 → 완료. 사람만 누를 수 있다. 에이전트 역할(토큰 포함)이면 `403` 이다. 선택 본문의 `done_at`과 `close_id`는 사람이 본 닫기를 가리킨다. 지금 닫기가 아니면 `409 conflict` 이다 → `{ok, pin, state}` — §검토 대기, §인증 |
 | `POST` | `/api/pins/{id}/reply` | 답글 `{"text", "mentions"?, "reopen"?}` → `{ok, pin, msg, state, reopened}`. 닫힌 핀에 사람이 단 답글은 규칙에 따라 핀을 다시 열 수 있다 — §스레드 (답글) |
 | `POST` | `/api/pins/{id}/drop` | 핀을 목록에서 빼 휴지통(`pins.dropped.jsonl`)으로 옮긴다(`dropped_by`) → `{ok}`. 없는 id면 `200 {"ok": false}`. 작성자가 아닌 쪽이 지우면 작성자에게 `dropped` 이벤트가 간다(§이벤트). 같은 쓰기에서 30일이 지난 휴지통 항목을 뺀다. 에이전트가 판정 핀을 지우려 하면 `403 verdict_human` 이고 아무것도 쓰지 않는다(§판정 핀의 삭제와 되살리기) |
-| `POST` | `/api/pins/{id}/restore` | 삭제한 핀을 같은 id로 되살린다. 서버를 다시 띄운 뒤에도 된다(`restored_by`). 응답은 `200 {ok, pin}`, 휴지통에 없으면(30일이 지난 항목 포함) `404`, 같은 id가 이미 있으면 `409`, 에이전트가 판정 핀을 되살리려 하면 `403 verdict_human` |
+| `POST` | `/api/pins/{id}/restore` | 삭제한 핀을 같은 id로 되살린다. 서버를 다시 띄운 뒤에도 된다(`restored_by`). 응답은 `200 {ok, pin}`, 휴지통에 없으면(30일이 지난 항목, 지운 적 없거나 이미 되살린 핀 포함) `404`, 휴지통에 있는데 같은 id의 핀도 있으면(삭제나 되살리기를 쓰던 중에 서버가 꺼진 뒤) `409`, 에이전트가 판정 핀을 되살리려 하면 `403 verdict_human` |
 | `POST` | `/api/pins/{id}/purge` | 휴지통의 핀을 영구 삭제한다(0.2.2+). **`owner` 역할만**(그 밖은 `403`). 휴지통에 없으면(열린·닫힌 핀 포함) `404` → `{ok, purged: <id>}`. `purged` 감사 이벤트와 서버 로그, `audit.jsonl` 한 줄(§감사 기록 (`audit.jsonl`))을 남긴다. 번호는 다시 쓰이지 않는다 — §휴지통 |
 | `POST` | `/api/pins/{id}/claim` | 처리 중 표시를 걸거나, 같은 신원이면 연장한다 — §처리 중 표시 (claim). 선택 본문 `{"eta_min": 1..240, "ttl_min": 1..120, "base_rev": <rev>}`. 시간 값이 정수가 아니거나 1보다 작으면 `400`, 상한을 넘으면 상한으로 깎는다. 응답은 `{ok, pin, ttl_min_applied, eta_min_applied?}`. 다른 신원이 유효한 claim을 쥐고 있으면 `409 {"error":"claimed","claimed_by":{...},"claim_until":...,"eta_ts":...}`. 닫힌 핀이면 `409 {"error":"done","pin":...}`. 없는 id면 `200 {"ok": false}` |
 | `POST` | `/api/pins/{id}/unclaim` | 처리 중 표시를 지운다. claim을 건 신원과 무관하다. claim은 잠금이 아니라 표시이기 때문이다 → `{ok, pin}`. 없는 id면 `200 {"ok": false}`. `viewer` 역할은 다른 변경처럼 `403` 이다 |
@@ -1010,7 +1010,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 - `@` 앞이 글자인 경우. 메일 주소다.
 - 영문 이름 뒤에 영문이 바로 이어지는 경우(`@Alicex`). 다른 말이다.
 
-뷰어가 고른 로그인은 본문 `mentions`(≤10개)로 온다. 이것은 첫 단어가 여러 사람과 겹칠 때 가르는 힌트일 뿐이다. 글은 `@이름` 그대로 두고, 풀린 로그인은 핀(메모)의 `mentions` 와 메시지의 `mentions` 에 둔다. 글쓴이가 자기 자신을 태그하면 항상 뺀다. 자기 자신을 '부른 핀'으로 만들지 않기 위해서다.
+뷰어가 고른 로그인은 본문 `mentions`(≤10개)로 온다. 이것은 첫 단어가 여러 사람과 겹칠 때 가르는 힌트일 뿐이다. 글은 `@이름` 그대로 두고, 풀린 로그인은 핀(메모)의 `mentions` 와 메시지의 `mentions` 에 둔다. 글쓴이가 자기 자신을 태그하면 항상 뺀다. 자기 자신을 '부른 핀'으로 만들지 않기 위해서다. 메모가 이미 부른 사람은 그 `@이름` 이 메모에 남아 있는 동안 그대로 부른 사람이다. 메모의 다른 곳을 고치거나 덧붙인 쪽이 그 사람 자신이어도, 첫 단어가 겹쳐 힌트로 고른 이름인데 이번 편집이 힌트를 싣지 않았어도 빠지지 않는다. 빠지면 그 사람에게 물은 질문 핀을 에이전트가 가져가고, 뒤의 답글이 그 사람에게 가지 않는다.
 
 ### 사람에게 물은 핀 (옛 핀의 추론)
 
@@ -1055,7 +1055,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 - `doc` 은 그 핀이 속한 문서의 키다(§문서 매개변수). `doc` 이 없는 옛 핀은 첫 문서로 읽는다. 0.3.5 이하가 쓴 기록에서는 새 줄 핀의 `mention`·`assigned` 가 핀의 문서 대신 첫 문서의 키를 싣고 있을 수 있다. 이미 쓰인 기록은 고치지 않는다.
 - 핀 쓰기가 커밋된 뒤, 잠금 아래에서 파일 전체를 원자적으로 바꿔 쓴다. 앞부분은 그대로 두므로 추가 전용이 유지된다.
 - 최근 5000건만 남긴다. 그래도 `seq` 는 계속 오른다. 소비자는 바이트 위치가 아니라 `seq` 로 따라온다. 오래 남아야 하는 감사 기록은 §감사 기록 (`audit.jsonl`)에 따로 쓴다.
-- **메모 mention 의 재알림 간격.** 메모 저장·수정·`note_append` 가 보내는 `mention` 은 (행위자 로그인, 받는 사람 로그인, 핀 번호)마다 10분(`NOTE_MENTION_COOLDOWN_S`)에 한 번만 기록한다. 편집할 수 있는 사람이 메모의 `@Bob` 을 지웠다 다시 쓰기를 되풀이하면 편집마다 Bob 에게 알림이 가고, 메모 수정은 `edited_at` 말고는 흔적을 남기지 않기 때문이다. 판단은 `events.jsonl` 에 남은 기록으로 한다. 메모에서 온 `mention` 은 `msg` 가 없고, 답글·다시 연 이유의 `mention` 은 스레드 글 번호 `msg` 를 싣는다. 걸러진 알림은 쓰지 않으므로 10분은 마지막으로 보낸 알림부터 잰다. 핀의 `mentions` 필드(메모가 부른 사람)는 그대로 갱신된다. 답글과 다시 연 이유는 보이는 스레드 글을 남기므로 매번 간다.
+- **메모 mention 의 재알림 간격.** 메모 저장·수정·`note_append` 가 보내는 `mention` 은 (행위자 로그인, 받는 사람 로그인, 핀 번호)마다 10분(`NOTE_MENTION_COOLDOWN_S`)에 한 번만 기록한다. 편집할 수 있는 사람이 메모의 `@Bob` 을 지웠다 다시 쓰기를 되풀이하면 편집마다 Bob 에게 알림이 가고, 메모 수정은 `edited_at` 말고는 흔적을 남기지 않기 때문이다. 판단은 `events.jsonl` 에 남은 기록으로 한다. 메모에서 온 `mention` 은 `msg` 가 없고, 답글·다시 연 이유의 `mention` 은 스레드 글 번호 `msg` 를 싣는다. 걸러진 알림은 쓰지 않으므로 10분은 마지막으로 보낸 알림부터 잰다. 시계를 되돌려 그 기록이 지금보다 뒤의 시각이 됐어도 10분 안이면 같게 거르고, 더 멀면 거르지 않는다. 핀의 `mentions` 필드(메모가 부른 사람)는 그대로 갱신된다. 답글과 다시 연 이유는 보이는 스레드 글을 남기므로 매번 간다.
 
 ## 감사 기록 (`audit.jsonl`)
 
@@ -1144,6 +1144,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/unclaim
 
 이름이 `*_at` 이 아닌 것은 일부러다. 레코드 검증(`pins/record.py` 의 `fits_record`)은 `*_at` 을 문자열 시각으로 본다. 숫자인 `*_at` 필드를 쓰면, 이 필드를 모르는 이전 버전 서버가 그 레코드를 깨진 줄로 버린다.
 
+- 가장 긴 claim의 두 배(4시간)보다 더 먼 `claim_until` 은 만료된 것으로 본다. 앞서 가던 서버 시계로 잡은 뒤 시계가 바로잡힌 claim이라, 그대로 믿으면 그 시계가 앞섰던 만큼 아무도 핀을 잡지 못한다. `limn wait` 도 같은 규칙으로 판정한다. 저장값은 그대로라서, `claim_until` 만 보는 뷰어 카드는 다음에 누가 핀을 잡거나 풀 때까지 처리 중으로 보인다.
 - 만료된 claim은 모든 표시에서 없는 것으로 본다. `<state_dir>/pins.md`, 뷰어 카드, 충돌 판정이 모두 그렇다. 저장값 자체는 다음 쓰기 때 정리될 뿐이다.
 - 저장된 `claim_until` 이 유한하지 않은 값(예: Infinity)이면 응답이 그 값을 `null` 로 주므로, 뷰어는 그 claim을 없는 것으로 보여 주지만 서버는 저장값을 그대로 쥐고 있다.
 - `claim_ts` 가 없는 옛 claim은 `GET /api/pins` 가 `claimed_at`(서버 현지 시각 문자열)을 epoch로 풀어 계산 필드 `claim_ts` 로 싣는다. 저장하지 않는다.
