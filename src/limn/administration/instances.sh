@@ -117,7 +117,7 @@ USER_UNIT_DIR="${LIMN_USER_UNIT_DIR:-$_XDG_CONFIG/systemd/user}"
 LEDGER="${LIMN_LEDGER:-$_XDG_CONFIG/served/reserved-ports.txt}"
 LEDGER_GEN="${LIMN_LEDGER_GEN:-}"
 LEDGER_UNITS_DIR="${LIMN_LEDGER_UNITS_DIR:-$USER_UNIT_DIR}"
-# Auto-assign band: pairs tailnet port N with local port N+100 (18004↔18104) — the pairing is obvious from the address alone.
+# Auto-assign band: pairs tailnet port N with local port N+100 (18005↔18105) — the pairing is obvious from the address alone.
 TS_MIN="${LIMN_TS_MIN:-18005}"
 TS_MAX="${LIMN_TS_MAX:-18099}"
 LOCAL_OFFSET="${LIMN_LOCAL_OFFSET:-100}"
@@ -1050,14 +1050,19 @@ probe_auth() {
     fi
 }
 
+# ask_local <curl argument>... — curl to a server on this machine: silent, 5 s at most, and never through a proxy of the
+# environment (http_proxy, all_proxy), which has no way to this machine's loopback and would be handed the agent token.
+ask_local() {
+    curl -s -m 5 --noproxy '*' "$@" 2> /dev/null
+}
 # probe_code <local port> [token] — HTTP code of a read-only route. The token goes to curl on stdin (-H @-), never
 # on its command line, where other accounts could read it (ps).
 probe_code() {
     local url="http://127.0.0.1:$1/api/meta?light=1"
     if [[ -n "${2:-}" ]]; then
-        curl -s -o /dev/null -m 5 -w '%{http_code}' -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $2" || true
+        ask_local -o /dev/null -w '%{http_code}' -H @- "$url" <<< "Authorization: Bearer $2" || true
     else
-        curl -s -o /dev/null -m 5 -w '%{http_code}' "$url" 2> /dev/null || true
+        ask_local -o /dev/null -w '%{http_code}' "$url" || true
     fi
 }
 http_code() { # http_code <name> <local port> — probe_code, with the token file's token when probe_auth sends it

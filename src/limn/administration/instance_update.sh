@@ -60,9 +60,9 @@ running_version() {
     read -r how tok <<< "$(probe_auth "$1" "$C_PORT")"
     url="http://127.0.0.1:$C_PORT/api/version"
     if [[ "$how" == sent ]]; then
-        runs=$(curl -s -m 5 -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $tok" || true)
+        runs=$(ask_local -H @- "$url" <<< "Authorization: Bearer $tok" || true)
     else
-        runs=$(curl -s -m 5 "$url" 2> /dev/null || true)
+        runs=$(ask_local "$url" || true)
     fi
     sed -n 's/.*"version": *"\([0-9A-Za-z.+-]*\)".*/\1/p' <<< "$runs"
 }

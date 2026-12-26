@@ -787,6 +787,23 @@ entry()
         self.assertNotIn(token, log)
         self.assertEqual(set(self.sent_tokens().splitlines()), {"Authorization: Bearer " + token})
 
+    def test_a_proxy_in_the_environment_is_not_asked_about_the_local_server(self):
+        """http_proxy without no_proxy: the server itself answers, and the proxy hears neither the question nor the token."""
+        self.serve(loopback_agent=False)
+        self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)
+        with socket.socket() as proxy:
+            proxy.bind(("127.0.0.1", 0))
+            proxy.listen()
+            address = "http://127.0.0.1:%d" % proxy.getsockname()[1]
+            for name in ("no_proxy", "NO_PROXY"):
+                self.box.env.pop(name, None)
+            self.box.env.update(http_proxy=address, all_proxy=address)
+            line, r = self.status_local_line()
+            self.assertTrue(line.endswith("→ 200"), (line, r.stderr))
+            proxy.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                proxy.accept()
+
     def test_status_explains_a_401_without_a_token_file(self):
         """AGENT_LOOPBACK=0 and no token file: the 401 is reported with the command that fixes it."""
         self.serve(loopback_agent=False)

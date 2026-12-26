@@ -82,7 +82,6 @@ General guidance on serving results to a user may allow other bindings; Limn is 
 
 - LaTeX needs `latexmk`, `synctex` and Poppler, or Docker, in which Limn then runs them. Typst needs the matching `limn-typst` helper on PATH. Typst and a PDF without its source also need Poppler, or Docker in its place. Markdown and text need nothing.
 - On Linux, run `limn auto-update status` as the service owner to check the schedule. Only enable hourly updates with `limn auto-update enable` when the owner requests them. This affects all managed instances sharing that account's installation. Use `limn auto-update check` to inspect a candidate without installing it.
-- If a proxy shares a port number, first run `limn update --ref v0.4.82` once. The readiness check reads only the running version and needs no agent token.
 - For HWP or Word, the machine needs Docker. Run `limn para setup` once (minutes, about 0.7 GB); a managed instance never does it by itself. With `rhwp` and Poppler (HWP) or LibreOffice and Poppler (Word) on PATH, Docker is not used.
 
 ## 6. Several documents and other options

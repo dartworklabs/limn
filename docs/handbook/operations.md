@@ -269,10 +269,10 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 
 > **주의**
 >
-> 서버를 내릴 때 `pkill -f "limn serve"`로 죽이지 않는다. 이 패턴은 자기 자신의 명령줄까지 매칭해 무관한 세션을 죽일 수 있다. 포트로 PID를 찾아 종료한다.
+> 서버를 내릴 때 `pkill -f "limn serve"`로 죽이지 않는다. 이 패턴은 자기 자신의 명령줄까지 매칭해 무관한 세션을 죽일 수 있다. 그 포트를 듣는 PID를 찾아 종료한다. `-sTCP:LISTEN`이 없으면 그 포트에 접속해 있는 브라우저까지 나온다.
 >
 > ```bash
-> pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid
+> pid=$(lsof -t -iTCP:<port> -sTCP:LISTEN); [ -n "$pid" ] && kill $pid
 > ```
 
 ## 설치와 버전 교체
@@ -304,7 +304,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 | 자원 | 규칙 |
 | --- | --- |
 | 포트 | 인스턴스마다 다른 `--port`를 쓴다. 비우면 자동 배정된다(위 '포트 충돌 회피' 절). 같은 포트를 두 인스턴스가 쓸 수 없다 |
-| 상태 디렉토리(`--state-dir`) | 인스턴스마다 다른 경로를 쓴다. 기본값의 `<slug>`는 원고 경로에서 나오므로 `--manuscript`가 다르면 자동으로 갈린다. 같은 원고를 다른 브랜치나 worktree로 두 번 열면 슬러그가 같아져 핀이 섞인다. 그때는 `--state-dir`을 명시해 분리한다 |
+| 상태 디렉토리(`--state-dir`) | 인스턴스마다 다른 경로를 쓴다. 기본값의 `<slug>`는 원고 경로에서 나오므로 `--manuscript`가 다르면 자동으로 갈린다. 같은 폴더에서 브랜치만 바꿔 열면 슬러그가 같아 핀이 섞인다. 그때는 `--state-dir`을 명시해 분리한다 |
 | 빌드 폴더(`<state_dir>/build/`) | `--state-dir`을 분리하면 자동으로 따라 갈린다. `latexmk` 두 개가 같은 `build/`를 밟으면 서로의 `.aux`를 덮어쓴다([build-sync.md](build-sync.md) §재빌드 (동기)) |
 
 `limn add <이름> --manuscript <dir>`(인스턴스 관리자, [instances.md](instances.md))를 쓰면 포트와 상태 디렉토리를 논문별로 자동 분리한다. 위 표는 `limn serve`를 직접 띄울 때만 손으로 맞춘다.
@@ -425,7 +425,7 @@ Host에서 포트를 보지 않는 이유도 SSH `-L`이다. `-L 9000:127.0.0.1:
 확인은 두 줄이면 된다.
 
 ```bash
-tr '\0' '\n' < /proc/$(pgrep -f 'limn serve' | head -1)/environ | grep ^PATH=
+tr '\0' '\n' < /proc/$(systemctl --user show -p MainPID --value limn@<이름>)/environ | grep ^PATH=
 curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 ok 여야 한다
 ```
 
