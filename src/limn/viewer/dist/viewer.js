@@ -14153,6 +14153,10 @@ function contains(outer, inner, slack) {
   );
 }
 
+function middle({ left, right }) {
+  return (left + right) / 2;
+}
+
 function captionRows(rows, target, starts, pitch) {
   const first = rows[target.row];
   const block = [first];
@@ -14160,7 +14164,8 @@ function captionRows(rows, target, starts, pitch) {
     (row) =>
       row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
   );
-  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
+  if (title && bare) block.push(title);
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {
@@ -14175,15 +14180,13 @@ function captionRows(rows, target, starts, pitch) {
       .sort((one, other) => one.base - other.base);
     const next = under.filter((row) => onOneLine(under[0], row));
     const [row] = next;
-    if (
-      next.length !== 1 ||
-      starts.has(row) ||
-      Math.abs(row.size - first.size) > 0.4 ||
-      row.right > last.right + first.size ||
-      row.left < last.left - 2 * first.size ||
-      last.right - last.left < 16 * first.size
-    )
-      break;
+    if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
+    const centred = Math.abs(middle(row) - middle(last)) <= first.size;
+    const titles = bare && block.length === 1 && centred;
+    const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
+    const aligned = row.left >= last.left - 0.5 * first.size || centred;
+    const wraps = full && aligned && row.right <= last.right + first.size && row.left >= last.left - 2 * first.size;
+    if (!wraps && !(titles && /\p{L}{2}/u.test(row.text))) break;
     block.push(row);
     base = row.base;
     last = rowArea(row);
@@ -14228,6 +14231,19 @@ function isJustified(rows, row, pitch) {
     return count;
   };
   return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
+}
+
+function besideEdge(rows, caption, size, side) {
+  const edges = rows.flatMap((row) => {
+    const { left, right, top, bottom } = rowArea(row);
+    const near = bottom > caption.top - 8 * size && top < caption.bottom + 8 * size && right - left >= 8 * size;
+    if (!near || row.text.trim().split(' ').length < 3) return [];
+    if (side === 'left') return right <= caption.left ? [right] : [];
+    return left >= caption.right ? [left] : [];
+  });
+  const met = edges.filter((edge) => edges.filter((other) => Math.abs(other - edge) <= 0.5 * size).length >= 3);
+  if (!met.length) return null;
+  return side === 'left' ? Math.max(...met) : Math.min(...met);
 }
 
 function proseRows(rows, frames, columns, pitch) {
@@ -14296,6 +14312,9 @@ function layoutOf(
     const lines = block.map(rowArea);
     const area = areaAround(lines);
     const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
+    const { size } = block[0];
+    span.left = Math.max(span.left, besideEdge(rest, area, size, 'left') ?? span.left);
+    span.right = Math.min(span.right, besideEdge(rest, area, size, 'right') ?? span.right);
     for (const row of [...prose, ...taken]) {
       const other = rowArea(row);
       if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
@@ -14304,7 +14323,7 @@ function layoutOf(
       else if (other.left >= area.right)
         span.right = Math.min(span.right, other.left - share * (other.left - area.right));
     }
-    return { target, area, lines, size: block[0].size, span };
+    return { target, area, lines, size, span };
   });
   return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
 }
@@ -14387,10 +14406,24 @@ function likelyRooms(layout, caption) {
     ]);
   };
   const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
-  if (!holds(caption, usual))
-    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  const atPageEnd = usual.open && usual.limit < 0.3 * layout.height && !usual.rows.length;
+  if (!holds(caption, usual)) return { rooms: atPageEnd ? [] : second, sure: true };
   if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
-    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    const labels = (area) =>
+      usual.parts.some(
+        (part) =>
+          part.right - part.left >= 3 * size &&
+          area.left >= part.left - 1.5 * size &&
+          area.right <= part.right + 1.5 * size &&
+          area.top - part.bottom < 1.5 * size &&
+          part.top - area.bottom < 1.5 * size,
+      );
+    const between = usual.rows
+      .filter((row) => !/^[(<[]/.test(row.text))
+      .flatMap((row) => {
+        const area = rowArea(row);
+        return labels(area) ? [] : [area];
+      });
     if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
     return { rooms: [usual, other], sure: false };
   }
@@ -14469,6 +14502,7 @@ function tableReach(layout, caption, side) {
     end = null,
     last = 0,
     rules = 0,
+    ruled = false,
     text = false;
   for (const { area, row, near, far } of items) {
     if (near - last > (end === null ? 6 : 1.8) * size) break;
@@ -14480,6 +14514,8 @@ function tableReach(layout, caption, side) {
     } else if (row) {
       if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
+      else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
+        text = true;
     } else if (!first) {
       if (!wide) continue;
       first = area;
@@ -14488,10 +14524,12 @@ function tableReach(layout, caption, side) {
     } else {
       const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
       if (text && !(same && thin)) continue;
+      if (ruled && rules > 1 && !same && !thin && near - last > 0.5 * size) break;
       end = Math.max(end ?? 0, far);
       if (same && thin) rules++;
       text = false;
     }
+    ruled = !row && !!first && area.bottom - area.top <= 3 * size && Math.abs(area.right - first.right) <= 5;
     last = Math.max(last, far);
   }
   return end;
@@ -14570,7 +14608,11 @@ function captionedExtent(layout, target) {
     const side = opposite(room.side);
     const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
     const end = table && tableReach(layout, table, side);
-    const free = (area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    const free = (area) => {
+      if (!table || end === null) return true;
+      const { near, far } = reachOf(table, side, area);
+      return near >= end - 1 && far > end + 0.5;
+    };
     areas = figureAreas(caption, {
       ...room,
       parts: room.parts.filter(free),

@@ -151,6 +151,61 @@ test('a number on the left belongs to the equation behind it', () => {
   assert.ok(blank.left <= 90 && blank.right >= 235, JSON.stringify(blank));
 });
 
+test('a title centred under its label belongs to the caption', () => {
+  const page = new Page().body(100).text('TABLE I', 282, 160, 318, 8);
+  page.text('THE ORDER OF THE TESTS AND THE MEAN ERRORS OF ALL THE MODELS', 170, 170, 430, 8);
+  page.fill(190, 178, 420, 179).fill(190, 250, 420, 251);
+  const { area, marked } = cells(page, 192, 4).body(290).extent('table', 'I');
+  assert.equal(marked.length, 2);
+  near(area, [170, 150, 430, 251]);
+});
+
+test('a table over its caption is found low on a page where text follows the caption', () => {
+  const page = cells(new Page().body(100).box(150, 560, 450, 660), 580, 4);
+  page.text('Table 1: The errors of the two models in the tests', 175, 676, 425);
+  page.text('See Table 1 for the errors.', 72, 696);
+  const { area, marked } = page.extent('table', '1');
+  assert.equal(marked.length, 1, 'the text under a centred caption is no line of it');
+  near(area, [150, 560, 450, 679]);
+});
+
+test('a framed box beyond a heading is no part of the table over the caption', () => {
+  const page = cells(new Page().body(60).box(72, 300, 528, 330).text('1.1 The errors', 72, 348), 380, 4);
+  page.box(150, 360, 450, 440).text('Table 1: The errors', 250, 456).body(500);
+  near(page.extent('table', '1').area, [150, 360, 450, 459]);
+});
+
+test('the words along an axis do not turn a caption to the next drawing under it', () => {
+  const page = new Page().body(60).box(200, 120, 400, 220).text('time (h)', 280, 232);
+  page.text('Figure 1: A plot', 250, 252).box(200, 264, 400, 364).text('time (h)', 280, 376);
+  page.text('Figure 2: A plot', 250, 396).body(430);
+  near(page.extent('figure', '1').area, [200, 120, 400, 255]);
+  near(page.extent('figure', '2').area, [200, 264, 400, 399]);
+});
+
+test('a table ends at its last rule where the drawing of a figure follows', () => {
+  const page = new Page().body(60).text('Table 1: Errors', 250, 120);
+  page.fill(190, 128, 420, 129).fill(190, 142, 420, 143).fill(190, 200, 420, 201);
+  cells(page, 138, 1);
+  cells(page, 156, 3).box(150, 215, 450, 330).text('Figure 1: A plot', 250, 350).body(380);
+  near(page.extent('table', '1').area, [190, 110, 420, 201]);
+  near(page.extent('figure', '1').area, [150, 215, 450, 353]);
+  const apart = new Page().body(60).text('Table 1: Errors', 250, 120);
+  apart.fill(190, 128, 420, 129).fill(190, 142, 420, 143).fill(190, 200, 420, 201);
+  cells(apart, 138, 1);
+  cells(apart, 156, 3).text('is the last line of a text.', 72, 218).box(150, 228, 450, 330);
+  apart.text('Figure 1: A plot', 250, 350).body(380);
+  near(apart.extent('table', '1').area, [190, 110, 420, 201]);
+  near(apart.extent('figure', '1').area, [150, 228, 450, 353]);
+});
+
+test('text set beside a drawing bounds it where the caption ends lower than that text', () => {
+  const page = new Page().body(60).box(360, 120, 520, 236).text('Figure 1: A plot', 380, 256);
+  for (let base = 125; base < 240; base += 14) page.text('Text beside the plot, set to one width', 72, base, 340);
+  page.text('here.', 72, 251);
+  near(page.body(290).extent('figure', '1').area, [360, 120, 520, 259]);
+});
+
 test('every extent holds its caption and stays on the page, whatever is printed there', () => {
   let state = 9;
   const random = (most) => Math.floor(((state = (state * 48271) % 2147483647) / 2147483647) * most);
