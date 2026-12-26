@@ -2483,7 +2483,7 @@ PDF 쪽은 캔버스나 쪽 그림으로 보이므로 뷰어가 PDF의 글자를
 
 | 항목 | 규칙 |
 | --- | --- |
-| 라이브러리 | `pdfjs-dist` 6.3.289 `legacy` 빌드를 `src/limn/vendor/pdfjs/`에 담는다(외부 CDN 없음). 출처·sha256·뺀 파일의 근거는 [`src/limn/vendor/pdfjs/README.md`](../../src/limn/vendor/pdfjs/README.md). 이 빌드도 `Promise.withResolvers`와 `ArrayBuffer.prototype.transfer`는 채워 주지 않는다. 둘을 모두 갖춘 첫 판은 Safari 17.4(iOS 17.4), Chrome 119, Firefox 122다. 더 옛 브라우저에서는 쪽이 서버 그림으로 남고 본문 검색이 되지 않는다 |
+| 라이브러리 | `pdfjs-dist` 6.5.438 `legacy` 빌드를 `src/limn/vendor/pdfjs/`에 담는다(외부 CDN 없음). 출처·sha256·뺀 파일의 근거는 [`src/limn/vendor/pdfjs/README.md`](../../src/limn/vendor/pdfjs/README.md). 이 빌드도 `Promise.withResolvers`와 `ArrayBuffer.prototype.transfer`는 채워 주지 않는다. 둘을 모두 갖춘 첫 판은 Safari 17.4(iOS 17.4), Chrome 119, Firefox 122다. 더 옛 브라우저에서는 쪽이 서버 그림으로 남고 본문 검색이 되지 않는다 |
 | JPEG 풀기 | 브라우저의 `ImageDecoder`에 맡긴다. PDF.js가 스스로 푸는 것보다 몇 배 빠르다. WebKit에서는 맡기지 않는다(`HAS_SOUND_DECODER`). WebKit 26.6의 디코더는 화면과 워커마다 첫 그림을 오류 없이 빈 채로 돌려주어, 문서의 첫 사진이 있는 쪽이 하얗게 남기 때문이다. 확인은 `FirstPhotoWebKit`이다 |
 | 문서 | `GET /pdf?build=<META.pages_build>` — 쪽 이미지와 같은 빌드의 PDF. 쪽 수가 화면과 다르면 쓰지 않는다 |
 | 백킹 크기 | 쪽 CSS 크기 × `devicePixelRatio` × (브라우저 핀치 배율, 1 이상). 앱 확대는 쪽마다의 CSS 폭(`pt_w × PAGE_SCALE`)에 이미 들어 있다. 그래서 좁은 쪽도 넓은 쪽과 같은 선명도로 그린다 |

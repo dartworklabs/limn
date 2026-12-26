@@ -1,5 +1,5 @@
 // The part of PDF.js the viewer calls, as the vendored build exposes it (src/limn/vendor/pdfjs/README.md: pdfjs-dist
-// 6.3.289, `legacy/build`; viewer.md §타입 검사). Types only: no dependency, and only the members the viewer's modules
+// 6.5.438, `legacy/build`; viewer.md §타입 검사). Types only: no dependency, and only the members the viewer's modules
 // use, so a member added here is one a module calls. Each is held to the build by
 // src/limn/viewer/tests/test_vendor_pdfjs_types.py, which loads the vendored module under node, opens a small PDF and
 // checks every declared member against the real objects: a name that is missing or a member of another kind fails

@@ -148,7 +148,7 @@ SERVICE_WORKER = "sw.js"
 MD_WORKER = "md-parse.mjs"
 
 # PDF.js renders the PDF as vectors in the viewer (vendor/pdfjs/README.md). The version is also the ?v= value that busts the browser cache.
-PDFJS_VERSION = "6.3.289"
+PDFJS_VERSION = "6.5.438"
 
 # markdown-it parses a Markdown document in the parse worker (vendor/markdown-it/README.md). The version is the ?v= the
 # worker imports it with, which busts the browser cache.
