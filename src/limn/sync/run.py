@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
 
+from limn.platform.process import signals_later
 from limn.sync.rules import (
     MAIN_TRACKING,
     Building,
@@ -179,8 +180,9 @@ def pull(
     A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. writing is held from before the merge
-    until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.finish_merge). git
-    runs with list arguments (no shell); nothing from a request reaches them."""
+    until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.finish_merge); in the
+    main thread the signal itself waits (signals_later). git runs with list arguments (no shell); nothing from a request
+    reaches them."""
     rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
@@ -214,7 +216,7 @@ def pull(
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
     merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
-    with writing:
+    with signals_later(insist=True), writing:
         before = before_merge(git, root, head)
         rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
         if rc != 0:

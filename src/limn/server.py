@@ -619,7 +619,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     and those for HWP and Word documents (limn.builds.start_office), the store and builds, the listening server, then the
     summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from
     that listener.
-    A refusal or failure after creating the application stops any watch threads it began."""
+    A refusal or failure after creating the application stops any watch threads it began, and a signal that ends the
+    process meanwhile lets their writes end first (_end_serving)."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
@@ -645,6 +646,10 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         hold.release()
         raise
     app.environment.RT.folder_holds.append(hold)
+    # From here on, before the first pull, whose files a stop must not leave half written.
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(name) is _end_tools:
+            signal.signal(name, _end_serving(app.web.activity, app.environment.RT))
     try:
         served = run.docs or [single_document(run.config)]
         latex = [doc.build for doc in served if doc.kind == "tex"]
@@ -698,23 +703,24 @@ def _end_tools(signum: int, _frame: object) -> None:
     os.kill(os.getpid(), signum)
 
 
-def _finish_requests(started: StartedServer) -> None:
+def _finish_requests(activity: RequestActivity, runtime: RunResources) -> None:
     """Let the pin write in progress end with its notice and start no other, then let what was written be answered, and
     let a pull that is writing the manuscript's files leave them whole."""
-    started.runtime.finish_pin_write()
-    started.app.activity.wait_answered()
-    started.runtime.finish_merge()
+    runtime.finish_pin_write()
+    activity.wait_answered()
+    runtime.finish_merge()
 
 
-def _end_serving(started: StartedServer) -> Callable[[int, object], None]:
-    """What a signal does once requests are answered: _end_tools, after the pin write in progress has ended with its
-    notice and its answer (_finish_requests). The same signal again ends the process at once."""
+def _end_serving(activity: RequestActivity, runtime: RunResources) -> Callable[[int, object], None]:
+    """What a signal does once a run has its resources, while it starts too: _end_tools, after the pin write in progress
+    has ended with its notice and its answer, and a pull with whole files (_finish_requests). The same signal again ends
+    the process at once."""
 
     def end(signum: int, frame: object) -> None:
         """Let the write end, then end as the signal does."""
         signal.signal(signum, signal.SIG_DFL)
         end_running()
-        _finish_requests(started)
+        _finish_requests(activity, runtime)
         _end_tools(signum, frame)
 
     return end
@@ -738,9 +744,6 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
         sys.exit(started.status)
     serving_error: BaseException | None = None
     try:
-        for name in (signal.SIGTERM, signal.SIGHUP):
-            if signal.getsignal(name) is _end_tools:
-                signal.signal(name, _end_serving(started))
         if started.server.readiness is not None:
             signal.signal(signal.SIGTERM, _terminate)
         listening(started.server.server_port)
@@ -757,7 +760,7 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
                 cleanup_errors.append(e)
             try:
                 started.runtime.stop()
-                _finish_requests(started)
+                _finish_requests(started.app.activity, started.runtime)
             except BaseException as e:
                 cleanup_errors.append(e)
             if cleanup_errors:

@@ -3,12 +3,14 @@
 Run: uv run pytest -q src/limn/sync/tests/test_stop_during_pull.py
 """
 
+import contextlib
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -62,20 +64,31 @@ def process_groups_of(folder: Path) -> set[int]:
     return groups - {os.getpgid(0)}
 
 
-@pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
-def test_a_stop_while_a_pull_writes_leaves_the_files_of_one_commit(tmp_path):
-    """systemd ends a unit by telling all its processes at once, the git of a pull too, which then goes with a file
-    taken away and another already new. The server puts them back before it ends, so the next one finds every document
-    and no change that would keep it from pulling."""
-    paper, writing = behind_its_upstream(tmp_path)
-    before = git(paper, "rev-parse", "HEAD")
+# A server at work, and one that is still starting: its summary, the last step before it listens, takes long.
+SERVING = "from limn.server import main; main()"
+STARTING = "import time; from limn import server; server.report = lambda *_: time.sleep(30); server.main()"
+# A run with one LaTeX document pulls in the main thread, where Python answers signals, before it builds.
+PULLING = """
+import signal, sys
+from pathlib import Path
+from limn.platform.git import git
+from limn.sync.run import pull
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))
+pull(Path(sys.argv[1]), main_only=False, git=git)
+"""
+
+
+@contextlib.contextmanager
+def stopped_while_writing(paper: Path, writing: Path, command: list[str], told: signal.Signals) -> Iterator[None]:
+    """Run a Python program on the manuscript paper, tell it and the git it started to end as soon as git writes the
+    slow file, and let the body look at what is left once it has ended by itself, soon."""
+    home = paper.parent
     kept = {key: value for key, value in os.environ.items() if not key.startswith(("LIMN_", "XDG_", "GIT_"))}
     with subprocess.Popen(
-        [sys.executable, "-c", "from limn.server import main; main()", "--manuscript", str(paper), "--git-pull"]
-        + ["--doc", "a=A:a.md", "--doc", "b=B:b.md", "--state-dir", str(tmp_path / "state"), "--auth", "local"],
+        [sys.executable, "-c", *command],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env=kept | {"HOME": str(tmp_path), "PYTHONPATH": str(SRC)},
+        env=kept | {"HOME": str(home), "PYTHONPATH": str(SRC)},
     ) as run:
         try:
             deadline = time.monotonic() + 20
@@ -83,13 +96,45 @@ def test_a_stop_while_a_pull_writes_leaves_the_files_of_one_commit(tmp_path):
                 time.sleep(0.02)
             assert writing.exists()
             asked = time.monotonic()
-            run.send_signal(signal.SIGTERM)
+            run.send_signal(told)
+            time.sleep(0.2)  # a program that ends at once is gone before its git
             for group in process_groups_of(paper):
                 os.killpg(group, signal.SIGTERM)
             run.wait(20)
         finally:
             run.kill()
     assert time.monotonic() - asked < 8
+    yield
+
+
+def the_old_commit_is_whole(paper: Path, before: str) -> None:
+    """The files are those of the commit before the pull, and nothing keeps the next pull from it."""
     assert git(paper, "status", "--porcelain") == ""
     assert git(paper, "rev-parse", "HEAD") == before
     assert [(paper / name).read_text(encoding="utf-8") for name in ("a.md", "b.md")] == ["old\n", "old\n"]
+    assert not (paper / ".git" / "index.lock").exists()
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
+@pytest.mark.parametrize("program", [SERVING, STARTING], ids=["serving", "starting"])
+def test_a_stop_while_a_pull_writes_leaves_the_files_of_one_commit(tmp_path, program):
+    """systemd ends a unit by telling all its processes at once, the git of a pull too, which then goes with a file
+    taken away and another already new. The server puts them back before it ends, also one that does not listen yet, so
+    the next one finds every document and no change that would keep it from pulling."""
+    paper, writing = behind_its_upstream(tmp_path)
+    before = git(paper, "rev-parse", "HEAD")
+    options = ["--manuscript", str(paper), "--git-pull", "--doc", "a=A:a.md", "--doc", "b=B:b.md"]
+    options += ["--state-dir", str(tmp_path / "state"), "--auth", "local"]
+    with stopped_while_writing(paper, writing, [program, *options], signal.SIGTERM):
+        the_old_commit_is_whole(paper, before)
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
+@pytest.mark.parametrize("told", [signal.SIGTERM, signal.SIGINT], ids=["stop", "ctrl-c"])
+def test_a_signal_waits_for_a_merge_in_the_main_thread(tmp_path, told):
+    """A run with one document pulls before it builds, in the thread that answers signals: a stop or Ctrl+C then must not
+    leave the merge between two commits."""
+    paper, writing = behind_its_upstream(tmp_path)
+    before = git(paper, "rev-parse", "HEAD")
+    with stopped_while_writing(paper, writing, [PULLING, str(paper)], told):
+        the_old_commit_is_whole(paper, before)

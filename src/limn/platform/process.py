@@ -67,16 +67,27 @@ _starting = threading.RLock()  # held from before a group starts until _running 
 
 
 @contextlib.contextmanager
-def _signals_later() -> Generator[None]:
+def signals_later(insist: bool = False) -> Generator[None]:
     """In the main thread, which is where Python answers signals, keep Ctrl+C, SIGTERM and SIGHUP until the body has
-    ended, and answer them then. Elsewhere, and for a signal that has no Python handler, nothing changes."""
+    ended, and answer them then. With insist, for a body that may take long, one that comes again is answered at once.
+    Elsewhere, and for a signal that has no Python handler, nothing changes."""
     came: list[int] = []
     handlers: dict[signal.Signals, Callable[[int, FrameType | None], object] | int | None] = {}
+
+    def keep(number: int, _frame: FrameType | None) -> None:
+        """Note the signal; the second time, give all of them back to their handlers and answer it."""
+        came.append(number)
+        if insist and came.count(number) > 1:
+            came.clear()
+            for name, handler in handlers.items():
+                signal.signal(name, handler)
+            signal.raise_signal(number)
+
     try:
         if threading.current_thread() is threading.main_thread():
             for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 if callable(signal.getsignal(name)):
-                    handlers[name] = signal.signal(name, lambda number, _frame: came.append(number))
+                    handlers[name] = signal.signal(name, keep)
         yield
     finally:
         for name, handler in handlers.items():
@@ -119,7 +130,7 @@ def ends_with_limn(start: Callable[[], subprocess.Popen[str]]) -> Generator[subp
     Limn: it is killed when an exception leaves the body (Ctrl+C in the main thread) and when Limn exits (end_running).
     That holds from the moment it runs: what ends Limn while `start` is still at work waits until it is done. After a
     SIGKILL of Limn itself, _outlived ends the group. An error of `start` is raised as it is."""
-    with _starting, _signals_later():
+    with _starting, signals_later():
         process = start()
         _running.add(process)
     try:

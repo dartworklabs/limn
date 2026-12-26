@@ -59,8 +59,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     pin_copies: Copies
     counted_copies: Copies
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
-    # Held while a pull writes the manuscript's checkout (limn.sync.run.pull).
-    checkout_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Held while a pull writes the manuscript's checkout (limn.sync.run.pull). An RLock, so that finish_merge can come twice.
+    checkout_lock: threading.RLock = field(default_factory=threading.RLock)
     # The highest pin number of the run, under pin_lock (limn.pins.store.PinStore.next_id).
     pin_numbers: HighWater = field(default_factory=HighWater)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -103,11 +103,12 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         self.threads.append(thread)
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Stop the background work and let the state folder go (stop_writers), then run each closer once, even when
-        that failed."""
+        """Stop the background work and let the state folder go (stop_writers), then let a pull end (finish_merge) and
+        run each closer once, even when that failed."""
         try:
             self.stop_writers(timeout)
         finally:
+            self.finish_merge()
             while self.closers:
                 self.closers.pop()()
 

@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from limn.platform.process import end_group, ends_with_limn
+from limn.platform.process import end_group, ends_with_limn, signals_later
 
 from helpers_process import process_gone
 
@@ -189,3 +189,27 @@ class EndGroup(unittest.TestCase):
             self.addCleanup(end_group, p)
             written_pid(p, folder)
             self.assertEqual(end_group(p, 5.0), ("a\ufffdb", ""))
+
+
+class SignalsLaterTests(unittest.TestCase):
+    """signals_later: a signal of the main thread waits for the body, and one that comes again may end the waiting."""
+
+    def answered(self, times: int, insist: bool) -> list[str]:
+        """What happens in which order when SIGTERM comes so many times while the body runs."""
+        said: list[str] = []
+        before = signal.signal(signal.SIGTERM, lambda *_: said.append("answered"))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with signals_later(insist=insist):
+            for _ in range(times):
+                signal.raise_signal(signal.SIGTERM)
+            said.append("done")
+        return said
+
+    def test_a_signal_is_answered_once_the_body_has_ended(self):
+        """The body gets to its end first, and the signal is not lost."""
+        self.assertEqual(self.answered(1, insist=True), ["done", "answered"])
+
+    def test_a_signal_that_comes_again_is_answered_at_once_where_that_is_asked_for(self):
+        """Who asks twice does not wait for a long body, and is answered once."""
+        self.assertEqual(self.answered(2, insist=True), ["answered", "done"])
+        self.assertEqual(self.answered(2, insist=False), ["done", "answered", "answered"])
