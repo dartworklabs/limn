@@ -386,6 +386,33 @@ def test_a_number_that_fills_a_page_is_told_by_the_words_around_it():
     assert {how for _, how in told(noughts, *noughts)} == {f"between {' '.join(map(str, range(1, 41)))}"}
 
 
+@pytest.mark.parametrize(
+    ("numbered", "stands", "kept"),
+    [(False, [[12], [13]], True), (False, [[9], [13]], False), (False, [[], []], False), (True, [[12], [13]], False)],
+    ids=["behind it", "where the first stands", "nowhere", "with a number of its own"],
+)
+def test_a_text_below_the_one_with_the_number_of_a_note_keeps_the_note_only_as_its_next_paragraph(
+    numbered, stands, kept
+):
+    """The note 5 is the text with its number, whose last word is on atom 9 or 10. What stands below may go on with it, if
+    all of its words are behind that and no number begins it."""
+    first = Text({5: [[8], [9, 10], []]}, {5}, others=set(), laid=[[8], [9, 10], []], rest=[[]] * 3, moved=[set()] * 3)
+    below = Text({0: [[1], [2]], 5: stands}, {5} if numbered else set(), set(), [[1], [2]], [[], []], [set(), set()])
+    claimed([first, below])
+    assert (5 in below.lists) is kept
+    assert claimed([below, first]) == {5: 1}  # above it none is
+    assert 5 not in below.lists
+
+
+def test_the_second_paragraph_of_a_note_is_told_its_line_though_the_first_holds_the_number():
+    """The note is printed once, and still two texts are of it: the one with the number does not take it from the one
+    below, whose words another paragraph of the manuscript holds too."""
+    lines = ["so\\footnote{the model and flow", "", "wall heat delta.}", "", "wall heat delta"]
+    came = told(["1 the model and flow", "wall heat delta."], *lines, opens={1, 2})
+    assert [how for _, how in came[1:5]] == ["written 1"] * 4
+    assert all("3" in how.split()[1:] for _, how in came[5:]), came
+
+
 def _many_notes(number: int) -> list[str]:
     """A manuscript of as many notes, each behind thirty words of its own, and a reference."""
     words = [" ".join(f"w{at}x{also}" for also in range(30)) for at in range(number)]

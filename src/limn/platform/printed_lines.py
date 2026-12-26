@@ -448,7 +448,7 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
     laid = {number: Laying(order, unit) for number, unit in units.items() if not unit[0].furniture}
-    claims = claimed([text for laying in laid.values() for text in laying.texts])
+    claims = claimed([text for _, laying in sorted(laid.items()) for text in laying.texts])
     for number, unit in units.items():
         told = laid[number].lines(claims) if number in laid else lines_of_head(order, unit)
         for word, lines in zip(unit, told, strict=True):

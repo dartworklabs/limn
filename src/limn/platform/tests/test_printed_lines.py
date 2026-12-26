@@ -79,9 +79,11 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
                 items += writer.name([spelled(text) for text in named])
             elif kind == "note":
                 items += [writer.word(spelled(draw(WORDS)))]
-                items.append(
-                    writer.note([(spelled(text), breaks) for text, breaks in draw(TEXTS)], whole=draw(st.booleans()))
-                )
+                note, *below = [
+                    [(spelled(text), breaks) for text, breaks in texts]
+                    for texts in draw(st.lists(TEXTS, min_size=1, max_size=2))
+                ]
+                items.append(writer.note(note, whole=draw(st.booleans()), below=below))
             elif kind == "boxed":
                 writer.write("\\mbox{")
                 held = [writer.word(spelled(draw(WORDS)))]
@@ -181,6 +183,17 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     writer = Writer(counts_from=11)
     items = [writer.word("the"), writer.note([("the", False)], whole=whole), writer.space(breaks=True)]
     items += [writer.word("12"), writer.note([("the", True), ("12", False)], whole=whole)]
+    writer.close(items)
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["read whole", "read as it is set"])
+def test_the_second_paragraph_of_a_note_is_told_its_line_though_a_paragraph_holds_the_same(folder, whole):
+    """The number is printed with the first paragraph of the note alone, and still the second is of that note."""
+    writer = Writer()
+    same = [("wall", False), ("heat", False), ("loss", False)]
+    items = [item for text, _ in same for item in (writer.word(text), writer.space(breaks=False))]
+    items += [writer.word("is"), writer.note([("the", False), ("heat", False)], whole=whole, below=[same])]
     writer.close(items)
     assert all(truth & told for _, truth, told in _told(folder, writer))
 

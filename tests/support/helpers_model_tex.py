@@ -204,26 +204,48 @@ class Writer:
         spaces = [Item("g", self.line, width=SPACE) for _ in texts]
         return [item for pair in zip(words, spaces, strict=True) for item in pair][:-1]
 
-    def _argument(self, texts: Sequence[tuple[str, bool]], *, whole: bool) -> list[Item]:
-        """Write the words of a command's argument, each followed by a space or, where its flag says so, by the end of the
-        line. whole: the command reads its argument to the end before it sets any of it, so every node carries that line."""
+    def _paragraph(self, texts: Sequence[tuple[str, bool]]) -> list[Item]:
+        """Write the words of a paragraph of an argument, each followed by a space or, where its flag says so, by the end of
+        the line."""
         items = [item for text, breaks in texts for item in (self.word(text), self.space(breaks=breaks))][:-1]
         if texts[-1][1]:
-            self.source.pop()  # no line break before the closing brace
-        self.source[-1] = self.source[-1].rstrip(" ") + "}"
+            self.source.pop()  # nothing follows the last word on a line of its own
+        self.source[-1] = self.source[-1].rstrip(" ")
+        return items
+
+    def _argument(self, texts: Sequence[tuple[str, bool]], *, whole: bool) -> list[Item]:
+        """Write the words of a command's argument and close it. whole: the command reads its argument to the end before it
+        sets any of it, so every node carries that line."""
+        items = self._paragraph(texts)
+        self.write("}")
         for item in items if whole else ():
             item.line = self.line
         return items
 
-    def note(self, texts: Sequence[tuple[str, bool]], *, whole: bool) -> Item:
+    def note(
+        self, texts: Sequence[tuple[str, bool]], *, whole: bool, below: Sequence[Sequence[tuple[str, bool]]] = ()
+    ) -> Item:
         """Write a footnote: its mark is printed here, in a box, and its text, whose words may be on lines of their own,
-        below. whole: as LaTeX's own \\footnote reads it."""
+        below. whole: as LaTeX's own \\footnote reads it. below: its paragraphs after the first, each behind an empty line."""
         opened = self.line
         self.write("\\footnote{")
-        items = self._argument(texts, whole=whole)
+        made: list[Paragraph] = []
+        for number, words in enumerate((texts, *below)):
+            if number:
+                self.source += ["", ""]
+                made[-1].closed = self.line - 1
+            indent = [Item("(", self.line, width=2 * SPACE)] if number else []
+            made.append(Paragraph([*indent, *self._paragraph(words)], self.line))
+        self.write("}")
+        if whole:
+            for paragraph in made:
+                paragraph.closed = self.line
+                for item in paragraph.items:
+                    item.line = self.line
         number, where = str(next(self._numbers)), frozenset(range(opened, self.line + 1))
         label = Item("(", self.line if whole else opened, held=[Item("w", opened, number, where, LETTER)])
-        self.notes.append(Paragraph([label, *items], self.line))
+        made[0].items.insert(0, label)
+        self.notes += made
         return Item("(", opened, held=[Item("w", opened, number, where, LETTER)])
 
     def boxed(self, items: Sequence[Item]) -> Item:

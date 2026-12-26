@@ -8,7 +8,7 @@ docs/adr/0107-lines-by-reading-order.md.
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import chain, pairwise
 from types import MappingProxyType
 from typing import TypeAlias
@@ -300,7 +300,8 @@ def choices(
 class _Laid:
     """The runs of a unit as they were laid, by their numbers. `pairs`: what each may be; `found`: what the best way weighs
     that lays it on each of those (ways); `best`: those that the best ways of all lay it on; `sure`: these without those
-    that say nothing on their own; `beside`, `bounds`, `spoken`: what the ways were looked for with (ways_once)."""
+    that say nothing on their own; `beside`, `bounds`, `spoken`: what the ways were looked for with (ways_once); `asked`:
+    what was found with a text on one list (with_on), by its first run, the one behind its last, and the list."""
 
     pairs: Sequence[Sequence[Pair]]
     found: Sequence[Mapping[int, float]]
@@ -309,10 +310,24 @@ class _Laid:
     beside: Beside
     bounds: Bounds
     spoken: Collection[int]
+    asked: dict[tuple[int, int, int], Sequence[Sequence[int]]] = field(default_factory=dict)
 
-    def with_on(self, runs: range, home: int) -> list[list[int]]:
+    def _is_on(self, runs: range, home: int) -> bool:
+        """Whether the best ways of all lay those runs, a text, on nothing but that list of the page."""
+        return all(self.bounds.home(at, atom) == home for at in runs for atom in self.best[at])
+
+    def with_on(self, runs: range, home: int) -> Sequence[Sequence[int]]:
         """What every run is laid on in the best ways that lay those runs, a text, on one list of the page: where the text
         is of that list, the texts above and below it were read before and after it, and that may move them."""
+        if self._is_on(runs, home):
+            return self.best  # none of the ways that are left out was one of the best
+        key = (runs.start, runs.stop, home)
+        if key not in self.asked:
+            self.asked[key] = self._laid_with(runs, home)
+        return self.asked[key]
+
+    def _laid_with(self, runs: range, home: int) -> list[list[int]]:
+        """What with_on finds, looked for anew: that takes as long as to lay the unit."""
         size = 1 + max((atom for run in self.found for atom in run), default=0)
         mine = [[pair for pair in self.pairs[at] if self.bounds.home(at, pair[0]) == home] for at in runs]
         pairs = [*self.pairs[: runs.start], *mine, *self.pairs[runs.stop :]]
@@ -320,7 +335,7 @@ class _Laid:
 
     def on_list(self, runs: range, home: int) -> list[list[int]]:
         """What each of those runs, a text, is laid on in the best ways that lay all of them on one list of the page."""
-        if all(self.bounds.home(at, atom) == home for at in runs for atom in self.best[at]):
+        if self._is_on(runs, home):
             return [[*self.best[at]] for at in runs]
         mine = [
             [pair for pair in self.pairs[at] if pair[0] in self.found[at] and self.bounds.home(at, pair[0]) == home]
@@ -328,7 +343,7 @@ class _Laid:
         ]
         held = [atom for run in mine for atom, _ in run]
         if not home:  # it stands between the texts around it
-            return self.with_on(runs, home)[runs.start : runs.stop]
+            return [[*run] for run in self.with_on(runs, home)[runs.start : runs.stop]]
         if not held:
             return [[] for _ in runs]
         first, size = min(held), max(held) - min(held) + 1
@@ -381,22 +396,38 @@ class Text:
         return [sorted(run) for run in out]
 
 
+def _of_one_note(texts: Sequence[Text], home: int) -> Iterator[Text]:
+    """The texts, in the order of the page, that may be the paragraphs of the note home, whose number the first is printed
+    with: that one and those right below it, as long as each has no number that could be the note's and may stand behind
+    the first there."""
+    first, *below = texts
+    yield first
+    ends = min(next((run for run in reversed(first.lists[home]) if run), [-1]))
+    for text in below:
+        runs = text.lists.get(home, ())
+        if home in text.numbered or not any(runs) or any(run and max(run) <= ends for run in runs):
+            return
+        yield text
+
+
 def claimed(texts: Sequence[Text]) -> dict[int, int]:
     """How many texts of a page may be each float, caption and note of the source, which is printed once: the one that can
-    only be that one, for its number is printed with it, takes it from the others. One that is left with none is told by
-    what else its words may be."""
+    only be that one, for its number is printed with it, takes it from the others, but not from the next paragraphs of the
+    same note (_of_one_note). One that is left with none is told by what else its words may be. texts: in the order of the
+    page."""
     left = [text for text in texts if text.lists.keys() != {0}]
     sure = True
     while sure:
         sure = False
-        owners: dict[int, list[Text]] = {}
-        for text in left:
+        owners: dict[int, list[int]] = {}
+        for number, text in enumerate(texts):
             if len(text.lists) == 1 and text.numbered:
                 (home,) = text.numbered
-                owners.setdefault(home, []).append(text)
-        for home, owned in owners.items():
-            for other in left if len(owned) == 1 else ():
-                if other is not owned[0] and home in other.lists:
+                owners.setdefault(home, []).append(number)
+        for home, (owner, *more) in owners.items():
+            own = {id(text) for text in _of_one_note(texts[owner:], home)}
+            for other in left if not more else ():
+                if home in other.lists and id(other) not in own:
                     del other.lists[home]
                     other.numbered.discard(home)
                     other.others.add(home)  # so that it is told by the lists that are left
