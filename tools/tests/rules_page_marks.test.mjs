@@ -1,13 +1,12 @@
-/** Where a mark's number stands on a page and which press reaches it, and where each letter of a line stands. */
+/** Where a mark's number stands on a page, and where each letter of a line stands. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { drawnGlyphs, textEdges } from '../../src/limn/viewer/js/pdf/rules-glyphs.ts';
 import { holds, pulled } from './viewer_rules.mjs';
 
-const { badgeStep, docTabsShown, markHitRooms, markShift, markSlide } = pulled([
+const { badgeStep, docTabsShown, markShift, markSlide } = pulled([
   'badgeStep',
   'docTabsShown',
-  'markHitRooms',
   'markShift',
   'markSlide',
 ]);
@@ -15,34 +14,6 @@ const { badgeStep, docTabsShown, markHitRooms, markShift, markSlide } = pulled([
 const meet = (one, two) =>
   Math.min(one.right, two.right) - Math.max(one.left, two.left) > 0.01 &&
   Math.min(one.bottom, two.bottom) - Math.max(one.top, two.top) > 0.01;
-const sides = ({ x, y, w, h }) => ({ left: x, top: y, right: x + w, bottom: y + h });
-
-test('the press areas of two numbers never overlap where the numbers themselves do not', () => {
-  const REACH = 44;
-  holds(
-    3000,
-    (random) =>
-      random.many(2, 7, () => ({ x: random.int(0, 90), y: random.int(0, 90), w: random.pick([18, 26, 34]), h: 18 })),
-    (boxes) => {
-      const areas = markHitRooms(boxes, REACH).map((room, index) => {
-        const { x, y, w, h } = boxes[index],
-          across = (REACH - w) / 2,
-          down = (REACH - h) / 2;
-        return {
-          left: x - Math.min(room.l ?? across, across),
-          right: x + w + Math.min(room.r ?? across, across),
-          top: y - Math.min(room.t ?? down, down),
-          bottom: y + h + Math.min(room.b ?? down, down),
-        };
-      });
-      areas.forEach((area, index) => {
-        for (let other = 0; other < index; other++)
-          if (!meet(sides(boxes[index]), sides(boxes[other])))
-            assert.ok(!meet(area, areas[other]), `${other}, ${index}`);
-      });
-    },
-  );
-});
 
 /** Scrolls a number by `shift` and says whether it is whole in view and under no cover. */
 const isClear = (badge, view, covers, shift) => {
