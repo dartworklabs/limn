@@ -54,9 +54,9 @@ class DocSpec(TypedDict):
 
 @dataclass(frozen=True)
 class DocNotKeyed:
-    """The --doc value is not a string of the form <key>=<name>:<path> (it has no '=')."""
+    """The --doc value is not of the form <key>=<name>:<path> (it has no '=')."""
 
-    spec: object
+    spec: str
 
 
 @dataclass(frozen=True)
@@ -298,7 +298,7 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     the disk's (limn.platform.files.resolve_below).
     Returns the DocSpec, or the first rule the value breaks (DocSpecRefusal), checked in this order: form, key, name,
     path, then the files. Reads the file system only to resolve the paths and check that they exist."""
-    if not isinstance(spec, str) or "=" not in spec:
+    if "=" not in spec:
         return DocNotKeyed(spec)
     key, rest = spec.split("=", 1)
     key = key.strip()
