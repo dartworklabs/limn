@@ -548,7 +548,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 `verbatim`·`lstlisting`에서 바뀐 줄 앞에 latexdiff가 붙이는 `%DIF >`는 목록의 꾸밈이 감춘다. 새로 더한 빈 줄에서는 감춰지지 않으므로 그 표시를 지운다.
 
-latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
+latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. beamer 덱에서는 오버레이를 적은 명령(`\only<2>{…}`)과 슬라이드·블록의 제목(`\begin{frame}{…}`)도 그렇게 바뀌므로 `\only`·`\begin{frame}`으로 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
 
 새로 쓰거나 지운 문장의 수식 안에 배열 환경이 있으면 latexdiff는 그 수식을 상자에 넣는다. `ulem`이 배열을 가를 수 없어 컴파일이 멈추기 때문이다. latexdiff가 모르는 `mathtools`·`nicematrix` 등의 환경(`psmallmatrix`·`dcases`·`pNiceMatrix`)과 원고가 `\newenvironment`로 배열을 감싸 정의한 환경을 `ARRENV` 설정으로 넘긴다(`revisions/array_parse.py`).
 
