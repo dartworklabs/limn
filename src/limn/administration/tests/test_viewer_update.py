@@ -1,11 +1,14 @@
 """Account-scoped viewer approval handles and one-shot installation."""
 
+import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
 from limn.administration import update_viewer_service as service
+from limn.administration.update_journal_parse import Pending
 from limn.administration.update_journal_store import private_dir, read, state_dir, write
 from limn.administration.update_transaction_service import Tools
 
@@ -81,6 +84,47 @@ def test_never_install_a_changed_approval(account, monkeypatch, problem):
     with pytest.raises(RuntimeError):
         service.execute(state, tools, "1.0.0")
     assert "updated" not in read(state / "viewer-result")
+
+
+@pytest.mark.parametrize(
+    ("unit", "left", "status"),
+    [
+        ("activating", {}, "preparing"),
+        ("", {}, "preparing"),
+        ("failed", {}, "failed"),
+        ("inactive", {"blocked": "1.1.0"}, "rolled_back"),
+        ("failed", {"last": "updated 1.0.0 to 1.1.0"}, "updated"),
+        ("failed", {"pending.json": "installing"}, "preparing"),
+        ("failed", {"pending.json": "failed"}, "failed"),
+    ],
+)
+def test_an_installation_that_was_killed_does_not_stay_in_preparation(account, monkeypatch, unit, left, status):
+    """Settings said "preparing" for good when the unit ended without a result, also after the recovery."""
+    state, tools = account
+    grant = service.grant_for(state, "local", "alice")
+    service.submit(state, service.propose(state, grant, "1.0.0", "1.1.0", Path("/unused")), 0)
+    monkeypatch.setattr(service, "write_runner", lambda state: None)
+
+    def killed(*args):
+        """The process ends here, with nothing more written."""
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(service, "run_update", killed)
+    with pytest.raises(KeyboardInterrupt):
+        service.execute(state, tools, "1.0.0")
+
+    def systemctl(*args):
+        """The state of the unit; no answer at all for an empty one."""
+        if not unit:
+            raise RuntimeError("systemctl --user show failed")
+        return unit
+
+    monkeypatch.setattr(service, "systemctl", systemctl)
+    for name, text in left.items():
+        if name == "pending.json":
+            text = json.dumps(asdict(Pending("1.0.0", "1.1.0", "a" * 64, ["paper"], False, text)))
+        write(state / name, text)
+    assert service.outcome(state, grant, Path("/unused"))["status"] == status
 
 
 def test_viewer_checks_cache_public_version_but_scope_approvals(account, monkeypatch):
