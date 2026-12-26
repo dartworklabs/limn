@@ -516,6 +516,30 @@ def test_an_exponent_that_no_row_holds_leaves_two_matrices_of_a_slide_beside_eac
     assert told == [(word.text, word.truth) for word in words]
 
 
+def test_the_labels_of_a_picture_on_a_slide_are_not_told_the_line_of_a_path():
+    """A path of TikZ prints nothing but the texts of its nodes. Taken for a command that may print any word, one \\draw
+    holds all short labels of a picture at once, side by side, better than the nodes that they are in."""
+    nodes = {"H": 5, "K": 6, "5cm": 8, "7cm": 9}
+    source = [
+        "\\begin{frame}",
+        "outer walls lose much heat",
+        "\\begin{tikzpicture}",
+        "\\draw (0,0) -- (4,0);",
+        "\\node[draw] at (1,0) {H};",
+        "\\node[draw] at (3,1) {K};",
+        "\\fill (2,0) circle (2pt);",
+        "\\node at (2,1) {5cm};",
+        "\\node at (2,3) {7cm};",
+        "\\end{tikzpicture}",
+        "thin panes lose much more",
+        "\\end{frame}",
+    ]
+    rows = [(1, 12, "outer walls lose much heat"), (1, 12, " ".join(nodes)), (1, 12, "thin panes lose much more")]
+    above, labels, below = _rows_told(rows, source, late=True)
+    assert (above, below) == ([("written", (2,))] * 5, [("written", (11,))] * 5)
+    assert all(told is not None and line in told[1] for told, line in zip(labels, nodes.values(), strict=True)), labels
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]

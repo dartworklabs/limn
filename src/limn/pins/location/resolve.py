@@ -400,8 +400,8 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
     what is printed at those lines. A refusal or a weak match does not, nor do lines of the same file that set nothing: the
     end of an align, which SyncTeX names for each of its rows."""
     match asked, known:
-        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if file == placed.file.path and sets_nothing(
-            placed.lines, lo, hi
+        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if (
+            file == placed.file.path and sets_nothing(placed.lines, lo, hi)
         ):
             return False
         case Picked(traced=Traced(weak=False)), CalledOn():

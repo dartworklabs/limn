@@ -105,6 +105,7 @@ SILENT = _names(
     singlespacing doublespacing onehalfspacing sloppy fussy boldmath unboldmath allowbreak break penalty hskip
     vskip kern mkern mskip url path nolinkurl verb lstinline texorpdfstring makeatletter makeatother
     ignorespacesafterend endinput else or fi normalcolor FloatBarrier allowdisplaybreaks
+    draw fill filldraw shade shadedraw clip useasboundingbox node coordinate
     """
 )
 # Commands whose argument is printed after a number, a mark or a word that TeX puts there.
@@ -166,7 +167,7 @@ SILENT_ENVIRONMENTS = _names(
     document figure table center flushleft flushright minipage tabular tabularx longtable array itemize
     enumerate description quote quotation adjustbox subfigure subtable wrapfigure wraptable multicols landscape
     small footnotesize scriptsize spacing threeparttable split aligned gathered cases math displaymath matrix
-    pmatrix bmatrix vmatrix frame tikzpicture titlepage
+    pmatrix bmatrix vmatrix frame columns column tikzpicture scope titlepage
     """
 )
 # Environments whose text is printed away from the text they stand in.
