@@ -13023,9 +13023,17 @@ const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
 const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
 const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 function endOf(text) {
   return text.trimEnd().slice(-40);
+}
+
+function isFormula(text) {
+  return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
 }
 
 function onOneLine(one, other) {
@@ -13099,6 +13107,15 @@ function columnOf(columns, left, right) {
   return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
 }
 
+function isAcross(columns, row, other) {
+  if (columns.length < 2) return false;
+  const [first, second] = columns;
+  return (
+    (row.right <= second.left - 6 && other.left >= second.left - 6) ||
+    (row.left >= first.right + 6 && other.right <= first.right + 6)
+  );
+}
+
 function rowAbove(rows, row) {
   let above = null;
   for (const other of rows) {
@@ -13132,12 +13149,17 @@ function goesOn(rows, index, pitch) {
   return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
 }
 
-function isListed(rows, index, starts) {
+function isListed(rows, index, starts, columns) {
   const row = rows[index];
   if (LEADERS.test(endOf(row.text))) return true;
   const numbered = (line) =>
-    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
-    LEADERS.test(endOf(line.text));
+    rows.some(
+      (other) =>
+        other.left > line.right &&
+        onOneLine(line, other) &&
+        PAGE_NUMBER.test(other.text.trim()) &&
+        !isAcross(columns, line, other),
+    ) || LEADERS.test(endOf(line.text));
   if (!numbered(row)) return false;
   return [...starts].some((other) => {
     const line = rows[other];
@@ -13146,7 +13168,7 @@ function isListed(rows, index, starts) {
   });
 }
 
-function captionAt(rows, index) {
+function captionAt(rows, index, columns) {
   const { text, printed } = rows[index];
   const start = START.exec(text);
   const open = start?.groups?.open;
@@ -13187,19 +13209,32 @@ function captionAt(rows, index) {
     }
   }
   if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
-  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+  if (
+    !rest.trim() &&
+    (!titled(rows, index, columns) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+  )
     return null;
   return { ...target, sure, form: form.replace(/ /g, '') };
 }
 
-function titled(rows, index) {
+function titled(rows, index, columns) {
   const row = rows[index];
   const beside = rows.filter(
-    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+    (other) =>
+      other !== row &&
+      onOneLine(row, other) &&
+      Math.abs(other.left - row.left) < 40 * row.size &&
+      !isAcross(columns, row, other),
   );
   const next = beside.filter((other) => other.left >= row.right);
   if (!beside.length) return true;
   return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+function numberSide(row, column) {
+  const slack = Math.max(4, 0.6 * row.size);
+  if (Math.abs(row.right - column.right) <= slack) return 'right';
+  return Math.abs(row.left - column.left) <= slack ? 'left' : null;
 }
 
 function equationAt(rows, index, columns) {
@@ -13207,38 +13242,55 @@ function equationAt(rows, index, columns) {
   if (row.turn !== 0) return null;
   const text = row.text.trim();
   const alone = EQUATION_NUMBER.exec(text);
-  const found = alone ?? EQUATION_END.exec(endOf(text));
-  const column = columnOf(columns, row.right - row.size, row.right);
-  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
-  if (alone) {
-    const line = rows.filter(
-      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
-    );
-    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
-      return null;
-    const near = rows.some(
-      (other) =>
-        other !== row &&
-        other.turn === row.turn &&
-        other.right <= row.left - 2 * row.size &&
-        other.left >= column.left - 6 &&
-        Math.abs(other.base - row.base) <= 1.5 * row.size,
-    );
-    if (!near) return null;
+  const tail = alone ? null : EQUATION_TAIL.exec(endOf(text));
+  const found =
+    alone ?? EQUATION_END.exec(endOf(text)) ?? (tail && isFormula(text.slice(0, -tail[0].length)) ? tail : null);
+  if (!found?.groups) return null;
+  let side = null;
+  for (const at of alone ? ['right', 'left'] : ['right']) {
+    const column =
+      at === 'right'
+        ? columnOf(columns, row.right - row.size, row.right)
+        : columnOf(columns, row.left, row.left + row.size);
+    if (!column || numberSide(row, column) !== at) continue;
+    if (!alone || hasEquation(rows, row, column, at)) side = at;
+    if (side) break;
   }
+  if (!side) return null;
   const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
   const end = start + found.groups.label.length;
   const printed = labelOf(row.printed.slice(start, end));
   return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
 }
 
+function hasEquation(rows, row, column, side) {
+  const right = side === 'right';
+  const beside = rows.filter(
+    (other) =>
+      other !== row &&
+      other.turn === row.turn &&
+      (right
+        ? other.right <= row.left && other.left >= column.left - 6
+        : other.left >= row.right && other.right <= column.right + 6),
+  );
+  const gap = (other) => (right ? row.left - other.right : other.left - row.right);
+  const line = beside.filter((other) => onOneLine(row, other));
+  const crowds = (other) => gap(other) < (isFormula(other.text) ? 0.3 : 1.2) * row.size;
+  if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
+  const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || isFormula(other.text));
+  return (
+    near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
+  );
+}
+
 function targetsOn(rows, pageWidth) {
   const columns = pageColumns(rows, pageWidth);
-  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index, columns) ?? []);
   const starts = new Set(captions.map((target) => target.row));
   const pitch = captions.length ? linePitch(rows) : 0;
   const kept = captions.filter(
-    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch),
+    (target) => !isListed(rows, target.row, starts, columns) && !goesOn(rows, target.row, pitch),
   );
   const alike = (target) => kept.filter((other) => other.form === target.form).length;
   const own = kept.filter((target) =>
@@ -14085,9 +14137,6 @@ function withoutInk(grid, areas) {
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
-const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const FUNCTION_WORD =
-  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 function rowArea({ left, right, base, size }) {
   return { left, right, top: base - 0.95 * size, bottom: base + 0.28 * size };
@@ -14553,7 +14602,11 @@ function equationExtent(
 ) {
   const row = rows[target.row];
   const { size, base } = row;
-  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
+  const columns = pageColumns(rows, width);
+  const alone = row.text.trim().length === target.label.length + 2;
+  const from = alone ? columnOf(columns, row.left, row.left + size) : null;
+  const atLeft = !!from && numberSide(row, from) === 'left';
+  const column = atLeft ? from : columnOf(columns, row.right - size, row.right);
   const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
   const number = { ...rowArea(row), left: numberLeft };
   const unknown = { area: null, marked: [number], blank: null };
@@ -14586,7 +14639,8 @@ function equationExtent(
   while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
   for (const other of targets) {
     const sibling = rows[other.row];
-    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    const aside = atLeft ? sibling.left - row.left : sibling.right - row.right;
+    if (other.row === target.row || other.kind !== 'equation' || Math.abs(aside) > 2 * size) continue;
     if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue;
     const between = [];
     const under = sibling.base > base;
@@ -14603,12 +14657,13 @@ function equationExtent(
     else first = Math.max(first, between[0].index + 1);
   }
   const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
-  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  const formula = inkWithin(grid, atLeft ? { ...lines, left: number.right + 1 } : { ...lines, right: number.left - 1 });
   if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  const [before, after] = atLeft ? [number, formula] : [formula, number];
   return {
     area: areaAround([formula, number]),
     marked: [number],
-    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+    blank: after.left - before.right > 2 * size ? { left: before.right, right: after.left } : null,
   };
 }
 

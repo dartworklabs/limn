@@ -1,5 +1,14 @@
 /** Tell which part of a page is the figure, the table or the equation that a caption or a number stands at. */
-import { columnOf, goesOn, linePitch, onOneLine, pageColumns } from './rules-caption.ts';
+import {
+  FUNCTION_WORD,
+  MATH,
+  columnOf,
+  goesOn,
+  linePitch,
+  numberSide,
+  onOneLine,
+  pageColumns,
+} from './rules-caption.ts';
 import type { Column, PageRow, PageTarget } from './rules-caption.ts';
 import { areaAround, drawnParts, inkBands, inkWithin, withoutInk } from './rules-page-ink.ts';
 import type { Area, InkGrid } from './rules-page-ink.ts';
@@ -44,9 +53,6 @@ interface Room {
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
-const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const FUNCTION_WORD =
-  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 /** The rectangle a row of text takes. */
 function rowArea({ left, right, base, size }: PageRow): Area {
@@ -541,9 +547,9 @@ function isWording(row: PageRow, column: Column) {
   return opens && (row.text.match(/(?<!\p{L})[a-z]{2,}(?!\p{L})/gu)?.length ?? 0) >= 3;
 }
 
-/** The lines of an equation up to the text over and under it, and its number. Equations one under the other are told
- * apart by the clear blank between them; where there is none, all of them are shown. Nothing before the number leaves the
- * extent open. Pure. */
+/** The lines of an equation up to the text over and under it, and its number, on its right or on its left. Equations one
+ * under the other are told apart by the clear blank between them; where there is none, all of them are shown. Nothing
+ * beside the number leaves the extent open. Pure. */
 function equationExtent(
   rows: readonly PageRow[],
   grid: InkGrid,
@@ -554,8 +560,12 @@ function equationExtent(
 ): ObjectExtent {
   const row = rows[target.row];
   const { size, base } = row;
-  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
-  // The number may end a piece that starts with dot leaders.
+  const columns = pageColumns(rows, width);
+  const alone = row.text.trim().length === target.label.length + 2;
+  const from = alone ? columnOf(columns, row.left, row.left + size) : null;
+  const atLeft = !!from && numberSide(row, from) === 'left';
+  const column = atLeft ? from : columnOf(columns, row.right - size, row.right);
+  // The number may end a piece that starts with dot leaders or with the equation.
   const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
   const number = { ...rowArea(row), left: numberLeft };
   const unknown = { area: null, marked: [number], blank: null };
@@ -589,7 +599,8 @@ function equationExtent(
   while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
   for (const other of targets) {
     const sibling = rows[other.row];
-    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    const aside = atLeft ? sibling.left - row.left : sibling.right - row.right;
+    if (other.row === target.row || other.kind !== 'equation' || Math.abs(aside) > 2 * size) continue;
     if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue; // already apart
     const between: { index: number; gap: number; off: number }[] = [];
     const under = sibling.base > base;
@@ -607,12 +618,13 @@ function equationExtent(
     else first = Math.max(first, between[0].index + 1);
   }
   const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
-  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  const formula = inkWithin(grid, atLeft ? { ...lines, left: number.right + 1 } : { ...lines, right: number.left - 1 });
   if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  const [before, after] = atLeft ? [number, formula] : [formula, number];
   return {
     area: areaAround([formula, number]),
     marked: [number],
-    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+    blank: after.left - before.right > 2 * size ? { left: before.right, right: after.left } : null,
   };
 }
 

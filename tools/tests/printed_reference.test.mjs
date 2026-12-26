@@ -271,6 +271,35 @@ test('an equation number stands at the right edge of its column behind an equati
   assert.deepEqual(targets([...body(100, 4), ...heads]), [], 'the heads of columns');
 });
 
+test('an equation number stands at the left edge too, and close to an equation as wide as its column', () => {
+  const lines = (...rows) => targets([...body(100, 4), ...rows, ...body(260, 4)]);
+  assert.deepEqual(lines(row('(4)', 72, 200, 87), row('Q = UA (T - t)', 220, 200, 330)), ['equation 4']);
+  assert.deepEqual(lines(row('(4)', 72, 200, 87), row('we then compare the two of them', 95, 200, 300)), [], 'a list');
+  assert.deepEqual(lines(row('+ k + l + m + n', 300, 200, 503), row('(5)', 513, 200, 528)), ['equation 5']);
+  assert.deepEqual(lines(row('+ k + l + m + n (6)', 300, 200, 528)), ['equation 6']);
+  assert.deepEqual(lines(row('as we have seen in (6)', 300, 200, 528)), [], 'words before it');
+});
+
+test('what the other column prints at the same height does not hide a caption', () => {
+  const side = (left, right, skip) =>
+    Array.from({ length: 30 }, (_, index) => index)
+      .filter((index) => !skip.includes(index))
+      .map((index) => row('Text of a column that runs from edge to edge', left, 100 + 14 * index, right));
+  const left = [...side(60, 290, [5]), row('TABLE IV', 155, 170, 195)];
+  assert.deepEqual(targets([...left, ...side(310, 540, [])]), ['table IV']);
+  const captions = [row('Figure 1: A plot', 60, 170, 200), row('Figure 2: A plot', 60, 198, 200)];
+  const numbers = [
+    row('a = b', 380, 170, 420),
+    row('(6)', 525, 170),
+    row('c = d', 380, 184, 420),
+    row('(7)', 525, 184),
+  ];
+  assert.deepEqual(
+    targets([...side(60, 290, [4, 5, 6, 7, 8]), ...captions, ...side(310, 540, [4, 5, 6, 7, 8]), ...numbers]),
+    ['figure 1', 'figure 2', 'equation 6', 'equation 7'],
+  );
+});
+
 test('a name leads to its only caption, a sure one before a doubtful one, and nowhere when two fit', () => {
   const page = (...lines) =>
     targetsOn([...body(100, 4), ...lines.map((text, at) => row(text, 150, 300 + 60 * at))], 600);

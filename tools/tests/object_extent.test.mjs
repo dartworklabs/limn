@@ -142,6 +142,15 @@ test('equations under one another are told apart, and text between two belongs t
   near(page.extent('equation', '3').area, [200, 227, 528, 239]);
 });
 
+test('a number on the left belongs to the equation behind it', () => {
+  const page = new Page().body(100).text('(1)', 72, 170).text('a = b', 240, 170);
+  page.text('(2)', 72, 190).text('c = d', 240, 190).body(230);
+  near(page.extent('equation', '1').area, [72, 160, 265, 173]);
+  const { area, blank } = page.extent('equation', '2');
+  near(area, [72, 180, 265, 193]);
+  assert.ok(blank.left <= 90 && blank.right >= 235, JSON.stringify(blank));
+});
+
 test('every extent holds its caption and stays on the page, whatever is printed there', () => {
   let state = 9;
   const random = (most) => Math.floor(((state = (state * 48271) % 2147483647) / 2147483647) * most);
