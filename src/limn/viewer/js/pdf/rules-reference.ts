@@ -41,19 +41,23 @@ function marked(row: Row) {
   return !!row.label || authorLabel.test(row.text);
 }
 
-/** The first row that opens at an entry's left edge below it, not a wrapped line, unless the blank before it is wider than
- * the line pitch: some styles set entries flush and part them by a blank alone. Null where no blank tells. */
+/** The last line of an entry whose lines all start at one edge: some styles part the entries by a blank alone. Null
+ * where the entry does not follow such a blank, or where its first two lines are two dated entries. */
 function flushEnd(rows: readonly Row[], { x0, y, size }: LineBox) {
   const flush = rows
-    .filter(({ box }) => box.y <= y + 0.1 * size && Math.abs(box.x0 - x0) <= 0.65 * size)
-    .sort((one, other) => other.box.y - one.box.y)
-    .slice(0, 12);
-  const pitches = flush.slice(1).map((row, index) => (flush[index].box.y - row.box.y) / size);
-  const least = Math.min(...pitches.filter((pitch) => pitch >= 0.9));
-  if (!(least <= WIDE_PITCH) || flush.some((row, index) => index && (row.label || numberedStart.test(row.text))))
+    .filter(({ box }) => Math.abs(box.x0 - x0) <= 0.65 * size && Math.abs(box.size - size) <= 0.15 * size)
+    .sort((one, other) => other.box.y - one.box.y);
+  const first = flush.findIndex(({ box }) => box.y <= y + 0.1 * size);
+  const entry = flush.slice(first, first + 12);
+  const pitches = entry.slice(1).map((row, index) => (entry[index].box.y - row.box.y) / size);
+  const [pitch] = pitches;
+  if (!(pitch >= 0.9 && pitch <= WIDE_PITCH) || pitches.some((other) => other >= 0.9 && pitch > 1.25 * other))
     return null;
-  const wide = pitches.findIndex((pitch) => pitch > 1.25 * least);
-  return wide < 0 ? null : flush[wide].box.y;
+  if (first > 0 && (flush[first - 1].box.y - y) / size < 1.25 * pitch) return null;
+  if (entry.slice(0, 2).every((row) => publicationYear.test(row.text))) return null;
+  if (entry.slice(1).some((row) => row.label || numberedStart.test(row.text))) return null;
+  const wide = pitches.findIndex((other) => other > 1.25 * pitch);
+  return wide < 0 ? null : entry[wide].box.y;
 }
 
 /**

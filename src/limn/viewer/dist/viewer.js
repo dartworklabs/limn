@@ -12701,15 +12701,19 @@ function marked(row) {
 
 function flushEnd(rows, { x0, y, size }) {
   const flush = rows
-    .filter(({ box }) => box.y <= y + 0.1 * size && Math.abs(box.x0 - x0) <= 0.65 * size)
-    .sort((one, other) => other.box.y - one.box.y)
-    .slice(0, 12);
-  const pitches = flush.slice(1).map((row, index) => (flush[index].box.y - row.box.y) / size);
-  const least = Math.min(...pitches.filter((pitch) => pitch >= 0.9));
-  if (!(least <= WIDE_PITCH) || flush.some((row, index) => index && (row.label || numberedStart.test(row.text))))
+    .filter(({ box }) => Math.abs(box.x0 - x0) <= 0.65 * size && Math.abs(box.size - size) <= 0.15 * size)
+    .sort((one, other) => other.box.y - one.box.y);
+  const first = flush.findIndex(({ box }) => box.y <= y + 0.1 * size);
+  const entry = flush.slice(first, first + 12);
+  const pitches = entry.slice(1).map((row, index) => (entry[index].box.y - row.box.y) / size);
+  const [pitch] = pitches;
+  if (!(pitch >= 0.9 && pitch <= WIDE_PITCH) || pitches.some((other) => other >= 0.9 && pitch > 1.25 * other))
     return null;
-  const wide = pitches.findIndex((pitch) => pitch > 1.25 * least);
-  return wide < 0 ? null : flush[wide].box.y;
+  if (first > 0 && (flush[first - 1].box.y - y) / size < 1.25 * pitch) return null;
+  if (entry.slice(0, 2).every((row) => publicationYear.test(row.text))) return null;
+  if (entry.slice(1).some((row) => row.label || numberedStart.test(row.text))) return null;
+  const wide = pitches.findIndex((other) => other > 1.25 * pitch);
+  return wide < 0 ? null : entry[wide].box.y;
 }
 
 function continuationRows(rows, first, right, hang = first.x0) {
@@ -14416,7 +14420,7 @@ function layoutOf(
     }
     return { target, area, lines, size, span };
   });
-  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height, pitch };
 }
 
 function opposite(side) {
@@ -14635,7 +14639,11 @@ function noteRows(layout, table, size) {
     const last = notes[notes.length - 1];
     const gap = area.top - end;
     if (gap > 1.6 * size || notes.length >= 6) break;
-    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    if (
+      !NOTE.test(row.text.trim()) &&
+      !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
+    )
+      break;
     notes.push(row);
     end = area.bottom;
   }

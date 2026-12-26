@@ -153,6 +153,24 @@ test('a named citation finds its entry in each style of label', () => {
   }
 });
 
+test('entries of one line each, set flush, are not taken for the lines of one entry', () => {
+  const list = ['adams, 1901, apj, 1, 101', 'brown, 1902, mnras, 2, 202', 'clark, 1903, nat, 3, 303'];
+  const tight = [
+    line('references', 72, 612),
+    ...list.map((text, at) => line(text, 72, 588 - 12 * at)),
+    line('appendix', 72, 520),
+  ];
+  assert.deepEqual(citationLines(tight, { x: 72, y: 600 }, 'cite.key')?.boxes, [tight[1].box]);
+  assert.deepEqual(citationLines(tight, { x: 72, y: 588 }, 'cite.key')?.boxes, [tight[2].box]);
+  const apart = [
+    line('adams, 1901.', 72, 588),
+    line('brown, b. another', 72, 566),
+    line('title. 1902.', 72, 554),
+    line('clark', 72, 532),
+  ];
+  assert.deepEqual(citationLines(apart, { x: 72, y: 600 }, 'cite.key')?.boxes, [apart[0].box]);
+});
+
 test('a line that the search splits at a wide word space is one line of its entry', () => {
   const entry = [
     line('[3] p. maragos.', 72, 588, 10, 80),

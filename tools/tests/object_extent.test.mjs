@@ -184,6 +184,19 @@ test('a framed box beyond a heading is no part of the table over the caption', (
   near(page.extent('table', '1').area, [150, 360, 450, 459]);
 });
 
+test('the notes of a double-spaced table all belong to it, and the text after a wider blank does not', () => {
+  const page = new Page().body(60, 1);
+  for (let base = 88; base < 200; base += 28)
+    page.text('Body text that runs from edge to edge of the column here,', 72, base, 528);
+  page.text('Table 1: Errors', 250, 260).fill(190, 270, 420, 271).fill(190, 296, 420, 297).fill(190, 382, 420, 383);
+  page.text('case', 200, 290).text('error', 380, 290);
+  for (const [at, base] of [312, 340, 368].entries()) page.text('cell ' + at, 200, base).text('1.' + at, 380, base);
+  page.text('Note. All data are approximate.', 190, 400).text('* p < .05', 190, 422);
+  for (let base = 470; base < 700; base += 28)
+    page.text('Body text that runs from edge to edge of the column here,', 72, base, 528);
+  near(page.extent('table', '1').area, [190, 250, 420, 425]);
+});
+
 test('the words along an axis do not turn a caption to the next drawing under it', () => {
   const page = new Page().body(60).box(200, 120, 400, 220).text('time (h)', 280, 232);
   page.text('Figure 1: A plot', 250, 252).box(200, 264, 400, 364).text('time (h)', 280, 376);

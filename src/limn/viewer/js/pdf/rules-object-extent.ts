@@ -39,6 +39,8 @@ interface PageLayout {
   parts: Area[];
   captions: CaptionBlock[];
   height: number;
+  /** The usual distance of two lines of its text, in em. */
+  pitch: number;
 }
 /** The room on one side of a caption, up to body text, another caption or the page's end, and what stands in it.
  * `rival` is the caption that ends it, and `open` says that only the page's end does. */
@@ -261,7 +263,7 @@ function layoutOf(
     }
     return { target, area, lines, size, span };
   });
-  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height, pitch };
 }
 
 function opposite(side: Side): Side {
@@ -500,7 +502,11 @@ function noteRows(layout: PageLayout, table: Area, size: number) {
     const last = notes[notes.length - 1];
     const gap = area.top - end;
     if (gap > 1.6 * size || notes.length >= 6) break;
-    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    if (
+      !NOTE.test(row.text.trim()) &&
+      !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
+    )
+      break;
     notes.push(row);
     end = area.bottom;
   }
