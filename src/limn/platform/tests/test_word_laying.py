@@ -509,3 +509,27 @@ def test_the_command_that_may_print_the_word_beside_one_may_print_that_one_too(r
     caption = ["\\begin{figure}", "\\caption{the}", "\\end{figure}"]
     lines = [*caption, "\\nameref{a}"] if line == "4" else ["\\nameref{a}", *caption]
     assert all(line in how.split() for _, how in told([row], *lines, apart=True))
+
+
+def test_the_end_of_a_kept_text_broken_over_two_rows_is_told_its_line_too():
+    """Both parts of the word are the one the source writes there, though neither says enough on its own."""
+    came = told(["brick walls measured ev-", "ery"], "brick walls measured every", "", window=(2, 2))
+    assert [how for _, how in came] == ["written 1"] * 5
+
+
+def test_a_text_printed_twice_and_written_once_is_told_its_line_both_times():
+    """A command may print what it is given more than once: neither print is less sure than the other."""
+    came = told(["old walls", "old wa-", "lls"], "old walls", "")
+    assert [how for _, how in came] == ["written 1"] * 5
+
+
+def test_a_word_printed_again_beside_the_text_that_holds_it_is_not_sure():
+    """The source writes the word once, in the text of the row below, so the one above is of a command's."""
+    came = told(["th-", "ermal", "loss thermal"], "loss thermal", window=(1, 1))
+    assert [how for _, how in came] == ["between 1"] * 2 + ["written 1"] * 2
+
+
+def test_a_word_between_rows_read_in_the_other_order_is_told_every_line_it_may_be_on():
+    """The row above was read after the row below, so no line lies between them: the word is not left without one."""
+    came = told(["walls of", "balance", "heat balance"], "heat balance", "", "walls of")
+    assert came[2] == ("balance", "between 1")

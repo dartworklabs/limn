@@ -43,6 +43,8 @@ def printed(code: str, preamble: str = "") -> str:
         ("caf\\'e na\\\"{\\i}ve", "cafe naive"),
         ("\\alpha", "α"),
         ("$\\mathbf{x}_i^2$", "x 2 i"),
+        ("$a$$b$ stra\\ss e", "a b strasse"),  # the text goes on behind the second formula
+        ("\\only<2>{heat} loss", "? heat loss"),
         ("\\label{sec:a}\\vspace{2cm}\\centering", ""),
         ("\\includegraphics[width=3cm]{plot}", "?"),
         ("\\href{https://example.com}{site}", "site"),
@@ -76,6 +78,8 @@ def test_a_line_may_print_what_it_says(code: str, words: str) -> None:
     [
         ("\\newcommand{\\co}{carbon dioxide}", "\\co{} rises", "carbon dioxide rises"),
         ("\\newcommand{\\two}[2]{#2 and #1}", "\\two{left}{right}", "right and left"),
+        ("\\newcommand{\\ifwarm}[1]{if #1}", "\\ifwarm{heat}", "if heat"),  # no condition, though named like one
+        ("\\newcommand{\\mail}[1]{\\url{#1/data} now}", "\\mail{heat}", "heat data now"),
         ("\\newcommand{\\opt}[2][usual]{#1 #2}", "\\opt{case} \\opt[rare]{case}", "usual case rare case"),
         ("\\def\\pair#1#2{#1 with #2}", "\\pair{one}{two}", "one with two"),
         ("\\newcommand{\\set}[2][\\emph{a]b}]{#1 #2}", "\\set{c}", "a b c"),
