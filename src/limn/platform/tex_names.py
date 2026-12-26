@@ -203,11 +203,16 @@ def _searched(one: Asked, folders: Sequence[str], orders: Iterable[Sequence[str]
             return [[folder + (name if suffix == own else name + own) for folder in folders]]
 
 
+SOUGHT_MAX = 500_000
+"""The most paths that are looked for: more than any manuscript seen asks for, and a second of work."""
+
+
 def sought(
     texts: Iterable[Names], run_folder: str, read: Collection[str], read_elsewhere: Iterable[str]
-) -> dict[str, frozenset[str]]:
+) -> dict[str, frozenset[str]] | None:
     """The files that would be read if they were there: by folder below the build root ('' for the root itself), the
-    names TeX tries before the file it read, or all it tries when it read none.
+    names TeX tries before the file it read, or all it tries when it read none. None when they are more than SOUGHT_MAX,
+    as many folders times many names are.
 
     texts are those the build read, run_folder is where TeX ran, read the files it read below the root, and
     read_elsewhere the paths of the others: a file of the same name beside the main file is found before those."""
@@ -223,11 +228,13 @@ def sought(
     folders = ("", *dict.fromkeys(folder for names in named for folder in names.folders))
     orders = tuple(dict.fromkeys(order for names in named for order in names.suffixes)) or (PICTURE_SUFFIXES,)
     asked = {one for names in named for one in names.asked}
+    tried = 0
     for one in asked:
-        ways = [
-            [posixpath.normpath(posixpath.join(run_folder, path)) for path in way]
-            for way in _searched(one, folders, orders)
-        ]
+        searched = _searched(one, folders, orders)
+        tried += sum(len(way) for way in searched)
+        if tried > SOUGHT_MAX:
+            return None
+        ways = [[posixpath.normpath(posixpath.join(run_folder, path)) for path in way] for way in searched]
         hits = [way for way in ways if any(path in read for path in way)]
         for way in hits or ways:
             for path in way:

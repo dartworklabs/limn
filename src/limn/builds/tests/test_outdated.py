@@ -347,6 +347,54 @@ class StandIn(Built):
             self.outdated()
         self.assertIsNone(self.doc.freshness.file(str(self.ms / "a.tex")))
 
+    def test_every_file_of_a_long_document_is_read_once(self):
+        """4,200 chapters stay remembered together. A build that reads fewer lets the others go."""
+        names = ["c/%04d.tex" % i for i in range(4200)]
+        for name in names:
+            self.write(name, name)
+        with mock.patch.dict(os.environ, {"LIMN_TEST_READS": " ".join(names)}):
+            self.rebuild()
+        with mock.patch.object(engine, "SETTLED_S", -1.0):
+            self.assertIs(self.outdated(), False)
+        with mock.patch.object(engine, "file_digest", side_effect=AssertionError("read again")):
+            self.assertIs(self.outdated(), False)
+        self.write("main.tex", "shorter\n", ago=0)
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.assertIsNone(self.doc.freshness.file(str(self.ms / names[0])))
+
+    def test_what_to_look_for_is_found_once_for_one_text(self):
+        """The paths TeX would have tried follow from the texts alone, so a round of the watch that finds the texts as
+        they were does not list them again."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        with (
+            mock.patch.object(engine, "SETTLED_S", -1.0),
+            mock.patch.object(engine.tex_names, "sought", side_effect=engine.tex_names.sought) as listed,
+        ):
+            self.assertIs(self.outdated(), False)
+            self.write("local.cfg", "x\n")
+            self.assertIs(self.outdated(), True)
+        self.assertEqual(listed.call_count, 1)
+
+    def test_a_text_that_asks_for_too_much_is_judged_by_times_and_always_built(self):
+        """When the files that may have come are too many to look for, nothing says that the PDF is current: times
+        decide what is shown, and a rebuild runs latexmk. An edit of what was read counts as ever."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        with mock.patch.object(engine.tex_names, "SOUGHT_MAX", 1):
+            self.rebuild()
+            self.assertIsNone(self.outdated())
+            self.assertIsInstance(self.rebuild(), BuildOk)
+            self.write("main.tex", "edited\n")
+            self.assertIs(self.outdated(), True)
+
+    def test_a_long_recipe_is_read(self):
+        """The record of a build that read many files is longer than a megabyte, and counts."""
+        self.rebuild()
+        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe.write_text(recipe.read_text() + " " * (2 << 20))
+        self.assertIs(self.outdated(), False)
+
     def test_the_run_judges_its_documents_by_what_they_read(self):
         """The queries a run is composed with say stale_build of an old-dated chapter and not of a new note."""
         self.write("a.tex", "AAA\n")

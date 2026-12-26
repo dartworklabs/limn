@@ -94,7 +94,7 @@ class NamesIn(unittest.TestCase):
     def test_no_text_leads_out_of_the_manuscript(self, text):
         """Whatever the text says, a path sought is below the build root and is not one that was read."""
         read = {"a", "a.tex", "b/a.tex"}
-        for folder, names in sought([names_in(text)], "b", read, ["/tl/x.sty"]).items():
+        for folder, names in (sought([names_in(text)], "b", read, ["/tl/x.sty"]) or {}).items():
             for name in names:
                 path = posixpath.join(folder, name)
                 self.assertFalse(path.startswith(("/", "../")), path)
@@ -107,6 +107,7 @@ class Sought(unittest.TestCase):
     def paths(self, text: str, read: set[str], elsewhere: tuple[str, ...] = (), run_folder: str = "") -> set[str]:
         """The sought files as paths below the root."""
         found = sought([names_in(text)], run_folder, read, elsewhere)
+        assert found is not None
         return {posixpath.join(folder, name) for folder, names in found.items() for name in names}
 
     def test_only_what_comes_before_the_file_read_is_sought(self):
@@ -119,6 +120,14 @@ class Sought(unittest.TestCase):
         """With .png declared before .pdf, the picture that was printed as .pdf would have been a .png, and no other."""
         got = self.paths(r"\DeclareGraphicsExtensions{.png,.pdf}\includegraphics{pic}", {"pic.pdf"})
         self.assertEqual(got, {"pic.png"})
+
+    def test_more_paths_than_can_be_looked_for_are_not_listed(self):
+        """400 folders times 400 names in a few kilobytes are millions of paths: the answer is that it is not known."""
+        folders = "".join("{d%d/}" % i for i in range(400))
+        text = r"\graphicspath{%s}" % folders + "".join(r"\ourfigure{a%d}" % i for i in range(400))
+        start = time.process_time()
+        self.assertIsNone(sought([names_in(text)], "", set(), ()))
+        self.assertLess(time.process_time() - start, cpu_budget(3))
 
     def test_a_file_that_was_not_there_is_sought_beside_the_main_file(self):
         """An optional file read by nobody is sought where TeX ran, with .tex and as it is written."""

@@ -686,7 +686,7 @@ def reads_digest(
     return warm.reads_digest(inside, outside)
 
 
-TEXT_CAP = 1 << 20  # the most a latexmkrc, .ilg, .blg or recipe.json read here may hold
+TEXT_CAP = 1 << 20  # the most a latexmkrc, .ilg or .blg read here may hold
 # latexmk 4.87 (latexmk.pl, the UNIX branch): the system rc is the first that exists of these, LatexMk names first.
 SYSTEM_RC_FILES = tuple(
     "%s/%s" % (folder, name)
@@ -695,24 +695,24 @@ SYSTEM_RC_FILES = tuple(
 )
 
 
-def _small_regular(f: Path) -> bytes | None:
+def _small_regular(f: Path, cap: int = TEXT_CAP) -> bytes | None:
     """f's bytes when it is a plain file - not a symlink (the open does not follow one), a folder or a device - of at
-    most TEXT_CAP bytes, read bounded; None otherwise. A latexmkrc linked to /dev/zero is never read."""
+    most cap bytes, read bounded; None otherwise. A latexmkrc linked to /dev/zero is never read."""
     try:
         fd = os.open(f, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > TEXT_CAP:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
             return None
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read(TEXT_CAP + 1)
+            data = fh.read(cap + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
-    return None if len(data) > TEXT_CAP else data
+    return None if len(data) > cap else data
 
 
 def _read_text(f: Path) -> str | None:
@@ -1011,33 +1011,47 @@ def _run_mark(D: BuildDoc) -> int:
 
 
 def sought_files(
-    D: BuildDoc,
-    root: Path,
-    reads: warm.Reads,
-    names_of: Callable[[Path], tex_names.Names | None] | None = None,
-) -> Mapping[str, frozenset[str]]:
-    """Which files a build that read `reads` would have read instead, were they there (tex_names.sought), from the
-    texts as root - the build copy or the manuscript - holds them."""
-    read_names = text_names if names_of is None else names_of
-    texts = [read_names(root / rel) for rel in reads.inside if rel.lower().endswith(tex_names.TEXT_SUFFIXES)]
+    D: BuildDoc, reads: warm.Reads, texts: Iterable[tex_names.Names | None]
+) -> Mapping[str, frozenset[str]] | None:
+    """Which files a build that read `reads` would have read instead, were they there (tex_names.sought), given what
+    the texts among them ask for (texts_of); None when they are too many to look for."""
     run_folder = D.out.relative_to(D.build).as_posix()
     if run_folder == ".":
         run_folder = ""
     wanted = tex_names.sought((names for names in texts if names is not None), run_folder, reads.inside, reads.outside)
+    if wanted is None:
+        return None
     own = {D.pdf_name, *warm.byproduct_names(D.main.stem)}  # what the copy keeps of the last run is no such file
     return {folder: names - own if folder == run_folder else names for folder, names in wanted.items()}
 
 
-def _copy_names(D: BuildDoc) -> Callable[[Path], tex_names.Names | None]:
-    """text_names for files of D's build copy, read as _copy_digest reads them."""
-    return lambda f: text_names(f) if _links_as_the_manuscript(D, f.relative_to(D.build).as_posix()) else None
+def texts_of(reads: warm.Reads) -> list[str]:
+    """The files of a build that are searched for names, in order."""
+    return sorted(rel for rel in reads.inside if rel.lower().endswith(tex_names.TEXT_SUFFIXES))
 
 
-def _seen_unread(D: BuildDoc, made: warm.Reads, began: int) -> warm.FilesThere:
+def _sought_in_copy(D: BuildDoc, reads: warm.Reads) -> Mapping[str, frozenset[str]] | None:
+    """sought_files by the texts of D's build copy, read as _copy_digest reads them."""
+    texts = (text_names(D.build / rel) for rel in texts_of(reads) if _links_as_the_manuscript(D, rel))
+    return sought_files(D, reads, texts)
+
+
+def _seen_unread(D: BuildDoc, made: warm.Reads, began: int) -> warm.FilesThere | None:
     """Which files the run that read `made` would have read, had it looked for nothing before them, were in the copy
-    when it began at the change time `began`: the manuscript's, none that a run made."""
-    there = files_there(D.build, sought_files(D, D.build, made, _copy_names(D)), until=began)
+    when it began at the change time `began`: the manuscript's, none that a run made. None when they are too many to
+    look for."""
+    wanted = _sought_in_copy(D, made)
+    if wanted is None:
+        return None
+    there = files_there(D.build, wanted, until=began)
     return {rel: seen for rel, seen in there.items() if _links_as_the_manuscript(D, rel)}
+
+
+def _came_in_copy(D: BuildDoc, reads: warm.Reads, unread: warm.FilesThere | None) -> bool:
+    """Does the build copy hold a file that the build of `reads` would have read, had it been there, and that it did
+    not see (unread)? True also when that is not known: a build is right then, too."""
+    wanted = None if unread is None else _sought_in_copy(D, reads)
+    return unread is None or wanted is None or bool(new_files(unread, files_there(D.build, wanted)))
 
 
 def text_names(f: Path) -> tex_names.Names | None:
@@ -1115,17 +1129,16 @@ def _kept_file(D: BuildDoc, f: Path) -> KeptFile | None:
     return now
 
 
-def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads, unread: warm.FilesThere | None) -> bool:
+def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads, unread: warm.FilesThere | None) -> bool | None:
     """Is there a file in the manuscript now that the build of `pages` would have read, had it been there? That build
     recorded which of them it saw (unread). Without the record - the pages are an older Limn's - the files that changed
-    since the pages were made count."""
-
-    def names_of(f: Path) -> tex_names.Names | None:
-        """The names of files f asks for."""
-        kept = _kept_file(D, f)
-        return None if kept is None else kept.names
-
-    there = files_there(D.src, sought_files(D, D.src, reads, names_of))
+    since the pages were made count. None when there are too many to look for."""
+    kept = (_kept_file(D, D.src / rel) for rel in texts_of(reads))
+    texts = tuple(None if file is None else file.names for file in kept)
+    wanted = D.freshness.sought(pages.name, texts, lambda: sought_files(D, reads, texts))
+    if wanted is None:
+        return None
+    there = files_there(D.src, wanted)
     if unread is not None:
         return bool(new_files(unread, there))
     try:
@@ -1137,7 +1150,8 @@ def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads, unread: warm.FilesT
 
 def outdated(D: BuildDoc, pages: Path) -> bool | None:
     """Does the manuscript of D differ now, in anything the build of page folder `pages` read, from what that build
-    read (docs/handbook/build-sync.md §원고 변화 감지)? None when that build does not say what it read.
+    read (docs/handbook/build-sync.md §원고 변화 감지)? None when that build does not say what it read, or asks for more
+    files than are looked for.
 
     The build left one digest of its reads (warm.reads_digest) and one of how latexmk ran; both are made again over the
     manuscript itself. So a deleted, renamed or replaced file counts whatever time it bears, and a file no build read
@@ -1160,6 +1174,7 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
         kept = _kept_file(D, f)
         return None if kept is None else kept.digest
 
+    D.freshness.keep_only({str(D.src / rel) for rel in reads.inside})
     if reads_digest(D.src, reads, digest=digest) != stored.get("digest"):
         return True
     if manuscript_cold_digest(D, warm.stored_styles(stored)) != warm.stored_cold(stored):
@@ -1174,6 +1189,7 @@ def _mapped_outdated(D: BuildDoc, made: Mapping[str, bytes]) -> bool:
     if D.numbers_paragraphs and set(made) != {name for name, _entry in build.iter_sources(D, D.src, D.dir)}:
         return True
     root = os.path.realpath(D.src)
+    D.freshness.keep_only({str(D.src / name) for name in made})
     for name, digest in made.items():
         kept = _kept_file(D, D.src / name)
         if kept is None or kept.digest != digest or os.path.realpath(D.src / name) != os.path.join(root, name):
@@ -1306,10 +1322,13 @@ def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[
     return named
 
 
+RECIPE_CAP = 2 * build.RECORDER_MAX_BYTES  # it names the files of a recorder file, and of the bibliography's tools
+
+
 def stored_recipe(folder: Path) -> object:
     """The recipe a page folder holds (warm.RECIPE_NAME) as parsed JSON, or None when it has none, it is not a small plain
     file, or it is not JSON."""
-    data = _small_regular(folder / warm.RECIPE_NAME)
+    data = _small_regular(folder / warm.RECIPE_NAME, RECIPE_CAP)
     if data is None:
         return None
     try:
@@ -1591,11 +1610,8 @@ def _compile(
     # a recipe (recorder off, an older Limn) is rebuilt.
     digest_now = reads_digest(D.build, stored_reads, digest=_copy_digest(D)) if stored_reads is not None else None
     # latexmk knows no file that a run looked for in vain, so a warm copy with a new one would be up to date to it.
-    unread = warm.stored_unread(stored)
-    came = stored_reads is not None and (
-        unread is None
-        or bool(new_files(unread, files_there(D.build, sought_files(D, D.build, stored_reads, _copy_names(D)))))
-    )
+    changed_reads = source_parse.is_object(stored) and digest_now is not None and stored.get("digest") != digest_now
+    came = stored_reads is not None and not changed_reads and _came_in_copy(D, stored_reads, warm.stored_unread(stored))
     magic = magic_mode(D)
     cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
     args = latexmk_args(D, magic)
@@ -1635,7 +1651,6 @@ def _compile(
     # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling. latexmk does
     # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
     # so a missing SyncTeX also forces rules.
-    changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
     lost_synctex = before[D.main.stem + ".synctex.gz"] is None
     rerun = ["-g"] if digest_now is None or changed_reads or came or lost_synctex else []
     began = _run_mark(D)
