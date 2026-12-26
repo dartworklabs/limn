@@ -996,7 +996,7 @@ token_of() {
         return 1
     fi
     if ((8#$mode & 8#077)); then
-        warn "$f is open to group or others (mode $mode) — not using it; fix it: chmod 600 $f"
+        warn "$f is open to group or others (mode $mode) — not using it; fix it: chmod 600 $(shell_path "$f")"
         return 1
     fi
     tok=$(< "$f") || tok=""

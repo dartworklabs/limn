@@ -83,9 +83,7 @@ def create_saved_token(target: Target) -> int:
 
 
 def _print_token(plain: str) -> str | None:
-    """Print a new token -> None, or why it reached nobody. A closed stdout takes it too, without an error."""
-    if sys.stdout is None:
-        return "stdout is closed"
+    """Print a new token -> None, or why it reached nobody."""
     try:
         hand_over(plain)
     except OSError as lost:

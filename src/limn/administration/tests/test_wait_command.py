@@ -265,6 +265,22 @@ def test_a_result_nobody_gets_is_a_failure_with_a_reason(instance, options):
     assert "Exception ignored" not in lost.stderr
 
 
+@pytest.mark.parametrize("options", ["", "--json"])
+def test_a_result_for_a_closed_stdout_is_a_failure_with_a_reason(instance, options):
+    """Python prints into a closed stdout without an error, so the numbers went nowhere and nothing said so."""
+    instance.start()
+    lost = subprocess.run(
+        ["sh", "-c", 'exec "$0" -m limn wait paper --quiet 0 --timeout 0 %s >&-' % options, sys.executable],
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+        env=instance.environment(),
+        check=False,
+    )
+    assert lost.returncode == 1
+    assert lost.stderr.endswith("limn: the result could not be printed: stdout is closed\n")
+
+
 def test_a_missing_bash_is_named_and_not_taken_for_another_accounts_server(instance, tmp_path):
     """Without bash nobody can tell whose the port is: the message names bash, and the token is not sent."""
     instance.start()
