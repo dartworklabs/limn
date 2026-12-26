@@ -6,6 +6,8 @@ test_access_paths.py; this file is what the routes answer and write once the rol
 Run: uv run pytest -q src/limn/security/tests/test_access_http.py
 """
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -290,6 +292,39 @@ class AccessHttp(AccessBase):
                 code, d = self.call("POST", "/api/members/add", {"login": bad, "role": "viewer"}, ALICE)
                 self.assertEqual((code, d["reason"]), (400, "bad_login"), d)
 
+    def test_a_member_name_must_be_text(self):
+        """400 bad_access_request for a name that is no string, and nobody is let in."""
+        self.manage()
+        body = {"login": "carol@example.com", "role": "viewer", "name": 7}
+        code, d = self.call("POST", "/api/members/add", body, ALICE)
+        self.assertEqual((code, d["reason"]), (400, "bad_access_request"), d)
+        self.assertEqual(self.people_file(), [OWNER_ROW, BOB_ROW])
+
+    def test_a_people_file_that_cannot_be_written_is_a_500_without_its_path(self):
+        """A full disk: the four changes answer `internal`, change nobody and record nothing. What the system says names
+        a path of the server, so it stands in the server's log and not in the answer."""
+        self.manage()
+        members = [{"login": "carol@example.com", "role": "viewer"}]
+        for path, body in (
+            ("/api/members/add", {"login": "carol@example.com", "role": "viewer"}),
+            ("/api/members/role", {"login": "bob@example.com", "role": "viewer"}),
+            ("/api/members/remove", {"login": "bob@example.com"}),
+            ("/api/access/managed", dict(CONFIRM, managed=True, members=members)),
+        ):
+            full = OSError(28, "No space left on device", str(ps.APP.C.state / "people.json"))
+            said = io.StringIO()
+            with (
+                self.subTest(path=path),
+                mock.patch("limn.platform.files.os.replace", side_effect=full),
+                contextlib.redirect_stderr(said),
+            ):
+                code, d = self.call("POST", path, body, ALICE)
+                self.assertEqual((code, d["reason"]), (500, "internal"), d)
+                self.assertNotIn(str(ps.APP.C.state), json.dumps(d))
+                self.assertIn("No space left on device", said.getvalue())
+        self.assertEqual(self.people_file(), [OWNER_ROW, BOB_ROW])
+        self.assertEqual(self.audit_lines(), [])
+
     def test_member_post_on_unmanaged_instance_is_409(self):
         """Without the flag a member change says to switch first, and writes nothing."""
         before = self.people_file()
@@ -352,6 +387,13 @@ class AccessHttp(AccessBase):
             with self.subTest(body=body):
                 code, d = self.call("POST", "/api/access/managed", body, ALICE)
                 self.assertEqual((code, d["reason"]), (400, "bad_access_request"), d)
+        self.assertFalse(ps.APP.C.access_file.exists())
+
+    def test_transition_with_a_login_no_person_could_have_is_400(self):
+        """bad_login for the whole list, and the instance stays as it was."""
+        members = [BOB_ROW, {"login": "has space", "role": "viewer"}]
+        code, d = self.call("POST", "/api/access/managed", dict(CONFIRM, managed=True, members=members), ALICE)
+        self.assertEqual((code, d["reason"]), (400, "bad_login"), d)
         self.assertFalse(ps.APP.C.access_file.exists())
 
     def test_transition_role_owner_names_the_login_and_the_role(self):
