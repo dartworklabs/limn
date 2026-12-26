@@ -159,6 +159,53 @@ class StandIn(Built):
         self.assertIsInstance(self.rebuild(), BuildOk)
         self.assertIs(self.outdated(), False)
 
+    def test_a_link_a_run_makes_is_not_read_through(self):
+        """What the build copy holds after a run may be a link the run made. The manuscript's own links are followed;
+        any other that leads out of the copy is not opened, also in the place of a manuscript file, and also under the
+        name of a style file."""
+        far = self.top / "far.txt"
+        far.write_text("elsewhere\n")
+        away = self.top / "away.tex"
+        away.write_text("\\input{data}\n")
+        self.write("chapter.tex", "own\n")
+        near = self.top / "near.tex"
+        near.write_text("own\n")
+        (self.ms / "linked.tex").symlink_to(near)
+        self.write("data.csv", "elsewhere\n")
+        making = (
+            "ln -sf '%s' made.txt; ln -sf '%s' data.csv; ln -sf '%s' chapter.tex; mkdir -p d; ln -sfn '%s' d/up"
+            % (far, far, away, self.top)
+        )
+        reads = "made.txt data.csv chapter.tex d/up/far.txt linked.tex"
+        opened_files: set[str] = set()
+
+        def noted(read: Callable[..., object]) -> Callable[..., object]:
+            """`read`, which notes the file it is given as it lies at that moment."""
+
+            def reading(f: Path, *rest: object) -> object:
+                """Read f."""
+                opened_files.add(os.path.realpath(f))
+                return read(f, *rest)
+
+            return reading
+
+        with (
+            mock.patch.dict(os.environ, {"LIMN_TEST_DURING": making, "LIMN_TEST_READS": reads}),
+            mock.patch.object(engine, "file_digest", noted(engine.file_digest)),
+            mock.patch.object(engine, "_head_text", noted(engine._head_text)),
+        ):
+            self.rebuild()
+            styles = engine._cold_digest(self.doc, [str(self.doc.build / "made.txt")], None)
+        self.assertTrue(opened_files.isdisjoint({str(far), str(away)}))
+        self.assertIn(str(near), opened_files)
+        self.assertEqual(len(styles), 32)
+        recipe = engine.stored_recipe(build.cur_pages(self.doc))
+        reads_now = engine.warm.stored_reads(recipe)
+        assert reads_now is not None
+        self.assertEqual(reads_now.inside, {"main.tex", "data.csv", "chapter.tex", "linked.tex"})
+        self.assertIn(str(far), reads_now.outside)
+        self.assertIs(self.outdated(), True)  # which data.csv was printed is not known
+
     def test_a_file_the_run_wrote_is_not_part_of_the_manuscript(self):
         """The .aux a run writes and reads back is in the recorder file; that the manuscript has none, or an old one,
         says nothing about the PDF."""
