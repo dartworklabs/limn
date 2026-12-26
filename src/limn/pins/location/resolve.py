@@ -436,7 +436,8 @@ def _pick_by_points(
     if src.suffix in (".bbl", ".bib"):
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
         return GeneratedFile(src.suffix) if entry is None else _entry_pick(request, ctx, publication, turned, entry)
-    found = file_in_tree(str(src), ctx.root, ctx.state)
+    # A .vrb is what beamer wrote a fragile frame in: one in the tree is left from a build run there, and no manuscript.
+    found = NotAFile() if src.suffix == ".vrb" else file_in_tree(str(src), ctx.root, ctx.state)
     if not is_utf8(str(src)) and sy and src != Path(sy[0]):
         return SourceNotNamed(src)
     if not isinstance(found, ManuscriptFile):
@@ -657,10 +658,10 @@ def _placed_known(
     ctx: PickContext,
 ) -> _Placed | None:
     """The answer on known's lines of the input `name`, as the build read it, with the line that they leave out and the box
-    may be on (other); None when it is a generated bibliography, no file of the tree, or those lines do not stand whole in
+    may be on (other); None when it is a generated bibliography or frame, no file of the tree, or those lines do not stand whole in
     the file now."""
     src = to_source(D, name)
-    if src.suffix in (".bbl", ".bib"):
+    if src.suffix in (".bbl", ".bib", ".vrb"):
         return None
     match file_in_tree(str(src), ctx.root, ctx.state):
         case ManuscriptFile() as file:
