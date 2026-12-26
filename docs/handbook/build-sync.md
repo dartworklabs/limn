@@ -628,7 +628,7 @@ est = (pin.pdf_build ≠ 지금 빌드 그리고 두 빌드의 src_hash 가 다�
 ```
 
 - 해시가 없으면 빌드 시작 `src_mtime` 으로 비교한다.
-- 그 빌드를 이력에서 못 찾으면 추정(점선)으로 본다. 모르는 채 실선으로 그리는 편이 더 해롭기 때문이다.
+- 그 빌드를 이력에서 못 찾으면 추정(점선)으로 본다. 모르는 채 실선으로 그리는 편이 더 해롭기 때문이다. 지금 빌드가 이력에 없을 때도 다른 빌드의 핀은 추정이다. 쪽을 바꾼 직후에는 이력과 `built_src_mtime.txt` 가 아직 앞 빌드의 것이라, 그 시각으로 견주면 앞 빌드의 핀이 모두 실선이 된다.
 - `pdf_build` 가 없는 옛 핀은 서버가 epoch 수치로 판정한다. 옛 필드명 `frac_build` 는 `pdf_build` 와 같은 뜻으로 읽는다. 찍은 시각 `at` < `built_at` 이고, 지금 빌드를 시작할 때의 `src_mtime` > `at` 이면 추정이다. `edited_at` 은 보지 않는다.
 
 실행 정본은 [`src/limn/pins/location/estimation.py`](../../src/limn/pins/location/estimation.py)의 `pin_est`·`legacy_est`(순수 판정, 시계를 읽지 않는다)와, 같은 원고의 빌드를 가리는 [`src/limn/builds/queries.py`](../../src/limn/builds/queries.py)의 `position_basis`, 문서의 빌드 이력을 한 번 읽어 그 재료(`EstContext`)를 만드는 [`src/limn/pins/location/lookup.py`](../../src/limn/pins/location/lookup.py)의 `est_context`다. `GET /api/pins`가 문서마다 이력을 한 번만, 목록에 핀이 있는 문서만 읽는 것은 [`src/limn/pins/listing/projection.py`](../../src/limn/pins/listing/projection.py)의 `pins_payload`가 정한다.
