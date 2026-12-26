@@ -9,6 +9,7 @@
    (docs/handbook/workflow.md §문서 동기화).
 """
 
+import functools
 import re
 import subprocess
 from pathlib import Path
@@ -36,9 +37,12 @@ def prose_lines(path: Path) -> list[tuple[int, str]]:
     return out
 
 
-def headings(name: str) -> list[str]:
-    """The heading texts of one Handbook topic, without the leading #s and backticks."""
-    return [t.lstrip("#").strip().replace("`", "") for _, t in prose_lines(HANDBOOK / name) if re.match(r"#{1,6} ", t)]
+@functools.cache
+def headings(name: str) -> tuple[str, ...]:
+    """The heading texts of one Handbook topic, without the leading #s and backticks. Read once: hundreds of references
+    name the same few topics."""
+    lines = prose_lines(HANDBOOK / name)
+    return tuple(t.lstrip("#").strip().replace("`", "") for _, t in lines if re.match(r"#{1,6} ", t))
 
 
 def names_heading(text: str, heading: str) -> bool:
