@@ -614,6 +614,26 @@ def _chapter_aux(D: BuildDoc) -> tuple[str, ...]:
     )
 
 
+def _contents(D: BuildDoc, main_aux: Path) -> str:
+    """The lines of the table of contents of a book whose main file's .aux (as taken from the copy) names chapters, read
+    from the chapters' .aux in the copy, following no link below it (warm.contents); "" for a manuscript that is not
+    split so: its own .aux holds them all."""
+    try:
+        if main_aux.stat().st_size > MAIN_AUX_MAX:
+            return ""
+        text = main_aux.read_text(encoding="utf-8", errors="replace")
+        folder = D.out.relative_to(D.build)
+    except (OSError, ValueError):
+        return ""
+
+    def chapter(name: str) -> str | None:
+        """The text of the chapter's .aux."""
+        data = read_below(D.build, (folder / (name + ".aux")).as_posix(), MAIN_AUX_MAX)
+        return None if data is None else data.decode("utf-8", "replace")
+
+    return warm.contents(text, chapter) if warm.included(text) else ""
+
+
 def _kept(D: BuildDoc) -> tuple[str, ...]:
     """The build-copy paths of D's byproducts that its copy keeps: the main file's (warm.kept_paths), against the files
     the manuscript holds where it is, and its chapters' .aux (_chapter_aux) - without those every edit of a book split
@@ -1508,6 +1528,10 @@ def _compile(
         _cold_digest(D, styles, magic),
     )
     notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
+    if current(aux):
+        rows = _contents(D, aux)
+        if rows:
+            notes[build.CONTENTS_NAME] = rows
     if scan is not None:
         # The lines SyncTeX numbers: the copy's files as latexmk left them, kept with the pages for later picks - the
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.

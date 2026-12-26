@@ -23,6 +23,7 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.documents.outline import toc_labels
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
@@ -583,6 +584,19 @@ class Included(unittest.TestCase):
         many = "".join("\\@input{c%d.aux}\n" % n for n in range(warm.INCLUDED_MAX + 5))
         self.assertEqual(len(warm.included(many)), warm.INCLUDED_MAX)
 
+    def test_the_contents_take_each_chapters_lines_in_its_place(self):
+        """A heading of the main file before, between and after the chapters stays there; a chapter without an .aux adds
+        nothing; other lines of an .aux are left out; the whole ends with the last line that fits."""
+        line = "\\@writefile{toc}{\\contentsline {section}{%s}{1}{}}"
+        main = "\n".join(
+            [line % "Preface", "\\@input{a.aux}", line % "Part", "\\@input{b.aux}", "\\@input{gone.aux}", "x"]
+        )
+        texts = {"a": "\\newlabel{q}{1}\n" + line % "A1" + "\n" + line % "A2", "b": line % "B"}
+        got = warm.contents(main, texts.get)
+        self.assertEqual(got.split("\n"), [line % name for name in ("Preface", "A1", "A2", "Part", "B")] + [""])
+        with mock.patch.object(warm, "CONTENTS_MAX", 2 * len(line % "Preface") + 2):
+            self.assertEqual(warm.contents(main, texts.get).count("\n"), 2)
+
 
 class CopyKeeps(unittest.TestCase):
     """copy_manuscript with kept paths, with rsync and with the copytree fallback."""
@@ -1123,6 +1137,19 @@ class WarmWithLatexmk(unittest.TestCase):
         text = self.text_of(res)
         self.assertIn("TERM", text)
         self.assertIn("See section 1", text)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_the_contents_of_the_chapters_are_published_in_the_order_of_the_book(self):
+        """The main file's .aux of a book split with \\include holds none of its chapters' headings, so the outline of the
+        viewer had no numbers there. The build publishes the lines of all of them beside its pages."""
+        self.book()
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        rows = toc_labels((self.D.dir / res.build / build.CONTENTS_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([(row["number"], row["title"]) for row in rows], [("1", "One"), ("2", "Two")])
+        self.main.write_text(TEX_DOC, encoding="utf-8")
+        res = self.tracked()
+        self.assertFalse((self.D.dir / res.build / build.CONTENTS_NAME).exists())
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_chapter_that_left_the_book_leaves_no_aux_in_the_copy(self):

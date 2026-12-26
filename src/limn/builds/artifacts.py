@@ -537,6 +537,10 @@ class BuildMapCache:
             return len(self._entries)
 
 
+# The sidecar a build of a book split with \\include publishes in its page folder: the lines of its table of contents,
+# which LaTeX leaves in the chapters' .aux files (limn.builds.warm.contents).
+CONTENTS_NAME = "contents.txt"
+
 # One answered question: the document's state folder (Doc.dir, docs/<key>/), the build's name, the manuscript file's
 # path on this machine, the dpi its page sizes are read at, and the lo and hi of the range in the lines that build
 # read (contracts.BuiltRange, not the range in the file as it is today).

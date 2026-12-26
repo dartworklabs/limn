@@ -92,6 +92,27 @@ def included(main_aux: str) -> tuple[str, ...]:
     return tuple(inside)[:INCLUDED_MAX]
 
 
+CONTENTS_MAX = 4 << 20  # bytes of a book's gathered contents lines at most, as many as are read back
+
+
+def contents(main_aux: str, chapter: Callable[[str], str | None]) -> str:
+    """The \\@writefile{toc} lines of a book in the order it is printed: those of the main file's .aux, and in the place
+    of each chapter's \\@input those of the chapter (chapter answers the text of its .aux by the name included gives it,
+    None when there is none). Cut after the last whole line within CONTENTS_MAX bytes."""
+    chapters, room = set(included(main_aux)), CONTENTS_MAX
+    kept: list[str] = []
+    for line in main_aux.split("\n"):
+        named = _INCLUDED_AUX.match(line)
+        text = line if named is None else chapter(named[1]) if named[1] in chapters else None
+        for row in (text or "").split("\n"):
+            if row.startswith("\\@writefile{toc}"):
+                room -= len(row.encode("utf-8", "replace")) + 1
+                if room < 0:
+                    return "".join(kept)
+                kept.append(row + "\n")
+    return "".join(kept)
+
+
 class Reads(NamedTuple):
     """The files a build read: inside, relative to the build copy ('a/b.csv'), whose bytes are compared; outside, the
     absolute paths of everything else (TeX Live, a TEXINPUTS folder, the user's format file), whose stat is compared."""

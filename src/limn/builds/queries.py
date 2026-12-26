@@ -364,17 +364,18 @@ class BuildQueries:
         )
 
     def outline(self, doc: Doc) -> OutlineInput:
-        """Read only the bounded, non-symlink auxiliary text paired with the current pages."""
+        """Read only the bounded, non-symlink auxiliary text paired with the current pages: the lines gathered from the
+        chapters of a book split with \\include where its build kept them (artifacts.CONTENTS_NAME), else the main file's."""
         pages = artifacts.cur_pages(doc)
-        text = ""
         if doc.builds_from_source:
-            aux = pages / (doc.main.stem + ".aux")
-            try:
-                if not aux.is_symlink() and aux.stat().st_size <= AUX_MAX_BYTES:
-                    text = aux.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                pass
-        return OutlineInput(pages.name, text)
+            for name in (artifacts.CONTENTS_NAME, doc.main.stem + ".aux"):
+                aux = pages / name
+                try:
+                    if not aux.is_symlink() and aux.stat().st_size <= AUX_MAX_BYTES:
+                        return OutlineInput(pages.name, aux.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+        return OutlineInput(pages.name, "")
 
     def selection(self, doc: Doc, build: str, page: int, frac: Frac) -> ElementSelection | SelectionUnavailable:
         """Interpret a drag using exactly its build; cached maps do not authorize source reads."""
