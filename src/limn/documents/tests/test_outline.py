@@ -16,7 +16,7 @@ from limn.documents import outline
 from limn.documents.outline import tex_group, tex_plain, toc_labels
 
 OUTLINE_PY = Path(outline.__file__)
-PURE_IMPORTS = {"__future__", "re", "typing"}
+PURE_IMPORTS = {"__future__", "re", "typing", "unicodedata"}
 
 
 def toc(level: str, body: str, page: str = "1", anchor: str | None = "a.1") -> str:
@@ -74,6 +74,31 @@ class TexPlain(unittest.TestCase):
         """\\protect, \\relax and \\ignorespaces leave nothing."""
         self.assertEqual(tex_plain(r"\protect\relax Title\ignorespaces"), "Title")
 
+    def test_names_accents_and_text_symbols_are_written_out(self):
+        """The names of TeX, the text symbols, letters and accents a heading holds read as the page prints them. A macro
+        of letters takes the spaces after it, as TeX does; one that only sets the entry's form leaves nothing."""
+        for source, shown in (
+            (r"Fontes com Xe\LaTeX  ", "Fontes com XeLaTeX"),
+            (r"abn\TeX  2 and \LaTeXe {}", "abnTeX2 and LaTeX2ε"),
+            (r"Appendix\nobreakspace  {}A: Proof", "Appendix A: Proof"),
+            (r"Without \textbackslash include\textbar  x", "Without \\include|x"),
+            (r"The begin\dots  {} end \textendash  {} \textemdash  {}", "The begin… end – —"),
+            (r"\nonumberline List of Tables\xspace  ", "List of Tables"),
+            (
+                r"\"Uberblick, \'Indice, l\'{\i }neas, \c {c}, Refer\^encias",
+                "Überblick, Índice, líneas, ç, Referências",
+            ),
+            (r"Stra\ss e, \O  re, \v {S}koda, \~nandu", "Straße, Øre, Škoda, ñandu"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(tex_plain(source), shown)
+
+    def test_an_accent_without_its_letter_is_refused(self):
+        """An accent at the end of the text, over a group of more than a letter or over a macro has no letter to write."""
+        for text in (r"a\'", r"\'{ab}", r"\'\alpha"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                tex_plain(text)
+
     def test_refuses_what_it_cannot_display(self):
         """Math, an unknown macro, a stray brace, a wrapper without its group, over-deep or over-long text."""
         for text in ("$x$", r"\alpha", "a}", r"\textbf", r"\texorpdfstring{a}", "{" * 14 + "}" * 14, "x" * 4001):
@@ -102,6 +127,28 @@ class TocLabels(unittest.TestCase):
             [{"number": "1.1", "title": "Next", "page": "3", "level": "subsection", "anchor": ""}],
         )
 
+    def test_the_numbers_of_koma_memoir_and_ams_classes_are_read(self):
+        """memoir's \\chapternumberline and \\partnumberline and the AMS classes' \\tocsection {name}{number}{title}
+        say the number as \\numberline does; the AMS name (Appendix) is no part of the number."""
+        aux = (
+            toc("chapter", r"\chapternumberline {2}Methods")
+            + toc("part", r"\partnumberline {I}Theory")
+            + toc("section", r"\tocsection {}{3}{Results}")
+            + toc("section", r"\tocsection {Appendix}{A}{Proofs}")
+            + toc("subsection", r"\tocsubsection {}{}{Thanks}")
+        )
+        self.assertEqual(
+            [(row["number"], row["title"]) for row in toc_labels(aux)],
+            [("2", "Methods"), ("I", "Theory"), ("3", "Results"), ("A", "Proofs"), ("", "Thanks")],
+        )
+
+    def test_a_line_after_the_language_of_older_babel_is_read(self):
+        """babel before 3.9 writes the language of each line in front of it: the line is a heading all the same."""
+        line = toc("chapter", r"\numberline {1}Bevezet").replace(
+            "\\contentsline", r"\select@language{hungarian} \contentsline"
+        )
+        self.assertEqual([(row["number"], row["title"]) for row in toc_labels(line)], [("1", "Bevezet")])
+
     def test_other_lists_levels_and_malformed_lines_are_skipped(self):
         """A list of figures, a non-sectioning level, a line without \\contentsline, too few groups, and a
         \\numberline without its group give no row."""
@@ -111,6 +158,7 @@ class TocLabels(unittest.TestCase):
             + "\\@writefile{toc}{\\relax }\n"
             + "\\@writefile{toc}{\\contentsline {section}{Only two}}\n"
             + toc("section", r"\numberline Bad")
+            + toc("section", r"\tocsection {}{1}Bad")
             + "\\@writefile{toc}{unclosed\n"
         )
         self.assertEqual(toc_labels(aux), [])

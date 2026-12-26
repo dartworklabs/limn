@@ -426,7 +426,7 @@ HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" �
 
 확인은 `test_viewer_outline_cap.LongOutline`·`OutlineFilter`와 `OutlineLogic`이다(찾기 칸의 키와 무리 이름, 170·1,500·한도 개의 목차가 온전한지, 한도와 깊이 초과 수, 거르개의 안내, 실제 PDF의 목차, 줄이 다시 그려지지 않는지, 잰 값의 상한).
 
-**번호와 인쇄 쪽 번호.** PDF outline에는 절 번호(`1.1`)와 인쇄 쪽 번호(`iv`)가 없다. 그래서 뷰어는 `GET /api/outline-labels`로 같은 빌드가 PDF와 함께 남긴 `.aux`의 목차 줄을 받아, 제목·계층·순서가 맞는 항목에만 붙인다(`mergeOutlineLabels`). 서버가 읽는 목차 줄의 한도(`LABELS_MAX`)는 목차 항목의 한도와 같은 2,000개다. 서버 쪽은 `.aux`를 읽는 일(`documents/reads.py`의 `outline_labels`)과 목차 줄을 해석하는 순수 파서(`documents/outline.py`)로 나뉜다. 응답 형식은 [api.md](api.md)에 있다.
+**번호와 인쇄 쪽 번호.** PDF outline에는 절 번호(`1.1`)와 인쇄 쪽 번호(`iv`)가 없다. 그래서 뷰어는 `GET /api/outline-labels`로 같은 빌드가 PDF와 함께 남긴 `.aux`의 목차 줄을 받아 붙인다(`mergeOutlineLabels`). 자리 이름(hyperref의 anchor)이 있는 책갈피는 같은 anchor로 적힌 줄의 번호를 받는다. 이때 인쇄 쪽 번호는 견주지 않는다. 앞붙임이 있는 책의 3쪽은 PDF의 셋째 쪽이 아니다. 자리 이름이 없는 책갈피는 제목·계층·순서가 맞는 줄에서만 받는다. 책갈피 제목이 이미 번호를 말하면(`2. Methods`, `Appendix A. Proofs`) 번호를 다시 붙이지 않는다(`outlineTitleNumbered`). 서버가 읽는 목차 줄의 한도(`LABELS_MAX`)는 목차 항목의 한도와 같은 2,000개다. 서버 쪽은 `.aux`를 읽는 일(`documents/reads.py`의 `outline_labels`)과 목차 줄을 해석하는 순수 파서(`documents/outline.py`)로 나뉜다. 파서는 `\numberline` 말고도 memoir의 `\chapternumberline`·`\partnumberline`과 AMS 클래스의 `\tocsection` 계열에서 번호를 읽고, 제목의 악센트와 글자 기호를 글자로 푼다. 응답 형식은 [api.md](api.md)에 있다.
 
 **목차 행.** 목차 패널, 목차 오버레이, 이동 시트의 목차는 한 가지 행 규칙을 쓴다.
 
