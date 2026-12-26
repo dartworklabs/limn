@@ -577,7 +577,7 @@ class Laying:
                 owner.append(number)
                 if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
-        broken = self._broken(texts, pairs, owner)
+        broken = self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner, counted)
         base = self._atoms.start
         words = [self._words[number] for number in owner]
@@ -806,6 +806,25 @@ class Laying:
                 for part in (number - 1, number):
                     kept = [pair for pair in pairs[part] if pair[0] != atom]
                     pairs[part] = sorted([*kept, (atom, weight_of(texts[part]))])
+                out.add((number, atom))
+        return out
+
+    def _split(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
+        """Let a letter that is printed apart from the word it ends in the source be a part of that word, for a part's
+        weight, and what stands before it too when it is one letter: a Korean particle after a word in another font, which
+        the page parts from it. The number of each such letter, and the atom it goes on with."""
+        out: set[tuple[int, int]] = set()
+        for number in range(1, len(texts)):
+            one, other = self._words[owner[number - 1]], self._words[owner[number]]
+            if len(texts[number]) != 1 or one.row != other.row or one is other:
+                continue
+            if not one.text.endswith(texts[number - 1]) or not other.text.startswith(texts[number]):
+                continue
+            first, last = max(one.window.first, other.window.first), min(one.window.last, other.window.last)
+            for atom, _ in self._whole(texts[number - 1] + texts[number], self._order.atoms.between(first, last)):
+                for part in (number - 1, number):
+                    if atom not in {held for held, _ in pairs[part]}:
+                        pairs[part] = sorted([*pairs[part], (atom, PART_WEIGHT * weight_of(texts[part]))])
                 out.add((number, atom))
         return out
 

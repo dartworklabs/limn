@@ -174,6 +174,15 @@ def test_what_a_row_does_not_break_is_not_taken_for_one_word():
     assert lines_told(["heat loss is"], "heatloss", "heat", "loss is") == "2, 3, 3"
 
 
+def test_a_particle_that_is_printed_apart_from_its_word_is_on_the_line_of_that_word():
+    """The page parts a Korean particle from a word in another font, which the source writes it right behind. Where the
+    particle stands for itself too, the order tells which one it is."""
+    assert lines_told(["글자 bold 는 다음 글"], "글자 bold는", "다음 글") == "1, 1, 1, 2, 2"
+    assert lines_told(["글자 bold 는 다음 굵은 는"], "글자 bold는", "다음 굵은 는") == "1, 1, 1, 2, 2, 2"
+    assert lines_told(["글자 x 는 다음 글"], "글자 x는", "다음 글") == "1, 1, 1, 2, 2"
+    assert lines_told(["글자 bold 는 다음"], "글자 bold", "는 다음", "bold는") == "1, 1, 2, 2"
+
+
 def test_a_part_of_a_word_is_looked_for_only_at_the_ends_of_a_row_or_where_no_whole_is():
     """In the middle of a row "heat" is no part of "heater", at its end it may be."""
     assert lines_told(["a heat b"], "a heater", "heat b") == "1, 2, 2"
