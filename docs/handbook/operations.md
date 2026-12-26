@@ -36,7 +36,7 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 | Arch | `git texlive-basic texlive-latex texlive-latexextra texlive-fontsrecommended texlive-binextra poppler` |
 | Alpine | `git bash texlive-full poppler-utils` |
 
-Fedora에서는 `synctex` 명령이 TeX 패키지와 따로 있다. Limn의 명령 가운데 `limn wait`와 인스턴스 명령은 `bash`를 쓰는데 Alpine에는 처음부터 있지 않다.
+Fedora에서는 `synctex` 명령이 TeX 패키지와 따로 있다. 이 명령이 없으면 고른 자리의 줄은 찾지만 쪽 위에 표시가 나오지 않으며, 서버가 시작할 때 그렇게 알린다. Limn의 명령 가운데 `limn wait`와 인스턴스 명령은 `bash`를 쓰는데 Alpine에는 처음부터 있지 않다.
 
 LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX). HWP와 Word 문서를 그리는 도구도 같은 식으로 컨테이너에서 돈다. 원본 없는 PDF와 그림, Typst 문서에 드는 Poppler도 그렇다([build-sync.md](build-sync.md) §HWP·Word 문서).
 

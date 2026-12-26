@@ -204,6 +204,25 @@ def test_docker_is_not_asked_when_latexmk_is_installed(private_env, monkeypatch)
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not available")
+def test_a_tex_without_the_synctex_command_is_named_at_the_start(private_env, monkeypatch, capsys):
+    """Fedora has the command in a package of its own. Without it a drag finds its line and no place is marked on the
+    page, so the start says what is missing - to a server of a LaTeX document, and only then."""
+    tools = private_env / "tools"
+    tools.mkdir()
+    for name in ("latexmk", "synctex"):
+        (tools / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    builds = [private_env / "state" / "build"]
+    assert tex.start_tex("auto", None, private_env / "state", builds) is None
+    assert capsys.readouterr().out == ""
+    (tools / "synctex").unlink()
+    assert tex.start_tex("auto", None, private_env / "state", []) is None
+    assert capsys.readouterr().out == ""
+    assert tex.start_tex("auto", None, private_env / "state", builds) is None
+    assert capsys.readouterr().out.startswith("warning     synctex not found")
+
+
 def test_a_server_of_another_test_reaches_no_docker(private_env):
     """CI's runners have Docker and no latexmk: without conftest.py's DOCKER_HOST, any test's server starts containers."""
     refused = tex.start_tex("docker", None, private_env / "state", [private_env / "state" / "build"])
