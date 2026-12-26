@@ -67,8 +67,9 @@ class Passage:
 
 @dataclass(frozen=True)
 class LineDiff:
-    """A file's previous lines (prev) diffed to its lines now (now, a corrected Korean spacing undone: line_diff): each previous line's 0-based pair in now, or None
-    (line_pairs), and which lines occur once - among the previous lines (once) and among those of now (alone)."""
+    """A file's previous lines (prev) diffed to its lines now (now, with a corrected Korean spacing undone: line_diff): each
+    previous line's 0-based pair in now, or None (line_pairs), and which lines occur once - among the previous lines (once)
+    and among those of now (alone)."""
 
     prev: Sequence[str]
     now: Sequence[str]
