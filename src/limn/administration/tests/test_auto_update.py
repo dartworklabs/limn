@@ -357,6 +357,7 @@ def test_busy_is_a_normal_deferral_even_at_the_last_check(fake_account, monkeypa
     state, tools, log = fake_account
     schedule.private_dir(state)
     monkeypatch.setattr(schedule, "_systemctl", lambda *args: "enabled")
+    monkeypatch.setattr(schedule, "reload_units", lambda: None)
 
     def busy(version):
         raise schedule.FleetDeferred("paper: busy")

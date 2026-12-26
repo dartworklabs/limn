@@ -109,7 +109,7 @@ def test_ambiguous_or_unbounded_release_is_refused():
 def _module(version, serves=True):
     """A tiny command that prints the version embedded in the checked-out commit and, asked to serve, answers with it."""
     server = """
-    import http.server, sys
+    import http.server, socketserver, sys
     if sys.argv[1] != "serve":
         return
     class Answer(http.server.BaseHTTPRequestHandler):
@@ -118,7 +118,7 @@ def _module(version, serves=True):
             self.end_headers()
             self.wfile.write(b'{"name": "limn", "version": "%s"}')
     port = int(sys.argv[sys.argv.index("--port") + 1])
-    http.server.HTTPServer(("127.0.0.1", port), Answer).serve_forever()
+    socketserver.TCPServer(("127.0.0.1", port), Answer).serve_forever()
 """
     return (f'def main():\n    print("limn {version}")\n' + (server % version if serves else "")).encode()
 
