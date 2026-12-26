@@ -97,6 +97,76 @@ test('a link set over the empty label of an author-year entry finds the entry th
   assert.equal(citationLines(dated, near, 'cite.key')?.boxes.length, 2);
 });
 
+test('an entry of a double-spaced manuscript, and one far right of its empty label, are found with all lines', () => {
+  const wide = (label, y) => [
+    line(label + ' Names and a title that', 72, y),
+    line('wraps over the line, 2021.', 88, y - 20),
+  ];
+  const lines = [...wide('[1]', 600), ...wide('[2]', 560), ...wide('[3]', 520)];
+  assert.deepEqual(citationLines(lines, { x: 72, y: 581 }, 'cite.two'), {
+    boxes: lines.slice(2, 4).map((item) => item.box),
+    number: '2',
+  });
+  const entry = [line('smith, s. on the error of flow in', 99, 588), line('steady systems, 2001.', 110, 574)];
+  assert.equal(citationLines(entry, { x: 74, y: 600 }, 'cite.smith')?.boxes.length, 2);
+});
+
+test('a named citation finds its entry in each style of label', () => {
+  const styles = {
+    'the alpha style, its label apart from the text': [
+      [
+        line('[sch87]', 72, 588, 10, 30),
+        line('c.-p. schnorr. a hierarchy of', 112, 588),
+        line('algorithms, 1987.', 112, 576),
+      ],
+      [line('[lll82]', 72, 560, 10, 30), line('a. k. lenstra. factoring', 112, 560)],
+    ],
+    'round brackets': [
+      [line('(1) abarca, a.; mena, m. synthesis of', 72, 588), line('mono complexes. 2000, 39.', 88, 576)],
+      [line('(2) next, a. another title', 72, 560)],
+    ],
+    'a list set in from the margin': [
+      [line('[2] scrbook: the komascript classes', 103, 588)],
+      [line('[3] cite: the cite package', 103, 569)],
+    ],
+    'entries set flush and parted by a blank': [
+      [
+        line('araujo, l. c. a classe: modelo de', 72, 588),
+        line('trabalhos. 2015. disponivel em:', 72, 576),
+        line('example.com', 72, 564),
+      ],
+      [line('associacao. resumo', 72, 542), line('apresentacao. 2003.', 72, 530)],
+    ],
+    'a year at the start of the last line': [
+      [
+        line('[4] r. whitney. authors guide', 72, 588),
+        line('10(3):378-385, november', 88, 576),
+        line('1989. example.com', 88, 564),
+      ],
+      [line('[5] t. zandt. the next', 72, 548)],
+    ],
+  };
+  for (const [style, [entry, next]] of Object.entries(styles)) {
+    const boxes = entry.map((item) => item.box);
+    if (/apart/.test(style)) boxes.splice(0, 2, { ...boxes[0], x1: boxes[1].x1 });
+    assert.deepEqual(citationLines([...entry, ...next], { x: 72, y: 602 }, 'cite.key')?.boxes, boxes, style);
+  }
+});
+
+test('a line that the search splits at a wide word space is one line of its entry', () => {
+  const entry = [
+    line('[3] p. maragos.', 72, 588, 10, 80),
+    line('pattern spectrum and', 158, 588, 10, 100),
+    line('representation.', 88, 576, 10, 70),
+    line('ieee trans., 1989.', 164, 576, 10, 90),
+  ];
+  const across = line('[9] of the other column', 320, 588);
+  assert.deepEqual(citationLines([...entry, across], { x: 72, y: 600 }, 'cite.key')?.boxes, [
+    { ...entry[0].box, x1: 258 },
+    { ...entry[2].box, x1: 254 },
+  ]);
+});
+
 test('direct links follow the printed label even when the fixed top margin spans more than a line', () => {
   for (const size of [6, 7, 8, 10, 11, 12, 14]) {
     const lines = [1, 2, 3].map((number) =>

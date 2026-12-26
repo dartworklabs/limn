@@ -12683,31 +12683,53 @@ function pinQuotePieces(pin) {
 
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
 const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,](?!\d)|[;)]|$)/;
-const numberedStart = /^\d{1,5}[.)]\s/;
+const numberedStart = /^(?:\d{1,3}[.)]|\(\d{1,3}\))\s/;
+const authorLabel = /^\[[\p{L}\p{M}+*'’-]{1,12}\d{2}(?:\d{2})?[a-z]?\]/u;
 
 function mayCite(name) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
-const UNLABELLED_INSET = 2.2;
+const UNLABELLED_INSET = 2.8;
+const LABELLED_INSET = 3.5;
+const WIDE_PITCH = 2.4;
 
 
-function continuationRows(rows, first, right) {
+function marked(row) {
+  return !!row.label || authorLabel.test(row.text);
+}
+
+function flushEnd(rows, { x0, y, size }) {
+  const flush = rows
+    .filter(({ box }) => box.y <= y + 0.1 * size && Math.abs(box.x0 - x0) <= 0.65 * size)
+    .sort((one, other) => other.box.y - one.box.y)
+    .slice(0, 12);
+  const pitches = flush.slice(1).map((row, index) => (flush[index].box.y - row.box.y) / size);
+  const least = Math.min(...pitches.filter((pitch) => pitch >= 0.9));
+  if (!(least <= WIDE_PITCH) || flush.some((row, index) => index && (row.label || numberedStart.test(row.text))))
+    return null;
+  const wide = pitches.findIndex((pitch) => pitch > 1.25 * least);
+  return wide < 0 ? null : flush[wide].box.y;
+}
+
+function continuationRows(rows, first, right, hang = first.x0) {
   const { size, x0, y } = first;
+  const furthest = Math.max(x0 + 4 * size, hang + size);
+  const flushTo = flushEnd(rows, first);
   const below = rows
-    .filter(
-      (row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, x0 + 4 * size),
-    )
+    .filter((row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, furthest))
     .sort((one, other) => other.box.y - one.box.y);
   const found = [];
   for (const row of below) {
     const next = row.box;
     const pitch = ((found.at(-1)?.box.y ?? y) - next.y) / size;
+    const flush = flushTo !== null && next.y >= flushTo - 0.1 * size;
+    if (found.length && pitch < 0.2) continue;
     if (
       pitch < 0.9 ||
-      pitch > 1.6 ||
+      pitch > (found.length ? Math.max(1.6, (y - found[0].box.y) / size + 0.1) : WIDE_PITCH) ||
       Math.abs(next.size - size) > size * 0.15 ||
-      next.x0 < x0 + size * 0.65 ||
+      (next.x0 < x0 + size * 0.65 && !flush) ||
       row.label ||
       numberedStart.test(row.text) ||
       (found.length && Math.abs(next.x0 - found[0].box.x0) > size * 0.25)
@@ -12716,6 +12738,18 @@ function continuationRows(rows, first, right) {
     found.push(row);
   }
   return found;
+}
+
+function wholeLine(rows, box) {
+  let { x1 } = box;
+  const pieces = rows
+    .filter((row) => Math.abs(row.box.y - box.y) < 0.2 * box.size && row.box.x0 >= x1 - 0.1 * box.size && !row.label)
+    .sort((one, other) => one.box.x0 - other.box.x0);
+  for (const piece of pieces) {
+    if (piece.box.x0 - x1 > 1.2 * box.size) break;
+    ({ x1 } = piece.box);
+  }
+  return x1 === box.x1 ? box : { ...box, x1 };
 }
 
 function citationLines(lines, point, name) {
@@ -12733,25 +12767,31 @@ function citationLines(lines, point, name) {
     const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
     return [{ box, text, label }];
   });
+  const stands = (box, lowest) => {
+    const inset = (box.x0 - point.x) / box.size,
+      drop = (point.y - box.y) / box.size;
+    return drop >= 0.6 && drop <= lowest && inset >= -0.3 && inset <= LABELLED_INSET;
+  };
+  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH;
   const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
       const ascent = (point.y - 10 - box.y) / box.size;
       return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
     }
-    const drop = (point.y - box.y) / box.size;
-    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= UNLABELLED_INSET)) return false;
-    if (label) return inset <= 1.6;
+    if (!stands(box, reach)) return false;
+    if (label || authorLabel.test(text)) return inset <= LABELLED_INSET;
     if (inset <= 0.3 && numberedStart.test(text)) return true;
     return (
-      /^\p{L}/u.test(text) &&
+      inset <= UNLABELLED_INSET &&
+      /^[\p{L}—–]/u.test(text) &&
       [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
     );
   });
   const wrapped = new Set(
-    starts.flatMap((row) => (row.label ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
+    starts.flatMap((row) => (marked(row) ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
   );
-  const labelled = starts.filter((row) => row.label);
+  const labelled = starts.filter(marked);
   const candidates = labelled.length ? labelled : starts.filter((row) => !wrapped.has(row.box));
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
@@ -12759,17 +12799,25 @@ function citationLines(lines, point, name) {
   const boxes = [box];
   const result = { boxes, number: label?.[1] ?? null };
   let dated = dateField.test(text);
-  if (label && label[0] === text) {
-    const title = rows.find(
-      (row) =>
-        Math.abs(row.box.y - y) < size * 0.2 && row.box.x0 >= box.x1 && row.box.x0 - box.x1 < size * 2 && !row.label,
-    );
+  let hang = x0;
+  if ((label ?? authorLabel.exec(text))?.[0] === text) {
+    const [title] = rows
+      .filter(
+        (row) =>
+          Math.abs(row.box.y - y) < size * 0.2 &&
+          row.box.x0 >= box.x1 &&
+          row.box.x0 - box.x1 < size * (name ? 5 : 2) &&
+          !row.label,
+      )
+      .sort((one, other) => one.box.x0 - other.box.x0);
     if (!title) return name ? result : null;
     boxes[0] = { ...box, x1: title.box.x1 };
+    hang = title.box.x0;
     dated = dateField.test(title.text);
   }
-  for (const row of continuationRows(rows, box, boxes[0].x1)) {
-    boxes.push(row.box);
+  boxes[0] = wholeLine(rows, boxes[0]);
+  for (const row of continuationRows(rows, box, boxes[0].x1, hang)) {
+    boxes.push(wholeLine(rows, row.box));
     dated ||= dateField.test(row.text);
   }
   if (!name) {
