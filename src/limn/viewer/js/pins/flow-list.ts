@@ -254,6 +254,16 @@ async function loadPins() {
   const identified = (pin: Pin) => Number.isSafeInteger(pin?.id);
   let rows: Pin[], dropped: Pin[];
   let lists, serverIds;
+  // A transport failure on either read stops the refresh and belongs on the list banner.
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead: ReturnType<typeof readTrash> | undefined;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
@@ -262,17 +272,16 @@ async function loadPins() {
       retry: () => {
         loadPins();
       },
+      // Not before the server has read the pins, or one deleted in between would be in neither list; and not after they
+      // have come, which on a thin line is long, with the few bytes of the Trash behind whatever was asked for since.
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {}); // awaited below, unless the pins themselves do not come
+      },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    // A transport failure on either read stops the refresh and belongs on the list banner.
-    const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));

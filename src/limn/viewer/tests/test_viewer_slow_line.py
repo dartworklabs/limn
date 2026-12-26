@@ -91,6 +91,37 @@ class SlowAnswers(unittest.TestCase):
         )
         self.assertEqual(got, {"got": list(range(10)), "asked": 1, "out": False, "timers": 0})
 
+    def test_the_trash_is_asked_for_while_the_list_is_coming(self):
+        """The list and the Trash are taken together. The Trash is asked for once the server has begun to send the list -
+        by then it has read the pins - and not a round trip after its last byte, where the page's files stood before it
+        and its loss threw the whole list away."""
+        got = self.run_line(
+            """
+            let PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null,DOC='',DEFAULT_DOC='';
+            const DELETING=new Map(),CONFIRMING=new Set(),LIST_READERS=[],applied=[];
+            function derivePinLists(){} function loadPeople(){} function setLastPinsRevision(){}
+            function applyPinLists(rows,dropped){applied.push([rows.length,dropped.length]);}
+            %s
+            loadPins(); await pass(1000); const first=SENT.length;
+            SENT[0].head(); SENT[0].piece('[{"id":1}'); await pass(1000); const then=SENT.map(one=>one.url);
+            if(!SENT[1])return done({then});
+            SENT[1].head(); SENT[1].piece('{"dropped":[]}'); SENT[1].whole(); await pass(1000); const early=applied.length;
+            SENT[0].piece(',{"id":2}]'); SENT[0].whole(); await pass(0);
+            done({first,then,early,applied,asked:SENT.length});
+            """
+            % extract_js_fn("loadPins")
+        )
+        self.assertEqual(
+            got,
+            {
+                "first": 1,
+                "then": ["/api/pins?all=1", "/api/pins/dropped"],
+                "early": 0,
+                "applied": [[2, 0]],
+                "asked": 2,
+            },
+        )
+
     def test_an_answer_that_stops_half_way_is_ended(self):
         """A connection that died without a word brings no further piece: the read fails after its wait, and not
         before."""

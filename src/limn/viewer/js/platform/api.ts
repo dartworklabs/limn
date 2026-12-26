@@ -9,7 +9,8 @@
 // options.signal (an AbortSignal) ends it unanswered, as a network failure - also while its body is read. options.wait
 // (ms) is the longest it stands still: without a first or a further piece of the answer for that long the request is
 // ended and is a network failure like any other (API_WAIT, patience). options.within (ms) is the time it may take as a
-// whole, for a request whose caller goes on without it. Its error is keyed by its source - options.source, else its method and URL (which name its pin
+// whole, for a request whose caller goes on without it. options.began is called once the server has begun to answer with
+// what was asked for: whatever that answer was read from, a request sent then is read later. Its error is keyed by its source - options.source, else its method and URL (which name its pin
 // and document) with options.intent, what it asks of a URL several actions share (a pin's edit: 'edit', 'loc',
 // 'append', 'append-undo'): a repeat replaces it, and an answer from the same source - the same intent - clears it
 // (sourceOk). How long a request waits for a piece of its answer (ms). A server that cannot be reached does not always refuse: on a
@@ -157,6 +158,7 @@ interface RequestOptions<Refused extends number> {
   signal?: AbortSignal;
   wait?: number;
   within?: number;
+  began?: () => void;
   silent?: boolean;
 }
 /** The statuses endpoint's refusals may be expected with (ApiRefusals), none for an endpoint it does not name. */
@@ -277,6 +279,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
     over();
     return apiUnanswered(endpoint, url, options, error);
   }
+  if (response.ok) options.began?.();
   // The network's trust point (docs/adr/0046-viewer-endpoint-answers.md D3): the parsed body is taken as the endpoint's
   // answer - or, for a status options.expect lists, its ApiRefusals body - and is not checked here or by any reader;
   // a body that is not JSON is null. The handler tests hold each declaration to what the real handler answers

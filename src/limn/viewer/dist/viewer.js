@@ -3032,6 +3032,7 @@ async function requestApi(
     over();
     return apiUnanswered(endpoint, url, options, error);
   }
+  if (response.ok) options.began?.();
   let body = null;
   try {
     body =
@@ -34966,6 +34967,15 @@ async function loadPins() {
   const identified = (pin) => Number.isSafeInteger(pin?.id);
   let rows, dropped;
   let lists, serverIds;
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
@@ -34974,16 +34984,14 @@ async function loadPins() {
       retry: () => {
         loadPins();
       },
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {});
+      },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
