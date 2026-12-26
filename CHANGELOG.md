@@ -1,5 +1,134 @@
 # Changelog
 
+## 0.8.2 — 2026-12-26
+
+If you review Typst manuscripts, install `limn-typst` again from this version
+(`cargo install --locked --path typst` in its source folder).
+
+New:
+
+- A pin keeps its place when its sentence is reworded, when lines around it change
+  in the same edit, and when the file is indented anew. Each word that is certainly
+  the same before and after vouches for the place: a pin moves only where the words
+  prove it, and says so where they do not. A pin whose text was taken out and put
+  back finds it again. Over the histories of 64 public manuscripts, pins lost
+  although their text was still there went from 1,808 to 805, and from 5,568 to 1,739
+  when the server was not running during the edit.
+- A pin on a row of a results table stays on that row when every number is computed
+  anew, also when the rows are sorted again, some leave or come, or a column is put
+  in or taken out in the same save. The row is told by its name.
+- A pin on a Word or Hangul document stays when its paragraph is written anew in its
+  place, when a field or cell with the same text beside it is filled in, when the
+  rows of its table change places, and when the document was edited while no server
+  ran.
+- A drag on the caption under a picture names the caption's own line, also on its
+  name and number, and with a drawing that has words of its own above it.
+- In a Typst document, a drag on what a template prints (the title, the authors, a
+  table made from data) names the line that wrote the text. On 19,270 drags over 420
+  documents, wrong answers went from 929 to 86 and refusals from 2,301 to 54. A drag
+  over text of two files is answered with the lines of the longer part and says what
+  it leaves out. A build takes about twice as long for it: 1.6 seconds instead of 0.7
+  for 327 pages.
+- In a Word document, text that was drawn but not found now has its paragraph: text
+  with tracked changes of its look, behind links made by fields, in captions with a
+  number, turned by 90 degrees, in Arabic, and beside hidden words. In a Hangul
+  document: one-letter paragraphs with a number, a table inside a table, and text
+  boxes and notes that read alike.
+- In Markdown and text documents a drag names the lines of what it shows, also when
+  it begins or ends between two blocks, inside a formula, or in notes, quotes and
+  tables.
+- The error list of a build names the line to change. LaTeX notices a missing brace,
+  dollar sign or `\end` far below, in another file or in a package; the list goes back
+  to the mistake, names the file when it is not the main one, and says which command
+  is unknown. Of 721 builds with a mistake people make, the first error names the
+  exact line in 597, where it was 144. Mistakes in a `.bib` file, a missing
+  bibliography or style, and the errors of a Typst document are in the list too.
+- "The manuscript changed" goes by content, not by times: a PDF is outdated when a
+  file that it was made from is another one now. A file replaced by an older copy, a
+  deleted one, a `.csv` or a package on `TEXINPUTS` counts; a note that no document
+  reads, a section of another document and a save without a change do not.
+- The before/after PDF of a commit is made for more manuscripts, also with XeLaTeX and
+  for manuscripts that have TeX errors of their own; those errors are named. Of 344
+  commits of 54 public manuscripts it came out for 162, where it was 71. A manuscript
+  that needs LuaLaTeX, or fonts that are not on the server, is told so by name.
+- The history of a manuscript is shown for repositories with SHA-256 names. When Git
+  could not read a history the API says why, where it looked empty before.
+- A pair of an original and its translation is matched to the end of a book, and a
+  moved table or equation is found without a label. The list of paragraphs in which
+  the original is ahead compares what they say: lines wrapped anew, a moved paragraph
+  or a split file no longer fill it, and no longer hide one that really is behind.
+- The card of a reference finds the entry, the numbered equation and the whole figure
+  or table more often. The outline shows the numbers of more headings, and its search
+  finds a title however it is spelt. The page search finds a phrase over a line's end
+  in text set flush left, and words whose accents stand apart in the PDF.
+- For screen readers and the keyboard: a page has its words, a name and links with
+  names; there are headings and landmarks; a pin's number says its state; [Rebuild PDF]
+  keeps the focus while it runs. The zoom keys work on other keyboard layouts.
+- On the English screen, the reasons of a failed build, the lines Limn writes in the
+  build log and the notes of a comparison PDF are in English.
+- `limn update --ref <older version>` says, before it installs anything, what that
+  version cannot take of what is here: documents of a kind it does not know, and pins
+  it would lose. `--force` goes on. `limn doctor` and `limn status` say what is wrong
+  with a state folder.
+
+Changed:
+
+- Limn's Git no longer runs the hooks of your checkout (`post-merge` and the like) or
+  its file monitor. If a hook made files that the manuscript needs, run it yourself or
+  put it in the build. A remote that asks for a password is reported as such, without
+  a window on the server's screen.
+- With thousands of pins, a save and a list are answered sooner, and after a build the
+  list does not wait for the place of every pin. A book split with `\include` is
+  compiled in fewer rounds. The first build of a long Hangul document takes about half
+  the time on a machine with many cores.
+- A mistake that keeps LaTeX busy for ever no longer locks the document for the 15
+  minutes a build may take: correct the manuscript and rebuild. When a build meets a
+  limit, its log says which one and what to do.
+- A state folder that is gone while the server runs is an error now, not a list
+  without pins. On a file system without file locks Limn refuses to start and says
+  what to do.
+- After this update the first rebuild of each LaTeX document runs LaTeX once even if
+  nothing changed.
+
+Fixed:
+
+- What was answered as saved stays saved when the power goes or the disk is full: a
+  pin, a reply, a token, the words of `limn para`, a build's pages.
+- An update that was cut off (a closed SSH session, a power cut) can be run again.
+  Every later installation used to fail, and the `limn` command could be gone. An
+  update of a `limn` that pip installed says that it cannot replace it.
+- A computer whose clock jumps ahead no longer empties the Trash at once: what is over
+  by the clock stays for another week.
+- A pin number is not given twice after a backup of the state folder was put back
+  while the server ran.
+- A pull of `main` that breaks off half way no longer leaves the checkout half
+  changed. When Limn is killed, the LaTeX tools and copies it started end too.
+- A manuscript file put back with an older time (a restored backup, `cp -p`) is read
+  again, and its pins follow it. A pin on some lines no longer grows over a paragraph
+  written next to them.
+- Files that vanish while a manuscript is copied for a build (an editor saving) no
+  longer fail the build.
+- In a Typst document, a drag on a picture whose file name stands on the line that
+  draws it ended with a server error (since 0.8.0).
+- A drag on a row below a note or a caption with the same words is answered with the
+  lines of both when nothing on the page says which it is. The right line could be
+  missing.
+- In a before/after PDF, program listings no longer show the commands of the marks as
+  text, a chapter that `\includeonly` leaves out no longer appears, and text behind an
+  `\import` or in a `\subfile` is no longer missing without a word.
+- One long line of brackets, or thousands of blank or equal lines in a source file, no
+  longer hold up everybody's pins. Switching between documents for hours no longer
+  fills the browser's memory.
+- A PDF without a source, and the outputs of a LaTeX build, are no longer taken from
+  behind a link. This matters where people you do not know can commit to the
+  manuscript.
+
+For agents: the skill now says to commit the edit before closing the pin, so that the
+pin's change can be shown. The format of `pins.md` is unchanged, and the HTTP API keeps
+its paths and fields. `score` of `POST /api/pick` is a number in a Typst document when
+the drag held text of another file; it was always `null`. A drag over two files is a
+pin on lines now, not on a region.
+
 ## 0.8.1 — 2026-12-26
 
 - An automatic update goes on when the connection to systemd is lost for a
