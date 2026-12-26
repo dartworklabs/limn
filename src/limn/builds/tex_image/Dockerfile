@@ -5,6 +5,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         latexmk texlive-latex-extra texlive-xetex texlive-luatex texlive-publishers texlive-science \
-        texlive-bibtex-extra biber texlive-plain-generic texlive-fonts-recommended tex-gyre texlive-lang-korean \
+        texlive-bibtex-extra biber texlive-plain-generic texlive-fonts-recommended cm-super tex-gyre \
+        texlive-lang-korean \
         fonts-noto-cjk fonts-nanum fontconfig ghostscript poppler-utils perl tzdata \
     && rm -rf /var/lib/apt/lists/*

@@ -650,7 +650,7 @@ def test_docker_stands_in_for_a_missing_tex(account):
     account.program("docker", '[ "$1" = version ]')
     to_make = account.doctor()
     assert to_make.status == 0
-    assert "minutes and about 1.3 GB" in to_make.section("Tools")
+    assert "minutes and about 1.4 GB" in to_make.section("Tools")
     assert "Run that once first" in to_make.section("Next")
 
     account.program("docker", "echo sha256:1")

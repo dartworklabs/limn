@@ -42,7 +42,7 @@ from limn.viewer.tests import search_corpus
 
 import helpers_figure
 import helpers_js
-from helpers import add_pin, blank_png, extract_js_fn, minimal_pdf, needs_tex, needs_tex_files, ps, run_node
+from helpers import add_pin, blank_png, extract_js_fn, js_const, minimal_pdf, needs_tex, needs_tex_files, ps, run_node
 from helpers_access import ALICE_ACTOR
 from helpers_browser import (
     MISSES_44,
@@ -344,6 +344,21 @@ class SearchLogic(unittest.TestCase):
         self.assertEqual(
             node_json(self, js),
             ["the tide turns", "한낮 관측", "résumé", "define 'it' 2009-2010", "softhyphen"],
+        )
+
+    def test_the_places_of_a_t1_font_are_read_as_its_letters(self):
+        """What a PDF with a font of bitmaps gives for the letters of TeX's T1 encoding that ASCII has no code for. Text
+        without one stays the string it was, and so does a place that prints no letter."""
+        samples = ["\x1crst e\x1ecient \x1dow o\x1b \x1f \x10x\x11 1\x152", "plain \t\n text", "a\x17b"]
+        js = (
+            js_const("PLACED")
+            + "\n"
+            + fns("placedLetters")
+            + "\nconsole.log(JSON.stringify(%s.map(placedLetters)));" % json.dumps(samples)
+        )
+        self.assertEqual(
+            node_json(self, js),
+            ["first efficient flow off ffl \u201cx\u201d 1\u20132", *samples[1:]],
         )
 
     def test_fold_maps_every_folded_character_back_to_its_source(self):
@@ -1616,6 +1631,50 @@ def put_build(doc, name, pdf, pages):
     (Path(doc.dir) / "built_at.txt").write_text("2026-09-25 10:00:00")
     (Path(doc.dir) / "head.txt").write_text("abc1234")
     return d
+
+
+def bitmap_font_pdf(lines):
+    """A page of lines - (x, y, text) in points from its bottom left - and two blank ones, in a font as pdfTeX makes one of a bitmap, for a
+    TeX without the outlines of its T1 fonts: every letter is a drawing named after its place in the font (/a28), and
+    nothing says which letter it is. text is given in those places, one byte each; every letter is 6 pt wide."""
+    codes = sorted({code for _, _, text in lines for code in text})
+    first, last = codes[0], codes[-1]
+    drawings = {code: 7 + i for i, code in enumerate(codes)}
+
+    def stream(data):
+        """A stream object's body for `data`."""
+        return b"<< /Length %d >>\nstream\n%s\nendstream" % (len(data), data)
+
+    show = b"\n".join(b"BT /F1 12 Tf %d %d Td <%s> Tj ET" % (x, y, text.hex().encode()) for x, y, text in lines)
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R %d 0 R %d 0 R] /Count 3 >>" % (7 + len(codes), 8 + len(codes)),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R" % LETTER
+        + b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        stream(show),
+        b"<< /Type /Font /Subtype /Type3 /Name /F1 /FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [0 0 50 70]"
+        b" /Resources << >> /FirstChar %d /LastChar %d /Widths [%s] /Encoding 6 0 R /CharProcs << %s >> >>"
+        % (
+            first,
+            last,
+            b" ".join(b"50" if code in drawings else b"0" for code in range(first, last + 1)),
+            b" ".join(b"/a%d %d 0 R" % (code, at) for code, at in drawings.items()),
+        ),
+        b"<< /Type /Encoding /Differences [%s] >>" % b" ".join(b"%d /a%d" % (code, code) for code in codes),
+        *(stream(b"50 0 d0 5 0 40 60 re f") for _ in codes),
+        *[b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << >> >>" % LETTER] * 2,
+    ]
+    out, places = b"%PDF-1.5\n", []
+    for number, body in enumerate(objs, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % place for place in places)
+    return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (
+        len(objs) + 1,
+        table,
+        len(objs) + 1,
+        len(out),
+    )
 
 
 class SearchBase(BrowserBase):
@@ -3652,6 +3711,22 @@ class DraggedLetters(SearchBase):
                 page = self.paper()
                 self.drag(page, start, end)
                 self.assertEqual(page.evaluate("COMPOSE.current.quote"), "We will fill it.")
+
+    def test_letters_in_one_piece_are_read_in_a_font_made_of_bitmaps(self):
+        """A TeX without the outlines of its T1 fonts prints "fi", "ffi" and the like by their places in the font, which
+        a PDF then holds as control characters: "first" was found nowhere, and a quote had holes."""
+        line = b"The \x1crst o\x1ece has an e\x1ecient \x1dow."
+        (self.pages_dir / self.doc.pdf_name).write_bytes(bitmap_font_pdf([(72, 700, line)]))
+        page = self.view()
+        page.set_default_timeout(5000)
+        for text in ("first", "efficient flow", "office"):
+            with self.subTest(text=text):
+                self.search(page, text)
+                self.assertEqual(self.count(page), "1/1")
+        page.keyboard.press("Escape")
+        left = 72 + 6 * line.index(b"\x1e") - 6  # the o of "office", then its last letter
+        self.drag(page, (left + 2, 792 - 703), (left + 6 * 4 - 2, 792 - 702.8))
+        self.assertEqual(page.evaluate("COMPOSE.current.quote"), "office")
 
     def test_one_drag_over_two_paragraphs_asks_for_both(self):
         """The drag ends in the second paragraph's last line: the lines looked up and the quote reach it."""

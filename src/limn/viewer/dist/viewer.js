@@ -9735,6 +9735,25 @@ function searchFold(text) {
   at.push(text.length);
   return { t: folded.join(''), at };
 }
+const PLACED = {
+  '\u0010': '\u201C',
+  '\u0011': '\u201D',
+  '\u0012': '\u201E',
+  '\u0013': '\u00AB',
+  '\u0014': '\u00BB',
+  '\u0015': '\u2013',
+  '\u0016': '\u2014',
+  '\u0019': '\u0131',
+  '\u001A': '\u0237',
+  '\u001B': 'ff',
+  '\u001C': 'fi',
+  '\u001D': 'fl',
+  '\u001E': 'ffi',
+  '\u001F': 'ffl',
+};
+function placedLetters(text) {
+  return text.replace(/[\u0010-\u001F]/g, (place) => PLACED[place] ?? place);
+}
 
 function isFrac(box) {
   return (
@@ -10713,7 +10732,10 @@ async function pageText(
   const page = await doc.getPage(pageNumber),
     textContent = await page.getTextContent(),
     viewport = page.getViewport({ scale: 1 });
-  return { items: textContent.items, styles: textContent.styles, vp: viewport };
+  const items = textContent.items.map((item) =>
+    typeof item.str === 'string' ? { ...item, str: placedLetters(item.str) } : item,
+  );
+  return { items, styles: textContent.styles, vp: viewport };
 }
 const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 async function readTextPage(doc, number, bounded = false) {
@@ -11798,7 +11820,7 @@ function showGlyphs(state, shown, spots) {
     advance(state, entry.width * state.size * state.advance);
     const [endX, endY] = pen(state);
     if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
-      spots.push({ text: entry.unicode, x, y, endX, endY });
+      spots.push({ text: placedLetters(entry.unicode), x, y, endX, endY });
     advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
   }
 }

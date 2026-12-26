@@ -449,7 +449,7 @@ def start_tex(
 
     None: the tools on PATH are used, or there are none and a line on stdout says what to do. A refusal: --tex docker
     could not be met. Under auto the same failure is a warning, since the server is still of use without a build.
-    Making the image the first time takes minutes and about 1.3 GB of disk; its progress goes to the terminal."""
+    Making the image the first time takes minutes and about 1.4 GB of disk; its progress goes to the terminal."""
     docker = find_docker()
     # Docker is asked nothing on the ordinary machine: LaTeX installed, or no LaTeX document.
     asks = mode == "docker" or (mode == "auto" and shutil.which("latexmk") is None)
