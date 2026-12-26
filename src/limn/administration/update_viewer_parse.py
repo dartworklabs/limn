@@ -125,5 +125,5 @@ def parse_result(raw: str, grant: Grant, people: str, now: int) -> dict[str, obj
         status = "failed"
     result: dict[str, object] = dict(status=status, ticket=ticket, version=version, at=at)
     if retry:
-        result["retry"] = max(0, at + retry - now)
+        result["retry"] = min(retry, max(0, at + retry - now))  # the clock may have been set back since
     return result
