@@ -118,10 +118,10 @@ class Bounds:
     command of a note, the list that the note is, where its number is printed too, by a run of `counted`."""
 
     jumps: Collection[int] = ()
-    rows: Mapping[int, float] = field(default_factory=dict)
+    rows: Mapping[int, float] = field(default_factory=dict[int, float])
     full: Collection[tuple[int, int]] = ()
-    homes: Mapping[int, int] = field(default_factory=dict)
-    labels: Mapping[int, int] = field(default_factory=dict)
+    homes: Mapping[int, int] = field(default_factory=dict[int, int])
+    labels: Mapping[int, int] = field(default_factory=dict[int, int])
     counted: Collection[int] = ()
 
     def home(self, number: int, atom: int) -> int:
