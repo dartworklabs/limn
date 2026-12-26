@@ -21,8 +21,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple, TypeAlias
 
-OBJECTS_MAX = 400_000  # a file of more objects is not read: the look would take as long as a good part of the drawing
-UNPACKED_MAX = 64 << 20  # what one stream of objects may unpack to
+# What the look at one file may take, in steps of about a millionth of a second: the first number, and one more for each
+# byte of the file up to the second. A PDF of TeX, Typst or an office takes up to half a step for a byte.
+STEPS_AT_LEAST = 200_000
+STEPS_MAX = 4_000_000
+UNPACKED_A_STEP = 16  # bytes that are unpacked, and kept, for one step
+PASSED_A_STEP = 64  # bytes that are only passed over or summed up for one step
 NESTED_MAX = 60  # how deep one object may lie in others
 
 _BLANK = re.compile(rb"[\0\t\n\f\r ]*")
@@ -53,6 +57,21 @@ class Astray(Exception):
     itself and may find others from then on, for the pages beside it too: no page of such a file is told."""
 
 
+class _Work:
+    """What the look at one file may still take. A small file can say the same thing ten thousand times, or unpack to
+    a thousand times its size, while the document's build waits."""
+
+    def __init__(self, size: int) -> None:
+        """The allowance of a file of `size` bytes."""
+        self.left: int = STEPS_AT_LEAST + min(size, STEPS_MAX)
+
+    def spend(self, steps: int) -> None:
+        """Take steps from it. Unsure once there are none left, and from then on."""
+        self.left -= steps
+        if self.left < 0:
+            raise Unsure("more to look at than the file is worth")
+
+
 @dataclass(frozen=True)
 class Reference:
     """The number of the object a value stands in."""
@@ -65,7 +84,7 @@ class Stream:
     """A stream: its dictionary and its bytes as stored."""
 
     about: dict[bytes, PdfValue]
-    data: bytes
+    data: bytes | memoryview
 
 
 # A number, a name with its slash, a text with its brackets, true, false or null is the bytes that say it.
@@ -87,7 +106,7 @@ _PROGRAM_KINDS = frozenset({b"/Type1C", b"/CIDFontType0C", b"/OpenType"})
 _TAG = re.compile(rb"/([A-Z]{6}\+)")
 
 
-def _skip(data: bytes, at: int) -> int:
+def _skip(data: bytes, at: int, work: _Work) -> int:
     """The place of the next thing at or after `at`: past blanks and comments."""
     while True:
         found = _BLANK.match(data, at)
@@ -95,10 +114,11 @@ def _skip(data: bytes, at: int) -> int:
         comment = _COMMENT.match(data, at)
         if comment is None:
             return at
+        work.spend(1)
         at = comment.end()
 
 
-def _text_end(data: bytes, at: int) -> int:
+def _text_end(data: bytes, at: int, work: _Work) -> int:
     """Where the text in round brackets that opens at `at` ends."""
     depth = 0
     while True:
@@ -108,6 +128,7 @@ def _text_end(data: bytes, at: int) -> int:
         if not mark:
             raise Unsure("a text without its end")
         at += 2 if mark == b"\\" else 1
+        work.spend(1)
         depth += (mark == b"(") - (mark == b")")
         if depth == 0:
             return at
@@ -122,32 +143,33 @@ def _name(said: bytes) -> bytes:
     return _ESCAPE.sub(lambda digits: bytes([int(digits[1], 16)]), said)
 
 
-def _read(data: bytes, at: int, depth: int = 0) -> tuple[PdfValue, int]:
+def _read(data: bytes, at: int, work: _Work, depth: int = 0) -> tuple[PdfValue, int]:
     """The value at `at` and the place behind it."""
+    work.spend(1)
     if depth > NESTED_MAX:
         raise Unsure("too deep")
-    at = _skip(data, at)
+    at = _skip(data, at, work)
     mark = data[at : at + 1]
     if data[at : at + 2] == b"<<":
         held: dict[bytes, PdfValue] = {}
-        at = _skip(data, at + 2)
+        at = _skip(data, at + 2, work)
         while data[at : at + 2] != b">>":
             name = _WORD.match(data, at)
             if name is None or not name[0].startswith(b"/") or (said := _name(name[0])) in held:
                 raise Unsure("no name of its own")
-            held[said], at = _read(data, name.end(), depth + 1)
-            at = _skip(data, at)
+            held[said], at = _read(data, name.end(), work, depth + 1)
+            at = _skip(data, at, work)
         return held, at + 2
     if mark == b"[":
         row: list[PdfValue] = []
-        at = _skip(data, at + 1)
+        at = _skip(data, at + 1, work)
         while data[at : at + 1] != b"]":
-            value, at = _read(data, at, depth + 1)
+            value, at = _read(data, at, work, depth + 1)
             row.append(value)
-            at = _skip(data, at)
+            at = _skip(data, at, work)
         return row, at + 1
     if mark == b"(":
-        end = _text_end(data, at)
+        end = _text_end(data, at, work)
         return data[at:end], end
     if mark == b"<":
         packed = _HEX.match(data, at)
@@ -175,20 +197,22 @@ def _whole(value: PdfValue | None) -> int:
     return int(value)
 
 
-def _unpacked(stream: Stream) -> bytes:
+def _unpacked(stream: Stream, work: _Work) -> bytes:
     """The bytes of a stream of objects or of places, stored plain or deflated, with PNG's Up prediction or none."""
     how = stream.about.get(b"/Filter")
     if isinstance(how, list) and len(how) == 1:
         how = how[0]
     if how is None:
-        return stream.data
+        work.spend(len(stream.data) // UNPACKED_A_STEP)
+        return bytes(stream.data)
     if how != b"/FlateDecode":
         raise Unsure("a filter not known here")
     unpacker = zlib.decompressobj()
     try:
-        data = unpacker.decompress(stream.data, UNPACKED_MAX)
+        data = unpacker.decompress(stream.data, work.left * UNPACKED_A_STEP + 1)
     except zlib.error as error:
         raise Unsure("damaged") from error
+    work.spend(1 + len(data) // UNPACKED_A_STEP)
     if unpacker.unconsumed_tail or not unpacker.eof:
         raise Unsure("too large or cut off")
     parms = stream.about.get(b"/DecodeParms")
@@ -202,6 +226,9 @@ def _unpacked(stream: Stream) -> bytes:
     if guess < 10 or not set(parms) <= {b"/Predictor", b"/Columns"}:
         raise Unsure("a prediction not known here")
     width = _whole(parms.get(b"/Columns", b"1"))
+    if width > len(data):
+        raise Unsure("a prediction not known here")
+    work.spend(len(data) // UNPACKED_A_STEP + len(data) // (width + 1))
     above, rows = bytes(width), bytearray()
     for start in range(0, len(data), width + 1):
         row = data[start + 1 : start + 1 + width]
@@ -241,13 +268,14 @@ class _File:
     def __init__(self, data: bytes) -> None:
         """Read where every object lies, newest version first."""
         self.data: bytes = data
+        self.work: _Work = _Work(len(data))
         self.places: dict[int, _At | _Within | None] = {}
         self.trailer: dict[bytes, PdfValue] = {}
         self._values: dict[int, PdfValue] = {}
         self._groups: dict[int, _Group] = {}
-        first = _skip(data, 0)
+        first = _skip(data, 0, self.work)
         header = _HEADER.match(data, first)
-        told = _read(data, header.end())[0] if header is not None else None
+        told = _read(data, header.end(), self.work)[0] if header is not None else None
         if not data.startswith(b"%PDF-") or not isinstance(told, dict | list | bytes) or b"/Linearized" in told:
             raise Unsure("no PDF, or one whose pages are found by the hints of its first part")
         tail = data[-1024:]  # as far as a renderer looks for it
@@ -269,9 +297,9 @@ class _File:
         at += 4
         while (section := _SECTION.match(self.data, at)) is not None:
             first, count = int(section[1]), int(section[2])
-            self._bounded(count)
             at = section.end()
             for number in range(first, first + count):
+                self.work.spend(1)
                 entry = _ENTRY.match(self.data, at)
                 if entry is None:
                     raise Unsure("a table of places cut off")
@@ -283,22 +311,17 @@ class _File:
         trailer = _TRAILER.match(self.data, at)
         if trailer is None:
             raise Unsure("no trailer")
-        about, _ = _read(self.data, trailer.end())
+        about, _ = _read(self.data, trailer.end(), self.work)
         if not isinstance(about, dict):
             raise Unsure("no trailer")
         return about
-
-    def _bounded(self, count: int) -> None:
-        """Refuse a file of more objects than are looked at."""
-        if len(self.places) + count > OBJECTS_MAX:
-            raise Unsure("too many objects")
 
     def _table_stream(self, at: int) -> dict[bytes, PdfValue]:
         """Take in the stream of places at `at`, and answer its dictionary, which is the trailer too."""
         stream = self._object_at(at, None)
         if not isinstance(stream, Stream) or stream.about.get(b"/Type") != b"/XRef" or self._values:
             raise Unsure("no places")
-        widths, data = stream.about.get(b"/W"), _unpacked(stream)
+        widths, data = stream.about.get(b"/W"), _unpacked(stream, self.work)
         if not isinstance(widths, list) or len(widths) != 3:
             raise Unsure("no widths")
         kind, place, rest = (_whole(width) for width in widths)
@@ -309,9 +332,9 @@ class _File:
         numbers = [_whole(value) for value in index]
         row = 0
         for first, count in zip(numbers[::2], numbers[1::2], strict=True):
-            self._bounded(count)
             if len(data) < (row + count) * size:
                 raise Unsure("places cut off")
+            self.work.spend(count)
             for number in range(first, first + count):
                 start, row = row * size, row + 1
                 said = int.from_bytes(data[start : start + kind], "big") if kind else 1
@@ -328,8 +351,9 @@ class _File:
         header = _HEADER.match(self.data, at)
         if header is None or (number is not None and int(header[1]) != number):
             raise Astray
-        value, end = _read(self.data, header.end())
-        end = _skip(self.data, end)
+        value, end = _read(self.data, header.end(), self.work)
+        end = _skip(self.data, end, self.work)
+        self.work.spend((end - at) // PASSED_A_STEP)
         if _OBJECT_END.match(self.data, end) is not None:
             return value
         opens = _STREAM.match(self.data, end)
@@ -343,7 +367,7 @@ class _File:
             raise Unsure("a stream elsewhere, or of another length")
         return Stream(
             {name: held for name, held in value.items() if name != b"/Length"},
-            self.data[opens.end() : opens.end() + size],
+            memoryview(self.data)[opens.end() : opens.end() + size],
         )
 
     def _group(self, number: int) -> _Group:
@@ -354,7 +378,8 @@ class _File:
             stream = self.value(number)
             if not isinstance(stream, Stream):
                 raise Astray
-            data, first = _unpacked(stream), _whole(stream.about.get(b"/First"))
+            data, first = _unpacked(stream, self.work), _whole(stream.about.get(b"/First"))
+            self.work.spend(min(first, len(data)))
             head = [_whole(said) for said in _BLANKS.split(data[:first]) if said]
             begins = [*(first + place for place in head[1::2]), len(data)]
             if len(head) != 2 * _whole(stream.about.get(b"/N")) or begins != sorted(begins):
@@ -374,8 +399,8 @@ class _File:
                 group, index = self._group(place.stream), place.index
                 if index >= len(group.numbers) or group.numbers[index] != number:
                     raise Astray
-                value, end = _read(group.data, group.begins[index])
-                if _skip(group.data, end) < group.begins[index + 1] or end > group.begins[index + 1]:
+                value, end = _read(group.data, group.begins[index], self.work)
+                if _skip(group.data, end, self.work) < group.begins[index + 1] or end > group.begins[index + 1]:
                     raise Unsure("an object of another length")
                 self._values[number] = value
         return self._values[number]
@@ -397,6 +422,7 @@ class _Digests:
     def of(self, value: PdfValue, depth: int = 0) -> bytes:
         """The digest of value. Unsure when it leads back to itself, as whatever leads to a page does, or to a font whose
         letters the PDF does not hold: what the machine puts in their place may change."""
+        self.file.work.spend(1)
         if depth > NESTED_MAX:
             raise Unsure("too deep")
         if isinstance(value, Reference):
@@ -407,6 +433,7 @@ class _Digests:
             return hashlib.sha256(b"[" + b"".join(self.of(part, depth + 1) for part in value)).digest()
         if isinstance(value, Stream):
             told = self.of(value.about, depth + 1)
+            self.file.work.spend(len(value.data) // PASSED_A_STEP)
             return hashlib.sha256(b"s" + told + hashlib.sha256(value.data).digest()).digest()
         if b"/Font" in value:
             self._know_fonts(value[b"/Font"])
@@ -425,6 +452,7 @@ class _Digests:
 
     def _know_font(self, value: PdfValue) -> None:
         """Unsure unless value is a font drawn by the PDF itself, or one whose program the PDF holds."""
+        self.file.work.spend(1)
         font = self.file.follow(value)
         if not isinstance(font, dict):
             raise Unsure("no font")
@@ -460,7 +488,7 @@ class _Digests:
             program = self.file.follow(value.get(b"/FontFile3"))
             if isinstance(program, Stream):
                 about = {held: what for held, what in program.about.items() if held != b"/Filter"}
-                value = {**value, b"/FontFile3": [about, *_unpacked(program).split(tag[1])]}
+                value = {**value, b"/FontFile3": [about, *_unpacked(program, self.file.work).split(tag[1])]}
         return value
 
     def _object(self, number: int, depth: int) -> bytes:
@@ -483,6 +511,7 @@ class _Digests:
         if not isinstance(notes, list):
             raise Unsure("no list of links")
         for note in notes:
+            self.file.work.spend(1)
             about = self.file.follow(note)
             if not isinstance(about, dict) or about.get(b"/Subtype") != b"/Link":
                 raise Unsure("a note that is no link")
@@ -508,6 +537,7 @@ def _pages(file: _File, catalog: Mapping[bytes, PdfValue]) -> list[dict[bytes, P
     todo: list[tuple[PdfValue | None, dict[bytes, PdfValue]]] = [(catalog.get(b"/Pages"), {})]
     while todo:
         value, above = todo.pop()
+        file.work.spend(1)
         if not isinstance(value, Reference) or value.number in seen:
             raise Unsure("pages that are no tree")
         seen.add(value.number)

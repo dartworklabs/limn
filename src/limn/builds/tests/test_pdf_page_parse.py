@@ -29,8 +29,10 @@ def pdf(objects: dict[int, bytes], root: int = 1, extra: bytes = b"") -> bytes:
     )
 
 
-def packed(objects: dict[int, bytes], root: int = 1) -> bytes:
-    """The same as pdf, as TeX writes it: what is no stream lies in a stream of objects, and the places in another."""
+def packed(objects: dict[int, bytes], root: int = 1, blanks: int = 0, again: int = 0, columns: int = 6) -> bytes:
+    """The same as pdf, as TeX writes it: what is no stream lies in a stream of objects, and the places in another. For
+    a file that costs more than it is worth: so many blanks behind the objects, the first 50,000 places so many times
+    again behind the table, and another width of its rows."""
     loose = {number: body for number, body in objects.items() if b"stream" in body}
     inside = [(number, body) for number, body in objects.items() if number not in loose]
     group, places = max(objects) + 1, max(objects) + 2
@@ -40,7 +42,8 @@ def packed(objects: dict[int, bytes], root: int = 1) -> bytes:
         bodies += body + b" "
     out, rows = b"%PDF-1.5\n", {number: (2, group, index) for index, (number, _) in enumerate(inside)}
     held = stream(
-        zlib.compress(head + bodies), b"/Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (len(inside), len(head))
+        zlib.compress(head + bodies + b" " * blanks),
+        b"/Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (len(inside), len(head)),
     )
     for number, body in [*loose.items(), (group, held)]:
         rows[number] = (1, len(out), 0)
@@ -52,9 +55,10 @@ def packed(objects: dict[int, bytes], root: int = 1) -> bytes:
         row = bytes([kind]) + where.to_bytes(4, "big") + bytes([last])
         data += b"\2" + bytes((a - b) % 256 for a, b in zip(row, before, strict=True))
         before = row
-    index = b" ".join(b"%d 1" % number for number in sorted(rows))
+    index = b" ".join(b"%d 1" % number for number in sorted(rows)) + b" 0 50000" * again
+    data += b"\2" + bytes((0 - b) % 256 for b in before) + bytes(7 * max(0, 50000 * again - 1)) if again else b""
     about = b"/Type /XRef /W [1 4 1] /Index [%s] /Size %d /Root %d 0 R /Filter /FlateDecode" % (index, places + 1, root)
-    table = stream(zlib.compress(data), about + b" /DecodeParms << /Columns 6 /Predictor 12 >>")
+    table = stream(zlib.compress(data), about + b" /DecodeParms << /Columns %d /Predictor 12 >>" % columns)
     return out + b"%d 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (places, table, rows[places][1])
 
 
@@ -257,6 +261,38 @@ class PagesNotSureOf(unittest.TestCase):
                 self.assertIsInstance(page_digests(bytes(broken)), tuple)
                 cut = page_digests(whole[: rows.randrange(len(whole))])
                 self.assertLessEqual(set(cut) - {None}, set(page_digests(whole)))
+
+
+class WhatALookMayTake(unittest.TestCase):
+    """A small PDF that says little very often, or unpacks to very much, has no digest: the build waits for the look."""
+
+    def test_a_small_file_that_costs_much_is_drawn(self):
+        """Rows of places named again and again, blanks in the stream of the objects, a row wider than any memory, and
+        one large font program for many fonts."""
+        tree = paper(b"one")
+        self.assertNotIn(None, page_digests(packed(tree)) or (None,))
+        self.assertEqual(page_digests(packed(tree, again=8)), ())
+        self.assertEqual(page_digests(packed(tree, blanks=8 << 20)), ())
+        self.assertEqual(page_digests(packed(tree, columns=999_999_999_999)), ())
+        about = b"<< /Type /FontDescriptor /FontName /ABCDEF+F /FontFile3 5 0 R >>"
+        font = b"<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+F /FontDescriptor %s >>" % about
+        tree[5] = stream(zlib.compress(b"ABCDEF+F" + bytes(1 << 20)), b"/Subtype /Type1C /Filter /FlateDecode")
+        for fonts, told in ((2, True), (40, False)):
+            named = b" ".join(b"/G%d %s" % (number, font) for number in range(fonts))
+            tree[10] = paper(b"one")[10].replace(b"/Parent", b"/Resources << /Font << %s >> >> /Parent" % named)
+            self.assertEqual(page_digests(pdf(tree)) != (None,), told)
+
+    def test_what_every_page_repeats_is_not_looked_at_for_ever(self):
+        """The same 2,000 links on each of 200 pages: the first pages are told and the rest are drawn."""
+        links = {900_000: b"[%s]" % b" ".join([b"900001 0 R"] * 2000), 900_001: link(b"/C [1 0 0]")}
+        tree = paper(*[b"text"] * 200, more=links)
+        got = page_digests(pdf({n: body.replace(b"/Annots []", b"/Annots 900000 0 R") for n, body in tree.items()}))
+        self.assertEqual((len(got), got[0] is None, got[-1]), (200, False, None))
+
+    def test_a_long_document_is_told_whole(self):
+        """The allowance grows with the file."""
+        got = page_digests(pdf(paper(*(b"page %d" % page for page in range(3000)), notes=link(b"/C [1 0 0]"))))
+        self.assertEqual((len(got), got.count(None)), (3000, 0))
 
 
 if __name__ == "__main__":
