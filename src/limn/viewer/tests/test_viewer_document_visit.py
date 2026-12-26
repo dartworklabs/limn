@@ -228,7 +228,8 @@ class LooksWhileSomethingMoves(BuiltDocuments):
         page = self.view()
         self.assertEqual(self.looks(page, "/api/meta", 15), 3)
         os.utime(self.main, (time.time() + 60, time.time() + 60))
-        expire_src_mtime(self.ms)
+        for doc in (self.ms, self.sup):  # sup lies in the same folder, so the save is one of its own too
+            expire_src_mtime(doc)
         self.looks(page, "/api/meta", 5)
         self.assertGreaterEqual(self.looks(page, "/api/meta", 15), 10)
         page.clock.fast_forward(120_000)
