@@ -54,7 +54,7 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     gone = _copy_once(src, dest, state, keep)
     for _ in range(COPY_ATTEMPTS - 1):
         if not gone:
-            return
+            break
         gone = _copy_once(src, dest, state, keep)
     lost = [name for name in gone if ".git" not in PurePosixPath(name).parts]
     if lost:
