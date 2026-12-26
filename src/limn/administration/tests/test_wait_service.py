@@ -14,8 +14,10 @@ import pytest
 
 from limn.administration import wait_service
 from limn.administration.wait_service import (
+    Advice,
     Clock,
     Failed,
+    Gone,
     Limits,
     NobodyListens,
     NoNewPins,
@@ -99,7 +101,8 @@ def script() -> Iterator[tuple[Script, str]]:
 
 def target(base, choice=None, same_clock=False):
     """The scripted server as a target, asked with the test's token unless told otherwise."""
-    return Target("paper", base, lambda: choice or Token("limn_test"), same_clock)
+    advice = Advice(refused="make another token", tokenless="limn token create paper", away="limn status paper")
+    return Target("paper", lambda: base, lambda _address: choice or Token("limn_test"), same_clock, advice)
 
 
 def wait(script, choice=None, quiet=300, timeout=3600, same_clock=False):
@@ -236,6 +239,40 @@ def test_a_token_revoked_while_waiting_ends_it(script):
     state.plan = {50: lambda: state.answer(401)}
     assert isinstance(wait(script), Failed)
     assert state.now == 50
+
+
+def test_a_server_that_moves_is_asked_where_it_is_now(script):
+    """An instance given another port while the command waits is found there, and the token goes to that address only."""
+    state, base = script
+    state.set_pins(record(3))
+    moved = {"to": "http://127.0.0.1:1"}
+    sent = []
+    state.plan = {30: lambda: moved.update(to=base)}
+    still = target(base)
+    here = Target("paper", lambda: moved["to"], lambda at: sent.append(at) or Token("limn_test"), False, still.advice)
+    assert wait_for_pins(here, Limits(0, 600), state.clock()) == Ready((PinNumber(3),))
+    assert state.now == 30
+    assert sent == ["http://127.0.0.1:1"] * 3 + [base] * 2
+
+
+def test_an_instance_that_is_removed_ends_it_with_the_reason(script):
+    """Nobody comes back at the address of an instance without a config."""
+    state, base = script
+    there = {"is": base}
+    state.plan = {20: lambda: there.update({"is": Gone("no config found")})}
+    here = Target("paper", lambda: there["is"], lambda _at: NoToken(), False, target(base).advice)
+    assert wait_for_pins(here, Limits(300, 3600), state.clock()) == Failed("no config found")
+    assert state.now == 20
+
+
+def test_a_failure_names_what_to_do_next(script):
+    """A refused token, a missing one and a server that is away need different things."""
+    state, _ = script
+    state.answer(401)
+    assert "make another token" in wait(script).why
+    assert "limn token create paper" in wait(script, NoToken()).why
+    state.answer(503)
+    assert "limn status paper" in wait(script).why
 
 
 def test_an_unusable_token_is_never_sent(script):

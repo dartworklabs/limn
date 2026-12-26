@@ -8,7 +8,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
+from limn.administration.answer_output_service import hand_over
+from limn.administration.instance_config_store import config_file, env_get
+from limn.administration.private_token_store import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
 from limn.administration.targets import CliError, Target, cli_audit, missing_note, split_target, unknown_command
+from limn.platform.text import one_reason
+from limn.security.token_parse import TokenRow
 
 
 @contextmanager
@@ -51,17 +56,17 @@ def create_saved_token(target: Target) -> int:
                 "revoke it: limn token revoke %s %s" % (path, e, undo, instance, entry["id"])
             ) from e
         raise CliError("could not write %s: %s - the new token %s was revoked again" % (path, e, entry["id"])) from e
+    lost, shown = None, ", not printed"
     if ns.print:
-        print(plain)
-        sys.stdout.flush()
+        lost, shown = _print_token(plain), ""
     print(
         "limn: created token %s (name %s) in %s" % (entry["id"], entry["name"], state / "tokens.json"), file=sys.stderr
     )
     quoted = shlex.quote(str(path))
     print(
         "limn: saved it to %s (mode 0600)%s. Agents on this machine send it with\n"
-        "        curl --noproxy '*' -H \"Authorization: Bearer $(cat %s)\" <base>/pins.md\n"
-        "      A running server accepts it on the next request." % (path, "" if ns.print else ", not printed", quoted),
+        "        curl --noproxy '*' -H \"Authorization: Bearer $(cat %s)\" %s/pins.md\n"
+        "      A running server accepts it on the next request." % (path, shown, quoted, _loopback_address(instance)),
         file=sys.stderr,
     )
     if previous:
@@ -72,6 +77,46 @@ def create_saved_token(target: Target) -> int:
                 "uses it: limn token revoke %s %s" % (old[0]["id"], old[0]["name"], instance, old[0]["id"]),
                 file=sys.stderr,
             )
+    if lost:
+        raise CliError("the token could not be printed: %s. It is in %s" % (lost, path))
+    return 0
+
+
+def _print_token(plain: str) -> str | None:
+    """Print a new token -> None, or why it reached nobody. A closed stdout takes it too, without an error."""
+    if sys.stdout is None:
+        return "stdout is closed"
+    try:
+        hand_over(plain)
+    except OSError as lost:
+        return one_reason(lost)
+    return None
+
+
+def _loopback_address(instance: str) -> str:
+    """Where agents on this machine reach the instance, for a line to copy: `<base>` when its config has no port."""
+    port = env_get(config_file(instance), "PORT")
+    return "http://127.0.0.1:%s" % port if port and port.isascii() and port.isdigit() else "<base>"
+
+
+def _print_new_token(state: Path, instance: str | None, entry: TokenRow, plain: str) -> int:
+    """`limn token create` without --save: print the token just created, this once. One that could not be printed is
+    revoked again, since nobody holds it."""
+    if lost := _print_token(plain):
+        token_state.token_revoke(state, entry["id"], cli_audit(state))
+        raise CliError("the token could not be printed: %s - the new token %s was revoked again" % (lost, entry["id"]))
+    print(
+        "limn: created token %s (name %s) in %s" % (entry["id"], entry["name"], state / "tokens.json"),
+        file=sys.stderr,
+    )
+    print(
+        "limn: this is the only time the token is shown; only its hash is stored. Give it to the agent%s, e.g.\n"
+        "        export LIMN_TOKEN=<the token above>\n"
+        '        curl -s -H "Authorization: Bearer $LIMN_TOKEN" <base>/pins.md\n'
+        "      A running server accepts it on the next request."
+        % (" with the address that `limn snippet %s` prints" % instance if instance else ""),
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -112,20 +157,7 @@ def cmd_token(argv: Sequence[str]) -> int:
         if ns.force or ns.print:
             raise CliError("--force and --print only go with --save")
         entry, plain = token_state.token_create(state, ns.name, cli_audit(state))
-        print(plain)
-        sys.stdout.flush()
-        print(
-            "limn: created token %s (name %s) in %s" % (entry["id"], entry["name"], state / "tokens.json"),
-            file=sys.stderr,
-        )
-        print(
-            "limn: this is the only time the token is shown; only its hash is stored. Give it to the agent, e.g.\n"
-            "        export LIMN_TOKEN=<the token above>\n"
-            '        curl -s -H "Authorization: Bearer $LIMN_TOKEN" <base>/pins.md\n'
-            "      A running server accepts it on the next request.",
-            file=sys.stderr,
-        )
-        return 0
+        return _print_new_token(state, target.instance, entry, plain)
     if sub == "path":
         ap = argparse.ArgumentParser(
             usage="limn token path <instance>",
@@ -152,6 +184,12 @@ def cmd_token(argv: Sequence[str]) -> int:
                 "token file %s holds %s (name %s)"
                 % (token_files.token_file_path(instance), held[0]["id"], held[0]["name"])
             )
+        if instance:
+            match read_private_token(token_files.token_file_path(instance)):
+                case RefusedTokenFile(why):
+                    print("it is not used: %s" % why)
+                case NoTokenFile() | StoredToken():
+                    pass
         return 0
     if sub in ("revoke", "rm"):
         state, pos, instance, _ = split_target(

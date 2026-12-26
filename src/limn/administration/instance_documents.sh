@@ -596,7 +596,7 @@ pairs_without() {
 # writes one, so the second of two at once starts from what the first one wrote. Dies when there is no config.
 load_to_change() {
     with_lock
-    load "$1" || die "no config found: $1"
+    load "$1" || die "no config found: $1; limn list shows the instances there are"
 }
 
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
@@ -658,7 +658,7 @@ cmd_doc_list() {
     local n=${1:-}
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
-    load "$n" || die "no config found: $n"
+    load "$n" || die "no config found: $n; limn list shows the instances there are"
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"
         return 0

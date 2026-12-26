@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from ipaddress import ip_address
 from urllib.parse import SplitResult, urlsplit
 
+from limn.administration.answer_output_service import hand_over
 from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get
 from limn.administration.private_token_store import (
     NoTokenFile,
@@ -17,8 +18,10 @@ from limn.administration.private_token_store import (
     read_private_token,
 )
 from limn.administration.wait_service import (
+    Advice,
     Clock,
     Failed,
+    Gone,
     Limits,
     NobodyListens,
     NoNewPins,
@@ -30,6 +33,7 @@ from limn.administration.wait_service import (
     wait_for_pins,
 )
 from limn.administration.wait_values import Ready
+from limn.platform.text import one_reason
 
 TIMED_OUT = 3
 # Is every socket listening on this port this account's? (own_listener in instances.sh)
@@ -117,14 +121,34 @@ def guarded(token: Token, port: int, own_listener: OwnListener) -> TokenChoice:
     return TokenUnusable("port %d is not served by this account, so the token was not sent" % port)
 
 
-def instance_target(name: str, own_listener: OwnListener) -> Target:
-    """The target `limn wait <instance>` asks: the instance's loopback port, with its token file read each time."""
+def _instance_address(name: str) -> str:
+    """The loopback address the config of the instance gives now. CliError without a config or a port in it."""
     port = env_get(config_file(name), "PORT")
     if port is None or not port.isascii() or not port.isdigit():
         raise CliError("the config of %s has no usable PORT" % name)
+    return f"http://127.0.0.1:{int(port)}"
+
+
+def _port(base: str) -> int:
+    """The port of an address, the scheme's own when it names none."""
+    parts = urlsplit(base)
+    return parts.port or (443 if parts.scheme == "https" else 80)
+
+
+def instance_target(name: str, own_listener: OwnListener) -> Target:
+    """The target `limn wait <instance>` asks: the instance's loopback port, with its config and its token file read
+    each time. CliError when there is no such instance to begin with."""
+    _instance_address(name)
     path = config_dir() / f"{name}.token"
 
-    def token() -> TokenChoice:
+    def base() -> str | Gone:
+        """Where the instance is by its config, or that it was removed while the command waited."""
+        try:
+            return _instance_address(name)
+        except (CliError, OSError) as gone:
+            return Gone(str(gone))
+
+    def token(address: str) -> TokenChoice:
         """The token in the instance's token file, if it may go to who listens now."""
         match read_private_token(path):
             case NoTokenFile():
@@ -132,9 +156,15 @@ def instance_target(name: str, own_listener: OwnListener) -> Target:
             case RefusedTokenFile(why):
                 return TokenUnusable(why)
             case StoredToken(value):
-                return guarded(Token(value), int(port), own_listener)
+                return guarded(Token(value), _port(address), own_listener)
 
-    return Target(name, f"http://127.0.0.1:{port}", token, same_clock=True)
+    advice = Advice(
+        refused="the token in %s was revoked, or another server answers on its port (limn list shows the ports). For a "
+        "new token: limn token create %s --save --force" % (path, name),
+        tokenless="it needs an agent token. The owner makes one: limn token create %s --save" % name,
+        away="look at it with: limn status %s" % name,
+    )
+    return Target(name, base, token, same_clock=True, advice=advice)
 
 
 def _is_loopback(host: str) -> bool:
@@ -150,7 +180,8 @@ def _is_loopback(host: str) -> bool:
 def _address(url: str) -> SplitResult:
     """The parts of an http(s) address; ValueError for anything else, and for one that carries a password or query."""
     parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
+    known = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+    if not known or parts.query or parts.fragment:
         raise ValueError("--url takes an address such as https://host.example.ts.net:8443")
     if parts.username is not None or parts.password is not None:
         raise ValueError("--url takes no user name or password; set LIMN_TOKEN")
@@ -162,36 +193,51 @@ def url_target(url: str, value: str | None, own_listener: OwnListener) -> Target
     account's own listener on the loopback address; ValueError for plain http elsewhere, and for a token that no
     header can hold, without naming it: http.client would print it whole."""
     parts = _address(url)
-    host, port = parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
+    host = parts.hostname or ""
     if value and parts.scheme == "http" and not _is_loopback(host):
         raise ValueError("LIMN_TOKEN is not sent over plain http to %s; use its https address" % host)
 
     if value and not (value.isascii() and value.isprintable() and " " not in value):
         raise ValueError("LIMN_TOKEN holds a space, a line end or another character that no token has; set it again")
 
-    def token() -> TokenChoice:
+    def token(address: str) -> TokenChoice:
         """The token of the environment, if it may go to who listens now."""
         if not value:
             return NoToken()
-        return guarded(Token(value), port, own_listener) if _is_loopback(host) else Token(value)
+        return guarded(Token(value), _port(address), own_listener) if _is_loopback(host) else Token(value)
 
     base = url.rstrip("/")
-    return Target(base, base, token, same_clock=False)
+    advice = Advice(
+        refused="LIMN_TOKEN is not one of its tokens. Its owner makes one: limn token create <instance>",
+        tokenless="set LIMN_TOKEN to an agent token of this server. Its owner makes one: limn token create <instance>",
+        away="check the address, and whether the server runs: limn status <instance> on its machine",
+    )
+    return Target(base, lambda: base, token, same_clock=False, advice=advice)
+
+
+def _pins_md(now: str | Gone, at_first: str | Gone) -> str:
+    """The address of the pin table: where the server is now, or was when an instance has been removed since."""
+    match now, at_first:
+        case (str(base), _) | (Gone(), str(base)):
+            return base + "/pins.md"
+        case Gone(), Gone():
+            return ""
 
 
 def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
     """`limn wait` -> exit status (EXITS). ValueError for an address or a config that cannot be used, and the refusal
-    of instance_config_store for an unknown instance."""
+    of instance_config_store for an unknown instance or a result that nobody got."""
     options = parse_wait(argv)
     if options.url is not None:
         target = url_target(options.url, os.environ.get("LIMN_TOKEN"), own_listener)
     else:
         target = instance_target(options.instance or "", own_listener)
-    pins_md = target.base + "/pins.md"
     print(
         "limn: waiting for pins on %s, up to %g minutes" % (target.name, options.timeout), file=sys.stderr, flush=True
     )
+    at_first = target.base()
     outcome = wait_for_pins(target, Limits(options.quiet * 60, options.timeout * 60), Clock())
+    pins_md = _pins_md(target.base(), at_first)
     match outcome:
         case Ready(pins):
             status, numbers = 0, [int(pin) for pin in pins]
@@ -211,7 +257,10 @@ def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
             status, text = 1, ""
             wire = {"result": "failed", "pins": [], "pins_md": pins_md, "message": why}
     if options.json:
-        print(json.dumps(wire))
-    elif text:
-        print(text)
+        text = json.dumps(wire)
+    if text:
+        try:
+            hand_over(text)
+        except OSError as lost:
+            raise CliError("the result could not be printed: %s" % one_reason(lost)) from lost
     return status
