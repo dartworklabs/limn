@@ -5,7 +5,6 @@ input records untouched. Persistence and transaction ordering belong to callers.
 """
 
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
 from limn.pins.model import Actor, Claim, DonePin, OpenPin, Pin, ReviewPin
@@ -43,11 +42,9 @@ class ClaimClosedPin:
 
 @dataclass(frozen=True)
 class ClaimedByOther:
-    """Someone else holds a live claim; the 409 body tells who, until when, and their estimate."""
+    """Someone else holds a live claim: held, whose holder, end and estimate the 409 body tells."""
 
-    claimed_by: Any
-    claim_until: Any
-    eta_ts: Any
+    held: Claim
 
 
 @dataclass(frozen=True)
@@ -86,7 +83,7 @@ def claim_open(
     """
     held = pin.claim if pin.claim is not None and pin.claim.holds(now) else None
     if held is not None and held.by.get("login") != by.login:
-        return ClaimedByOther(held.by, held.until, held.eta)
+        return ClaimedByOther(held)
     record = dict(pin.record)
     if held is None:
         for key in CLAIM_FIELDS:

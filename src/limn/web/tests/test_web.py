@@ -33,7 +33,7 @@ from limn.pins.lifecycle import http as lifecycle_http
 from limn.pins.lifecycle.rules import AgentCannotConfirm, PinStillOpen, ThreadFull
 from limn.pins.listing import http as listing_http
 from limn.pins.location import http as location_http, range_choice, resolve as pick_resolve
-from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
+from limn.pins.model import Claim, DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
 from limn.pins.trash import http as trash_http
 from limn.pins.trash.rules import NotInTrash
 from limn.revisions import answer as revision_answer
@@ -524,9 +524,9 @@ class Answers(unittest.TestCase):
         )
         self.assertEqual(claims_http.claim_answer(pin, 30, 240, show)["eta_min_applied"], 240)
         self.assert_refused(
-            lambda: claims_http.claim_answer(ClaimedByOther("bob", 1.0, None), 30, None, show),
+            lambda: claims_http.claim_answer(ClaimedByOther(Claim({"login": "bob"}, until=1.0)), 30, None, show),
             409,
-            {"error": "claimed", "reason": "claimed", "claimed_by": "bob", "claim_until": 1.0, "eta_ts": None},
+            {"error": "claimed", "reason": "claimed", "claimed_by": {"login": "bob"}, "claim_until": 1.0, "eta_ts": None},
         )
 
     def test_reply_says_whether_it_reopened_and_refuses_a_full_thread(self):

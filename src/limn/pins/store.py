@@ -44,7 +44,7 @@ import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Generic, TypeAlias, TypeVar
+from typing import Generic, TypeAlias, TypeVar
 
 from limn.pins.model import Pin, TrashedPin
 from limn.pins.record import Broken
@@ -57,7 +57,9 @@ from limn.platform.high_water import HighWater
 from limn.runtime.paths import PinFiles as PinFiles
 
 # One stored record as JSON gives it: a pin or a Trash entry as written, or a pin as the API shows it.
-Row: TypeAlias = dict[str, Any]
+Row: TypeAlias = dict[str, object]
+# json.loads as what it is to this module: a value of any kind, which a record parse checks before anything reads it.
+_loads: Callable[[str], object] = json.loads
 T = TypeVar("T")
 # What one readable line of a pin file parses to: a live pin or a Trash copy.
 Parsed = TypeVar("Parsed")
@@ -145,7 +147,7 @@ def line_value(text: str, parse: Callable[[object], Parsed | Broken]) -> tuple[P
     (RecursionError) is handed over as None too, but that verdict depends on how deep the caller's stack already
     is, so it is not settled: KeptLines parses such a line again at every read. Never raises for any text."""
     try:
-        decoded: object = json.loads(text)
+        decoded = _loads(text)
     except RecursionError:
         return parse(None), False
     except ValueError:

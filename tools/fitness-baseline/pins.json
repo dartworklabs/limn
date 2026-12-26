@@ -1,6 +1,6 @@
 {
   "pins/application.py": {
-    "isinstance": 3
+    "isinstance": 2
   },
   "pins/claims/http.py": {
     "role-imports": 1
@@ -14,8 +14,7 @@
     "isinstance": 5
   },
   "pins/context.py": {
-    "role-unknown": 1,
-    "isinstance": 1
+    "role-unknown": 1
   },
   "pins/contracts.py": {
     "role-imports": 1,
@@ -80,8 +79,7 @@
     "role-unknown": 1
   },
   "pins/listing/projection.py": {
-    "role-unknown": 1,
-    "isinstance": 3
+    "role-unknown": 1
   },
   "pins/listing/render.py": {
     "role-unknown": 1,

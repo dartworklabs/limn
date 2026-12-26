@@ -1,7 +1,6 @@
 """Validate line and PDF region locations for pin creation and editing."""
 
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.editing.fields import parse_scope
 from limn.pins.editing.values import KIND_MAX, PDF_QUOTE_MAX, Scope
@@ -54,7 +53,7 @@ class LineLoc:
         """The fields as a pin record stores them: file, name, lo, hi, page (none without pages), then each optional
         field that was sent, in this order (the key order pin records have always had; frac as a JSON list), a figure
         pin's el last. counted_in is no field of a record and is not among them."""
-        out: dict[str, Any] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
+        out: dict[str, object] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
         if self.page is not None:
             out["page"] = self.page
         optional: tuple[tuple[str, object], ...] = (
@@ -92,7 +91,7 @@ class RegionLoc:
     def to_record(self) -> Record:
         """The fields as a pin record stores them: pdf, name, kind "region", page, frac (a JSON list), then quote,
         pdf_build and a figure pin's el when present - the key order region pins have always had, el last."""
-        out: dict[str, Any] = {
+        out: dict[str, object] = {
             "pdf": self.pdf,
             "name": self.name,
             "kind": "region",

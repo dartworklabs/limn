@@ -2,14 +2,14 @@
 
 import dataclasses
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.pins.element import element_of
-from limn.pins.listing.projection import element_marks, suggest_view
+from limn.pins.listing.projection import followed_element, suggest_view
 from limn.pins.listing.render import (
     DocHeading,
     PinFacts,
@@ -32,7 +32,7 @@ from limn.runtime.documents import Doc, doc_by_key
 from limn.security.access import IdentitySource, Principal, file_present, home_or_none
 from limn.security.guidance import shell_path
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 class Places(Protocol):
@@ -47,7 +47,7 @@ class Places(Protocol):
         """Which verdict pins a newer verdict pin supersedes, computed over all live pins."""
         ...
 
-    def pin_location(self, r: Record) -> PinLocation | None:
+    def pin_location(self, r: Record, /) -> PinLocation | None:
         """Where this pin's source file lives under the manuscript root now."""
         ...
 
@@ -70,7 +70,7 @@ class MarkdownDeps(Protocol):
         """A fresh view of where the pins' files are, for one rendering."""
         ...
 
-    def pin_doc_key(self, r: Record) -> str:
+    def pin_doc_key(self, r: Record, /) -> str:
         """The document that owns this pin."""
         ...
 
@@ -92,7 +92,7 @@ class PinMarkdown:
     GET /pins.md's requester line."""
 
     deps: MarkdownDeps
-    known_people: Callable[[Sequence[Pin] | None], dict[str, Json]]
+    known_people: Callable[[Sequence[Pin] | None], Mapping[str, Record]]
     builds: BuildAnswers
     identity_source: Callable[[Principal], IdentitySource]
 
@@ -207,7 +207,8 @@ class PinMarkdown:
             return None, None
         if doc_key not in maps:
             maps[doc_key] = self.deps.element_follower(doc_key)
-        sync = element_marks(r, maps[doc_key]).get("el_sync")
+        now = followed_element(r, maps[doc_key])
+        sync = None if now is None else now.sync
         doc = doc_by_key(self.deps.docs, doc_key)
         if el.impl is None or doc is None or not doc.has_element_map:
             return sync, None

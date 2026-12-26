@@ -11,7 +11,6 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.element import (
     EL_FILE_MAX as MAP_MAX_PATH,
@@ -299,7 +298,7 @@ def josa_ro(n: int) -> str:
     return "으로" if n % 10 in (0, 3, 6) else "로"
 
 
-def rel_badge(rel: Sequence[Mapping[str, Any]], by_id: Mapping[int, Record], me: Record | None = None) -> str:
+def rel_badge(rel: Sequence[Record], by_id: Mapping[int, Record], me: Record | None = None) -> str:
     """Picks one representative relationship for pins.md / card tags, as a short label that says what to do.
 
     1. If there's a pin with the exact same range (the same spot marked twice), the one with the smallest id: '#N과 같은 범위'
@@ -308,33 +307,29 @@ def rel_badge(rel: Sequence[Mapping[str, Any]], by_id: Mapping[int, Record], me:
     contains (wraps) is never shown. Since the rel entries from GET /api/pins are only {id,rel} (the
     contract), ranges are looked up from by_id (the full rows). Without me (this pin), same-range pins
     can't be singled out, so only inside and partial are considered. The viewer's relBadge() is the same rule."""
-    if me is not None:
-        same = [
-            x
-            for x in rel
-            if (by_id.get(x["id"]) or {}).get("lo") == me.get("lo")
-            and (by_id.get(x["id"]) or {}).get("hi") == me.get("hi")
-        ]
-        if same:
-            n = min(x["id"] for x in same)
-            return "#%d%s 같은 범위" % (n, josa(n, "과", "와"))
-    insides = [x for x in rel if x["rel"] == "inside"]
+    others = [(pid, x["rel"]) for x in rel if is_int(pid := x["id"])]
+    same = [pid for pid, _ in others if me is not None and _lines_of(by_id.get(pid)) == _lines_of(me)]
+    if same:
+        return "#%d%s 같은 범위" % (min(same), josa(min(same), "과", "와"))
+
+    def span(pid: int) -> tuple[int, int]:
+        """An enclosing pin's line span (a number not known, or now a pin's without lines, last), then its id - the
+        smallest enclosing pin wins."""
+        lo, hi = _lines_of(by_id.get(pid))
+        return hi - lo if is_int(lo) and is_int(hi) else 1 << 30, pid
+
+    insides = [pid for pid, how in others if how == "inside"]
     if insides:
-
-        def span(x: Mapping[str, Any]) -> tuple[int, int]:
-            """The enclosing pin's line span (a number not known, or now a pin's without lines, last), then its id - the
-            smallest enclosing pin wins."""
-            o = by_id.get(x["id"]) or {}
-            lo, hi = o.get("lo"), o.get("hi")
-            return (hi - lo if is_int(lo) and is_int(hi) else 1 << 30, x["id"])
-
-        best = min(insides, key=span)
-        return "#%d 범위 안" % best["id"]
-    partials = [x for x in rel if x["rel"] == "partial"]
+        return "#%d 범위 안" % min(insides, key=span)
+    partials = [pid for pid, how in others if how == "partial"]
     if partials:
-        n = min(partials, key=lambda x: x["id"])["id"]
-        return "#%d%s 일부 겹침" % (n, josa(n, "과", "와"))
+        return "#%d%s 일부 겹침" % (min(partials), josa(min(partials), "과", "와"))
     return ""
+
+
+def _lines_of(r: Record | None) -> tuple[object, object]:
+    """The first and the last line a record names; None for each it does not."""
+    return (None, None) if r is None else (r.get("lo"), r.get("hi"))
 
 
 LEGEND = (
@@ -693,7 +688,7 @@ def superseded_marker(current: int) -> str:
 def code_fence(text: str) -> str:
     """The backtick fence that holds text verbatim in a Markdown code block: one backtick longer than the longest run
     of backticks in text, and at least three - no line of text can then close the block early."""
-    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    longest = max((run.end() - run.start() for run in re.finditer("`+", text)), default=0)
     return "`" * max(3, longest + 1)
 
 
@@ -805,7 +800,7 @@ def thread_md(r: Record, facts: PinFacts) -> str:
     if not msgs:
         return ""
     shown = msgs[-THREAD_MD_SHOW:]
-    parts = []
+    parts: list[str] = []
     for m in shown:
         by = m.by or {}
         name = by.get("name") or by.get("login") or "?"
@@ -995,7 +990,7 @@ def pins_md_text(page: PinsMdInput) -> str:
             out.append("기준: %s · 빌드 %s" % (head_short, built_at))
             out.append("다른 체크아웃에서 처리하면 먼저 `git rev-parse --short HEAD` 가 같은지 확인")
     else:
-        parts = []
+        parts: list[str] = []
         for d in docs:
             parts.append(
                 "%s(`%s`%s) %d건"

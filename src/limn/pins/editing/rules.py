@@ -6,7 +6,7 @@ All external facts arrive as values; records preserve their field insertion orde
 from collections.abc import Sequence
 from dataclasses import dataclass
 from posixpath import isabs
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias
 
 from limn.pins.editing.values import (
     ASSIGNEE_AGENT,
@@ -1031,14 +1031,14 @@ def new_region_pin(
     return OpenPin.from_record(record)
 
 
-def _set_idem(record: dict[str, Any], request: AddRequest) -> None:
+def _set_idem(record: dict[str, object], request: AddRequest) -> None:
     """Store the request's idempotency key last, when it sent one; a request without one writes the record it always
     has, byte for byte."""
     if request.idem is not None:
         record[IDEM_FIELD] = request.idem
 
 
-def _set_mentions(record: dict[str, Any], mentions: Sequence[str]) -> None:
+def _set_mentions(record: dict[str, object], mentions: Sequence[str]) -> None:
     """Store the note's resolved @-tags as mentions, or drop the field when there are none."""
     if mentions:
         record["mentions"] = list(mentions)

@@ -197,9 +197,9 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         pins.append(pin)
         if location is not None:
             ctx.synced.put(str(location.path), mtime, lines)
-        evs.append(ctx.make_event("mention", pin.record, actor, tags.notify, text=request.note))
+        evs.append(ctx.make_event("mention", pin, actor, tags.notify, text=request.note))
         if request.assignee is not None and request.assignee != ASSIGNEE_AGENT:
-            evs.append(ctx.make_event("assigned", pin.record, actor, [request.assignee], text=request.note))
+            evs.append(ctx.make_event("assigned", pin, actor, [request.assignee], text=request.note))
         return _saved(pin, line_place, mtime), True
 
     with ctx.store.lock:  # re-entrant: the key lookup and the transaction that creates the pin hold it together
@@ -370,11 +370,10 @@ def edit_pin(
             ctx.person_name(request.assignee, pins) if assigns and request.assignee is not None else None,
         )
         pins[i] = edited
-        rec = edited.record
         if tags is not None:
-            evs.append(ctx.make_event("mention", rec, actor, tags.notify, text=edited.core.note))
+            evs.append(ctx.make_event("mention", edited, actor, tags.notify, text=edited.core.note))
         if assigns:
-            evs.append(ctx.make_event("assigned", rec, actor, [request.assignee], text=edited.core.note))
+            evs.append(ctx.make_event("assigned", edited, actor, [request.assignee], text=edited.core.note))
         if counted is None:
             return edited, True
         return _saved(edited, counted.place, counted.mtime), True

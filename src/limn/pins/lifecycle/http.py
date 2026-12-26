@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, Protocol, TypeAlias
+from typing import Protocol, TypeAlias
 
 from limn.pins.guard_http import base_revision
 from limn.pins.guard_rules import StaleRevision
@@ -40,11 +40,11 @@ class LifecycleApp(Protocol):
 
     pin_lifecycle: PinLifecycle
 
-    def public(self, record: Record) -> dict[str, Any]:
+    def public(self, record: Record, /) -> dict[str, object]:
         """Render one stored pin for this application's HTTP response."""
         ...
 
-    def pin_state(self, record: Record) -> str:
+    def pin_state(self, record: Record, /) -> str:
         """Return the public state name of one pin."""
         ...
 
@@ -53,7 +53,7 @@ def reply(
     app: LifecycleApp,
     pid: int,
     actor: PostAuthority,
-    body: dict[str, Any],
+    body: dict[str, object],
 ) -> Body:
     """Parse, decide, and answer POST /api/pins/{id}/reply after shared guards."""
     request = accepted(lifecycle_input.parse_reply(body))
@@ -68,7 +68,7 @@ def close(
     app: LifecycleApp,
     pid: int,
     actor: PostAuthority,
-    body: dict[str, Any],
+    body: dict[str, object],
     review_on_close: Callable[[bool | None], bool | None],
 ) -> Body:
     """Report publication only for a close this request committed after refreshing a figure."""
@@ -86,14 +86,14 @@ def close(
             return state_answer(result, app.public, app.pin_state)
 
 
-def reopen(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def reopen(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, object]) -> Body:
     """Reopen at the optional observed revision or return the current public pin on conflict."""
     reason, hints = accepted(lifecycle_input.parse_reopen(body))
     result = app.pin_lifecycle.reopen_pin(pid, actor, reason, hints, base_rev=base_revision(body))
     return state_answer(result, app.public, app.pin_state)
 
 
-def confirm(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def confirm(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, object]) -> Body:
     """Bind approval to the supplied timestamp and close entry id, independently optional."""
     shown = accepted(lifecycle_input.parse_confirm(body))
     close_id = accepted(lifecycle_input.parse_close_id(body))
