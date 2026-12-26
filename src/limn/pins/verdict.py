@@ -118,7 +118,7 @@ Placement: TypeAlias = FigurePlacement | PagePlacement | LinesPlacement
 class OrderTarget:
     """What one verdict pin is about, as its stored place says it: key, the pins about the same thing share it (the
     document's key and a name for the figure, the page or the lines). A pin about lines also holds whether it is open
-    and its anchor, which decide whether two pins on the same lines are about the same text (same_lines); a pin
+    and its anchor, which decide whether two pins on the same lines are about the same text (same_text); a pin
     about a whole figure or page holds neither (on_lines False)."""
 
     key: tuple[str, str]
@@ -128,9 +128,11 @@ class OrderTarget:
 
     @property
     def same_text(self) -> tuple[Hashable, ...]:
-        """The classes of text this target belongs to, which same_lines compares: for a pin about lines, "open" when it
-        is open (open pins' lines are matched to the text now) and its anchor when it has one; empty for any other
-        target, which has no classes to share and is about the same thing as any other pin of its key."""
+        """The classes of text this target belongs to: two pins on the same file and line numbers are about the same
+        text when they share one. For a pin about lines, "open" when it is open (open pins' lines are matched to the
+        text now) and its anchor when it has one, the text it was saved on. A closed pin's numbers may be from an older
+        text; without a shared anchor it is only its own target - never superseded, never another pin's current
+        verdict. Empty for any other target, which is about the same thing as any other pin of its key."""
         if not self.on_lines:
             return ()
         return (("open",) if self.open else ()) + (() if self.anchor is None else (("anchor", self.anchor),))
@@ -202,7 +204,7 @@ def order_target(pin: Pin, placed: Placement) -> OrderTarget | None:
       pin lost its anchor (stale); a region pin, or a pin placed without a file, has none.
 
     A lines target is only a candidate: the server re-matches an open pin's lines to the text now, never a closed
-    one's, so same_lines says when two pins on the same lines are about the same text. Which lines are one item of
+    one's, so OrderTarget.same_text says when two pins on the same lines are about the same text. Which lines are one item of
     the repository is the repository's rule, so None and 'not superseded' never say a pin is current."""
     r = pin.record
     match placed:
@@ -226,17 +228,6 @@ def order_target(pin: Pin, placed: Placement) -> OrderTarget | None:
             )
 
 
-def same_lines(a: OrderTarget, b: OrderTarget) -> bool:
-    """Are two pins on the same file and line numbers about the same text? Always for any other target. For lines:
-    when both are open (their lines are matched to the text now), or both were saved on the same text (one anchor). A
-    closed pin's numbers may be from an older text; without a shared anchor it is only its own target - never
-    superseded, never another pin's current verdict. The same rule as sharing a class of OrderTarget.same_text, which
-    superseded_by indexes."""
-    if not (a.on_lines and b.on_lines):
-        return True
-    return bool(set(a.same_text) & set(b.same_text))
-
-
 def superseded_by(pins: Sequence[Pin], placement_of: Callable[[Pin], Placement | None]) -> dict[int, int]:
     """For every verdict pin that is no longer its target's current verdict, the number of the newest verdict pin
     about the same thing: {pin id: that pin's id} (ADR-0023).
@@ -245,7 +236,7 @@ def superseded_by(pins: Sequence[Pin], placement_of: Callable[[Pin], Placement |
     verdict supersedes nothing, and one restored supersedes again. Only pins with a `verdict` field are read: a memo
     whose first word is a verdict word is an older verdict pin by the repository's convention and the server does not
     read memos (ADR-0021 D1), so it neither supersedes nor is superseded here. Verdict pins are grouped by order_target
-    and a pin's current verdict is the newest pin of its group that is itself or about the same text (same_lines); a
+    and a pin's current verdict is the newest pin of its group that is itself or about the same text (same_text); a
     pin that is its own current verdict has no entry. Only verdict pins are asked for their placement (placement_of:
     None for a pin whose document the instance does not serve), so an instance without verdicts reads nothing. A pin
     whose target cannot be resolved has no entry.

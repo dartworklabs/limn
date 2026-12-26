@@ -411,13 +411,6 @@ def command_record(D: BuildDoc) -> tuple[str, str | None] | None:
     return head, path if newline else None
 
 
-def command_head(D: BuildDoc) -> str | None:
-    """The short commit figure document D's build command last ran for (command_record), or None before any run
-    finished."""
-    record = command_record(D)
-    return None if record is None else record[0]
-
-
 def start_command_run(D: BuildDoc, head: str) -> None:
     """Mark a run of D's build command for head as begun (COMMAND_RUNNING_FILE), just before the command starts. A
     failed write is ignored: a run cut short is then not told from a finished one."""

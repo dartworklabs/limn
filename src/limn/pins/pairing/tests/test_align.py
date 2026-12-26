@@ -12,7 +12,6 @@ from limn.pins.pairing.align_rules import (
     RANGES_MAX,
     UNEVEN,
     align,
-    block_score,
     blocks_by_level,
 )
 from limn.pins.pairing.model import (
@@ -26,7 +25,7 @@ from limn.pins.pairing.model import (
     LineNo,
     SourceLine,
 )
-from limn.pins.pairing.tests.cases import align_texts, doc
+from limn.pins.pairing.tests.cases import align_texts, block_score, doc
 from limn.pins.pairing.token_rules import tokens_of, weights
 
 

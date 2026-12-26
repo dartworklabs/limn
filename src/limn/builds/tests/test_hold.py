@@ -55,6 +55,12 @@ def iso(t):
     return t.isoformat(timespec="seconds")
 
 
+def held_builds(D, now=None):
+    """The names of D's builds held and unexpired at now, as a commit of new pages sees them."""
+    with hold_store.retention(D, now) as held:
+        return held
+
+
 def no_git(*_a, **_k):
     """git for commit_pages' head: answers "abc1234" without running."""
     return subprocess.CompletedProcess([], 0, stdout="abc1234\n")
@@ -147,7 +153,7 @@ class Retention(AccessBase):
             self.assertFalse((self.D.dir / hold_store.HOLDS_NAME).exists())
         writer.join(5)
         self.assertFalse(writer.is_alive())
-        self.assertIn(B1, hold_store.held_builds(self.D))
+        self.assertIn(B1, held_builds(self.D))
         self.assertIn(self.D.holds_lock, self.D.write_fences())
 
     def test_an_expired_hold_keeps_nothing(self):
@@ -407,7 +413,7 @@ class Retention(AccessBase):
                 B2: {"until": iso(later), "at": "", "by": "", "holders": {HA: iso(past)}},
             }
         )
-        self.assertEqual(hold_store.held_builds(self.D, now), {B1})
+        self.assertEqual(held_builds(self.D, now), {B1})
         stored = self.stored_holds()
         self.assertEqual(set(stored), {B1})
         self.assertEqual(stored[B1]["holders"], {HA: iso(soon)})
@@ -433,7 +439,7 @@ class Retention(AccessBase):
                 }
             }
         )
-        self.assertEqual(hold_store.held_builds(self.D, now), {B1})
+        self.assertEqual(held_builds(self.D, now), {B1})
         self.assertEqual(self.stored_holds()[B1]["holders"], {HA: later})
 
     def test_holders_that_is_not_an_object_reads_as_the_older_single_share(self):
@@ -444,10 +450,10 @@ class Retention(AccessBase):
         for holders_value in ([HA], HA, 5, None):
             with self.subTest(holders=holders_value):
                 self.store({B1: {"until": later, "holders": holders_value}})
-                self.assertEqual(hold_store.held_builds(self.D, now), {B1})
+                self.assertEqual(held_builds(self.D, now), {B1})
                 self.assertEqual(self.stored_holds()[B1]["holders"], {"": later})
         self.store({B1: {"until": iso(now - timedelta(hours=1)), "holders": "x"}})
-        self.assertEqual(hold_store.held_builds(self.D, now), set())
+        self.assertEqual(held_builds(self.D, now), set())
         self.assertEqual(self.stored_holds(), {})
 
     def test_the_seventeenth_share_drops_the_one_expiring_soonest(self):
@@ -473,7 +479,7 @@ class Retention(AccessBase):
                 hold_store.set_hold(self.D, name, 7, "x" * 200, now=now, holder="%02d" % i + "z" * 62)
         size = (self.D.dir / hold_store.HOLDS_NAME).stat().st_size
         self.assertLess(size, hold_store.HOLDS_MAX_BYTES // 2, size)
-        self.assertEqual(len(hold_store.held_builds(self.D, now)), hold_store.MAX_HOLDS)
+        self.assertEqual(len(held_builds(self.D, now)), hold_store.MAX_HOLDS)
         self.assertEqual(len(self.stored_holds()[builds_[-1]]["holders"]), hold_store.MAX_HOLDERS)
 
     def test_post_hold_counts_a_hold_per_holder(self):

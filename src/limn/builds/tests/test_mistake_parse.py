@@ -22,8 +22,9 @@ def told(log: str, files: dict[str, str], main: str = "main.tex", **said: object
     """The line and the words of each error a TeX log tells of the manuscript files, its main file main."""
     lines = {name: split_lines(text) for name, text in files.items()}
     manuscript = mistake_parse.Manuscript(lines, main, **said)
-    errors = latex_errors_queries.latex_errors(
-        log.splitlines(), lambda name: name.removeprefix("./") in {*files, "main.bbl"}, manuscript
+    errors = mistake_parse.mistakes(
+        tex_log_parse.tex_errors(log.splitlines(), lambda name: name.removeprefix("./") in {*files, "main.bbl"}),
+        manuscript,
     )
     return [(error["line"], error["msg"]) for error in errors]
 
@@ -301,8 +302,9 @@ class NamedPlaces(unittest.TestCase):
     def test_a_file_outside_the_manuscript_gives_its_name_and_no_line(self):
         """A line number of a package would be taken for one of the manuscript."""
         log = "/opt/tex/odd.sty:512: Undefined control sequence.\n<argument> \\nosuch \n\nl.512 \\x\n"
-        errors = latex_errors_queries.latex_errors(
-            log.splitlines(), lambda _name: True, mistake_parse.Manuscript({"main.tex": ["Words."]})
+        errors = mistake_parse.mistakes(
+            tex_log_parse.tex_errors(log.splitlines(), lambda _name: True),
+            mistake_parse.Manuscript({"main.tex": ["Words."]}),
         )
         self.assertEqual(errors, [{"line": None, "msg": "odd.sty: Undefined control sequence. \\nosuch"}])
 

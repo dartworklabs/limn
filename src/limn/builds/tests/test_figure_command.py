@@ -378,6 +378,11 @@ class WhenItRuns(CommandTree):
         log = self.figs / "runs.txt"
         return log.read_text(encoding="utf-8") if log.exists() else ""
 
+    def ran_for(self) -> str | None:
+        """The short commit the command last ran for, or None before any run finished."""
+        record = figure.command_record(self.doc)
+        return record and record[0]
+
     def test_an_undecodable_command_record_counts_as_absent(self):
         """An unreadable marker gives no evidence that the command finished."""
         self.assertIsNone(figure.command_record(self.doc))
@@ -428,7 +433,7 @@ class WhenItRuns(CommandTree):
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
         self.requests.init_doc(self.doc, no_build=True, wait=True)
-        self.assertEqual((self.runs(), figure.command_head(self.doc)), ("run\n", "-"))
+        self.assertEqual((self.runs(), self.ran_for()), ("run\n", "-"))
 
     def test_no_build_runs_the_command_after_a_failed_build_or_with_no_recorded_run(self):
         """A restart after a failed build runs the command again (a retry once per start, not every round); so does
@@ -450,7 +455,7 @@ class WhenItRuns(CommandTree):
         self.assertTrue(self.requests.command_due(self.doc))
         self.command("exit 9\n")
         self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
-        self.assertEqual(figure.command_head(self.doc), "-")
+        self.assertEqual(self.ran_for(), "-")
         self.assertFalse(self.requests.command_due(self.doc))
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.assertTrue(self.requests.command_due(self.doc))
@@ -468,7 +473,7 @@ class WhenItRuns(CommandTree):
         self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
         self.addCleanup((self.figs / "go").touch)
         self.wait_for(self.figs / "started")
-        self.assertEqual(figure.command_head(self.doc), "abc1234")
+        self.assertEqual(self.ran_for(), "abc1234")
         self.assertTrue(figure.command_run_unfinished(self.doc))
         self.assertTrue(self.requests.command_due(self.doc))
         self.assertIsInstance(self.requests.build_async(self.doc), BuildBusy)

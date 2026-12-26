@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Literal
 
 from limn.pins.application import latex_parser
-from limn.pins.pairing.align_rules import align
+from limn.pins.pairing.align_rules import align, kind_factor
 from limn.pins.pairing.block_rules import FLOAT_ENVS
-from limn.pins.pairing.model import Alignment, Block
+from limn.pins.pairing.model import Alignment, Block, Token
 from limn.pins.pairing.reading_service import ReadDoc, read_document
 
 PARSER = latex_parser()
@@ -28,6 +28,22 @@ HEAD = "\\documentclass{article}\n\\begin{document}\n"
 TAIL = "\n\\end{document}\n"
 FIG = "\\begin{figure}\n\\includegraphics{%s}\n\\caption{%s}\\label{%s}\n\\end{figure}"
 EQ = "\\begin{equation}\\label{%s}\n%s\n\\end{equation}"
+
+
+def score(a: frozenset[Token], b: frozenset[Token], weight: Mapping[Token, float]) -> float:
+    """The share of the weight two blocks hold between them that both hold; 0 when they hold no weight."""
+    union = sum(weight.get(token, 0.0) for token in a | b)
+    if not union:
+        return 0.0
+    return sum(weight.get(token, 0.0) for token in a & b) / union
+
+
+def block_score(
+    a: Block, b: Block, a_tokens: frozenset[Token], b_tokens: frozenset[Token], weight: Mapping[Token, float]
+) -> float:
+    """The score of two blocks scored by a_tokens and b_tokens (a heading by under, another block by what it holds)."""
+    factor = kind_factor(a, b)
+    return factor * score(a_tokens, b_tokens, weight) if factor else 0.0
 
 
 def doc(*blocks: str) -> str:

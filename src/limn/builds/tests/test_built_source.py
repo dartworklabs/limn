@@ -24,6 +24,11 @@ from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
 from helpers import TEX, Base, needs_tex, ps
 
 
+def built_lines(pages, key):
+    """The lines of the file key as the build of the page folder pages read it, or None when its record has none."""
+    return built_source.record_lines(built_source.read_record(pages), key)
+
+
 class Folder(unittest.TestCase):
     """A temporary folder standing for a build copy or a page folder."""
 
@@ -324,7 +329,7 @@ class Lines(Folder):
 
 
 class Record(Folder):
-    """built_lines reads one file's lines back from a page folder's record, or answers that there is none."""
+    """A page folder's record gives one file's lines back, or answers that there is none."""
 
     def write(self, text):
         """The page folder's record holds text."""
@@ -334,10 +339,10 @@ class Record(Folder):
         """Backslashes, quotes, tabs and non-ASCII text survive the record; a file it does not hold is None."""
         lines = ['\\section{가} % "quoted"', "", "\tindented \\\\"]
         self.write(built_source.encode({"sec/a.tex": lines, "main.tex": []}))
-        self.assertEqual(built_source.built_lines(self.root, "sec/a.tex"), tuple(lines))
-        self.assertEqual(built_source.built_lines(self.root, "main.tex"), ())
-        self.assertIsNone(built_source.built_lines(self.root, "other.tex"))
-        self.assertIsNone(built_source.built_lines(self.root, "../copy/sec/a.tex"))
+        self.assertEqual(built_lines(self.root, "sec/a.tex"), tuple(lines))
+        self.assertEqual(built_lines(self.root, "main.tex"), ())
+        self.assertIsNone(built_lines(self.root, "other.tex"))
+        self.assertIsNone(built_lines(self.root, "../copy/sec/a.tex"))
 
     def test_optional_field_preserves_lines_when_missing_or_malformed(self):
         """An old or invalid alias table uses the canonical name and still supplies the source lines."""
@@ -404,7 +409,7 @@ class Record(Folder):
 
     def test_a_folder_without_a_record_has_none(self):
         """A build made before builds kept their source."""
-        self.assertIsNone(built_source.built_lines(self.root, "main.tex"))
+        self.assertIsNone(built_lines(self.root, "main.tex"))
 
     def test_a_damaged_record_is_no_record(self):
         """Cut-off JSON, another JSON shape, another format number and lines that are not strings: each is None."""
@@ -420,9 +425,9 @@ class Record(Folder):
             "[" * 100000,
         ):
             self.write(text)
-            self.assertIsNone(built_source.built_lines(self.root, "main.tex"), text[:40])
+            self.assertIsNone(built_lines(self.root, "main.tex"), text[:40])
         self.write(json.dumps(good))
-        self.assertEqual(built_source.built_lines(self.root, "main.tex"), ("a",))
+        self.assertEqual(built_lines(self.root, "main.tex"), ("a",))
 
     def test_a_record_that_is_a_link_or_too_large_is_not_read(self):
         """A link in the record's place is not followed, and a record over RECORD_MAX_BYTES is not parsed."""
@@ -430,12 +435,12 @@ class Record(Folder):
         elsewhere = self.root / "elsewhere.json"
         elsewhere.write_text(text, encoding="utf-8")
         os.symlink(elsewhere, self.root / built_source.SOURCE_NAME)
-        self.assertIsNone(built_source.built_lines(self.root, "main.tex"))
+        self.assertIsNone(built_lines(self.root, "main.tex"))
         (self.root / built_source.SOURCE_NAME).unlink()
         self.write(text)
         with mock.patch.object(built_source, "RECORD_MAX_BYTES", len(text.encode()) - 1):
-            self.assertIsNone(built_source.built_lines(self.root, "main.tex"))
-        self.assertEqual(built_source.built_lines(self.root, "main.tex"), ("a",))
+            self.assertIsNone(built_lines(self.root, "main.tex"))
+        self.assertEqual(built_lines(self.root, "main.tex"), ("a",))
 
 
 class Key(Folder):
@@ -470,8 +475,8 @@ class PublishedWithTheBuild(Base):
         record = json.loads((pages / built_source.SOURCE_NAME).read_text(encoding="utf-8"))
         self.assertEqual(sorted(record["files"]), ["main.tex", "sec/intro.tex"])
         self.main.write_text(text.replace("Tail paragraph", "Edited tail"), encoding="utf-8")
-        self.assertEqual(built_source.built_lines(pages, "main.tex"), tuple(text.splitlines()))
-        self.assertEqual(built_source.built_lines(pages, "sec/intro.tex"), ("Intro words from another file.",))
+        self.assertEqual(built_lines(pages, "main.tex"), tuple(text.splitlines()))
+        self.assertEqual(built_lines(pages, "sec/intro.tex"), ("Intro words from another file.",))
         key = built_source.source_key(D.src, self.src / "sec" / "intro.tex")
         self.assertEqual(key, "sec/intro.tex")
 
@@ -499,5 +504,5 @@ class PublishedWithTheBuild(Base):
         pages = document_store.cur_pages(D)
         record = json.loads((pages / built_source.SOURCE_NAME).read_text(encoding="utf-8"))
         self.assertEqual(sorted(record["files"]), ["fig/plot.tikz", "main.tex", "sec/old.ltx", "tab/rows.txt"])
-        self.assertEqual(built_source.built_lines(pages, "fig/plot.tikz"), ("Words drawn in a tikz file.",))
+        self.assertEqual(built_lines(pages, "fig/plot.tikz"), ("Words drawn in a tikz file.",))
         self.assertEqual(list(record["files"])[0], "main.tex", "the manuscript's sources come first")

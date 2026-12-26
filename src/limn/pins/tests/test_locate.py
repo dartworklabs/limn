@@ -1292,7 +1292,7 @@ class Estimate(Base):
 
     def _fake_build(self, name, src_hash, src_mtime=None):
         (ps.APP.C.state / name).mkdir(exist_ok=True)
-        ps.APP.C.pages_ptr.write_text(name)
+        (ps.APP.C.state / "pages.cur").write_text(name)
         build_run.finish_build(
             ps.APP.docs[0],
             BuildOk("", 0.1, None, None, src_hash, "-", name, 1),
@@ -1476,10 +1476,10 @@ class Estimate(Base):
 
     def test_light_meta_does_not_write_builds_file(self):
         self._fake_build("pages-20260101000000", "h1")
-        st = ps.APP.C.builds_file.stat()
+        st = (ps.APP.C.state / "builds.json").stat()
         for _ in range(3):
             self.talk(req("GET", "/api/meta?light=1"))
-        st2 = ps.APP.C.builds_file.stat()
+        st2 = (ps.APP.C.state / "builds.json").stat()
         self.assertEqual((st.st_mtime_ns, st.st_size), (st2.st_mtime_ns, st2.st_size))
 
     @needs_tex("latexmk", "pdftoppm")

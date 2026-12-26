@@ -28,10 +28,9 @@ from limn.pins.listing.projection import (
 from limn.pins.location import estimation
 from limn.pins.location.estimation import EstContext
 from limn.pins.model import TrashedPin, parse_pin
-from limn.pins.store import find_pin
 from limn.security.access import LOCAL_ACTOR
 
-from helpers import Base, find_record, fits, ps, records, req, write_records
+from helpers import Base, find_pin, find_record, fits, ps, records, req, write_records
 from helpers_authority import post_authority
 
 NOW = 1790000000.0

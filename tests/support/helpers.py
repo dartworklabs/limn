@@ -40,7 +40,7 @@ from limn.pins.editing import input as editing_input
 from limn.pins.location import http as location_http
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import KeptLines, PinLines, find_pin, line_value
+from limn.pins.store import KeptLines, PinLines, line_value
 from limn.revisions import comparison_spec
 from limn.runtime import config
 from limn.runtime.config import AccessOptions, RunConfig
@@ -759,6 +759,11 @@ def forget_kept_lines(mod=None) -> None:
     been reported for: for a test that changed or planted a kept value on purpose and has made its assertions."""
     environment = (mod or ps).APP.assembly.environment
     environment.RT = audited_runtime(dataclasses.replace(environment.RT, pin_lines=PinLines()))
+
+
+def find_pin(rows: list, pid: int) -> dict | None:
+    """The first record whose id is pid, or None: the row itself, so a test can change it in place."""
+    return next((r for r in rows if r.get("id") == pid), None)
 
 
 def find_record(parsed, pid: int) -> dict | None:

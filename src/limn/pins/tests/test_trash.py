@@ -286,7 +286,7 @@ class TrashRecovery(AccessBase):
         self.put_dropped(pid, 0)
         before = ps.APP.C.dropped.read_bytes()
         n_events = len(ps.APP.notices.read()[0])
-        audit_path = ps.APP.C.audit_file
+        audit_path = ps.APP.C.state / "audit.jsonl"
         before_audit = audit_path.read_bytes() if audit_path.exists() else b""
 
         self.assertEqual(ps.APP.pin_listing.dropped_payload(), [])
@@ -666,7 +666,7 @@ class ClearEndpoint(AccessBase):
         before_live = ps.APP.C.pins_jsonl.read_bytes()
         before_md = ps.APP.C.pins_md.read_bytes()
         before_events = len(ps.APP.notices.read()[0])
-        audit = ps.APP.C.audit_file
+        audit = ps.APP.C.state / "audit.jsonl"
         before_audit = audit.read_bytes() if audit.exists() else b""
         with (
             mock.patch.object(limn_store.PinStore, "write_dropped", side_effect=OSError("read-only")),
@@ -717,7 +717,7 @@ class ClearEndpoint(AccessBase):
         before_live = ps.APP.C.pins_jsonl.read_bytes()
         before_md = ps.APP.C.pins_md.read_bytes()
         before_events = len(ps.APP.notices.read()[0])
-        audit = ps.APP.C.audit_file
+        audit = ps.APP.C.state / "audit.jsonl"
         before_audit = audit.read_bytes() if audit.exists() else b""
         real_replace = files.os.replace
 

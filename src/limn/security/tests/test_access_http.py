@@ -13,10 +13,9 @@ from unittest import mock
 
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
 from limn.security import access_service
-from limn.security.access_store import write_access
 
 from helpers import ps, set_config
-from helpers_access import ALICE, BOB, CAROL, AccessBase
+from helpers_access import ALICE, BOB, CAROL, AccessBase, write_access
 
 CONFIRM = {"confirm": "manage access from the viewer"}
 OWNER_ROW = {"login": "alice@example.com", "name": "Alice", "role": "owner"}

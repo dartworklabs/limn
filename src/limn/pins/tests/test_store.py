@@ -34,7 +34,7 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import line_anchors
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
+from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl
 from limn.platform import files
 from limn.platform.high_water import HighWater
 from limn.security.access import LOCAL_ACTOR
@@ -772,17 +772,11 @@ class WriteLinkTest(StoreBase):
 
 
 class HelperTest(unittest.TestCase):
-    """The two pure helpers: the stored line format and lookup by id."""
+    """The stored line format."""
 
     def test_dump_jsonl_keeps_non_ascii_and_ends_each_line(self):
         """Each record is one compact JSON line with non-ASCII kept as is."""
         self.assertEqual(dump_jsonl([{"id": 1, "note": "고쳐"}, {"id": 2}]), '{"id": 1, "note": "고쳐"}\n{"id": 2}\n')
-
-    def test_find_pin_returns_the_row_itself(self):
-        """find_pin returns the stored row (so a step can change it in place), or None for a missing id."""
-        rows = [{"id": 1}, {"id": 2}]
-        self.assertIs(find_pin(rows, 2), rows[1])
-        self.assertIsNone(find_pin(rows, 3))
 
 
 # ---------------------------------------------------------------- through server.py's wiring
@@ -998,7 +992,7 @@ class Store(Base):
         # the viewer sends back pdf_build from the pick response as-is (the build on screen at drag time) —
         # a drag made right after a rebuild, before the screen updates, must stay tagged with the old build.
         (ps.APP.C.state / "pages-20260101000000").mkdir()
-        ps.APP.C.pages_ptr.write_text("pages-20260101000000")
+        (ps.APP.C.state / "pages.cur").write_text("pages-20260101000000")
         pid = add_pin(
             {"file": str(self.main), "lo": 4, "hi": 5, "page": 1, "pdf_build": "pages"}, dict(LOCAL_ACTOR)
         ).record["id"]
@@ -1010,7 +1004,7 @@ class Store(Base):
 
     def _new_build(self, name="pages-20260101000000"):
         (ps.APP.C.state / name).mkdir(exist_ok=True)
-        ps.APP.C.pages_ptr.write_text(name)
+        (ps.APP.C.state / "pages.cur").write_text(name)
         return name
 
     def test_edit_loc_with_new_frac_restamps_pdf_build(self):

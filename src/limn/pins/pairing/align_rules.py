@@ -56,7 +56,6 @@ SHORT = 20  # characters added to every length compared
 RANGES_MAX = 8  # the most line ranges a place answers
 # Scores are compared rounded, so that 17/50 is the floor and 0.60 - 0.50 is the margin, not a float a hair off.
 DIGITS = 9
-LABEL = "L:"
 PRECISION: Mapping[Level, float] = {"block": 0.0, "group": 1.0, "section": 2.0}
 
 Link: TypeAlias = tuple[BlockIndex, BlockIndex]
@@ -78,14 +77,6 @@ def kind_factor(a: Block, b: Block) -> float:
     if not same_kind(a, b):
         return 0.0
     return OTHER_ENV if a.kind == "env" and a.env != b.env else 1.0
-
-
-def block_score(
-    a: Block, b: Block, a_tokens: frozenset[Token], b_tokens: frozenset[Token], weight: Mapping[Token, float]
-) -> float:
-    """The score of two blocks scored by a_tokens and b_tokens (a heading by under, another block by what it holds)."""
-    factor = kind_factor(a, b)
-    return factor * token_rules.score(a_tokens, b_tokens, weight) if factor else 0.0
 
 
 def under(blocks: Sequence[Block], held: Sequence[frozenset[Token]], head: BlockIndex) -> frozenset[Token]:

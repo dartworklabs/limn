@@ -27,7 +27,6 @@ from limn.pins.verdict import (
     PagePlacement,
     figure_root,
     order_target,
-    same_lines,
     superseded_by,
     verdict_of,
     whole_figure,
@@ -300,11 +299,6 @@ class LinesOfLatex(unittest.TestCase):
         self.assertIsNone(order_target(stale, LinesPlacement("ms", file="/ms/main.tex")))
         self.assertEqual(placed([latex(1), pdf_page(2)]), {})
         self.assertIsNone(order_target(latex(1), LinesPlacement("ms")))
-
-    def test_same_lines_is_true_for_any_target_but_lines(self):
-        """The anchor and the open state decide only between two pins about lines."""
-        figure_target = order_target(figure(1), FIG_DOC)
-        self.assertTrue(same_lines(figure_target, figure_target))
 
 
 def legacy(pid, word="채택", **extra):

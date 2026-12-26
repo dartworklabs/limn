@@ -48,6 +48,7 @@ from limn.builds import (
     manuscript_copy_service,
     mapped_build,
     mark_store,
+    mistake_parse,
     page_drawing_service,
     page_folder_store,
     page_publication_service,
@@ -59,6 +60,7 @@ from limn.builds import (
     source_list_queries,
     source_mtime_store,
     source_scan_queries,
+    tex_log_parse,
 )
 from limn.builds.answer import (
     BUILD_FAILURES,
@@ -280,32 +282,37 @@ class DocumentMemoOwnership(unittest.TestCase):
         self.assertIsNot(a.mcache_lock, b.mcache_lock)
 
 
+def latex_errors(lines):
+    """The errors in a TeX log's lines, in a build that knows no manuscript file and no file TeX read."""
+    return mistake_parse.mistakes(tex_log_parse.tex_errors(lines, lambda name: False), mistake_parse.Manuscript({}))
+
+
 class LatexErrors(unittest.TestCase):
-    """latex_errors turns a TeX log into the error list the viewer's error panel shows."""
+    """The lines of a TeX log become the error list the viewer's error panel shows."""
 
     def test_error_line_and_its_line_number(self):
         """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            latex_errors_queries.latex_errors(log.splitlines()),
+            latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(latex_errors_queries.latex_errors(["! e"] * 9)), 5)
+        self.assertEqual(len(latex_errors(["! e"] * 9)), 5)
 
     def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
         """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
         log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
-        self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
         self.assertEqual(next(log), "not even asked for")
 
     def test_the_line_number_belongs_to_the_error_right_before_it(self):
         """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
         for between, line in ((38, 5), (39, None)):
             log = ["! e", *[""] * between, "l.5 x"]
-            self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": line, "msg": "e"}])
+            self.assertEqual(latex_errors(log), [{"line": line, "msg": "e"}])
 
     def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
         """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
@@ -328,8 +335,8 @@ class LatexErrors(unittest.TestCase):
             log = Path(tmp) / "main.log"
             log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
             self.assertEqual(
-                latex_errors_queries.latex_errors(latex_errors_queries.error_lines(log)),
-                latex_errors_queries.latex_errors(lines),
+                latex_errors(latex_errors_queries.error_lines(log)),
+                latex_errors(lines),
             )
 
 

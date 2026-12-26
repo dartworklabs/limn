@@ -34,12 +34,12 @@ from limn.security.access_service import (
     set_settable_role,
     transition_view,
 )
-from limn.security.access_store import read_access, write_access
+from limn.security.access_store import read_access
 from limn.security.people_store import LastOwner
 from limn.security.values import role_value
 
 from helpers import ps, set_config
-from helpers_access import ALICE, BOB, CAROL, AccessBase
+from helpers_access import ALICE, BOB, CAROL, AccessBase, write_access
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"

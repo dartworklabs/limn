@@ -1,9 +1,9 @@
-"""What survives translation, how much each thing weighs, and the score of two blocks (spec §3 번역해도 남는 것)."""
+"""What survives translation, and how much each thing weighs (spec §3 번역해도 남는 것)."""
 
 import math
 
 from limn.pins.pairing.model import Block, FileRel, LineNo, SourceLine, Token
-from limn.pins.pairing.token_rules import held, score, tokens_of, weights
+from limn.pins.pairing.token_rules import held, tokens_of, weights
 
 
 def block(*lines: str) -> Block:
@@ -74,14 +74,6 @@ def test_weight_is_log_of_one_plus_blocks_over_holders():
     weight = weights(source, translation)
     assert math.isclose(weight[Token("C:a")], math.log(1 + 5 / 3))
     assert math.isclose(weight[Token("N:1")], math.log(1 + 5 / 2))
-
-
-def test_score_is_the_shared_share_of_weight():
-    weight = {Token("A"): 1.0, Token("B"): 2.0, Token("C"): 3.0}
-    assert math.isclose(score(bag("A", "B", "X"), bag("B", "C"), weight), 2 / 6)
-    assert score(bag("A"), bag("A"), weight) == 1.0
-    assert score(bag("X"), bag("X"), weight) == 0.0
-    assert score(bag(), bag(), weight) == 0.0
 
 
 def test_held_leaves_words_out():
