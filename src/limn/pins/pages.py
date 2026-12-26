@@ -8,8 +8,6 @@ the anchor re-sync. Each writer asks its document whether it has pages and passe
 its page and frac (they are its place), and a pin of a document with pages keeps everything.
 """
 
-from typing import Any
-
 from limn.pins.model import Record, is_region_pin
 from limn.pins.thread import PinT
 
@@ -17,7 +15,7 @@ from limn.pins.thread import PinT
 PAGE_FIELDS = ("page", "frac", "pdf_build", "frac_build")
 
 
-def page_fields_kept(record: Record, pages: bool) -> dict[str, Any]:
+def page_fields_kept(record: Record, pages: bool) -> dict[str, object]:
     """record's fields as a write keeps them, a new dict in the stored order: all of them when its document has pages
     (pages) or it is a region pin; otherwise a line pin's without PAGE_FIELDS."""
     if pages or is_region_pin(record):

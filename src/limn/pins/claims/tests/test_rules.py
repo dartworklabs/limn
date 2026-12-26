@@ -4,7 +4,7 @@ import unittest
 
 from limn.pins.claims.input import CLAIM_TTL_MAX
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, ClaimRequest, NotClaimed, claim, unclaim
-from limn.pins.model import CLAIM_REACH_S, DonePin, OpenPin, ReviewPin, claim_unexpired
+from limn.pins.model import CLAIM_REACH_S, Claim, DonePin, OpenPin, ReviewPin, claim_unexpired
 
 from helpers_pin_rules import AGENT, ALICE_PERSON, AT, NOW, open_record, review_record
 
@@ -50,7 +50,7 @@ class ClaimTransitions(unittest.TestCase):
         record = open_record(claimed_by={"login": "bob@example.com"}, claim_until=NOW + 60, eta_ts=NOW + 30)
         self.assertEqual(
             claim(OpenPin.from_record(record), ALICE_PERSON, NOW, AT, ClaimRequest(30), None),
-            ClaimedByOther({"login": "bob@example.com"}, NOW + 60, NOW + 30),
+            ClaimedByOther(Claim({"login": "bob@example.com"}, until=NOW + 60, eta=NOW + 30)),
         )
 
     def test_an_end_too_large_for_a_time_is_no_claim(self):

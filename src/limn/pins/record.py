@@ -21,13 +21,25 @@ Pure. Two shapes it checks are owned by modules that are not: a document key (li
 recorded actor (limn.security.people_store.is_actor). The composition root passes both in (server.parse_record).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from posixpath import isabs  # os.path.isabs on POSIX, the only platform Limn runs on - string work only
 from typing import TypeGuard
 
 from limn.pins.element import is_element_record
-from limn.pins.model import THREAD_EVENTS, Pin, TrashedPin, is_kind_req, is_region_pin, parse_pin
+from limn.pins.model import (
+    Pin,
+    Record,
+    TrashedPin,
+    is_frac,
+    is_kind_req,
+    is_list,
+    is_object,
+    is_region_pin,
+    is_texts,
+    is_thread_ev,
+    parse_pin,
+)
 from limn.pins.revision import valid_changes
 from limn.pins.suggestion import is_suggest_record
 from limn.platform.values import is_int, is_num
@@ -36,6 +48,34 @@ from limn.platform.values import is_int, is_num
 # about 950 levels down end that in a RecursionError for every request that lists the pins. What Limn stores lies a
 # handful of levels down.
 MAX_NESTING = 100
+
+
+def _is_text(v: object) -> bool:
+    """A JSON string."""
+    return isinstance(v, str)
+
+
+def _is_flag(v: object) -> bool:
+    """A JSON boolean."""
+    return isinstance(v, bool)
+
+
+# The kind of each optional field the check knows by its name; a null counts as missing. The viewer renders most of them
+# as they are. Epoch seconds (is_num) are named apart from the *_at texts, but for synced_at.
+_OPTIONAL: Mapping[str, Callable[[object], bool]] = {
+    **dict.fromkeys(("note", "close_reply", "close_ref"), _is_text),
+    **dict.fromkeys(("name", "kind", "via", "scope", "sync", "pdf_build", "frac_build", "file_rel"), _is_text),
+    **dict.fromkeys(("raw_lo", "raw_hi", "rev"), is_int),
+    **dict.fromkeys(("synced_at", "score", "fill", "claim_until", "claim_ts", "eta_ts"), is_num),
+    **dict.fromkeys(("done", "stale", "review", "rival"), _is_flag),
+    "changes": valid_changes,
+    "el": is_element_record,  # a figure pin's element (limn.pins.element)
+    "suggest": is_suggest_record,  # a suggested edit (limn.pins.suggestion)
+    "kind_req": is_kind_req,
+    "mentions": is_texts,
+    "assignee": lambda v: isinstance(v, str) and v != "",
+    "frac": is_frac,
+}
 
 
 @dataclass(frozen=True)
@@ -75,75 +115,43 @@ def fits_record(
     (limn.pins.suggestion.is_suggest_record). All strings, including unknown nested keys and values, must encode
     as UTF-8, and no value may lie more than MAX_NESTING levels down, so the accepted row can be served and rewritten.
     Never raises and never changes r."""
-    if not _servable(r):
+    if not _servable(r) or not _is_stored(r) or not is_int(r.get("id")):
         return False
-    if not isinstance(r, dict) or not is_int(r.get("id")):
+    doc, thread = r.get("doc"), r.get("thread")
+    if doc is not None and not (isinstance(doc, str) and is_doc_key(doc)):
         return False
-    if r.get("doc") is not None and not (isinstance(r["doc"], str) and is_doc_key(r["doc"])):
+    if not _is_placed(r) or ("page" in r and not is_int(r["page"])) or ("anchor" in r and not is_object(r["anchor"])):
         return False
-    if is_region_pin(r):
-        if not isabs(r["pdf"]) or not (is_int(r.get("page")) and r["page"] >= 1):
-            return False
-        if r.get("lo") is not None or r.get("hi") is not None:
-            return False
-        fr = r.get("frac")
-        if fr is None:  # its shape is checked below, for every pin that has one
-            return False
-    else:
-        if not isinstance(r.get("file"), str) or not r["file"]:
-            return False
-        lo, hi = r.get("lo"), r.get("hi")
-        if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi):
-            return False
-        if not isabs(r["file"]):  # a relative path would point at a different file depending on the server's cwd
-            return False
-    if "page" in r and not is_int(r["page"]):
+    if not all(fits(r[key]) for key, fits in _OPTIONAL.items() if r.get(key) is not None):
         return False
-    if "note" in r and r["note"] is not None and not isinstance(r["note"], str):
+    if thread is not None and not (is_list(thread) and all(_is_entry(entry, is_actor) for entry in thread)):
         return False
-    for k in ("close_reply", "close_ref"):
-        if r.get(k) is not None and not isinstance(r[k], str):
-            return False
-    if r.get("changes") is not None and not valid_changes(r["changes"]):
-        return False
-    # A figure pin's element (limn.pins.element): optional, but a malformed one breaks the line like any other field.
-    if r.get("el") is not None and not is_element_record(r["el"]):
-        return False
-    # A suggested edit (limn.pins.suggestion): optional too, and a malformed one breaks the line the same way.
-    if r.get("suggest") is not None and not is_suggest_record(r["suggest"]):
-        return False
-    # The new fields (kind_req/thread/mentions/review) are all optional. The viewer renders them as-is, so a malformed shape is treated as a broken line.
-    if r.get("kind_req") is not None and not is_kind_req(r["kind_req"]):
-        return False
-    if r.get("mentions") is not None and not _is_str_list(r["mentions"]):
-        return False
-    if r.get("assignee") is not None and not (isinstance(r["assignee"], str) and r["assignee"]):
-        return False
-    if r.get("thread") is not None and not _valid_thread(r["thread"], is_actor):
-        return False
-    if "anchor" in r and not isinstance(r["anchor"], dict):
-        return False
-    for k in ("raw_lo", "raw_hi", "rev"):
-        if r.get(k) is not None and not is_int(r[k]):
-            return False
-    # epoch seconds - named apart from '*_at' (string timestamps)
-    for k in ("synced_at", "score", "fill", "claim_until", "claim_ts", "eta_ts"):
-        if r.get(k) is not None and not is_num(r[k]):
-            return False
-    for k in ("done", "stale", "review", "rival"):
-        if r.get(k) is not None and not isinstance(r[k], bool):
-            return False
-    for k in ("name", "kind", "via", "scope", "sync", "pdf_build", "frac_build", "file_rel"):
-        if r.get(k) is not None and not isinstance(r[k], str):
-            return False
     for k, v in r.items():
-        if k == "at" or k.endswith("_at") and k != "synced_at":
-            if v is not None and not isinstance(v, str):
-                return False
-        elif (k == "author" or k.endswith("_by")) and v is not None and not is_actor(v):
+        if v is None or k == "synced_at":
+            continue
+        if (k == "at" or k.endswith("_at")) and not isinstance(v, str):
             return False
-    fr = r.get("frac")
-    return fr is None or (isinstance(fr, list) and len(fr) == 4 and all(is_num(x) for x in fr))
+        if (k == "author" or k.endswith("_by")) and not is_actor(v):
+            return False
+    return True
+
+
+def _is_stored(r: object) -> TypeGuard[dict[str, object]]:
+    """A JSON object as json.loads gives it."""
+    return isinstance(r, dict)
+
+
+def _is_placed(r: Record) -> bool:
+    """Whether the fields that say where a pin is are whole: of a region pin an absolute pdf, a page from 1, a frac and no
+    lines; of any other an absolute file and lines 1 <= lo <= hi. A relative path would point at a different file
+    depending on the server's cwd."""
+    lo, hi = r.get("lo"), r.get("hi")
+    if is_region_pin(r):
+        pdf, page = r.get("pdf"), r.get("page")
+        placed = isinstance(pdf, str) and isabs(pdf) and is_int(page) and page >= 1
+        return placed and lo is None and hi is None and r.get("frac") is not None
+    file = r.get("file")
+    return isinstance(file, str) and isabs(file) and is_int(lo) and is_int(hi) and 1 <= lo <= hi
 
 
 def _servable(value: object) -> bool:
@@ -161,10 +169,10 @@ def _servable(value: object) -> bool:
                     item.encode("utf-8")
                 except UnicodeEncodeError:
                     return False
-            elif _is_object(item):
+            elif is_object(item):
                 inner.extend(item)
                 inner.extend(item.values())
-            elif _is_list(item):
+            elif is_list(item):
                 inner.extend(item)
         if not inner:
             return True
@@ -172,36 +180,18 @@ def _servable(value: object) -> bool:
     return False
 
 
-def _is_object(v: object) -> TypeGuard[dict[str, object]]:
-    """A JSON object as json.loads gives it."""
-    return isinstance(v, dict)
-
-
-def _is_list(v: object) -> TypeGuard[list[object]]:
-    """A JSON array as json.loads gives it."""
-    return isinstance(v, list)
-
-
-def _is_str_list(v: object) -> TypeGuard[list[str]]:
-    """A list of strings - how mentions (logins) are stored."""
-    return isinstance(v, list) and all(isinstance(x, str) for x in v)
-
-
-def _valid_thread(th: object, is_actor: Callable[[object], bool]) -> bool:
-    """thread = [{id, by, at, text, ev?, ref?, mentions?}] - the viewer renders by.name/text as-is, so every entry
-    needs an integer id, text and at strings and a recorded actor (is_actor); ev, when present, is a THREAD_EVENTS
-    mark."""
-    if not isinstance(th, list):
+def _is_entry(entry: object, is_actor: Callable[[object], bool]) -> bool:
+    """One entry of a thread, {id, by, at, text, ev?, ref?, mentions?}. The viewer renders by.name/text as-is, so it needs
+    an integer id, text and at strings and a recorded actor (is_actor); ev, when present, is a THREAD_EVENTS mark."""
+    if not is_object(entry):
         return False
-    for m in th:
-        if not isinstance(m, dict) or not is_int(m.get("id")) or not isinstance(m.get("text"), str):
-            return False
-        if not isinstance(m.get("at"), str) or not is_actor(m.get("by")):
-            return False
-        if m.get("ev") is not None and m["ev"] not in THREAD_EVENTS:
-            return False
-        if m.get("ref") is not None and not isinstance(m["ref"], str):
-            return False
-        if m.get("mentions") is not None and not _is_str_list(m["mentions"]):
-            return False
-    return True
+    ev, ref, mentions = entry.get("ev"), entry.get("ref"), entry.get("mentions")
+    return (
+        is_int(entry.get("id"))
+        and isinstance(entry.get("text"), str)
+        and isinstance(entry.get("at"), str)
+        and is_actor(entry.get("by"))
+        and (ev is None or is_thread_ev(ev))
+        and (ref is None or isinstance(ref, str))
+        and (mentions is None or is_texts(mentions))
+    )

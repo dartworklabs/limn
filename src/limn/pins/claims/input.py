@@ -1,12 +1,12 @@
 """HTTP input for claiming and unclaiming a pin."""
 
 from collections.abc import Mapping
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from limn.platform.values import is_finite_num
 from limn.web.errors import InputRejected
 
-Json = Mapping[str, Any]
+Json = Mapping[str, object]
 
 CLAIM_TTL_DEFAULT = 120  # minutes - lock duration used when neither ttl_min nor eta_min is given for a claim (docs/handbook/api.md §처리 중 표시 (claim))
 CLAIM_TTL_MIN = 1

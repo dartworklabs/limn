@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD
@@ -34,8 +34,8 @@ from limn.pins.location.estimation import EstContext, epoch, pin_est
 from limn.pins.location.line_anchors import anchor_stands
 from limn.pins.location.mark_boxes import mark_wire
 from limn.pins.mentions import addressed_to, fyi_mentions_to
-from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, state_of
-from limn.pins.needs import BoxesFor, FollowElement
+from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, is_frac, is_list, is_object, state_of
+from limn.pins.needs import BoxesFor, FollowedElement, FollowElement
 from limn.pins.pairing.model import PinPlace as PairPlace
 from limn.pins.pairing.place_answer import place_wire
 from limn.pins.suggestion import SuggestState, lines_text, suggest_state, suggestion_of
@@ -43,8 +43,8 @@ from limn.pins.thread import claim_holds
 from limn.platform.values import is_finite_num, is_int, is_num, wire_value
 
 # One stored pin (or Trash entry) as the store read it, and one record as the API returns it: JSON objects.
-Row: TypeAlias = Mapping[str, Any]
-Json: TypeAlias = dict[str, Any]
+Row: TypeAlias = Mapping[str, object]
+Json: TypeAlias = dict[str, object]
 # How the API shows a record before the computed fields: a copy placed on this machine (server.public()).
 Show: TypeAlias = Callable[[Row], Json]
 # When a Trash entry expires, in epoch seconds, or None when its age cannot be read (pin listing collaborator).
@@ -89,7 +89,7 @@ def public_record(r: Row, place: tuple[str, str] | None, suggest: SuggestState |
     if "frac" in out:
         out["frac"] = _wire_frac(out["frac"])
     el = out.get("el")
-    if isinstance(el, dict) and "frac" in el:
+    if is_object(el) and "frac" in el:
         out["el"] = {**el, "frac": _wire_frac(el["frac"])}
     shown = {k: wire_value(v) for k, v in out.items()}
     if suggest is not None:
@@ -115,7 +115,7 @@ def _wire_frac(frac: object) -> object:
     box with one made-up coordinate would put the mark at a made-up position), else a copy of it. Anything that is
     not a list - a string, a missing value, a record the store keeps as it is - is unchanged. Finite numbers, 0.0 and
     1.0 included, pass exactly."""
-    if not isinstance(frac, list):
+    if not is_list(frac):
         return frac
     if any(is_num(v) and not is_finite_num(v) for v in frac):
         return None
@@ -128,7 +128,7 @@ def _wire_frac(frac: object) -> object:
 NO_FRAC: tuple[float, float, float, float] = (-1.0, -1.0, 0.0, 0.0)
 
 
-def no_figure_maps(key: str) -> None:
+def no_figure_maps(_key: str) -> None:
     """No element-position lookup for an instance without figure documents."""
     return None
 
@@ -192,21 +192,28 @@ def _on_screen_as_drawn(shown: Json, est: bool) -> bool:
     return file is not None and file.lower().endswith(".bib") and not est
 
 
-def element_marks(r: Row, fmap: FollowElement | None) -> Json:
-    """The read-time position of pin r's element on its figure document's current map: {} unless r carries a well-formed
-    el (limn.pins.element) and fmap answers its current position; else el_sync and, when the
-    element still exists, mark ([x, y, w, h]) and mark_page before it. Where the element was when pinned is el.frac
-    (its box then); a pin without it is compared by its own frac, and a pin with neither by NO_FRAC, so it is never
-    "ok". The page is the pin's page. Never stored; never changes r."""
+def followed_element(r: Row, fmap: FollowElement | None) -> FollowedElement | None:
+    """Where pin r's element is on its figure document's current map: None unless r carries a well-formed el
+    (limn.pins.element) and fmap answers its current position. Where the element was when pinned is el.frac (its box
+    then); a pin without it is compared by its own frac, and a pin with neither by NO_FRAC, so it is never "ok". The
+    page is the pin's page. Never changes r."""
     el = element_of(r.get("el"))
     if el is None or fmap is None:
-        return {}
+        return None
     frac = r.get("frac")
     then = el.frac
-    if then is None and isinstance(frac, list) and len(frac) == 4 and all(is_finite_num(v) for v in frac):
+    if then is None and is_frac(frac) and all(is_finite_num(v) for v in frac):
         then = (float(frac[0]), float(frac[1]), float(frac[2]), float(frac[3]))
     page = r.get("page")
-    got = fmap(el.id, page if is_int(page) else 0, then or NO_FRAC)
+    return fmap(el.id, page if is_int(page) else 0, then or NO_FRAC)
+
+
+def element_marks(r: Row, fmap: FollowElement | None) -> Json:
+    """The read-time position of pin r's element (followed_element) as the API answers it: {} when it has none, else
+    el_sync and, when the element still exists, mark ([x, y, w, h]) and mark_page before it. Never stored."""
+    got = followed_element(r, fmap)
+    if got is None:
+        return {}
     if got.page is None or got.frac is None:
         return {"el_sync": got.sync}
     return {"mark": list(got.frac), "mark_page": got.page, "el_sync": got.sync}
@@ -467,7 +474,7 @@ def dropped_payload(entries: Iterable[TrashedPin], show: Show, expires_ts: Expir
     gives its stored record plus `expires_ts` - when it leaves the Trash, rounded to milliseconds, for the viewer's
     "gone in N days" free of the browser's time zone - when expires_ts knows it. The order of entries with the same or
     no dropped_at is the entries' order."""
-    out = []
+    out: list[Json] = []
     for entry in sorted(entries, key=_dropped_at):
         rec, exp = show(entry.record), expires_ts(entry)
         if exp is not None:

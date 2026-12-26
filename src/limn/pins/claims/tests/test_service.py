@@ -127,8 +127,8 @@ class Claim(Base):
             120,
         )  # answered 409 "claimed"
         self.assertIsInstance(refused, ClaimedByOther)
-        self.assertEqual(refused.claimed_by["login"], "alice@example.com")
-        self.assertIsNotNone(refused.claim_until)
+        self.assertEqual(refused.held.by["login"], "alice@example.com")
+        self.assertIsNotNone(refused.held.until)
 
     def test_claim_same_identity_extends(self):
         """Reclaiming with the same identity extends the lease and advances revision instead of conflicting."""
@@ -425,7 +425,7 @@ class ClaimEstimate(Base):
             *claims_input.parse_claim_body({"eta_min": 5}),
         )  # answered 409 "claimed"
         self.assertIsInstance(refused, ClaimedByOther)
-        self.assertIsNotNone(refused.eta_ts)
+        self.assertIsNotNone(refused.held.eta)
         with ps.APP.RT.pin_lock:  # A's claim has expired
             rows = records(ps.APP.read_pins()[0])
             find_pin(rows, pid)["claim_until"] = time.time() - 1

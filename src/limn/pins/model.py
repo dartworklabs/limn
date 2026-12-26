@@ -19,20 +19,22 @@ next state at once.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
-from typing import Any, ClassVar, Literal, TypeAlias, TypeGuard, TypeVar, get_args
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias, TypeGuard, get_args
 
 from limn.platform.values import is_int, is_num
 
-Record: TypeAlias = Mapping[str, Any]
+if TYPE_CHECKING:
+    from limn.platform.text import FreeText
+
+# A pin, or a part of one, as stored: a JSON object whose fields may hold any JSON value.
+Record: TypeAlias = Mapping[str, object]
 # The name of a pin's state as the API and pins.md show it (GET /api/pins `state`, docs/handbook/api.md §검토 대기).
 StateName: TypeAlias = Literal["open", "review", "done"]
 # An actor as a pin records it (claimed_by, closed_by, confirmed_by, dropped_by): {login, name} as
 # lifecycle.signature() writes it, kept as stored so a field this version does not know survives.
-Signature: TypeAlias = Mapping[str, Any]
-# A lifted group's table: stored key -> (attribute name, does a stored value have the kind the attribute holds).
-Shapes: TypeAlias = Mapping[str, tuple[str, Callable[[object], bool]]]
+Signature: TypeAlias = Mapping[str, object]
 # kind_req: what a pin asks for - a fix (the default; every legacy pin is one) or an answer (docs/handbook/api.md §스레드).
 KindReq: TypeAlias = Literal["fix", "question"]
 KIND_REQS: tuple[KindReq, ...] = get_args(KindReq)
@@ -53,39 +55,82 @@ def is_thread_ev(v: object) -> TypeGuard[ThreadEv]:
     return isinstance(v, str) and v in THREAD_EVENTS
 
 
-def _is_text(value: object) -> bool:
-    """A string - how every *_at time and the close's reply and ref are stored."""
-    return isinstance(value, str)
+def is_object(value: object) -> TypeGuard[Record]:
+    """A JSON object of any fields - the stored form of an actor, an anchor, a changed range and a thread entry."""
+    # dict first: it is what JSON gives, and asking whether it is a Mapping costs several times as much.
+    return isinstance(value, (dict, Mapping))
 
 
-def _is_signature(value: object) -> bool:
-    """A JSON object - the stored form of an actor."""
-    return isinstance(value, Mapping)
+def is_list(value: object) -> TypeGuard[Sequence[object]]:
+    """A JSON list of any values."""
+    return isinstance(value, list)
 
 
-def _is_object(value: object) -> bool:
-    """A JSON object of any fields - how a line pin's anchor is stored (its shape is limn.pins.location.line_anchors')."""
-    return isinstance(value, Mapping)
-
-
-def _is_changes(value: object) -> bool:
-    """A list of JSON objects - the stored form of a close's changed ranges ([{file, lo, hi}])."""
-    return isinstance(value, list) and all(isinstance(change, Mapping) for change in value)
-
-
-def _is_texts(value: object) -> bool:
+def is_texts(value: object) -> TypeGuard[Sequence[str]]:
     """A list of strings - how mentions (logins) are stored, on a pin and on a thread entry."""
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    return is_list(value) and all(isinstance(item, str) for item in value)
 
 
-def _is_bool(value: object) -> bool:
-    """A JSON boolean - how stale is stored."""
-    return isinstance(value, bool)
-
-
-def _is_frac(value: object) -> TypeGuard[list[float]]:
+def is_frac(value: object) -> TypeGuard[Sequence[float]]:
     """Four JSON numbers in a list - how a region's frac ([x, y, w, h] as fractions of the page) is stored."""
-    return isinstance(value, list) and len(value) == 4 and all(is_num(x) for x in value)
+    return is_list(value) and len(value) == 4 and all(is_num(x) for x in value)
+
+
+# What a record holds under a key when that is of the kind asked for, as stored; None for a missing field and for one of
+# another kind, which its reader leaves among the kept fields.
+
+
+def _text(record: Record, key: str) -> str | None:
+    """A string - how every *_at time and the close's reply and ref are stored."""
+    value = record.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _integer(record: Record, key: str) -> int | None:
+    """A JSON integer."""
+    value = record.get(key)
+    return value if is_int(value) else None
+
+
+def _number(record: Record, key: str) -> float | None:
+    """A JSON number (an int stays an int)."""
+    value = record.get(key)
+    return value if is_num(value) else None
+
+
+def _flag(record: Record, key: str) -> bool | None:
+    """A JSON boolean - how stale is stored."""
+    value = record.get(key)
+    return value if isinstance(value, bool) else None
+
+
+def _object(record: Record, key: str) -> Record | None:
+    """A JSON object - the stored form of an actor, and of a line pin's anchor (its shape is
+    limn.pins.location.line_anchors')."""
+    value = record.get(key)
+    return value if is_object(value) else None
+
+
+def _texts(record: Record, key: str) -> Sequence[str] | None:
+    """A list of strings (is_texts)."""
+    value = record.get(key)
+    return value if is_texts(value) else None
+
+
+def _objects(record: Record, key: str) -> Sequence[Record] | None:
+    """A list of JSON objects - the stored form of a thread, and of a close's changed ranges ([{file, lo, hi}])."""
+    value = record.get(key)
+    return value if _is_objects(value) else None
+
+
+def _is_objects(value: object) -> TypeGuard[Sequence[Record]]:
+    """A list of JSON objects."""
+    return is_list(value) and all(is_object(item) for item in value)
+
+
+def _set(**fields: object) -> dict[str, object]:
+    """The stored fields of a lifted group: the ones that are set, in the order given."""
+    return {key: value for key, value in fields.items() if value is not None}
 
 
 @dataclass(frozen=True)
@@ -108,6 +153,22 @@ class Claim:
         return claim_unexpired(self.until, now)
 
 
+def _claim_of(record: Record) -> Claim | None:
+    """The claim record holds; None without a claimed_by object - then every claim field stays among the kept ones."""
+    by = _object(record, "claimed_by")
+    if by is None:
+        return None
+    start, until = _number(record, "claim_ts"), _number(record, "claim_until")
+    return Claim(by, _text(record, "claimed_at"), start, until, _number(record, "eta_ts"))
+
+
+def _claim_stored(claim: Claim) -> dict[str, object]:
+    """The claim back as stored fields, each part that is set."""
+    return _set(
+        claimed_by=claim.by, claimed_at=claim.at, claim_ts=claim.start, claim_until=claim.until, eta_ts=claim.eta
+    )
+
+
 # Twice the longest claim (claims/input.py CLAIM_TTL_MAX). A claim that would last longer was timed by a clock that ran
 # ahead and was set right since.
 CLAIM_REACH_S = 4 * 3600
@@ -121,15 +182,6 @@ def claim_unexpired(until: object, now: float) -> bool:
     return is_num(until) and until > now and (until <= now + CLAIM_REACH_S or until == math.inf)
 
 
-CLAIM_SHAPES: Shapes = {
-    "claimed_by": ("by", _is_signature),
-    "claimed_at": ("at", _is_text),
-    "claim_ts": ("start", is_num),
-    "claim_until": ("until", is_num),
-    "eta_ts": ("eta", is_num),
-}
-
-
 @dataclass(frozen=True)
 class Close:
     """How a closed pin was closed: done_at, closed_by, and what the closer left - close_reply, close_ref, changes.
@@ -140,20 +192,35 @@ class Close:
 
     at: str | None = None
     by: Signature | None = None
-    reply: str | None = None
+    reply: FreeText | None = None
     ref: str | None = None
     changes: Sequence[Record] | None = None
     changes_at: str | None = None
 
 
-CLOSE_SHAPES: Shapes = {
-    "done_at": ("at", _is_text),
-    "closed_by": ("by", _is_signature),
-    "close_reply": ("reply", _is_text),
-    "close_ref": ("ref", _is_text),
-    "changes": ("changes", _is_changes),
-    "changes_at": ("changes_at", _is_text),
-}
+def _close_of(record: Record) -> Close:
+    """What record holds of a close; a part that is missing or of another kind is None and stays among the kept
+    fields."""
+    return Close(
+        at=_text(record, "done_at"),
+        by=_object(record, "closed_by"),
+        reply=_text(record, "close_reply"),
+        ref=_text(record, "close_ref"),
+        changes=_objects(record, "changes"),
+        changes_at=_text(record, "changes_at"),
+    )
+
+
+def _close_stored(close: Close) -> dict[str, object]:
+    """The close back as stored fields, each part that is set."""
+    return _set(
+        done_at=close.at,
+        closed_by=close.by,
+        close_reply=close.reply,
+        close_ref=close.ref,
+        changes=close.changes,
+        changes_at=close.changes_at,
+    )
 
 
 @dataclass(frozen=True)
@@ -164,7 +231,15 @@ class Confirmation:
     at: str
 
 
-CONFIRMATION_SHAPES: Shapes = {"confirmed_by": ("by", _is_signature), "confirmed_at": ("at", _is_text)}
+def _confirmation_of(record: Record) -> Confirmation | None:
+    """The confirmation record holds, whole - confirmed_by an object and confirmed_at a string - or None."""
+    by, at = _object(record, "confirmed_by"), _text(record, "confirmed_at")
+    return None if by is None or at is None else Confirmation(by, at)
+
+
+def _confirmation_stored(confirmation: Confirmation) -> dict[str, object]:
+    """The confirmation back as stored fields."""
+    return {"confirmed_by": confirmation.by, "confirmed_at": confirmation.at}
 
 
 @dataclass(frozen=True)
@@ -176,44 +251,23 @@ class Dropped:
     by: Signature | None = None
 
 
-DROPPED_SHAPES: Shapes = {"dropped_at": ("at", _is_text), "dropped_by": ("by", _is_signature)}
-
-GroupT = TypeVar("GroupT", Claim, Close, Confirmation, Dropped)
-
-
-def _fitting(record: Record, shapes: Shapes) -> dict[str, Any]:
-    """The group's fields that record stores with the expected kind, under their stored keys, in table order."""
-    return {key: record[key] for key, (_, fits) in shapes.items() if key in record and fits(record[key])}
+def _dropped_of(record: Record) -> Dropped | None:
+    """The drop a Trash copy holds; None without a dropped_at string - then dropped_by stays among the kept fields."""
+    at = _text(record, "dropped_at")
+    return None if at is None else Dropped(at, _object(record, "dropped_by"))
 
 
-def _taken(record: Record, shapes: Shapes) -> dict[str, Any]:
-    """The group's fields that record stores with the expected kind, keyed by attribute name."""
-    return {shapes[key][0]: value for key, value in _fitting(record, shapes).items()}
+def _dropped_stored(dropped: Dropped) -> dict[str, object]:
+    """The drop back as stored fields, each part that is set."""
+    return _set(dropped_at=dropped.at, dropped_by=dropped.by)
 
 
-def _lift(record: Record, shapes: Shapes, group: type[GroupT], required: Sequence[str]) -> GroupT | None:
-    """The group's value from record; None when one of the `required` attributes is missing or of the wrong kind -
-    then none of the group's fields is lifted and all of them stay among the kept fields as stored."""
-    taken = _taken(record, shapes)
-    if any(attr not in taken for attr in required):
-        return None
-    return group(**taken)
-
-
-def _stored(value: object, shapes: Shapes) -> dict[str, Any]:
-    """A lifted group (a Claim, a Close, a PinCore ... or None) back as stored fields: each attribute of the table
-    that is set, under its stored key, in table order."""
-    if value is None:
-        return {}
-    return {key: getattr(value, attr) for key, (attr, _) in shapes.items() if getattr(value, attr) is not None}
-
-
-def _others(record: Record, lifted: Record) -> dict[str, Any]:
+def _others(record: Record, lifted: Record) -> dict[str, object]:
     """The record's fields that were not lifted, in stored order."""
     return {key: value for key, value in record.items() if key not in lifted}
 
 
-def _render(fields: Record, order: Sequence[str], lifted: Record) -> dict[str, Any]:
+def _render(fields: Record, order: Sequence[str], lifted: Record) -> dict[str, object]:
     """The stored record: every field in the place `order` gives it, the lifted ones from the state and the rest as
     kept. Fields `order` does not name (a state built in code rather than parsed) follow in fields-then-lifted order."""
     merged = {**fields, **lifted}
@@ -256,11 +310,11 @@ class ThreadEntry:
     id: int | None = None
     by: Signature | None = None
     at: str | None = None
-    text: str | None = None
+    text: FreeText | None = None
     ev: ThreadEv | None = None
     ref: str | None = None
     mentions: Sequence[str] | None = None
-    fields: Record = field(default_factory=dict)
+    fields: Record = field(default_factory=dict[str, object])
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
     # The entry as stored, put together once when it is made. Never handed out: record copies it.
     _written: Record = field(init=False, compare=False, repr=False)
@@ -269,7 +323,7 @@ class ThreadEntry:
 
     def __post_init__(self, _parsed: Record | None) -> None:
         """Reject a part held both lifted and kept (writing the entry back would have to pick one): a defect."""
-        stored = _stored(self, THREAD_ENTRY_SHAPES) if _parsed is None else _parsed
+        stored = self._lifted() if _parsed is None else _parsed
         twice = stored.keys() & self.fields.keys()
         if twice:
             raise ValueError("ThreadEntry lifts %s but also keeps it" % sorted(twice))
@@ -278,29 +332,22 @@ class ThreadEntry:
     @classmethod
     def from_record(cls, entry: Record) -> ThreadEntry:
         """The entry a stored thread object describes; never fails."""
-        taken = _fitting(entry, THREAD_ENTRY_SHAPES)  # each is stored under its attribute's name
-        return cls(**taken, fields=_others(entry, taken), order=tuple(entry), _parsed=taken)
+        ev = entry.get("ev")
+        id_, by, at, text = _integer(entry, "id"), _object(entry, "by"), _text(entry, "at"), _text(entry, "text")
+        mark, ref, mentions = ev if is_thread_ev(ev) else None, _text(entry, "ref"), _texts(entry, "mentions")
+        taken = _set(id=id_, by=by, at=at, text=text, ev=mark, ref=ref, mentions=mentions)
+        return cls(id_, by, at, text, mark, ref, mentions, _others(entry, taken), tuple(entry), taken)
+
+    def _lifted(self) -> dict[str, object]:
+        """The lifted parts as stored fields, each one that is set."""
+        return _set(
+            id=self.id, by=self.by, at=self.at, text=self.text, ev=self.ev, ref=self.ref, mentions=self.mentions
+        )
 
     @property
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The entry as stored: a new dict in stored field order."""
         return dict(self._written)
-
-
-THREAD_ENTRY_SHAPES: Shapes = {
-    "id": ("id", is_int),
-    "by": ("by", _is_signature),
-    "at": ("at", _is_text),
-    "text": ("text", _is_text),
-    "ev": ("ev", is_thread_ev),
-    "ref": ("ref", _is_text),
-    "mentions": ("mentions", _is_texts),
-}
-
-
-def _is_thread(value: object) -> TypeGuard[list[Record]]:
-    """A list of JSON objects - a stored thread whose entries can be lifted one by one."""
-    return isinstance(value, list) and all(isinstance(entry, Mapping) for entry in value)
 
 
 @dataclass(frozen=True)
@@ -336,17 +383,13 @@ def _place_of(record: Record) -> PinPlace | None:
     (is_region_pin) with an integer page and a four-number frac; a LineSpan when it is not and has a non-empty file
     string and integer lo and hi. None otherwise - then every one of those fields stays among the kept ones."""
     if is_region_pin(record):
-        page, frac = record.get("page"), record.get("frac")
-        if is_int(page) and _is_frac(frac):
-            return Region(record["pdf"], page, frac)
-        return None
-    file, lo, hi = record.get("file"), record.get("lo"), record.get("hi")
-    if isinstance(file, str) and file and is_int(lo) and is_int(hi):
-        return LineSpan(file, lo, hi)
-    return None
+        pdf, page, frac = _text(record, "pdf"), _integer(record, "page"), record.get("frac")
+        return Region(pdf, page, frac) if pdf and page is not None and is_frac(frac) else None
+    file, lo, hi = _text(record, "file"), _integer(record, "lo"), _integer(record, "hi")
+    return LineSpan(file, lo, hi) if file and lo is not None and hi is not None else None
 
 
-def _place_stored(place: PinPlace | None) -> dict[str, Any]:
+def _place_stored(place: PinPlace | None) -> dict[str, object]:
     """A lifted place back as its stored fields."""
     match place:
         case LineSpan():
@@ -379,7 +422,7 @@ class PinCore:
     id: int | None = None
     doc: str | None = None
     place: PinPlace | None = None
-    note: str | None = None
+    note: FreeText | None = None
     at: str | None = None
     author: Signature | None = None
     rev: int | None = None
@@ -418,12 +461,41 @@ class PinCore:
     def from_record(cls, record: Record) -> PinCore:
         """The shared fields a stored record holds with their kind; never fails. A Region place takes the record's
         page and frac, so the core lifts them only for another place."""
-        thread = record.get("thread")
-        place = _place_of(record)
+        thread, place = _objects(record, "thread"), _place_of(record)
+        kind_req, frac = record.get("kind_req"), record.get("frac")
+        on_region = isinstance(place, Region)
         return cls(
+            id=_integer(record, "id"),
+            doc=_text(record, "doc"),
             place=place,
-            thread=tuple(ThreadEntry.from_record(entry) for entry in thread) if _is_thread(thread) else None,
-            **_taken(record, REGION_CORE_SHAPES if isinstance(place, Region) else CORE_SHAPES),
+            note=_text(record, "note"),
+            at=_text(record, "at"),
+            author=_object(record, "author"),
+            rev=_integer(record, "rev"),
+            kind_req=kind_req if is_kind_req(kind_req) else None,
+            assignee=_text(record, "assignee"),
+            mentions=_texts(record, "mentions"),
+            thread=None if thread is None else tuple(ThreadEntry.from_record(entry) for entry in thread),
+            anchor=_object(record, "anchor"),
+            synced_at=_number(record, "synced_at"),
+            stale=_flag(record, "stale"),
+            sync=_text(record, "sync"),
+            name=_text(record, "name"),
+            kind=_text(record, "kind"),
+            scope=_text(record, "scope"),
+            via=_text(record, "via"),
+            score=_number(record, "score"),
+            fill=_number(record, "fill"),
+            rival=_flag(record, "rival"),
+            raw_lo=_integer(record, "raw_lo"),
+            raw_hi=_integer(record, "raw_hi"),
+            page=None if on_region else _integer(record, "page"),
+            frac=frac if not on_region and is_frac(frac) else None,
+            pdf_build=_text(record, "pdf_build"),
+            frac_build=_text(record, "frac_build"),
+            file_rel=_text(record, "file_rel"),
+            edited_at=_text(record, "edited_at"),
+            edited_by=_object(record, "edited_by"),
         )
 
     @property
@@ -434,49 +506,49 @@ class PinCore:
             raise ValueError("a pin without an id has no identity")
         return self.id
 
-    def stored(self) -> dict[str, Any]:
-        """The core back as stored fields, each one that is set: the table's in table order, then the place, then the
-        thread with every entry written back as stored."""
-        out = {**_stored(self, CORE_SHAPES), **_place_stored(self.place)}
+    @property
+    def author_login(self) -> str | None:
+        """The login of the pin's author, whom its notices go to; None for a pin without a recorded one."""
+        return None if self.author is None else _text(self.author, "login")
+
+    def stored(self) -> dict[str, object]:
+        """The core back as stored fields, each one that is set: the plain ones, then the place, then the thread with
+        every entry written back as stored."""
+        out = _set(
+            id=self.id,
+            doc=self.doc,
+            note=self.note,
+            at=self.at,
+            author=self.author,
+            rev=self.rev,
+            kind_req=self.kind_req,
+            assignee=self.assignee,
+            mentions=self.mentions,
+            anchor=self.anchor,
+            synced_at=self.synced_at,
+            stale=self.stale,
+            sync=self.sync,
+            name=self.name,
+            kind=self.kind,
+            scope=self.scope,
+            via=self.via,
+            score=self.score,
+            fill=self.fill,
+            rival=self.rival,
+            raw_lo=self.raw_lo,
+            raw_hi=self.raw_hi,
+            page=self.page,
+            frac=self.frac,
+            pdf_build=self.pdf_build,
+            frac_build=self.frac_build,
+            file_rel=self.file_rel,
+            edited_at=self.edited_at,
+            edited_by=self.edited_by,
+        )
+        out.update(_place_stored(self.place))
         if self.thread is not None:
             out["thread"] = [entry.record for entry in self.thread]
         return out
-
-
-# The core's plain fields (place and thread have their own rules in PinCore).
-CORE_SHAPES: Shapes = {
-    "id": ("id", is_int),
-    "doc": ("doc", _is_text),
-    "note": ("note", _is_text),
-    "at": ("at", _is_text),
-    "author": ("author", _is_signature),
-    "rev": ("rev", is_int),
-    "kind_req": ("kind_req", is_kind_req),
-    "assignee": ("assignee", _is_text),
-    "mentions": ("mentions", _is_texts),
-    "anchor": ("anchor", _is_object),
-    "synced_at": ("synced_at", is_num),
-    "stale": ("stale", _is_bool),
-    "sync": ("sync", _is_text),
-    "name": ("name", _is_text),
-    "kind": ("kind", _is_text),
-    "scope": ("scope", _is_text),
-    "via": ("via", _is_text),
-    "score": ("score", is_num),
-    "fill": ("fill", is_num),
-    "rival": ("rival", _is_bool),
-    "raw_lo": ("raw_lo", is_int),
-    "raw_hi": ("raw_hi", is_int),
-    "page": ("page", is_int),
-    "frac": ("frac", _is_frac),
-    "pdf_build": ("pdf_build", _is_text),
-    "frac_build": ("frac_build", _is_text),
-    "file_rel": ("file_rel", _is_text),
-    "edited_at": ("edited_at", _is_text),
-    "edited_by": ("edited_by", _is_signature),
-}
-# A region pin's page and frac are its place (Region), so its core lifts every other plain field.
-REGION_CORE_SHAPES: Shapes = {key: shape for key, shape in CORE_SHAPES.items() if key not in ("page", "frac")}
 
 
 @dataclass(frozen=True)
@@ -503,20 +575,20 @@ class OpenPin:
         _check(self, self.fields, stored)
         object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
-    def _lifted(self) -> dict[str, Any]:
+    def _lifted(self) -> dict[str, object]:
         """The core and the claim as stored fields."""
-        return {**self.core.stored(), **_stored(self.claim, CLAIM_SHAPES)}
+        return {**self.core.stored(), **(_claim_stored(self.claim) if self.claim else {})}
 
     @classmethod
     def from_record(cls, record: Record) -> OpenPin:
         """The open pin a stored record describes; ValueError if its done says it is closed."""
         core = PinCore.from_record(record)
-        claim = _lift(record, CLAIM_SHAPES, Claim, required=("by",))
-        lifted = {**core.stored(), **_stored(claim, CLAIM_SHAPES)}
+        claim = _claim_of(record)
+        lifted = {**core.stored(), **(_claim_stored(claim) if claim else {})}
         return cls(core, claim, _others(record, lifted), tuple(record), lifted)
 
     @property
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The pin as stored: a new dict in stored field order, the core and the claim written back where they were."""
         return _copied(self._written, self.core)
 
@@ -542,20 +614,20 @@ class ReviewPin:
         _check(self, self.fields, stored)
         object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
-    def _lifted(self) -> dict[str, Any]:
+    def _lifted(self) -> dict[str, object]:
         """The core and the close as stored fields."""
-        return {**self.core.stored(), **_stored(self.close, CLOSE_SHAPES)}
+        return {**self.core.stored(), **_close_stored(self.close)}
 
     @classmethod
     def from_record(cls, record: Record) -> ReviewPin:
         """The pin awaiting review a stored record describes; ValueError unless done and review are true."""
         core = PinCore.from_record(record)
-        close = Close(**_taken(record, CLOSE_SHAPES))
-        lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES)}
+        close = _close_of(record)
+        lifted = {**core.stored(), **_close_stored(close)}
         return cls(core, close, _others(record, lifted), tuple(record), lifted)
 
     @property
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The pin as stored: a new dict in stored field order, the core and the close written back where they were."""
         return _copied(self._written, self.core)
 
@@ -582,12 +654,12 @@ class DonePin:
         _check(self, self.fields, stored)
         object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
-    def _lifted(self) -> dict[str, Any]:
+    def _lifted(self) -> dict[str, object]:
         """The core, the close and the confirmation as stored fields."""
         return {
             **self.core.stored(),
-            **_stored(self.close, CLOSE_SHAPES),
-            **_stored(self.confirmation, CONFIRMATION_SHAPES),
+            **_close_stored(self.close),
+            **(_confirmation_stored(self.confirmation) if self.confirmation else {}),
         }
 
     @classmethod
@@ -595,13 +667,17 @@ class DonePin:
         """The done pin a stored record describes; ValueError unless done is set and review is not true. A
         confirmation is lifted only whole - confirmed_by an object and confirmed_at a string."""
         core = PinCore.from_record(record)
-        close = Close(**_taken(record, CLOSE_SHAPES))
-        confirmation = _lift(record, CONFIRMATION_SHAPES, Confirmation, required=("by", "at"))
-        lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES), **_stored(confirmation, CONFIRMATION_SHAPES)}
+        close = _close_of(record)
+        confirmation = _confirmation_of(record)
+        lifted = {
+            **core.stored(),
+            **_close_stored(close),
+            **(_confirmation_stored(confirmation) if confirmation else {}),
+        }
         return cls(core, close, confirmation, _others(record, lifted), tuple(record), lifted)
 
     @property
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The pin as stored: a new dict in stored field order, the core, close and confirmation written back where
         they were."""
         return _copied(self._written, self.core)
@@ -641,20 +717,24 @@ class TrashedPin:
 
     def __post_init__(self) -> None:
         """Reject a drop field that the pin also holds."""
-        twice = _stored(self.dropped, DROPPED_SHAPES).keys() & self.pin.record.keys()
+        twice = self._drop().keys() & self.pin.record.keys()
         if twice:
             raise ValueError("TrashedPin lifts %s but the pin also keeps it" % sorted(twice))
 
     @classmethod
     def from_record(cls, record: Record) -> TrashedPin:
         """The Trash copy a stored entry describes: the drop lifted, the rest parsed as the pin it was."""
-        dropped = _lift(record, DROPPED_SHAPES, Dropped, required=("at",))
-        return cls(parse_pin(_others(record, _stored(dropped, DROPPED_SHAPES))), dropped, tuple(record))
+        dropped = _dropped_of(record)
+        return cls(parse_pin(_others(record, _dropped_stored(dropped) if dropped else {})), dropped, tuple(record))
+
+    def _drop(self) -> dict[str, object]:
+        """The drop as stored fields."""
+        return _dropped_stored(self.dropped) if self.dropped else {}
 
     @property
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The entry as stored: a new dict in stored field order, the drop written back where it was."""
-        return _render(self.pin.record, self.order, _stored(self.dropped, DROPPED_SHAPES))
+        return _render(self.pin.record, self.order, self._drop())
 
 
 @dataclass(frozen=True)
@@ -681,12 +761,7 @@ def is_region_pin(record: object) -> bool:
     """Is this a pin on a view-only PDF document - no file, but a pdf path? Told purely by the record's shape: even if the
     current configuration no longer has that document, the record is not broken (treating it as broken would delete
     the pin on the next write)."""
-    return (
-        isinstance(record, dict)
-        and record.get("file") is None
-        and isinstance(record.get("pdf"), str)
-        and bool(record["pdf"])
-    )
+    return is_object(record) and record.get("file") is None and bool(_text(record, "pdf"))
 
 
 @dataclass(frozen=True)

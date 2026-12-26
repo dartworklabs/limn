@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from limn.web.errors import InputRejected
 
@@ -14,7 +13,7 @@ class ClearConfirmed:
     """A POST /api/clear body that carries the confirmation phrase (CLEAR_CONFIRM)."""
 
 
-def parse_clear(d: Mapping[str, Any]) -> ClearConfirmed | InputRejected:
+def parse_clear(d: Mapping[str, object]) -> ClearConfirmed | InputRejected:
     """A POST /api/clear body: its confirm must be exactly CLEAR_CONFIRM, else 400 confirm_required naming the phrase
     and the archive left behind. Any other field is ignored."""
     if d.get("confirm") != CLEAR_CONFIRM:

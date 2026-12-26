@@ -1,21 +1,11 @@
 """Immutable pin facts exposed to the revisions capability."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, NamedTuple, TypeAlias, TypedDict, TypeGuard
+from typing import NamedTuple
 
 from limn.pins.location.line_anchors import anchor_offset
+from limn.pins.model import Record, is_list, is_object
 from limn.platform.values import is_int
-
-Record: TypeAlias = Mapping[str, Any]
-
-
-class ChangeRecord(TypedDict):
-    """One stored changed range attached to a closed pin."""
-
-    file: str
-    lo: int
-    hi: int
 
 
 class RevisionAnchor(NamedTuple):
@@ -56,51 +46,47 @@ def revision_pin(
 ) -> RevisionPin:
     """Project one accepted pin record for attribution against ``head``."""
     stored = record.get("anchor")
-    raw_anchor: Record = stored if isinstance(stored, dict) else {}
-    anchor_head = raw_anchor.get("head")
-    anchor_tail = raw_anchor.get("tail")
+    raw_anchor: Record = stored if is_object(stored) else {}
+    head, tail = raw_anchor.get("head"), raw_anchor.get("tail")
     anchor = (
         RevisionAnchor(
-            anchor_head,
-            anchor_tail if isinstance(anchor_tail, str) else "",
+            head,
+            tail if isinstance(tail, str) else "",
             anchor_offset(raw_anchor.get("head_off")),
             anchor_offset(raw_anchor.get("tail_off")),
         )
-        if isinstance(anchor_head, str) and anchor_head
+        if isinstance(head, str) and head
         else None
     )
-    lo, hi = record.get("lo"), record.get("hi")
-    changes = (
-        tuple(
-            RevisionChange(change["file"], change["lo"], change["hi"])
-            for change in record.get("changes") or []
-            if _valid_change(change)
-        )
-        if record.get("changes_at") == record.get("done_at")
-        else ()
-    )
+    pid, lo, hi, close_ref = record["id"], record.get("lo"), record.get("hi"), record.get("close_ref")
+    if not is_int(pid):
+        raise ValueError("a pin without an id has no projection")
+    recorded = _changes_of(record.get("changes")) if record.get("changes_at") == record.get("done_at") else ()
     return RevisionPin(
-        id=int(record["id"]),
+        id=pid,
         relative_path=relative_path,
         lo=lo if is_int(lo) else None,
         hi=hi if is_int(hi) else None,
         stale=bool(record.get("stale")),
         anchor=anchor,
-        changes=changes,
-        close_ref=record.get("close_ref") if isinstance(record.get("close_ref"), str) else None,
+        changes=tuple(change for change in recorded if change is not None),
+        close_ref=close_ref if isinstance(close_ref, str) else None,
     )
 
 
-def _valid_change(value: object) -> TypeGuard[ChangeRecord]:
-    """Recognize the stored fields required by revision attribution."""
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("file"), str)
-        and is_int(value.get("lo"))
-        and is_int(value.get("hi"))
-    )
+def _changes_of(value: object) -> tuple[RevisionChange | None, ...]:
+    """The changed ranges a stored changes list records, None in place of one of another shape; () for no list."""
+    return tuple(_change_of(change) for change in value) if is_list(value) else ()
+
+
+def _change_of(value: object) -> RevisionChange | None:
+    """One stored changed range {file, lo, hi}, or None for another shape."""
+    if not is_object(value):
+        return None
+    file, lo, hi = value.get("file"), value.get("lo"), value.get("hi")
+    return RevisionChange(file, lo, hi) if isinstance(file, str) and is_int(lo) and is_int(hi) else None
 
 
 def valid_changes(value: object) -> bool:
     """Return whether a stored changes value is a list of valid ranges."""
-    return isinstance(value, list) and all(_valid_change(change) for change in value)
+    return is_list(value) and None not in _changes_of(value)

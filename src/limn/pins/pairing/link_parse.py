@@ -105,8 +105,12 @@ def link_value(file: LinkFile, key: PairKey) -> LinkValue:
 
 
 def _dump(obj: Mapping[str, object]) -> bytes:
-    """obj as the file's bytes: one line of JSON (non-ASCII kept) ending in a newline."""
-    return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    """obj as the file's bytes: one line of JSON ending in a newline, non-ASCII kept - unless a text of it is no
+    Unicode (half a surrogate pair, which a JSON escape may name), when every such character is an escape."""
+    try:
+        return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        return (json.dumps(obj) + "\n").encode("ascii")
 
 
 def next_bytes(
