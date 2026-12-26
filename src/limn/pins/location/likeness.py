@@ -6,8 +6,8 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import final
 
-from limn.pins.location.script_words import script_pieces, script_words
 from limn.pins.location.words_rules import CUT_LEAST, CUT_WORDS
+from limn.platform.script_words import script_pieces, script_words
 from limn.platform.tex_code import OPTION
 
 #

@@ -9,8 +9,6 @@ pattern, and a word would fall to pieces at each.
 import re
 import unicodedata
 
-from limn.pins.location.tex_words import TOKEN_RE
-
 _LATIN = "A-Za-z\u00c0-\u024f\u1e00-\u1eff"
 _INDIC = "\u0900-\u0dff"  # a word loses its vowels with its marks
 _UNSPACED = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
@@ -19,6 +17,7 @@ _UNSPACED = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u
 _OTHER = re.compile(
     "[\u00c0-\u024f\u0300-\u1eff\u2c00-\u2fff\u3005-\u30ff\u3400-\ua8df\uf900-\ufdff\ufe20-\ufe2f\ufe70-\ufefc\U00010000-\U0003ffff]"
 )
+_PLAIN_WORD = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
 _WORD = re.compile(
     f"[가-힣]{{2,}}|[{_LATIN}]{{4,}}|\\d+\\.\\d+|[{_INDIC}]{{2,}}|[^\\W\\d_{_LATIN}가-힣{_INDIC}{_UNSPACED}]{{3,}}"
 )
@@ -34,13 +33,14 @@ def _unmarked(text: str) -> str:
 
 def script_words(text: str) -> set[str]:
     """The words of text that say something of it: Hangul of two syllables or more, Latin words of four letters or more,
-    decimal numbers (TOKEN_RE), words of another alphabet of three letters or more (two in the scripts of India, whose
+    decimal numbers, words of another alphabet of three letters or more (two in the scripts of India, whose
     vowels are marks), and each two neighbouring letters of a script that is written without spaces."""
     if _OTHER.search(text) is None:
-        return set(TOKEN_RE.findall(text))
+        return set(_PLAIN_WORD.findall(text))
     text = _unmarked(text)
     words = set(_WORD.findall(text))
-    for run in _RUN.findall(text):
+    runs: list[str] = _RUN.findall(text)
+    for run in runs:
         words.update(run[at : at + 2] for at in range(len(run) - 1))
     return words
 

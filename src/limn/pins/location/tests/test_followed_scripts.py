@@ -1,17 +1,14 @@
-"""What two versions of a line are compared by in any script (limn.pins.location.script_words), and that a pin follows its
-text in each of them through an edit.
+"""A pin follows its text through an edit in any script (limn.pins.location.anchor_resync, by the words of
+limn.platform.script_words).
 
-Run: uv run pytest -q src/limn/pins/location/tests/test_script_words.py
+Run: uv run pytest -q src/limn/pins/location/tests/test_followed_scripts.py
 """
-
-import unicodedata
 
 import pytest
 
 from limn.pins.location.anchor_resync import resync
 from limn.pins.location.line_anchors import anchor_of
 from limn.pins.location.line_diff import Previous
-from limn.pins.location.script_words import script_pieces, script_words
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import OpenPin
 
@@ -90,28 +87,3 @@ def test_a_pin_whose_sentence_gave_way_to_another_is_lost(script):
     """Another sentence of the same script says other words."""
     pinned, _, first, other = SENTENCES[script]
     assert followed([first, "", pinned, "", "End."], [first, "", other, "", "End."], 3, seen=True) is None
-
-
-@pytest.mark.parametrize(
-    ("text", "words"),
-    [
-        ("Heat pumps move 3.50 of the heat", {"Heat", "pumps", "move", "3.50", "heat"}),
-        ("열펌프는 열을 옮긴다", {"열펌프는", "열을", "옮긴다"}),
-        ("données mesurées", {"données", "mesurées"}),
-        ("тепло из дома", {"тепло", "дома"}),
-        ("热泵把热", {"热泵", "泵把", "把热"}),
-        ("ความร้อน", {"คว", "วา", "าม", "มร", "รอ", "อน"}),
-        ("קִיר הַבִּנְיָן", {"קיר", "הבנין"}),
-    ],
-    ids=["English", "Korean", "French", "Russian", "Chinese", "Thai", "Hebrew with its vowels"],
-)
-def test_the_words_of_a_line(text, words):
-    """Letters alone, whatever is written around them, and typed in one sign or in two."""
-    assert script_words(text) == words
-    assert script_words(unicodedata.normalize("NFD", text)) == words
-
-
-def test_the_pieces_of_a_line_are_its_words_in_order_or_its_letters():
-    """A short word counts here, and a sentence without spaces is as many pieces as it has letters."""
-    assert script_pieces("in 3.5 of a дом") == ["in", "3.5", "of", "a", "дом"]
-    assert script_pieces("热泵 2 台") == ["热", "泵", "2", "台"]
