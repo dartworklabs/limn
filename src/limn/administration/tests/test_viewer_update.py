@@ -17,7 +17,7 @@ def account(tmp_path, monkeypatch):
     monkeypatch.setenv("LIMN_USER_UNIT_DIR", str(tmp_path / "units"))
     monkeypatch.setattr(service, "systemctl", lambda *args: "enabled")
     monkeypatch.setattr(service, "reload_units", lambda: None)
-    monkeypatch.setattr(service, "running_fleet", lambda: {"paper": os.getpid()})
+    monkeypatch.setattr(service, "running_fleet", lambda **_options: {"paper": os.getpid()})
     monkeypatch.setattr(service, "release_commit", lambda *args: "a" * 40)
     state = state_dir()
     private_dir(state)
@@ -34,6 +34,14 @@ def test_one_approval_binds_the_fleet_release_and_issuer(account, monkeypatch):
     assert not service.grant_for(state, "tailscale", "alice")
     request = service.propose(state, grant, "1.0.0", "1.1.0", Path("/unused"))
     calls = []
+    asked = []
+
+    def running_fleet(once=False):
+        """The fleet, and whether the query is given up at the first lost connection."""
+        asked.append(once)
+        return {"paper": os.getpid()}
+
+    monkeypatch.setattr(service, "running_fleet", running_fleet)
     monkeypatch.setattr(service, "write_runner", lambda state: None)
 
     def run_update(state, tools, version, approval):
@@ -42,7 +50,9 @@ def test_one_approval_binds_the_fleet_release_and_issuer(account, monkeypatch):
 
     monkeypatch.setattr(service, "run_update", run_update)
     service.submit(state, request, 0)
+    assert asked == [True]  # the dialog waits for this answer
     service.execute(state, tools, "1.0.0")
+    assert asked == [True, False, False]  # nobody waits for the installation, which asks again
     assert calls == [("1.1.0", "a" * 40, {"paper": os.getpid()})]
     assert service.outcome(state, grant, Path("/unused"))["status"] == "updated"
     service.execute(state, tools, "1.0.0")
@@ -61,7 +71,7 @@ def test_never_install_a_changed_approval(account, monkeypatch, problem):
     if problem == "release":
         monkeypatch.setattr(service, "release_commit", lambda *args: "b" * 40)
     if problem == "process":
-        monkeypatch.setattr(service, "running_fleet", lambda: {"paper": 1})
+        monkeypatch.setattr(service, "running_fleet", lambda **_options: {"paper": 1})
     if problem == "expired":
         monkeypatch.setattr(service.time, "time", lambda: request.expires + 1)
     if problem == "quarantined":
