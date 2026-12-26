@@ -377,6 +377,21 @@ def test_unknown_document_does_not_record_the_person(request_context):
     assert ps.APP.C.people_file.read_bytes() == before
 
 
+def test_a_write_to_a_pin_by_its_number_reads_no_document_key(request_context):
+    """The pin says its own document, so ?doc= changes nothing on such a path, whatever key it names; a read names its
+    document like every other read."""
+    from helpers_access import BOB
+
+    add = {"file": "main.tex", "lo": 1, "hi": 1, "note": "shorten"}
+    code, made = request_context.call("POST", "/api/pin", add, BOB)
+    assert code == 200, made
+    path = "/api/pins/%d" % made["id"]
+    code, body = request_context.call("POST", path + "/reply?doc=unknown", {"text": "on it"}, BOB)
+    assert (code, body["pin"]["doc"]) == (200, "main")
+    code, body = request_context.call("GET", path + "?doc=unknown", None, BOB)
+    assert (code, body["reason"]) == (404, "unknown_doc")
+
+
 def undeclared_posts(bundle):
     """The POST entry points of a route bundle that the access table does not declare as an operation.
 
