@@ -14,7 +14,7 @@ from limn.administration import update_trial_service as trial
 from limn.administration.older_version_service import FIRST_SERVED
 
 SERVER = """
-import http.server, sys, time
+import http.server, socketserver, sys, time
 if sys.argv[1] == "version":
     {version}
     print("limn 9.9.9"); sys.exit()
@@ -25,7 +25,8 @@ class Answer(http.server.BaseHTTPRequestHandler):
         body = {body!r}
         self.send_response({status}); self.send_header("Content-Length", str(len(body))); self.end_headers()
         self.wfile.write(body)
-http.server.HTTPServer(("127.0.0.1", port), Answer).serve_forever()
+# Not HTTPServer, which looks up the address's name before it listens: on macOS that can take longer than the trial.
+socketserver.TCPServer(("127.0.0.1", port), Answer).serve_forever()
 """
 
 
