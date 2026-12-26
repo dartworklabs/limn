@@ -169,10 +169,33 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     last build's LaTeX byproducts and PDF, so latexmk runs warm, and a committed PDF of the same name never lands on the
     build's. Uses rsync -a --checksum --delete when it is installed (keep as anchored excludes; --checksum because a
     same-size edit within the second of the last copy passes rsync's size-and-mtime check, and the copy - now kept
-    between builds - would keep the old text), otherwise rebuilds dest as a fresh tree copy around the kept files. Raises ManuscriptCopyError when the copy cannot be trusted: rsync exits non-zero
-    (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, or the copy hits
-    an OS error. The caller must not compile dest after that.
+    between builds - would keep the old text), otherwise rebuilds dest as a fresh tree copy around the kept files.
+
+    Files that vanish while they are copied - an editor saving, a person's own git tidying .git up - are no failure of
+    the copy: it is made again, COPY_ATTEMPTS times at most, and then has what took their place. When files of .git
+    still vanish at the last one, the manuscript itself is whole and the copy stands.
+
+    Raises ManuscriptCopyError when the copy cannot be trusted: rsync exits non-zero for another reason
+    (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, the copy hits
+    an OS error, or files of the manuscript go on vanishing. The caller must not compile dest after that.
     """
+    gone = _copy_once(src, dest, state, keep)
+    for _ in range(COPY_ATTEMPTS - 1):
+        if not gone:
+            return
+        gone = _copy_once(src, dest, state, keep)
+    lost = [name for name in gone if ".git" not in PurePosixPath(name).parts]
+    if lost:
+        raise ManuscriptCopyError("files kept vanishing while they were copied: %s" % ", ".join(lost[:3]))
+
+
+COPY_ATTEMPTS = 3
+RSYNC_VANISHED = 24  # rsync's exit status when all that went wrong is that files it had listed were gone
+
+
+def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
+    """One pass of copy_manuscript: the files, below src, that were listed and gone when their turn came. The rest of
+    the copy is whole then, and what src no longer has is out of dest."""
     rs = shutil.which("rsync")
     held = state_in_source(src, state)
     try:
@@ -194,15 +217,51 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
                 timeout=300,
                 check=False,
             )
+            if r.returncode == RSYNC_VANISHED:
+                return _vanished(r.stderr, src)
             if r.returncode != 0:
                 last = (r.stderr.strip().splitlines() or ["(no message)"])[-1]
                 raise ManuscriptCopyError("rsync exit %d: %s" % (r.returncode, last))
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
-            shutil.copytree(src, dest, ignore=_copy_ignore(src, state, frozenset(keep)), dirs_exist_ok=True)
+            try:
+                shutil.copytree(src, dest, ignore=_copy_ignore(src, state, frozenset(keep)), dirs_exist_ok=True)
+            except shutil.Error as e:
+                gone = _gone_from(e.args, src)
+                if gone is None:
+                    raise
+                return gone
+        return []
     except (subprocess.TimeoutExpired, OSError) as e:
         raise ManuscriptCopyError(str(e)) from e
+
+
+def _vanished(said: str, src: Path) -> list[str]:
+    """The files below src that rsync said had vanished, or its last words when it named none. rsync writes the letters
+    of a path its locale cannot print as numbers, so src is taken off by its number of folders."""
+    names = [line.split('"')[1] for line in said.splitlines() if ' has vanished: "' in line]
+    below = ["/".join(PurePosixPath(name).parts[len(src.parts) :]) for name in names]
+    return below or [(said.strip().splitlines() or ["(no message)"])[-1]]
+
+
+def _gone_from(failed: tuple[object, ...], src: Path) -> list[str] | None:
+    """The files and folders below src that copytree listed and did not find when their turn came, from what its
+    shutil.Error is made of (its args): a list of (source, target, reason). None when anything else went wrong as well - a link that
+    leads nowhere fails with the same reason, and is there."""
+    gone: list[str] = []
+    match failed:
+        case (rows,) if source_parse.is_list(rows):
+            pass
+        case tuple():
+            return None
+    for row in rows:
+        match row:
+            case (str() as name, str(), str() as why) if why.startswith("[Errno 2]") and not os.path.islink(name):
+                gone.append(os.path.relpath(name, src))
+            case object():
+                return None
+    return gone
 
 
 def _clear_except(folder: Path, rel: tuple[str, ...], keep: frozenset[str]) -> None:

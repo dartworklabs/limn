@@ -290,6 +290,14 @@ def kill_quietly(pid: int) -> None:
         os.kill(pid, 9)
 
 
+def comes(path: Path, within: float = 10.0) -> bool:
+    """Whether path is there within so many seconds."""
+    deadline = time.monotonic() + within
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return path.exists()
+
+
 class GitOutcome(unittest.TestCase):
     """The tuple adapter preserves process output and normalizes execution failures."""
 
@@ -335,6 +343,24 @@ class GitOutcome(unittest.TestCase):
             pid = int(pidfile.read_text())
             self.addCleanup(kill_quietly, pid)
             self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
+
+    def test_a_git_that_writes_gets_to_its_end_when_limn_is_killed(self):
+        """A merge says how far it is. With a SIGKILL of Limn nobody reads that any more, and a git that died of it would
+        leave new files under the old commit; a git that only reads has nothing to finish."""
+        code = (
+            "import sys; from limn.platform.git import run_git;"
+            "run_git(['-c', 'alias.write=!touch began; while [ ! -e go ]; do sleep 0.02; done;"
+            " echo said; echo said >&2; touch done', 'write'], sys.argv[1], 30)"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            limn = subprocess.Popen([sys.executable, "-c", code, directory])
+            self.addCleanup(limn.wait)
+            self.addCleanup(limn.kill)
+            self.assertTrue(comes(Path(directory) / "began"), "git did not start")
+            limn.kill()
+            limn.wait()
+            (Path(directory) / "go").touch()
+            self.assertTrue(comes(Path(directory) / "done"), "git died of what it had to say")
 
     def test_a_long_git_answers_its_status_and_ends_when_told_to_or_out_of_time(self):
         """git_until gives git's exit status. A git still at work when stop is set, when its time is up, or when it has

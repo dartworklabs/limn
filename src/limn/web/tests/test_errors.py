@@ -151,15 +151,15 @@ class EveryErrorHasAReason(unittest.TestCase):
 
     def test_every_http_error_names_a_reason_code(self):
         """Each HTTPError(...) passes reason=, a snake_case literal (or a conditional of two) - except where it passes
-        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS) and
-        the answers to an InputRejected."""
+        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS),
+        revision_refused for a history git did not list (UNREAD_REASONS) and the answers to an InputRejected."""
         missing = []
         for name, tree in parsed():
             for line, reason in http_error_calls(tree):
                 if (isinstance(reason, ast.Name) and reason.id == "reason") or (
                     isinstance(reason, ast.Attribute) and reason.attr == "reason"
                 ):
-                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS or InputRejected.reason
+                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS, UNREAD_REASONS or InputRejected.reason
                 codes = _codes(reason)
                 if not codes or not all(CODE.fullmatch(c) for c in codes):
                     missing.append("%s:%d" % (name, line))

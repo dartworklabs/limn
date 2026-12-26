@@ -33,6 +33,7 @@ itself: read_git(), or read_only=True on run_git() and git_env().
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -40,6 +41,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 from limn.platform.effects import is_reading
 from limn.platform.process import end_group, ends_with_limn
@@ -127,34 +129,49 @@ def run_git(
     An isolated operation can supply its own base environ instead of inheriting os.environ. Both pass through git_env
     before launch, including its read-scope restrictions.
 
+    What a git that may write prints goes to files, not to pipes: a merge that takes seconds says how far it is, and
+    when Limn is killed meanwhile a pipe without a reader would end it with the new files under the old commit. It gets to
+    its end alone. A git that only reads (read_only, or in a read scope) has pipes, and ends with Limn.
+
     Both outputs are read as UTF-8 whatever the locale, and bytes that are not (a commit message an importer stored in
     another encoding) never raise: each reads as U+FFFD, so the text can go into an answer. read_only gives git the
     read-only environment outside a read scope too (git_env) and keeps such a byte as a surrogate escape, and a CR as
     it is, instead: its callers name files by what they read and count lines as git does. Elsewhere CRLF and a lone CR
     read as LF."""
     command = git_command(args)
-    process = subprocess.Popen(
-        command,
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=git_env(environ=environ, extra=extra_env, read_only=read_only),
-        start_new_session=True,
-    )
-    try:
-        out, err = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        end_group(process)
-        raise subprocess.TimeoutExpired(command, timeout) from None
-    except BaseException:
-        end_group(process)
-        raise
+    with contextlib.ExitStack() as opened:
+        files = [] if read_only or is_reading() else [opened.enter_context(tempfile.TemporaryFile()) for _ in range(2)]
+        stdout, stderr = files or (subprocess.PIPE, subprocess.PIPE)
+        process = subprocess.Popen(
+            command,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            env=git_env(environ=environ, extra=extra_env, read_only=read_only),
+            start_new_session=True,
+        )
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            end_group(process)
+            raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException:
+            end_group(process)
+            raise
+        if files:
+            out, err = (_written(file) for file in files)
     if read_only:
         texts = [data.decode("utf-8", "surrogateescape") for data in (out, err)]
     else:
         texts = [data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n") for data in (out, err)]
     return subprocess.CompletedProcess(command, process.returncode, *texts)
+
+
+def _written(file: BinaryIO) -> bytes:
+    """All that a program wrote to file."""
+    file.seek(0)
+    return file.read()
 
 
 def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> tuple[int | None, str, str]:

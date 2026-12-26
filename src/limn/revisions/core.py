@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
 from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
-from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
+from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git, run_git
 from limn.platform.line_diff import changed_stretches
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.text import same_name, split_lines, split_lines_with_ends
@@ -58,7 +58,8 @@ if TYPE_CHECKING:
 Record: TypeAlias = Mapping[str, Any]
 Json: TypeAlias = dict[str, Any]
 
-REVISION_ID_RE = re.compile(r"[0-9a-f]{40}")
+# A whole object id: 40 hexadecimal digits, or 64 in a repository made with --object-format=sha256.
+REVISION_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 SCOPE_FILES_MAX = 60  # a commit touching more manuscript files than this stays a whole-commit view
 SCOPE_BYTES_MAX = 16 * 1024 * 1024  # both sides of every changed file together
 SCOPE_CACHE_KEEP = 32  # entries: counts, block key and the two patches, each cut at REVISION_DIFF_MAX + 1 bytes
@@ -190,6 +191,42 @@ class TooManyFiles(NoHistory):
 
 
 @dataclass(frozen=True)
+class HistoryUnread(NoHistory):
+    """The document lies in a repository whose history git did not list, so nobody can say which commits it has: never
+    answered as a history without commits. Each way it happens is a type of its own below, for the remedy differs."""
+
+
+@dataclass(frozen=True)
+class RepositoryUnreadable(HistoryUnread):
+    """git does not open the repository at all: another account owns it, its configuration is broken, or git itself does
+    not start."""
+
+
+@dataclass(frozen=True)
+class HistoryDamaged(HistoryUnread):
+    """git opens the repository and fails over a commit or a folder of its history: an object is missing or damaged."""
+
+
+@dataclass(frozen=True)
+class HistoryNotFetched(HistoryUnread):
+    """The repository is a partial clone without the folders of its past commits, and an HTTP read fetches nothing."""
+
+
+@dataclass(frozen=True)
+class HistoryTooSlow(HistoryUnread):
+    """git did not list the history within GIT_TIMEOUT seconds."""
+
+
+# The reason each answer about a history that was not read gives (api.md §변경 보기와 비교 PDF).
+UNREAD_REASONS: Mapping[type[HistoryUnread], str] = {
+    RepositoryUnreadable: "repository_unreadable",
+    HistoryDamaged: "history_unreadable",
+    HistoryNotFetched: "history_not_fetched",
+    HistoryTooSlow: "history_timeout",
+}
+
+
+@dataclass(frozen=True)
 class CommitNotRecent:
     """The commit (or a range's base) is not in the document's history window (revision_window) - arbitrary objects
     and other documents' history are never read."""
@@ -267,7 +304,10 @@ class EmptyRange:
 # A range's own refusals (issue #188), answered from limn.revisions.answer.RANGE_REJECTIONS; the other refusals a range
 # meets (CommitNotRecent, DiffFailed, ...) are the single commit's.
 RangeRefusal: TypeAlias = BaseAfterHead | NoMergeBase | EmptyRange | BaseTooOld
-DiffRefusal: TypeAlias = NoHistory | TooManyFiles | CommitNotRecent | DiffFailed | DiffUnavailable | PinNotInDoc
+HistoryRefusal: TypeAlias = RepositoryUnreadable | HistoryDamaged | HistoryNotFetched | HistoryTooSlow
+DiffRefusal: TypeAlias = (
+    NoHistory | TooManyFiles | HistoryRefusal | CommitNotRecent | DiffFailed | DiffUnavailable | PinNotInDoc
+)
 SpecRefusal: TypeAlias = CommitNotRecent | NotInRepo | NoParent | PinNotInDoc | DiffFailed
 StatusRefusal: TypeAlias = SpecRefusal | UnsafeCache
 StartRefusal: TypeAlias = SpecRefusal | UnsafeCache | AllSlotsBusy | DocumentBusy
@@ -404,13 +444,14 @@ class WindowCache:
         self._lock = threading.Lock()
         self.keep = keep
 
-    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json]:
+    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json] | HistoryUnread:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
-        when HEAD moved or the window is not held. No rows when git cannot tell HEAD or list the history (not stored)."""
+        when HEAD moved or the window is not held. No rows for a repository without a commit; HistoryUnread when git
+        cannot tell HEAD or list the history. Neither that nor the window of a shallow clone is stored."""
         rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
         head = out.strip()
         if rc != 0 or not REVISION_ID_RE.fullmatch(head):
-            return []
+            return [] if _without_commits(repo) else HistoryDamaged()
         key = (str(repo), *paths)
         if images is not None:
             key += ("images", str(images.doc.registered_manuscript), str(images.doc.paths.state))
@@ -418,18 +459,24 @@ class WindowCache:
             hit = self._rows.get(key)
         if hit is not None and hit[0] == head:
             return hit[1]
-        rows = _log_rows(repo, paths, REVISION_HISTORY_MAX, head)
-        if rows is None:
-            return []
+        match _log_rows(repo, paths, REVISION_HISTORY_MAX, head):
+            case HistoryUnread() as why:
+                return why
+            case list() as rows:
+                pass
         if images is not None:
             source = {_row_id(row) for row in rows}
             recent = images.recent(repo, head, paths, source)
-            pictures = _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source])
-            if pictures is None:
-                images.limited = True
-            rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures or []})
+            match _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source]):
+                case HistoryUnread():
+                    images.limited, pictures = True, []
+                case list() as pictures:
+                    pass
+            rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures})
             if images.limited:
                 return rows
+        if _is_shallow(repo):  # git fetch --unshallow brings older commits and leaves HEAD where it is
+            return rows
         with self._lock:
             self._rows.pop(key, None)
             if len(self._rows) >= self.keep:
@@ -481,10 +528,15 @@ class ImageWindow:
         self.images = ImageReads(doc, _read_git, REVISION_SOURCE_MAX)
         self.listed: list[Json] = []
 
-    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json]:
+    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json] | HistoryUnread:
         """Remember the current window for range counts without issuing another discovery scan."""
-        self.listed = self.cache.rows(repo, paths, self.images)
-        return self.listed
+        match self.cache.rows(repo, paths, self.images):
+            case HistoryUnread() as why:
+                self.listed = []
+                return why
+            case list() as rows:
+                self.listed = rows
+                return rows
 
     def answer(self, rows: Sequence[Json], question: tuple[str, ...], read: Callable[[str], str | None]) -> str | None:
         """The shared cache's answer about these rows (WindowCache.answer)."""
@@ -683,10 +735,10 @@ def files_pathspec(rels: Sequence[str]) -> list[str]:
 
 def revision_scope(
     D: RevisionDoc, files: Sequence[Path] | None = None, apart: Sequence[Path] = ()
-) -> tuple[Path, list[str]] | TooManyFiles | None:
+) -> tuple[Path, list[str]] | TooManyFiles | RepositoryUnreadable | None:
     """Returns the repository and Git pathspec of document D's history, or None for a document without revisions (not
-    D.shows_revisions), a main file outside its build root, or a folder outside Git; TooManyFiles for files that are
-    more than HISTORY_PATHS_MAX.
+    D.shows_revisions), a main file outside its build root, or a folder outside Git; RepositoryUnreadable for a folder in
+    a repository git does not open (unopened_repo); TooManyFiles for files that are more than HISTORY_PATHS_MAX.
 
     files None: a LaTeX document - just the manuscript text inside the chosen main .tex's folder. D.src is the
     build-copy scope, so multiple documents can share the same root. The change history must be filtered to
@@ -717,17 +769,17 @@ def revision_scope(
         return None
     repo = registered_repo(root)
     if repo is None:
-        return None
+        return unopened_repo(root)
     try:
         prefix = root.relative_to(repo).as_posix()
     except ValueError:
         return None
     prefix = "" if prefix == "." else prefix + "/"
     at = glob_literal(prefix)  # the folder is a name, not a pattern: paper[1]/ must not match paper1/
-    # Git :(glob) ** only matches subfolders, so root files are included via a separate pattern.
-    exts = ("tex", "bib", "sty", "cls", "bst")
-    paths = [":(glob)%s*.%s" % (at, ext) for ext in exts]
-    paths += [":(glob)%s**/*.%s" % (at, ext) for ext in exts]
+    # Without the glob magic a * stands for / too, so one pattern has the files of the folder and of those below it. git
+    # compares every pattern with every name a commit's folders hold: on a long history that is nearly all of its time,
+    # and a pattern with one * at the start of the name is the one it compares fastest.
+    paths = [":(top)%s*.%s" % (at, ext) for ext in ("tex", "bib", "sty", "cls", "bst")]
     paths += [":(exclude,literal)" + rel for rel in repo_files(repo, apart)]
     # Nothing under a dot-named part is the manuscript (limn.platform.files.tree_part; the build copy skips dot folders,
     # limn.builds.artifacts._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
@@ -735,10 +787,12 @@ def revision_scope(
     return repo, paths + dot_excludes(prefix) + state_excludes(repo, state_folders(D, repo))
 
 
-def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]] | TooManyFiles | None:
+def _files_scope(
+    D: RevisionDoc, files: Sequence[Path]
+) -> tuple[Path, list[str]] | TooManyFiles | RepositoryUnreadable | None:
     """The repository holding figure, Markdown or text document D's folder (registered_repo) and files as its
     pathspec (repo_files, files_pathspec); None when the folder is not in a Git repository or none of the files lies in
-    it, TooManyFiles when more than HISTORY_PATHS_MAX do (the git command line stays short, and the files are never
+    it, RepositoryUnreadable when git does not open that repository (unopened_repo), TooManyFiles when more than HISTORY_PATHS_MAX do (the git command line stays short, and the files are never
     named by their folder instead: it holds files that are not the document's).
 
     Each file is named by the path it was registered with (registered_file), never by where its folder leads now: a
@@ -749,7 +803,7 @@ def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]
     a named file in a commit that held its name as a folder is excluded too (files_pathspec)."""
     repo = registered_repo(D.registered_src)
     if repo is None:
-        return None
+        return unopened_repo(D.registered_src)
     try:
         prefix = D.registered_src.relative_to(repo).as_posix()
     except ValueError:
@@ -795,6 +849,21 @@ def registered_repo(folder: Path) -> Path | None:
     found = Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
     # git on macOS spells the path composed; the documents' files are named below the folder as startup resolved it.
     return next((at for at in (start, *start.parents) if same_name(str(at), str(found))), found)
+
+
+def unopened_repo(folder: Path) -> RepositoryUnreadable | None:
+    """What it means that git names no repository for folder (registered_repo): None when git looked and found none, a
+    .git it does not take for a repository included; RepositoryUnreadable when it found one and did not open it. A git
+    that does not run at all has found none only where the disk holds no .git."""
+    start = _unlinked_prefix(folder)
+    try:
+        # In the C locale git ends with these words for one reason only; ": <path>" in place of the bracket is a linked
+        # worktree or a submodule whose repository is gone.
+        said = run_git(["-C", str(start), "rev-parse", "--show-toplevel"], start, GIT_TIMEOUT, {"LC_ALL": "C"}).stderr
+        found = "not a git repository (or any" not in said
+    except (OSError, subprocess.TimeoutExpired):
+        found = any(os.path.lexists(at / ".git") for at in (start, *start.parents))
+    return RepositoryUnreadable() if found else None
 
 
 def registered_file(D: RevisionDoc, f: Path) -> Path | None:
@@ -844,7 +913,7 @@ _LOG_FORMAT_NO_TEXTS = "--format=%H%x1f%P%x1f%x1f%cI%x1f%cs%x1f"
 
 def parse_log_row(line: str) -> Json | None:
     """What `git log` prints for one commit in _LOG_FORMAT as a history row {id, date, subject, author, time, parents},
-    or None when it does not parse (the id or a parent is not a full SHA-1). The subject is cut to 180 characters and
+    or None when it does not parse (the id or a parent is not a whole commit id). The subject is cut to 180 characters and
     the author's name to 120, both without the spaces _LOG_FORMAT pads them with. Pure."""
     parts = line.split("\x1f", 5)
     if len(parts) != 6 or not REVISION_ID_RE.fullmatch(parts[0]):
@@ -862,21 +931,38 @@ def parse_log_row(line: str) -> Json | None:
     }
 
 
-def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
+def _without_commits(repo: Path) -> bool:
+    """Whether HEAD of repo names no commit because none was made yet: it is on a branch that is not there. A branch
+    whose file is there, and git cannot read a commit from, was damaged."""
+    rc, branch, _ = git(["symbolic-ref", "-q", "HEAD"], repo)
+    if rc != 0:
+        return False
+    rc, at, _ = git(["rev-parse", "--git-path", branch.strip()], repo)
+    return rc == 0 and not os.path.lexists(repo / at.removesuffix("\n"))
+
+
+def _why_unread(repo: Path) -> HistoryDamaged | HistoryNotFetched:
+    """Why git ended with an error while it listed the history of repo: a partial clone lacks what it did not fetch, and
+    in any other repository an object is missing or damaged."""
+    rc, _, _ = git(["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], repo)
+    return HistoryNotFetched() if rc == 0 else HistoryDamaged()
+
+
+def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | HistoryUnread:
     """The count most recent commits of the pathspec paths in repo as history rows (_read_rows), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails."""
+    why git did not list them."""
     return _read_rows(repo, ["-%d" % count, "--topo-order"], [head, "--", *paths])
 
 
-def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | None:
-    """The commits ids, and none of their ancestors, as history rows (_read_rows), or None when git fails."""
+def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | HistoryUnread:
+    """The commits ids, and none of their ancestors, as history rows (_read_rows), or why git did not list them."""
     return _read_rows(repo, ["--no-walk=unsorted"], [*ids, "--"]) if ids else []
 
 
-def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | None:
-    """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or None when
-    git fails. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
+def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | HistoryUnread:
+    """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or why it did
+    not. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
     commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked for in
     UTF-8 and a byte that is not is replaced, whatever the repository's own settings of git log. When git prints more
     than HISTORY_ROWS_MAX bytes, the rows are read again without subject and author: which commits the history has does
@@ -885,12 +971,17 @@ def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> li
     for log_format in (_LOG_FORMAT, _LOG_FORMAT_NO_TEXTS):
         match git_exec([*cmd, log_format, *commits], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
             case (code, data, _):
+                if code != 0:
+                    return _why_unread(repo)
                 rows = map(parse_log_row, data.decode("utf-8", "replace").split("\0"))
-                return [row for row in rows if row is not None] if code == 0 else None
-            case StepFailed(kind):
-                if kind != "size":
-                    return None
-    return None
+                return [row for row in rows if row is not None]
+            case StepFailed("tool_start"):
+                return RepositoryUnreadable()
+            case StepFailed("timeout"):
+                return HistoryTooSlow()
+            case StepFailed():  # more than HISTORY_ROWS_MAX: read again without the texts
+                continue
+    return HistoryDamaged()
 
 
 def revision_window(
@@ -903,24 +994,27 @@ def revision_window(
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base
     also their first parents; one commit alone also a merge that brought them in, in_history), and a pin's close_ref is
-    resolved among them (referenced_commit). No rows when git cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
+    resolved among them (referenced_commit). NoHistory for a document without history: TooManyFiles for one with too many
+    history files, HistoryUnread for one whose history git did not list.
     windows, when given, keeps the rows per HEAD. apart are the files a LaTeX document's history leaves out
     (revision_scope)."""
     found = revision_scope(D, files, apart)
     if found is None:
         return NoHistory()
-    if isinstance(found, TooManyFiles):
+    if isinstance(found, NoHistory):
         return found
     repo, paths = found
-    if windows is not None:
-        return repo, paths, windows.rows(repo, paths)
-    return repo, paths, _log_rows(repo, paths, REVISION_HISTORY_MAX) or []
+    match (windows or WindowCache()).rows(repo, paths):
+        case HistoryUnread() as why:
+            return why
+        case list() as rows:
+            return repo, paths, rows
 
 
 def in_history(
     repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
 ) -> bool:
-    """Whether a request may read commit alone (a full SHA-1): a commit of the window rows, or a merge the list leaves
+    """Whether a request may read commit alone (a whole commit id): a commit of the window rows, or a merge the list leaves
     out that brought the document a change (merged_source)."""
     return any(row["id"] == commit for row in rows) or bool(merged_source(repo, paths, rows, commit, windows))
 
@@ -968,7 +1062,7 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json
     pull request whose document the main line did not touch meanwhile - and lists the merged commits instead.
 
     commit is such a merge only when all of these hold, so nothing outside the document's own history is read: it is the
-    full SHA-1 of a commit itself (git answers for the hash of an annotated tag with the commit it names, and any other
+    whole commit id of a commit itself (git answers for the hash of an annotated tag with the commit it names, and any other
     word could be an option of git's); it has more than one parent and is an ancestor of line.head; no parent after the
     first lies on line (a merge of the main line into a topic branch brought the main line nothing); the files of paths
     differ from the first parent's; and the commit that gave the document its text is one of rows on both sides, in the
@@ -1122,29 +1216,48 @@ def revision_history(
     first REVISION_RECENT rows and the two keys {available, revisions}; with page, that page of the window
     (history_page) with `more` added, or CommitNotRecent for a before outside it. A document with more history files
     than HISTORY_PATHS_MAX (TooManyFiles) answers available false with reason too_many_files and that limit, so the
-    viewer can say why. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
+    viewer can say why, and one whose history git did not list (HistoryUnread) with the reason of UNREAD_REASONS. shallow
+    (true) is added when the window ends where the repository was cut off (a clone with --depth): older commits exist,
+    and the last ones here show every line as new. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
     document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
     window = revision_window(D, files, windows, apart)
-    if isinstance(window, TooManyFiles):
-        return {"available": False, "revisions": [], "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
-    if isinstance(window, NoHistory) or not window[2] and not _has_history(window[0], window[1]):
-        return {"available": False, "revisions": []}
-    rows = window[2]
+    none: Json = {"available": False, "revisions": []}
+    match window:
+        case TooManyFiles():
+            return {**none, "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
+        case HistoryUnread():
+            return {**none, "reason": UNREAD_REASONS[type(window)]}
+        case NoHistory():
+            return none
+        case (repo, paths, rows):
+            if not rows and not _has_history(repo, paths):
+                return none
+    cut: Json = {"shallow": True} if len(rows) < REVISION_HISTORY_MAX and _is_shallow(repo) else {}
     if page is None:
-        return {"available": True, "revisions": rows[:REVISION_RECENT]}
+        return {"available": True, "revisions": rows[:REVISION_RECENT], **cut}
     paged = history_page(rows, page)
-    return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged}
+    return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged, **cut}
+
+
+def _is_shallow(repo: Path) -> bool:
+    """Whether the history of repo was cut off when it was fetched, so that commits lack parents they have elsewhere."""
+    rc, out, _ = git(["rev-parse", "--is-shallow-repository"], repo)
+    return rc == 0 and out.strip() == "true"
 
 
 def _has_history(repo: Path, paths: Sequence[str]) -> bool:
-    """Whether git can list the pathspec's history in repo at all (an empty window is either no commits yet or a
-    failure; GET /api/revisions told the two apart before the window, as available true with no rows or false)."""
+    """Whether git can list the pathspec's history in repo at all: an empty window is a repository whose commits hold
+    nothing of the document (available true) or one without a commit (false)."""
     rc, _, _ = git(["-C", str(repo), "log", "-1", "--format=%H", "--"] + list(paths), repo)
     return rc == 0
 
 
 OLD_SIDE_TEXT = "text"  # old_side_text: the history has the text of a merge base, but not the commit
-_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id of a tree without files, known to every repository
+# git's id of a tree without files, known to every repository, by the length of the repository's ids
+_EMPTY_TREE = {
+    40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
 
 
 class RangeEnds(NamedTuple):
@@ -1163,7 +1276,7 @@ def window_base(rows: Sequence[Json], base: str) -> bool:
 
 
 def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent | BaseTooOld:
-    """Why base (a full SHA-1 that window_base refused) cannot be a range's base: BaseTooOld when it is this document's
+    """Why base (a whole commit id that window_base refused) cannot be a range's base: BaseTooOld when it is this document's
     commit beyond the window - an ancestor of HEAD that changed the pathspec paths - else CommitNotRecent. Says only
     whether the commit is in the document's own history, never what it holds."""
     rc, _, _ = git(["merge-base", "--is-ancestor", base, "HEAD"], repo)
@@ -1176,7 +1289,7 @@ def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent
 def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead | NoMergeBase | DiffFailed:
     """The sides a range from base to head compares: base itself when it is head or an ancestor of head; the merge base
     of the two when base is on another line (like a three-dot comparison); BaseAfterHead when base descends from head,
-    NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are full SHA-1s the caller has
+    NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are whole commit ids the caller has
     checked against the history window."""
     if base == head:
         return RangeEnds(base, head, None)
@@ -1228,7 +1341,10 @@ def read_old_side_text(repo: Path, paths: Sequence[str], commit: str, head: str)
     if commit.encode() in ids:
         return commit
     files = _read_git(
-        ["diff-tree", "-r", "--no-renames", _EMPTY_TREE, commit, "--", *paths], repo, GIT_TIMEOUT, FOLDER_FILES_MAX
+        ["diff-tree", "-r", "--no-renames", _EMPTY_TREE[len(commit)], commit, "--", *paths],
+        repo,
+        GIT_TIMEOUT,
+        FOLDER_FILES_MAX,
     )
     readable = None if files is None else _history_files(repo, paths, head, ids)
     if files is None or readable is None:
@@ -1395,7 +1511,7 @@ def revision_diff(
     image_window: ImageWindow | None = None,
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff: the selected commit's unified diff against its first parent (a merge too, as in the
-    comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
+    comparison PDF; a root commit against nothing) (commit is a whole commit id, checked by the request parser). With pin
     (v0.3), an additive `scope` says which of its hunks belong to that pin (scope_payload); the whole-commit `diff` is
     returned unchanged either way. With base (issue #188, never together with pin - the request parser refuses that),
     the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read. files are a
@@ -1505,13 +1621,11 @@ def range_diff(
     if not isinstance(found, dict):
         return found
     span = "%s..%s" % (ends.old, commit)
-    rc, count, _ = git(["rev-list", "--count", span, "--"] + paths, repo)
-    rc_ids, listed, _ = git(
-        ["rev-list", "--topo-order", "--max-count=%d" % REVISION_HISTORY_MAX, span, "--"] + paths, repo
-    )
-    ids = listed.split()
-    if rc != 0 or rc_ids != 0 or not count.strip().isdigit() or not all(map(REVISION_ID_RE.fullmatch, ids)):
+    rc, listed, _ = git(["rev-list", "--topo-order", span, "--"] + paths, repo)
+    every = listed.split()
+    if rc != 0 or not all(map(REVISION_ID_RE.fullmatch, every)):
         return DiffUnavailable()
+    ids = every[:REVISION_HISTORY_MAX]
     match windows:
         case WindowCache() | None:
             extra = 0
@@ -1519,7 +1633,7 @@ def range_diff(
             ids, extra = windows.range_ids(repo, span, ids)
             if windows.images.limited:
                 tail["images_limited"] = True
-    return {"id": commit, **found, **tail, "commits": int(count.strip()) + extra, "commit_ids": ids}
+    return {"id": commit, **found, **tail, "commits": len(every) + extra, "commit_ids": ids}
 
 
 def _file_range(repo: Path, paths: Sequence[str], old: str, commit: str) -> Json | DiffFailed | DiffUnavailable:
@@ -1722,7 +1836,7 @@ def _side_text(repo: Path, sha: str, rel: str) -> str | Json | None:
     the size git reports), source_not_utf8, not_a_file (a symlink or a submodule at that path), source_unreadable (git
     could not read it - in a partial clone, a blob that is not here; HTTP reads never fetch it, limn.platform.git).
 
-    Read by file_at within REVISION_SOURCE_MAX bytes. sha is a full SHA-1 the caller checked against the history window."""
+    Read by file_at within REVISION_SOURCE_MAX bytes. sha is a whole commit id the caller checked against the history window."""
     match file_at(_read_git, repo, sha, rel, REVISION_SOURCE_MAX):
         case NotThere():
             return None
@@ -1890,12 +2004,12 @@ def matching_pin_changes(pin: PinProjection, head: str, named: str | None) -> Se
     return pin.changes if named == head else ()
 
 
-_REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.ASCII)
+_REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,64}\b", re.ASCII)
 _REF_PR_RE = re.compile(r"#(\d+)", re.ASCII)
 
 
 def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
-    """The commit a close reference names, among revisions (the history window rows, in their order): a 7-40 digit hash
+    """The commit a close reference names, among revisions (the history window rows, in their order): a 7-64 digit hash
     is looked for in every row, a PR number only in the first REVISION_RECENT - a hash names one commit wherever it is, a
     #N deeper in the history is another PR's. A number is first looked for as the subject of its own merge has it, then
     anywhere in a subject (_pull_forms). The viewer's matchRevision applies the same rule (tests compare the two).
@@ -2025,10 +2139,10 @@ def _blob(repo: Path, oid: str, budget: list[int]) -> bytes | None:
 def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> list[FileChange] | None:
     """The commit's manuscript files as FileChange values (renames detected), or None when they cannot be read or are
     over the scoping limits - the caller then shows the whole commit, exactly as before 0.3. git runs without a
-    shell; only full SHA-1s from revision_history() and git's own object ids reach its arguments."""
+    shell; only whole commit ids from revision_history() and git's own object ids reach its arguments."""
     try:
         ran = git_exec(
-            ["diff", "--raw", "-z", "-M", "--abbrev=40", "--no-ext-diff", base, head, "--"] + list(paths),
+            ["diff", "--raw", "-z", "-M", "--no-abbrev", "--no-ext-diff", base, head, "--"] + list(paths),
             repo,
             30,
             2 * 1024 * 1024,
@@ -2038,7 +2152,7 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
         entries = parse_raw_entries(ran[1])
         if len(entries) > SCOPE_FILES_MAX:
             return None
-        budget, zero, files = [SCOPE_BYTES_MAX], "0" * 40, []
+        budget, files = [SCOPE_BYTES_MAX], []
         deadline = time.monotonic() + SCOPE_SECONDS_MAX
         for old_path, new_path, old_oid, new_oid, modes, text in entries:
             if time.monotonic() > deadline:
@@ -2046,10 +2160,10 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
             if not text:  # symlink or submodule: never lines (the whole-commit snapshot refuses it)
                 files.append(FileChange(old_path, new_path, (), (), (), False, modes))
                 continue
-            old = _blob(repo, old_oid, budget) if old_path is not None and old_oid != zero else b""
+            old = _blob(repo, old_oid, budget) if old_path is not None and old_oid.strip("0") else b""
             if old is None:
                 return None
-            new = _blob(repo, new_oid, budget) if new_path is not None and new_oid != zero else b""
+            new = _blob(repo, new_oid, budget) if new_path is not None and new_oid.strip("0") else b""
             if new is None:
                 return None
             if b"\0" in old[:8000] or b"\0" in new[:8000]:
@@ -2161,14 +2275,14 @@ def revision_pin_scope(
 
 
 def revision_first_parent(repo: Path, commit: str) -> str | None:
-    """The full SHA-1 of commit's first parent, or None for a root commit or when git cannot tell (the source diff
+    """The whole commit id of commit's first parent, or None for a root commit or when git cannot tell (the source diff
     then shows the whole commit for a pin)."""
     parents = _parents(repo, commit)
     return parents[0] if parents else None
 
 
 def _parents(repo: Path, commit: str) -> list[str] | None:
-    """The full SHA-1s of commit's parents, first to last ([] for a root commit), or None when git cannot tell."""
+    """The whole commit ids of commit's parents, first to last ([] for a root commit), or None when git cannot tell."""
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     named = out.split()
     return named[1:] if rc == 0 and named and all(map(REVISION_ID_RE.fullmatch, named)) else None
@@ -2197,10 +2311,13 @@ def revision_spec(
     the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document)."""
     if not D.builds_from_source or D.numbers_paragraphs:
         return CommitNotRecent()
-    window = revision_window(D, None, ctx.windows, apart)
-    if isinstance(window, NoHistory):
-        return CommitNotRecent()
-    repo, paths, rows = window[0], tuple(window[1]), window[2]
+    match revision_window(D, None, ctx.windows, apart):
+        case HistoryUnread():
+            return DiffFailed()  # whether the commit is the document's is not known
+        case NoHistory():
+            return CommitNotRecent()
+        case (repo, listing, rows):
+            paths = tuple(listing)
     listed = any(row["id"] == commit for row in rows)
     if not listed and (base is not None or not merged_source(repo, paths, rows, commit, ctx.windows)):
         return CommitNotRecent()

@@ -24,10 +24,14 @@ from limn.revisions.core import (
     DiffUnavailable,
     DocumentBusy,
     EmptyRange,
+    HistoryDamaged,
+    HistoryNotFetched,
+    HistoryTooSlow,
     NoHistory,
     NoMergeBase,
     NoParent,
     NotInRepo,
+    RepositoryUnreadable,
     RevisionNotReady,
     RevisionPdfMissing,
     TooManyFiles,
@@ -42,6 +46,14 @@ from helpers import Base, req, split_resp
 REFUSALS = {
     NoHistory: (404, "이 문서는 원고 변경사항을 볼 수 없습니다.", "no_history"),
     TooManyFiles: (404, "이 문서는 이력 파일이 200개를 넘어 원고 변경사항을 볼 수 없습니다.", "too_many_files"),
+    RepositoryUnreadable: (404, "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다.", "repository_unreadable"),
+    HistoryDamaged: (404, "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다.", "history_unreadable"),
+    HistoryNotFetched: (
+        404,
+        "부분 클론이라 지난 커밋의 폴더가 없어 변경사항을 볼 수 없습니다.",
+        "history_not_fetched",
+    ),
+    HistoryTooSlow: (503, "Git 이력을 제시간에 읽지 못했습니다.", "history_timeout"),
     CommitNotRecent: (404, "현재 문서의 최근 커밋이 아닙니다.", "commit_not_recent"),
     DiffFailed: (404, "변경사항을 읽지 못했습니다.", "diff_unreadable"),
     DiffUnavailable: (503, "변경사항을 읽지 못했습니다.", "diff_unreadable"),
@@ -117,7 +129,7 @@ class RevisionRefusalTable(unittest.TestCase):
         """A refusal type added to RevisionRefusal (or to the scoping refusals revision_refused also answers) without
         a row here would go unpinned: the sets must agree."""
         self.assertEqual(refusal_types() | set(typing.get_args(ScopeRefusal)), set(REFUSALS))
-        self.assertEqual(len([t for t in REFUSALS if t.__module__ == "limn.revisions.core"]), 12)
+        self.assertEqual(len([t for t in REFUSALS if t.__module__ == "limn.revisions.core"]), 16)
 
     def test_each_refusal_gets_its_status_reason_and_text(self):
         """revision_refused raises HTTPError(status, text, reason) and nothing more: no extra body field, no page."""

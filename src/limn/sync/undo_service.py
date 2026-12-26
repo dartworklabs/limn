@@ -82,7 +82,9 @@ def undo_merge(git: RunGit, root: str, before: Before) -> None:
     if rc != 0 or now.strip() != before.head or same_index != 0:
         return
     present = [path for path in before.replaced if os.path.lexists(base / path)]
-    ours = {path for path, blob in _blobs(git, root, [*appeared, *present]) if blob == before.arriving.get(path)}
+    digits = max(map(len, before.arriving.values()), default=0)
+    written = _blobs(git, root, [*appeared, *present], digits)
+    ours = {path for path, blob in written if blob == before.arriving.get(path)}
     for path in appeared:
         if path in ours:
             with contextlib.suppress(OSError):
@@ -116,16 +118,16 @@ def _groups(paths: Sequence[str]) -> Iterator[Sequence[str]]:
     return (paths[at : at + GROUP] for at in range(0, len(paths), GROUP))
 
 
-def _blobs(git: RunGit, root: str, paths: Iterable[str]) -> Iterator[tuple[str, str]]:
+def _blobs(git: RunGit, root: str, paths: Iterable[str], digits: int) -> Iterator[tuple[str, str]]:
     """Each path with the id of the blob git would make of what it holds now, filters applied. One git cannot read is
-    left out."""
+    left out. digits is how long the ids of the repository are."""
     files: list[str] = []
     for path in paths:
         at = Path(root) / path
         with contextlib.suppress(OSError):
             mode = os.lstat(at).st_mode
             if stat.S_ISLNK(mode):
-                yield path, _link_blob(os.readlink(at))
+                yield path, _link_blob(os.readlink(at), digits)
             elif stat.S_ISREG(mode):
                 files.append(path)
     for group in _groups(files):
@@ -139,10 +141,12 @@ def _blobs(git: RunGit, root: str, paths: Iterable[str]) -> Iterator[tuple[str, 
                 yield path, out.strip()
 
 
-def _link_blob(target: str) -> str:
-    """The SHA-1 id of the blob that a symbolic link to target is."""
+def _link_blob(target: str, digits: int) -> str:
+    """The id of the blob that a symbolic link to target is, in a repository whose ids have so many digits: 64 are of
+    SHA-256, any other number of SHA-1."""
     data = os.fsencode(target)
-    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+    make = hashlib.sha256 if digits == 64 else hashlib.sha1
+    return make(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 def _check_out(git: RunGit, root: str, paths: Sequence[str]) -> None:
