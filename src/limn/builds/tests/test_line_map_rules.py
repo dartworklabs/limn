@@ -60,6 +60,13 @@ def test_a_line_that_only_passes_strings_on_does_not_widen_the_answer():
     assert answer(*rows) == ("main.typ", 6, 7, 1.0, None)
 
 
+def test_a_mark_that_holds_next_to_no_letter_is_answered_when_no_other_line_is_held():
+    """A sign on a line that passes on its own string, and two that pass each other's: the box is on them all the same."""
+    assert answer(mark(3, 0, "handed", ("main.typ", 3))) == ("main.typ", 3, 3, 1.0, None)
+    crossed = mark(3, 0, "handed", ("main.typ", 4)), mark(4, 0, "handed", ("main.typ", 3))
+    assert answer(*crossed) == ("main.typ", 3, 4, 1.0, None)
+
+
 def test_text_of_another_file_is_left_out_and_told():
     """A drag over a line of the template and one of the manuscript is on the longer one, and says how much of it."""
     assert answer(mark(9, 30), mark(5, 10, file="t.typ")) == ("main.typ", 9, 9, 0.75, None)

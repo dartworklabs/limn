@@ -108,7 +108,8 @@ def lines_at_box(marks: Sequence[Held], printed_between: PrintedBetween) -> Line
 def _weights(placed: Sequence[Held]) -> dict[Place, float]:
     """How many letters each line has a claim to. What the box holds is often one thing said by two lines, and only one of
     them is the place: a name printed by a paragraph that is held too is the paragraph's, and a line that only passes on
-    a string (`#section.at(1)`) gives way to the string's own. Signs claim nothing beside letters."""
+    a string (`#section.at(1)`) gives way to the string's own, when that is another line. Signs claim nothing beside
+    letters. Never empty when a mark is placed."""
     out: dict[Place, float] = defaultdict(float)
     for h in placed:
         out[h.place] += h.letters
@@ -119,13 +120,12 @@ def _weights(placed: Sequence[Held]) -> dict[Place, float]:
     writes = {h.place for h in placed if h.how != "called" and h.letters >= 0.5}
     handed: dict[Place, float] = defaultdict(float)
     for h in placed:
-        if h.how == "handed" and h.other is not None:
+        if h.how == "handed" and h.other is not None and h.other != h.place:
             handed[h.other] += h.letters
-    for place, letters in handed.items():
-        if place not in writes and letters >= SCATTERED * out.get(place, 0.0):
-            out.pop(place, None)
-    heavy = {place: letters for place, letters in out.items() if letters >= 0.5}
-    return heavy or out
+    passing = {p for p, letters in handed.items() if p not in writes and letters >= SCATTERED * out.get(p, 0.0)}
+    kept = {place: letters for place, letters in out.items() if place not in passing} or out
+    heavy = {place: letters for place, letters in kept.items() if letters >= 0.5}
+    return heavy or kept
 
 
 def _taken(marks: Sequence[Held]) -> Sequence[Held]:
