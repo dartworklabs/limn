@@ -49,11 +49,13 @@ CHROMIUM_ARGS = ["--no-sandbox", "--font-render-hinting=none"]
 # lifetimes no test waits out - an undo's 6s window, a tooltip's 4s.
 IDLE_TIMER_MS = 1000
 
-# Counts the page's pending work for settle(): every short timer not yet run and every fetch whose body has not been read
-# to its end (released one task later, so the caller's own continuation has run as well). Installed as an init script
-# after any other (watch_idle), so it wraps whatever a test put in front of fetch and counts what the viewer waits for. On a
-# page with a clock of its own (Playwright's __pwClock: BrowserBase.open's clock) the animation frames asked for count too:
-# they come on that clock's time, and the browser's two frames in a row, which QUIET sees, can both pass before one does.
+# Counts the page's pending work for settle(): every short timer not yet run, every fetch whose body has not been read to
+# its end, and every read of a body, a piece of one or a Blob that has no result yet (each released one task later, so the
+# caller's own continuation has run as well). The page reads an answer in pieces and those as a Blob (platform/api.ts
+# readBody), which on a busy machine ends well after the watch's own copy of the body. Installed as an init script after any
+# other (watch_idle), so it wraps whatever a test put in front of fetch and counts what the viewer waits for. On a page with
+# a clock of its own (Playwright's __pwClock: BrowserBase.open's clock) the animation frames asked for count too: they come
+# on that clock's time, and the browser's two frames in a row, which QUIET sees, can both pass before one does.
 IDLE_WATCH = (
     """(() => {
   const w = window, idle = w.__limnIdle = {timers: new Set(), asked: new Set(), fetches: 0, quiet: 0};
@@ -75,9 +77,21 @@ IDLE_WATCH = (
     };
     w.cancelAnimationFrame = function (id) { idle.asked.delete(id); return dropFrame.call(w, id); };
   }
+  const done = () => { setT.call(w, () => { idle.fetches--; }, 0); };
+  for (const [kind, ways] of [[w.Response, ['json', 'text', 'arrayBuffer', 'blob']], [w.Blob, ['text', 'arrayBuffer']],
+    [w.ReadableStreamDefaultReader, ['read']]]) {
+    for (const way of ways) {
+      const read = kind.prototype[way];
+      kind.prototype[way] = function (...a) {
+        const body = read.apply(this, a);
+        idle.fetches++;
+        body.then(done, done);
+        return body;
+      };
+    }
+  }
   w.fetch = function (...a) {
     idle.fetches++;
-    const done = () => { setT.call(w, () => { idle.fetches--; }, 0); };
     let p;
     try { p = fetch0.apply(w, a); } catch (e) { done(); throw e; }
     p.then(r => r.clone().arrayBuffer()).then(done, done);
