@@ -114,6 +114,17 @@ class PutBack(Versions):
         self.write(["A new opening.", "And one more.", *EQUATIONS])
         self.assertEqual(self.place(), (12, 14))
 
+    def test_a_pin_is_back_among_indented_rows(self):
+        """A row between two rules is back with one rule more above it. Only the row's own line tells which rules are the
+        pin's, and it is indented: the lines are compared as they are written."""
+        rows = ["\\hline", "\\hline", "  dry & 3 \\\\", "\\hline"]
+        self.write(rows)
+        self.pin_on(2, 4)
+        self.write(["Something else entirely."])
+        self.assertIsNone(self.place(), "the text is gone")
+        self.write(["\\hline", *rows])
+        self.assertEqual(self.place(), (3, 5))
+
     def test_a_pin_stays_lost_when_another_text_comes_in_its_place(self):
         """An equation put where the pinned one stood begins and ends alike, and is not its text."""
         without = self.lose()
