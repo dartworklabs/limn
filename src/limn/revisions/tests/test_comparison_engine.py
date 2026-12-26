@@ -3,6 +3,7 @@
 Run: uv run pytest src/limn/revisions/tests/test_comparison_engine.py
 """
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -195,6 +196,23 @@ class ComparisonBuilds(CommittedManuscript):
         built, job = self.reworded(XELATEX, errors + "\\clearpage The %s.")
         self.assertEqual(built, core.StepFailed("compile_failed"))
         self.assertFalse((job / "revision.pdf").exists())
+
+    @needs_tex(*TOOLS)
+    def test_a_long_marked_passage_of_xecjk_breaks_into_lines(self):
+        """xeCJK turned a struck-out or underlined passage into one line, which ran off the paper: most of the deleted text
+        was not to be seen."""
+        needs_tex_files(self, "xeCJK.sty", "ctexhook.sty", "UnBatang.ttf")
+        passage = "이 문장은 비교에서 지워지는 긴 글이어서 여러 줄에 걸쳐 이어진다. " * 6
+        doc = DOC % ("\\usepackage{xeCJK}\n\\setCJKmainfont{UnBatang.ttf}", "앞 문단.\n\n%s\n\n뒤 문단.")
+        self.commit(doc % passage)
+        built, job = self.compare(self.commit(doc % "짧은 글."))
+        assert isinstance(built, core.ComparisonBuilt), built
+        boxes = subprocess.check_output(["pdftotext", "-bbox", str(job / "revision.pdf"), "-"], text=True)
+        page = re.search(r'<page width="([\d.]+)"', boxes)
+        assert page is not None, boxes
+        ends = [float(x) for x in re.findall(r'<word [^>]*xMax="([\d.]+)"', boxes)]
+        self.assertLess(max(ends), float(page[1]))
+        self.assertEqual("".join(self.words(job).split()).count("여러줄에걸쳐이어진다"), 6)
 
     @needs_tex(*TOOLS)
     def test_xelatex_reads_and_runs_nothing_outside_the_manuscript(self):

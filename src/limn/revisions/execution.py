@@ -111,6 +111,9 @@ COMMENTED_ONLY = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*%[^\n]*?\\)(?=includeonly)
 # The line of latexdiff's preamble that loads ulem, and one that leaves a document's own ulem alone.
 LOADS_ULEM = b"\n\\RequirePackage[normalem]{ulem}"
 LOADS_ULEM_ONCE = b"\n\\makeatletter\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\\makeatother"
+# Without its own patch of ulem, xeCJK sets a marked Hangul or Han passage on one line, which runs off the paper. This goes
+# on LOADS_ULEM_ONCE's line, as TeX counts lines in its warnings.
+MARKS_XECJK = b"\\makeatletter\\@ifpackageloaded{xeCJK}{\\RequirePackage{xeCJKfntef}}{}\\makeatother"
 # A listing whose lines latexdiff marked, and an added line of it with nothing on it, whose sign TeX would print.
 MARKED_LISTING = re.compile(rb"\\DIFmodbegin\n.*?\\DIFmodend", re.DOTALL)
 ADDED_EMPTY_LINE = re.compile(rb"(?m)^%DIF >[ \t]*$")
@@ -612,7 +615,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     diff = STRAY_BYTES.sub(lambda m: bytes((ord(m[0].decode("utf-8")) - STRAY_BYTE,)), diff)
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
-    diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
+    diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE + MARKS_XECJK)
     diff = PART_HIDDEN.sub(rb"\\", diff.replace(b"\\Limnincludeonly", b"\\includeonly"))
     return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
