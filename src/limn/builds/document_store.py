@@ -10,7 +10,7 @@ from typing import Any, Protocol, TypeVar
 
 from limn.builds.build_history_parse import PAGES_DIR_RE, valid_build_name
 from limn.builds.values import BuildState, Json, PagesDrawn
-from limn.runtime.documents import ApartPaths, DrawnMemo, FreshnessMemo, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import ApartPaths, DrawnMemo, FreshnessMemo, GoodMemo, InputSetCache, MemoClock, RunPaths
 
 
 class BuildStateHolder(Protocol):
@@ -112,6 +112,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def drawn(self) -> DrawnMemo:
         """The pages its last render drew (limn.runtime.documents.Doc.drawn)."""
+        ...
+
+    @property
+    def good(self) -> GoodMemo:
+        """What a good build left, for the build after a failed one (limn.runtime.documents.Doc.good)."""
         ...
 
     @property

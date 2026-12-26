@@ -345,6 +345,31 @@ class DrawnMemo:
         self.last = None
 
 
+@dataclass(frozen=True)
+class GoodByproducts:
+    """The LaTeX byproducts a good build left, by their path below the build copy, with the recipe of the pages that
+    were on screen then (limn.builds.warm) and the signature of the manuscript that was built with them next."""
+
+    files: Mapping[str, bytes]
+    recipe: object
+    taken: bytes
+
+
+class GoodMemo:
+    """One document's memory of what a good build left, for the build after a failed one
+    (limn.builds.good_byproducts_service). Only this process's own, and used under the document's build lock."""
+
+    def __init__(self) -> None:
+        """Nothing is held."""
+        self.held: GoodByproducts | None = None
+        """Of the build that runs now, or of the last one when it failed."""
+
+    def take(self) -> GoodByproducts | None:
+        """What is held, which is then held no more."""
+        held, self.held = self.held, None
+        return held
+
+
 def _parts_below(root: Path, path: Path) -> tuple[str, ...] | None:
     """The parts of `path` below `root`, both with symlinks resolved, when it lies strictly inside; None when it is
     root itself, lies elsewhere or a path cannot be resolved."""
@@ -515,6 +540,7 @@ class Doc:
         self.input_sets = InputSetCache()
         self.freshness: FreshnessMemo = FreshnessMemo()
         self.drawn: DrawnMemo = DrawnMemo()
+        self.good: GoodMemo = GoodMemo()
         # Set only at startup if this key's last publication belongs to another registration.
         # Keep the old folder for history, but show an empty one until pages.cur advances.
         self.withheld_pages: tuple[str, Path] | None = None

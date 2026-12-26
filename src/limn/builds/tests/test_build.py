@@ -92,6 +92,7 @@ from limn.runtime.documents import (
     Doc,
     DrawnMemo,
     FreshnessMemo,
+    GoodMemo,
     InputSetCache,
     MemoClock,
     RunPaths,
@@ -196,6 +197,7 @@ class PlainDoc:
     input_sets: InputSetCache = field(default_factory=InputSetCache)
     freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
     drawn: DrawnMemo = field(default_factory=DrawnMemo)
+    good: GoodMemo = field(default_factory=GoodMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property
