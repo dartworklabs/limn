@@ -376,7 +376,7 @@ class Deferral(FigureTree):
         not read again while unchanged, and the fixed map is imported."""
         self.producer.write(self.pdf, MINI_PDF)
         broken = figure_map(MINI_PDF)
-        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0.1]
+        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0]
         self.producer.write(self.map, map_bytes(broken))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -525,7 +525,7 @@ class OneLookPerChange(FigureTree):
     def rule_broken(self) -> contextlib.AbstractContextManager[object]:
         """map_rejected: the map breaks a rule of its own (a box of zero width)."""
         broken = figure_map(MINI_PDF)
-        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0.1]
+        broken["pages"][0]["elements"][1]["frac"] = [0.1, 0.1, 0, 0]
         self.producer.write(self.pdf, MINI_PDF)
         self.producer.write(self.map, map_bytes(broken))
         return contextlib.nullcontext()
