@@ -136,9 +136,9 @@ class PinchFingers(SearchBase):
         settle(page)
 
     def test_a_finger_on_a_badge_pinches_on_after_the_marks_are_drawn_again(self):
-        """A finger rests on a pin's number badge while the pin list is read again, which draws the marks anew and takes
-        the badge it touched away. It is on the page as before: with a second finger it pinches, and a redraw in the
-        middle of the pinch does not end it."""
+        """A finger rests on a pin's number badge while the pin list is read again with another note, which draws the
+        mark anew and takes the badge it touched away. It is on the page as before: with a second finger it pinches,
+        and a redraw in the middle of the pinch does not end it."""
         record = {"file": str(self.main), "page": 1, "lo": 4, "hi": 5, "note": "pinned", "frac": [0.3, 0.3, 0.4, 0.05]}
         add_pin(record, ALICE_ACTOR)
         page = self.view(PHONE)
@@ -146,7 +146,8 @@ class PinchFingers(SearchBase):
         settle(page)
         badge = page.locator(".mark button.mark-jump").bounding_box()
         x, y = badge["x"] + badge["width"] / 2, badge["y"] + badge["height"] / 2
-        redraw = """() => {const badge = document.querySelector('.mark button.mark-jump'); marks();
+        # its note is another one each time: a pin that is as it was keeps the badge it has
+        redraw = """() => {const badge = document.querySelector('.mark button.mark-jump'); PINS[0].note += '!'; marks();
           return badge.isConnected;}"""
         width = page.evaluate(WIDTH)
         touch = self.fingers(page)
