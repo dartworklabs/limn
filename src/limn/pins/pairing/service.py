@@ -773,14 +773,15 @@ class PairService:
         return None if place is None else PinPlace(DocKey(other), place)
 
     def _rel(self, pin: Pin, span: LineSpan) -> FileRel | None:
-        """A line pin's file below the manuscript root: its stored file_rel, else its stored path (span.file) made
-        relative to the root, else None. A file_rel that the path does not end with is of a file the pin has left."""
-        kept = Path(pin.core.file_rel or "").parts
-        if pin.core.file_rel and Path(span.file).parts[-len(kept) :] == kept:
-            return FileRel(pin.core.file_rel)
+        """A line pin's file below the manuscript root: its stored path (span.file) made relative to the root, else, when
+        the manuscript was somewhere else then, its stored file_rel, else None. A file_rel that the path does not end
+        with is of a file the pin has left."""
         try:
             return FileRel(Path(span.file).relative_to(self._root()).as_posix())
         except ValueError:
+            kept = Path(pin.core.file_rel or "").parts
+            if pin.core.file_rel and Path(span.file).parts[-len(kept) :] == kept:
+                return FileRel(pin.core.file_rel)
             return None
 
     def _read_links(self) -> LinkFile:

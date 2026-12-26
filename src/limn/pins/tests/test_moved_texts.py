@@ -119,6 +119,38 @@ class Named(unittest.TestCase):
         ]
         self.assertEqual(self.named("main.typ", lines), {"a.typ", "d.typ"})
 
+    def test_a_sign_of_a_comment_that_typst_does_not_read_as_one_hides_no_name(self):
+        """What a line comment, a string, an address, raw text or an escaped sign holds opens no block comment, and
+        what stands behind them is read. A block comment in a block comment ends for itself."""
+        hidden = '#include "no.typ"'
+        cases = {
+            "in a line comment": ["// see /* below"],
+            "in a string": ['#let glob = "ch/*"'],
+            "in an address": ["https://example.com/*"],
+            "in raw text": ["`ls ch/*` and", "```sh", "ls ch/* // all", hidden, "```"],
+            "escaped": [r"a \/* b"],
+            "behind a name": [f'#import "x.typ" // {hidden}'],
+            "in a comment": [f"/* a /* b */ {hidden} */"],
+        }
+        for where, lines in cases.items():
+            with self.subTest(where):
+                self.assertEqual(self.named("main.typ", [*lines, '#include "a.typ"']) - {"x.typ"}, {"a.typ"})
+
+    def test_what_an_environment_that_is_not_read_holds_is_not_read_on_its_edges_either(self):
+        """The file named on the line that opens or closes a comment or a listing, or on one line with both, may be one
+        of the document, and the document does not say so."""
+        cases = (
+            [r"\begin{comment}\input{no}\end{comment}\input{a}"],
+            [r"\begin{comment}\input{no}", r"\input{no}\end{comment}\input{a}"],
+            [r"\begin{verbatim}\input{no}\end{verbatim} \begin{lstlisting}\input{no}", r"\end{lstlisting}\input{a}"],
+        )
+        for lines in cases:
+            with self.subTest(lines=lines):
+                named = named_files(PurePosixPath("m.tex"), lines, PurePosixPath("m.tex"))
+                self.assertLessEqual({PurePosixPath("a.tex"), PurePosixPath("no.tex")}, named.may)
+                self.assertIn(PurePosixPath("a.tex"), named.does)
+                self.assertNotIn(PurePosixPath("no.tex"), named.does)
+
 
 class Upkeep(Base):
     """A pin on the fourth line of a.tex, in a document of two files that a build read, as the application keeps it."""
@@ -373,6 +405,22 @@ class OneFile(Base):
         self.pinned("paper.md", "markdown", 4)
         (self.root / "paper_v2.md").write_text("\n".join([*A[:3], *B]), encoding="utf-8")
         self.assert_at(self.again("paper_v2.md", "markdown"), "paper.md", 4)
+
+    def test_the_old_version_is_read_and_indexed_once_for_all_its_pins(self):
+        """Hundreds of pins stand on it, and it may be a book."""
+        (self.root / "paper.md").write_text("\n".join(A), encoding="utf-8")
+        self.serve("paper.md", "markdown")
+        for line in range(1, 9):
+            add_pin(
+                {"file": str(self.root / "paper.md"), "lo": line, "hi": line, "note": "n", "doc": "rp"}, LOCAL_ACTOR
+            )
+        ps.APP.assembly.pins.startup.maintain()
+        (self.root / "paper_v2.md").write_text("\n".join(["A new opening.", *A]), encoding="utf-8")
+        self.serve("paper_v2.md", "markdown")
+        with mock.patch.object(moved_service, "DocumentText", side_effect=DocumentText) as indexed:
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertEqual({pin["name"] for pin in records(ps.APP.snapshot_pins())}, {"paper_v2.md"})
+        self.assertEqual(indexed.call_count, 2)  # the old version and the new one
 
     def test_a_renamed_word_document_has_its_pins(self):
         """The old file is gone; its last build, which is not shown any more, tells what stood at the pin's paragraph."""

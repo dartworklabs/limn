@@ -47,8 +47,9 @@ def test_a_pin_that_followed_its_text_has_the_place_of_its_file_now(tmp_path):
     tree = Tree(tmp_path)
     service = tree.service()
     service.aligned(tree.pairs[0])
-    facts = service.md_facts([pin(7, "ms", "kr/sec.tex", 1, 1, tree.root, file_rel="kr/old name.tex")], always)
-    assert facts is not None and [r.file for r in facts.places[PinId(7)].place.ranges] == ["en/sec.tex"]
+    for left_behind in ("kr/old name.tex", "sec.tex"):  # the second: the file went into the folder kr
+        facts = service.md_facts([pin(7, "ms", "kr/sec.tex", 1, 1, tree.root, file_rel=left_behind)], always)
+        assert facts is not None and [r.file for r in facts.places[PinId(7)].place.ranges] == ["en/sec.tex"]
 
 
 def test_a_pin_whose_anchor_does_not_stand_gets_no_place(tmp_path):

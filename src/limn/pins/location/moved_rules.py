@@ -30,6 +30,11 @@ COMPARED = 250_000  # lines compared to find one passage; past it the passage co
 
 _ENDS_RE = re.compile(r"\s*\\end\{document\}")
 _TYPST_READS_RE = re.compile(r"\b(?:import|include)\s+\"([^\"@][^\"]*)\"")
+# What begins a comment in Typst, or hides the signs of one: an address, an escaped sign, a string, raw text.
+_TYPST_STEP_RE = re.compile(
+    r"https?://\S*|\\.|\"(?:\\.|[^\"\\\n])*\"|(?P<raw>`{3,}|``?)|(?P<line>//[^\n]*)|(?P<block>/\*)", re.DOTALL
+)
+_TYPST_BLOCK_RE = re.compile(r"/\*|\*/")
 _COMMAND_RE = re.compile(r"\\(?:[A-Za-z@]+|.)")
 _BUILT_RE = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}")
 _HAN = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
@@ -85,13 +90,13 @@ def named_files(file: PurePosixPath, lines: Text, main: PurePosixPath) -> NamedF
     A name given to a command that is not known, as in \\chapterfile{intro} and in \\todo{draft}, and one in a part TeX
     passes over (\\iffalse, a comment environment) may be a file of the document, and only a build can tell."""
     if file.suffix.lower() == ".typ":
-        said = "\n".join(line for line in _without_blocks(lines).split("\n") if not line.lstrip().startswith("//"))
-        names = [match.group(1) for match in _TYPST_READS_RE.finditer(said)]
+        names = [match.group(1) for match in _TYPST_READS_RE.finditer(_typst_code("\n".join(lines)))]
         read = frozenset(_below(file.parent, name) for name in names)
         return NamedFiles(read, read)
-    code = code_of(lines, quoting([lines]))
+    how = quoting([lines])
+    code = code_of(lines, how)
     said = "\n".join(line for line, literal in zip(code.lines, code.literal, strict=True) if not literal)
-    does = _named(file, said, main, ("text",))
+    does = _named(file, how.without_held(said), main, ("text",))
     return NamedFiles(does | _named(file, "\n".join(lines), main, ("text", "any")), does)
 
 
@@ -106,15 +111,34 @@ def _named(
     return frozenset(_below(folder, name + end) for folder in folders for name in names for end in ("", ".tex"))
 
 
-def _without_blocks(lines: Text) -> FreeText:
-    """Typst text without its /* block comments */. One that nothing closes takes the rest."""
-    kept, _, rest = "\n".join(lines).partition("/*")
-    parts = [kept]
-    while rest:
-        _, _, after = rest.partition("*/")
-        kept, _, rest = after.partition("/*")
-        parts.append(kept)
-    return "".join(parts)
+def _typst_code(text: FreeText) -> FreeText:
+    """Typst text without its comments and its raw text. A block comment holds others whole, and what nothing closes
+    takes the rest. Two straight quotation marks on a line of prose are taken for a string: a comment that begins between
+    them is not seen."""
+    kept: list[FreeText] = []
+    done = at = 0
+    while (step := _TYPST_STEP_RE.search(text, at)) is not None:
+        at = step.end()
+        if step["line"] is None and step["block"] is None and step["raw"] is None:
+            continue
+        kept.append(text[done : step.start()])
+        if step["block"] is not None:
+            at = _typst_block_end(text, at)
+        elif step["raw"] is not None and step["raw"] != "``":
+            closes = text.find(step["raw"], at)
+            at = len(text) if closes < 0 else closes + len(step["raw"])
+        done = at
+    return " ".join((*kept, text[done:]))
+
+
+def _typst_block_end(text: FreeText, start: int) -> int:
+    """Where the block comment of text ends whose first sign ends at start."""
+    depth = 1
+    for sign in _TYPST_BLOCK_RE.finditer(text, start):
+        depth += 1 if sign[0] == "/*" else -1
+        if not depth:
+            return sign.end()
+    return len(text)
 
 
 def _below(folder: PurePosixPath, name: FreeText) -> PurePosixPath:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias, final
 
@@ -118,7 +119,18 @@ class MovedTexts:
 
     def _found(self, document: ReadDocument, pins: Sequence[PinnedText], until: float) -> dict[_Asked, NewPlace]:
         """The answers for the pins of one document, those found until then."""
-        files: dict[Path, DocumentText | None] = {}
+
+        @cache
+        def lines(path: Path) -> Text | None:
+            """The lines of a file of the document, read once."""
+            return _lines(document, path)
+
+        @cache
+        def today(path: Path) -> DocumentText | None:
+            """What the file says now, None when it cannot be read."""
+            text = lines(path)
+            return None if text is None else DocumentText({PurePosixPath(path.name): text})
+
         builds: Sequence[Mapping[PurePosixPath, Text]] | None = None
         strays: list[tuple[PinnedText, PurePosixPath, Text]] = []
         for pin in pins:
@@ -126,28 +138,25 @@ class MovedTexts:
             as_matched = _mtime(pin.path) == pin.synced_at and not pin.lost
             if file is None or (document.alone or as_matched) and not pin.left_behind:
                 continue
-            version = _lines(document, pin.path) if as_matched else self._kept(pin)
+            version = lines(pin.path) if as_matched else self._kept(pin)
             if version is None and (pin.lost or not pin.path.exists()):
                 builds = document.built() if builds is None else builds
                 texts = [build[file] for build in builds if file in build]
                 version = version_matched(texts, [pin.stood])
             if version is None or not stands_on([pin.stood], version):
                 continue
-            if pin.path not in files:
-                lines = _lines(document, pin.path)
-                files[pin.path] = None if lines is None else DocumentText({file: lines})
-            own, today = written(version[pin.stood.lo - 1 : pin.stood.hi]), files[pin.path]
-            if own and (pin.left_behind or today is None or not today.places(own)):
+            own = written(version[pin.stood.lo - 1 : pin.stood.hi])
+            if own and (pin.left_behind or (now := today(pin.path)) is None or not now.places(own)):
                 strays.append((pin, file, version))
         if not strays:
             return {}
         if not document.alone and builds is None:
             builds = document.built()
-        now = document_now(document) if document.alone or builds else None
-        if now is None:
+        whole = document_now(document) if document.alone or builds else None
+        if whole is None:
             return {}
         read = [] if document.alone else [DocumentText(build) for build in builds or ()]
-        reads = now.reads.union(*(builds or ())[:1])  # and what the build on screen read
+        reads = whole.reads.union(*(builds or ())[:1])  # and what the build on screen read
         alone: dict[int, DocumentText] = {}  # the versions of a document of one file, each indexed once
         answers: dict[_Asked, NewPlace] = {}
         for pin, file, version in strays:
@@ -157,7 +166,7 @@ class MovedTexts:
             if document.alone and id(version) not in alone:
                 alone[id(version)] = DocumentText({file: version})
             before = [alone[id(version)]] if document.alone else read
-            found = (moved_text(was, now.text, file, version, at.lo, at.hi) for was in before)
+            found = (moved_text(was, whole.text, file, version, at.lo, at.hi) for was in before)
             to = next((place for place in found if place is not None), None)
             if to is not None and to.file in reads:
                 there = NewPlace(document.folder / to.file, to, pin.left_behind)
