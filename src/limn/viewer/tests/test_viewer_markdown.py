@@ -1221,6 +1221,30 @@ class Picking(MarkdownBase):
             [[str(lo), "넘으면"], [str(lo), "뒤의 글도 제 줄에 있다."]],
         )
 
+    def test_a_triple_click_takes_its_paragraph_whatever_block_follows(self):
+        """A triple click on a paragraph takes the paragraph's lines, however the browser ends the selection: at the start
+        of the next block, or - before a table or a rule, in Chromium - in the document's column between the two, which is
+        on no line; the pick was then refused, and the first click's one line stayed. The lines between the two blocks that
+        nothing is drawn of (a code block's opening fence, a reference definition) are not in the selection either."""
+        page = self.open_md()
+        for name, block in (
+            ("table", "| a | b |\n| - | - |\n| c | d |"),
+            ("rule", "***"),
+            ("code", "```py\nx = 1\n```"),
+            ("definition", "[r]: https://example.org\n\nnext"),
+            ("html blocks", "<div>\n\n<p>x</p>\n\n</div>"),
+            ("image", "![x](https://example.org/a.png)"),
+        ):
+            with self.subTest(name):
+                self.write("first line of the paragraph\nsecond line of it\n\n%s\n\nlast\n" % block)
+                self.redraw(page)
+                page.evaluate("discardSelection()")
+                page.locator("#md [data-line='1']").click(click_count=3)
+                settle(page)
+                self.assertEqual(
+                    page.evaluate("[COMPOSE.current.scope,COMPOSE.current.lo,COMPOSE.current.hi]"), ["raw", 1, 2]
+                )
+
     def test_review_on_a_line_badge_keeps_the_document_and_draft(self):
         author = actor(ALICE)
         ps.APP.people_directory.record(author)

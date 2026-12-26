@@ -38754,23 +38754,11 @@ function pickSelection(tapTarget) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let start = range.startContainer,
+    const start = shownIn(range) || range.startContainer,
+      end = shownIn(range, true) || start,
       startLines = linesAt(start),
-      endLines = linesAt(range.endContainer);
+      endLines = linesAt(end);
     if (!startLines || !endLines) return false;
-    const cut = range !== selected && !column.contains(selected.endContainer);
-    if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
-      const before = endLines.lo - 1;
-      endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
-    }
-    if (endLines.lo > startLines.hi && takesNothingOfStart(range)) {
-      const next = lineAfter(start),
-        nextLines = next ? linesAt(next) : null;
-      if (next && nextLines && nextLines.lo <= endLines.lo) {
-        start = next;
-        startLines = nextLines;
-      }
-    }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
@@ -38782,7 +38770,7 @@ function pickSelection(tapTarget) {
     pickLines(
       { lo: first, hi: last },
       blockAt(start),
-      blockAt(range.endContainer),
+      blockAt(end),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
         !crossesBadge &&
@@ -38826,8 +38814,7 @@ function documentPart(range, column) {
   const part = range.cloneRange();
   if (!column.contains(range.startContainer)) part.setStart(first, 0);
   if (!column.contains(range.endContainer)) {
-    const last = elements[elements.length - 1];
-    part.setEnd(last, last.childNodes.length);
+    part.setEndAfter(elements[elements.length - 1]);
   }
   return part.collapsed ? null : part;
 }
@@ -38896,39 +38883,26 @@ function showInertTip(element) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-function lineHost(node) {
-  const element = node instanceof Element ? node : node.parentElement;
-  return element && (element.closest('[data-line]') || element.closest('[data-lo]'));
-}
-function showsNothing(part, host) {
-  if (part.toString().trim()) return false;
-  return !Array.from(host.querySelectorAll('img,svg,canvas,hr')).some((drawn) => part.intersectsNode(drawn));
-}
-function takesNothingOfEnd(range) {
-  const host = lineHost(range.endContainer);
-  if (!host) return false;
-  const head = document.createRange();
-  head.setStart(host, 0);
-  head.setEnd(range.endContainer, range.endOffset);
-  return showsNothing(head, host);
-}
-function takesNothingOfStart(range) {
-  const host = lineHost(range.startContainer);
-  if (!host) return false;
-  const tail = document.createRange();
-  tail.setStart(range.startContainer, range.startOffset);
-  tail.setEnd(host, host.childNodes.length);
-  return showsNothing(tail, host);
-}
-function lineAfter(node) {
-  const host = lineHost(node);
-  return lineElements().find(
-    (element) =>
-      !!host &&
-      !!(host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-      !host.contains(element) &&
-      !element.querySelector('[data-line],[data-lo]'),
-  );
+const DRAWN_BARE = 'img,svg,canvas,hr,pre[data-lo]';
+const VIEWER_OWN = '.md-badges,.ic,.md-limit,.md-diagram-tools,.md-enlarge,[hidden]';
+function shownIn(range, atEnd = false) {
+  const hasLetter = (text) =>
+    /\S/.test(
+      text.data.slice(
+        text === range.startContainer ? range.startOffset : 0,
+        text === range.endContainer ? range.endOffset : text.length,
+      ),
+    );
+  const root = range.commonAncestorContainer;
+  if (root instanceof Text) return hasLetter(root) ? root : null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+    if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+    if (node instanceof Text) return hasLetter(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    if (!(node instanceof Element) || node.matches(VIEWER_OWN)) return NodeFilter.FILTER_REJECT;
+    const isBare = node.matches(DRAWN_BARE) && !node.textContent?.trim() && !node.contains(range.endContainer);
+    return isBare ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+  });
+  return atEnd ? walker.lastChild() : walker.firstChild();
 }
 function listenToMarkdownSelection() {
   let pressCount = 0;
