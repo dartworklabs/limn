@@ -25,6 +25,7 @@ from helpers_model_tex import Sheet, Word, Writer
 COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
 WORDS = st.sampled_from(COMMON)
 TEXTS = st.lists(st.tuples(WORDS, st.booleans()), min_size=1, max_size=12)
+NAMES = (("Figure",), ("Fig.",), ("Extended", "Data", "Fig."))  # what a class prints before a caption's number
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +65,13 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
 
     for _ in range(draw(st.integers(1, 4))):
         if draw(st.integers(0, 3)) == 0:
-            writer.figure([(spelled(text), breaks) for text, breaks in draw(TEXTS)], numbered=draw(st.booleans()))
+            writer.figure(
+                [(spelled(text), breaks) for text, breaks in draw(TEXTS)],
+                numbered=draw(st.booleans()),
+                name=draw(st.sampled_from(NAMES)),
+                appendix=draw(st.sampled_from(("", "D", "SI-"))),
+                picture=draw(st.none() | st.lists(WORDS.map(spelled), max_size=3)),
+            )
         items = []
         referred = 0.0
         for _ in range(draw(st.integers(1, 40))):
@@ -118,11 +125,13 @@ def test_the_line_a_word_is_written_on_is_among_those_answered(folder, made):
 def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
     """Of a manuscript that writes each word once: that word is answered with its own line, and with no other but those of
     a command that may print any text. Where commands print more than half of a paragraph, a word that stands alone among
-    theirs may be theirs too, so it is answered with every line it may be on, and said to be unsure."""
+    theirs may be theirs too, so it is answered with every line it may be on, and said to be unsure. A picture may print
+    one word where a row begins, but none of a text of more."""
     writer, sheet = made
     source = "\n".join(writer.source)
     came_of = answered(folder, writer, sheet)
     printed, written = Counter[int](), Counter[int]()  # what each paragraph's words weigh, and those the source holds
+    alone = Counter(came.text for _, came in came_of)
     for word, came in came_of:
         weight = sum(map(weight_of, runs_in(word.text)))
         printed[came.text] += weight
@@ -133,6 +142,8 @@ def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
             lines = {line for _tag, line in came.at}
             assert word.truth <= lines, (word, came, writer.source)
             others = [writer.source[line - 1] for line in lines - word.truth]
+            if alone[came.text] == 1:
+                others = [other for other in others if "includegraphics{" not in other]
             if 2 * written[came.text] < printed[came.text]:
                 assert came.how == "between" or not others, (word, came, writer.source)
             else:
@@ -252,6 +263,18 @@ def test_a_caption_of_which_the_page_holds_one_of_two_is_told_both_lines(folder)
     writer.floats = writer.floats[1:]
     told = [(truth, lines) for text, truth, lines in _told(folder, writer) if text in ("same", "caption")]
     assert told == [({8}, {5, 8})] * 2
+
+
+@pytest.mark.parametrize("name", NAMES, ids=" ".join)
+@pytest.mark.parametrize("appendix", ["", "D", "SI-"])
+def test_a_caption_below_its_picture_is_told_its_own_line_alone(folder, name, appendix):
+    """All of it, its name and its number too: TeX set these words apart, and in a picture it sets none. That the text has
+    a caption's number elsewhere, and refers to it, changes nothing."""
+    writer = Writer(counts_from=3)
+    writer.figure([("heat", False), ("of", False), ("3", False)], name=name, appendix=appendix, picture=[])
+    writer.close([writer.word("wall"), writer.space(breaks=False), *writer.command("ref")])
+    told = [(text, lines) for text, truth, lines in _told(folder, writer) if truth == {6}]
+    assert told == [(text, {6}) for text in (*name, f"{appendix}3", "heat", "of", "3")]
 
 
 def test_the_words_of_a_reference_that_are_those_of_a_caption_are_told_the_line_of_the_reference(folder):

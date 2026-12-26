@@ -5,6 +5,7 @@ best ways to lay them on it in that order tell their atoms, and a word that two 
 docs/adr/0107-lines-by-reading-order.md.
 """
 
+import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -52,6 +53,7 @@ TWICE_ROUNDS_MAX = 4  # how often the best ways are looked for anew that lay no 
 WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tell nothing (Bounds.of_page)
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
 _ROMAN = frozenset("ivxlcdm")
+_LETTERED = re.compile(r"[a-z]{1,2}\d{1,3}[a-z]?|\d{1,3}[a-z]")
 _HYPHENS = ("-", "\u00ad", "\u2010")
 _Scored = tuple[int, float, float]  # an atom, the best that ends (or begins) there, and its own weight
 
@@ -64,7 +66,8 @@ class PlacedWord:
     was put out - and the row of the unit that row is in, or is (`line`). `opens`: whether that begins with a box, the
     space a paragraph begins with or a note's number, so it may begin another text than the one above it. `counts`: whether
     the word is a number in that box, the note's or the item's, which TeX counts: the same number in the text tells
-    nothing of it."""
+    nothing of it. `behind`: the row and the node of it that the word begins right behind, None where the record tells of
+    none."""
 
     index: int
     text: str
@@ -77,6 +80,7 @@ class PlacedWord:
     line: int = 0
     opens: bool = False
     counts: bool = False
+    behind: tuple[int, int] | None = None
 
 
 class _Best:
@@ -391,14 +395,14 @@ class Text:
         ]
 
     def _by_lists(self) -> list[list[int]]:
-        """What each run is, in every list that the text may be of."""
+        """What each run is, in every list that the text may be of: nothing where one of these does not say what it is."""
         if not self.numbered and not self.others:
             return self.laid
-        out = [set(run) for run in self.rest]
-        for told in self.lists.values():
-            for run, more in zip(out, told, strict=True):
-                run.update(more)
-        return [sorted(run) for run in out]
+        lists = [*self.lists.values()]
+        return [
+            sorted({*rest}.union(*(told[number] for told in lists))) if all(told[number] for told in lists) else []
+            for number, rest in enumerate(self.rest)
+        ]
 
 
 def _of_one_note(texts: Sequence[Text], home: int) -> Iterator[Text]:
@@ -465,6 +469,9 @@ class Laying:
         self._laid: list[list[list[int]]] = []
         self._unwritten: list[list[int]] = []
         self._referring: set[int] = set()  # the words that a reference prints in one of the best ways, sure or not
+        self._lists: dict[
+            int, set[int]
+        ] = {}  # by row, the lists of the page that a text with a word laid in it may be of
 
     def _settle(self, claims: Mapping[int, int]) -> None:
         """Tell the runs by what each text may be."""
@@ -477,8 +484,13 @@ class Laying:
             if any(not refers.isdisjoint(may) for may in mays)
         }
         out: list[list[list[int]]] = [[] for _ in self._words]
-        for number, run in zip(self._owner, chain.from_iterable(text.told() for text in self.texts), strict=True):
-            out[number].append(run)
+        owner = iter(self._owner)
+        for text in self.texts:
+            for run in text.told():
+                number = next(owner)
+                out[number].append(run)
+                if run and text.lists:
+                    self._lists.setdefault(self._words[number].line, set()).update(text.lists)
         self._laid = [[run if any(self._holds(at) for at in run) else [] for run in runs] for runs in out]
         self._unwritten = [
             [] if any(kept) else [at for run in runs for at in run] for runs, kept in zip(out, self._laid, strict=True)
@@ -577,12 +589,15 @@ class Laying:
                 rows[at] = 0.0 if word.opens else CHANGE_COST
                 begins.update([at] if word.opens else [])
 
+        full = {(number, atom - base) for number, atom in self._full(texts, pairs, owner, broken)}
+
         def beside(number: int, atom: int) -> Iterator[int]:
             """The atoms that a run laid on atom goes right on: none where it may begin another text."""
             if words[number - 1].counts or number in begins:
                 return
             yield from (other - base for other in self._order.atoms.before(atom + base))
-            if not self._order.atoms.texts[atom + base] or (number, atom + base) in broken:
+            alone = not self._order.atoms.texts[atom + base] and (number, atom) not in full
+            if alone or (number, atom + base) in broken:
                 yield atom
 
         atoms = self._order.atoms
@@ -592,7 +607,7 @@ class Laying:
         bounds = Bounds(
             jumps,
             rows if self._words[0].unit != WHOLE_PAGE else {},
-            {(number, atom - base) for number, atom in self._full(texts, pairs, owner, broken)},
+            full,
             *((homes, labels) if self._words[0].unit != WHOLE_PAGE else ()),
             counted={at for at, word in enumerate(words) if word.counts},
         )
@@ -727,6 +742,7 @@ class Laying:
         (may): those of its window that stand between what the runs around it are laid on."""
         atoms, base = self._order.atoms, self._atoms.start
         refers = [atom for atom in self._refers if atoms.homes[atom] == home]
+        set_apart = len({self._words[self._owner[number]].behind for number in text} - {None}) > 1
         ends = [len(self._atoms)] * len(may)
         for at in range(len(may) - 1, 0, -1):
             ends[at - 1] = max(may[at], default=ends[at])
@@ -736,9 +752,12 @@ class Laying:
             if laid:
                 above = min(laid)
                 continue
-            window = self._words[self._owner[number]].window
-            held = atoms.between(window.first, window.last)
-            if found := [atom - base for atom in refers if atom in held and above <= atom - base <= below]:
+            word = self._words[self._owner[number]]
+            held = atoms.between(word.window.first, word.window.last)
+            found = [atom - base for atom in refers if atom in held and above <= atom - base <= below]
+            if set_apart and word.behind is not None:
+                found = [atom for atom in found if atom + base not in atoms.pictures]
+            if found:
                 out[number] = found
         return out
 
@@ -750,17 +769,27 @@ class Laying:
         broken: Collection[tuple[int, int]],
     ) -> Iterator[tuple[int, int]]:
         """The runs, by number, and the atoms whose text is too short for both that run and the last before it that may be
-        anywhere: one word of the source is not two printed ones, though each may be a part of it, and a note's mark is one
-        number."""
+        anywhere: one word of the source is not two printed ones, though each may be a part of it, a note's mark is one
+        number, and a picture is one box, in which TeX sets no two words apart."""
         written = self._order.atoms.texts
+        pictures = self._order.atoms.pictures
         for above, number in pairwise(number for number, run in enumerate(pairs) if run):
             both = {atom for atom, _ in pairs[above]}
             size = len(texts[above]) + len(texts[number])
+            apart = self._is_set_apart(self._words[owner[above]], self._words[owner[number]])
             for atom, _ in pairs[number]:
                 if atom not in both or (number, atom) in broken:
                     continue
-                if 0 < len(written[atom]) < size or (atom in self._marks and owner[above] != owner[number]):
+                if (
+                    0 < len(written[atom]) < size
+                    or (atom in self._marks and owner[above] != owner[number])
+                    or (apart and atom in pictures)
+                ):
                     yield number, atom
+
+    def _is_set_apart(self, one: PlacedWord, other: PlacedWord) -> bool:
+        """Whether TeX set the two words itself: a node of the record parts them, or they are in two rows."""
+        return one.behind is not None and other.behind is not None and one.behind != other.behind
 
     def _broken(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
         """Let the two parts of a word that is broken over two rows be that word, each for all it weighs: a Korean one is
@@ -833,10 +862,12 @@ class Laying:
             here = laid[number]
             if not here <= atoms.aside or (self._goes_on(above, here) and self._goes_on(here, below)):
                 continue
+            homes = {atoms.homes[atom] for atom in here}
             chosen[number] += [
                 atom - base
                 for atom in (other + base for other, _ in pairs[number])
                 if atom in atoms.refers
+                and atoms.homes[atom] in homes
                 and (atom in above or atom in below or self._goes_on(above, [atom]) or self._goes_on([atom], below))
             ]
 
@@ -1091,8 +1122,9 @@ class Laying:
         return max(held[0]), min(held[-1])
 
     def _inside(self, word: PlacedWord, before: int | None, after: int | None) -> list[int]:
-        """The places of word's window that it may have come from, after the atom `before` and before `after`: those that
-        print something and, for a number or a name no line holds, those of the commands that print one."""
+        """The places of word's window that it may have come from, from the atom `before` to `after`: those that print
+        something in a list of the page that its row may be of and, for a number or a name no line holds, those of the
+        commands that print one, which may be what prints the word beside it too."""
         places = self._order.atoms.places
         first = word.window.first if before is None else max(word.window.first, places[before])
         last = word.window.last if after is None else min(word.window.last, places[after])
@@ -1101,17 +1133,24 @@ class Laying:
         runs = runs_in(word.text)
         looked_for = self._common.isdisjoint([*runs, *word.text])
         written = self._out_of_turn(word) if looked_for else []
+        atoms, homes = self._order.atoms.between(first, last), self._order.atoms.homes
+        lists = self._lists.get(word.line, set())
         if looked_for and runs and (written or not any(self._whole(run, self._atoms) for run in runs)):
-            atoms, texts = self._order.atoms.between(first, last), self._order.atoms.texts
             inner = range(
-                atoms.start if before is None else max(atoms.start, before + 1),
-                atoms.stop if after is None else min(atoms.stop, after),
+                atoms.start if before is None else max(atoms.start, before),
+                atoms.stop if after is None else min(atoms.stop, after + 1),
             )
-            if unknown := [atom for atom in inner if not texts[atom]]:
+            unknown = [atom for atom in inner if not self._order.atoms.texts[atom]]
+            unknown = [atom for atom in unknown if homes[atom] in lists] or unknown
+            if unknown:
                 return sorted({*written, *(places[atom] for atom in unknown)})
         if written:
             return written
+        of = dict[int, set[int]]()  # by place, the lists of what it prints
+        for atom in atoms if lists else ():
+            of.setdefault(places[atom], set()).add(homes[atom])
         every = [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
+        every = [place for place in every if place not in of or not lists.isdisjoint(of[place])] or every
         literal = self._order.literal
         return [place for place in every if not literal[place] or self._may_print(place, word.text)] or every
 
@@ -1156,8 +1195,9 @@ def _around(spans: Sequence[tuple[int, int] | None]) -> Iterator[tuple[int | Non
 
 
 def _is_number(text: str) -> bool:
-    """Whether text is a number that TeX counts, as it is printed: 12, a letter, xii."""
-    return text.isdigit() or len(text) == 1 or _ROMAN.issuperset(text)
+    """Whether text is a number that TeX counts, as it is printed: 12, a letter, xii, and with the letters of an appendix
+    or a supplement before it (D1, SI2) or that of a part behind it (3a)."""
+    return text.isdigit() or len(text) == 1 or _ROMAN.issuperset(text) or _LETTERED.fullmatch(text) is not None
 
 
 def _without_lone(
