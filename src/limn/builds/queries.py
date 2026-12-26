@@ -430,10 +430,11 @@ class BuildQueries:
 
     def built_documents(self, doc: Doc) -> tuple[Mapping[PurePosixPath, tuple[FreeText, ...]], ...]:
         """All source files of a document as the build on screen read them, then as the one before it did: of each that has
-        a source record (built_source), the lines of its files by their paths below the document's folder. Empty for a
-        document without builds. Reads the two records, and nothing of the manuscript."""
+        a source record (built_source), the lines of its files by their paths below the document's folder. Pages that are
+        withheld since the document's main file is another one count too: they tell what it said, and show nothing. Empty
+        for a document without builds. Reads the two records, and nothing of the manuscript."""
         found: list[Mapping[PurePosixPath, tuple[FreeText, ...]]] = []
-        for pages in (document_store.cur_pages(doc), build_history_store.previous_pages(doc)):
+        for pages in (document_store.published_pages(doc), build_history_store.previous_pages(doc)):
             sources = None if pages is None else built_source.PublicationSources(doc.src, pages, self.source_records)
             files = {} if sources is None else sources.files()
             if files:

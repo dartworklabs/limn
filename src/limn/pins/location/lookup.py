@@ -124,10 +124,12 @@ LostFiles: TypeAlias = Callable[[Pin], LostFile | None]
 
 
 class TextElsewhere(NamedTuple):
-    """Another file of the document that holds the text of a pin now, as the upkeep found it (PinPlaces.elsewhere)."""
+    """Another file of the document that holds the text of a pin now, as the upkeep found it (PinPlaces.elsewhere).
+    left_behind: the document is that file alone, and the pin's own is no part of it."""
 
     location: PinLocation
     text: MovedText
+    left_behind: bool
 
 
 Elsewhere: TypeAlias = Callable[[Pin], TextElsewhere | None]
@@ -556,10 +558,11 @@ def sync_all(
             cache[at.path] = (ls, NormedLines(ls), mtime, _weigher(ls, str(at.path)), EarlierCount(ls))
         return cache[at.path]
 
-    def settled(pin: OpenPin, span: LineSpan) -> OpenPin | None:
-        """pin where its text is in another file, None when that is not known or not so any more."""
+    def settled(pin: OpenPin, span: LineSpan, *, unasked: bool = False) -> OpenPin | None:
+        """pin where its text is in another file, None when that is not known or not so any more. unasked: only when the
+        document has left the pin's file behind."""
         there = elsewhere(pin)
-        if there is None:
+        if there is None or (unasked and not there.left_behind):
             return None
         lines, _, mtime, _, _ = read(there.location)
         lo, hi = there.text.lo, there.text.hi
@@ -573,6 +576,10 @@ def sync_all(
                 pass
             case OpenPin() | ReviewPin() | DonePin():  # closed, or a view-only PDF's pin: no lines to re-match
                 continue
+        ahead = settled(pin, span, unasked=True)
+        if ahead is not None:
+            pins[i], changed = keep_pages(ahead, has_pages(ahead.record)), True
+            continue
         loc = locate(pin)
         gone = lost(pin) if loc is None else None
         if gone is not None:

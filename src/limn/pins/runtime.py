@@ -161,13 +161,18 @@ class PinPlaces:
 
     def pinned_text(self, pin: Pin, file: PinnedFile) -> PinnedText | None:
         """The text of pin, whose file is file (missing_file), to be looked for in the other files of its document when it
-        left that one. None for a pin of a document of one file or of a figure, and for one without an anchor."""
+        left that one, or in the file its document is now. None for a pin of a figure, and for one without an anchor."""
         doc = self.doc_by_key(self.doc_key(pin.record))
         stood, core = _stood(pin), pin.core
-        if doc is None or doc.has_element_map or file.only is not None or stood is None or core.id is None:
+        if doc is None or doc.has_element_map or stood is None or core.id is None:
             return None
         document = ReadDocument(
-            doc.main, doc.src, self.at.root, self.at.state, partial(self.builds.built_documents, doc)
+            main=doc.main,
+            folder=doc.src,
+            root=self.at.root,
+            state=self.at.state,
+            alone=file.only is not None,
+            built=partial(self.builds.built_documents, doc),
         )
         return PinnedText(core.id, document, file.path, stood, core.synced_at, bool(core.stale))
 
@@ -183,7 +188,7 @@ class PinPlaces:
             case PinCore():
                 found = None
         location = None if found is None else self.at.file(str(found.path), None, doc)
-        return None if found is None or location is None else TextElsewhere(location, found.text)
+        return None if found is None or location is None else TextElsewhere(location, found.text, found.left_behind)
 
     def lost_file(self, pin: Pin) -> LostFile | None:
         """What the upkeep's last look found out about the file of a pin that pin_file() does not find (MissingFiles.

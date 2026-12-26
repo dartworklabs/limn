@@ -7,6 +7,10 @@ looked for. The document is then read twice: as the builds whose pages are kept 
 through the files each file names. A file that is not reached so - a draft, a letter that quotes the paper - is not part
 of it. What makes an answer certain is said in moved_rules.
 
+A document of one file (Word, Markdown) has nothing else to read, then or now. When it is served from a file of another
+name, because the first was renamed or a new version was saved beside it, its pins stand on a file that is no part of
+it any more, and are looked for in the new one.
+
 No file is written, and nothing is kept past the run.
 """
 
@@ -30,13 +34,14 @@ DOCUMENT_BYTES = 8 * 2**20  # of all its files
 
 @dataclass(frozen=True)
 class ReadDocument:
-    """A document of several source files: its main file, the folder a pin of it never leaves, the manuscript folder and
-    the state folder, and what answers how its kept builds read it, each build's files by their paths below folder."""
+    """A document: its main file, the folder a pin of it never leaves, the manuscript folder and the state folder, whether
+    it is that one file, and what answers how its kept builds read it, each build's files by their paths below folder."""
 
     main: Path
     folder: Path
     root: Path
     state: Path
+    alone: bool
     built: Callable[[], Sequence[Mapping[PurePosixPath, Text]]]
 
 
@@ -52,13 +57,20 @@ class PinnedText:
     synced_at: float | None
     lost: bool
 
+    @property
+    def left_behind(self) -> bool:
+        """Whether its document is one file, and another one than the pin's."""
+        return self.document.alone and self.path != self.document.main
+
 
 @dataclass(frozen=True)
 class NewPlace:
-    """The file a pin's text is in now, and its lines there."""
+    """The file a pin's text is in now, and its lines there. left_behind: the pin goes there though its own file still has
+    the text, since its document is not that file any more."""
 
     path: Path
     text: MovedText
+    left_behind: bool
 
 
 @final
@@ -96,46 +108,47 @@ class MovedTexts:
         builds: Sequence[Mapping[PurePosixPath, Text]] | None = None
         strays: list[tuple[PinnedText, PurePosixPath, Text]] = []
         for pin in pins:
-            if not pin.lost and _mtime(pin.path) == pin.synced_at:
-                continue
             file = _name(document, pin.path)
-            if file is None:
+            as_matched = _mtime(pin.path) == pin.synced_at and not pin.lost
+            if file is None or (document.alone or as_matched) and not pin.left_behind:
                 continue
-            version = self._kept(pin)
+            version = _lines(document, pin.path) if as_matched else self._kept(pin)
             if version is None and (pin.lost or not pin.path.exists()):
                 builds = document.built() if builds is None else builds
                 texts = [build[file] for build in builds if file in build]
                 version = version_matched(texts, [pin.stood])
-            if version is None:
+            if version is None or not stands_on([pin.stood], version):
                 continue
             if pin.path not in files:
                 lines = _lines(document, pin.path)
                 files[pin.path] = None if lines is None else DocumentText({file: lines})
             own, today = written(version[pin.stood.lo - 1 : pin.stood.hi]), files[pin.path]
-            if own and (today is None or not today.places(own)):
+            if own and (pin.left_behind or today is None or not today.places(own)):
                 strays.append((pin, file, version))
         if not strays:
             return {}
-        builds = document.built() if builds is None else builds
-        now = document_now(document) if builds else None
+        if not document.alone and builds is None:
+            builds = document.built()
+        now = document_now(document) if document.alone or builds else None
         if now is None:
             return {}
-        before = [DocumentText(build) for build in builds]
+        read = [DocumentText(build) for build in builds or ()]
         answers: dict[tuple[int, Path, int, int], NewPlace] = {}
         for pin, file, version in strays:
             at = pin.stood
+            before = [DocumentText({file: version})] if document.alone else read
             found = (moved_text(was, now, file, version, at.lo, at.hi) for was in before)
             to = next((place for place in found if place is not None), None)
             if to is not None:
-                answers[pin.id, pin.path, at.lo, at.hi] = NewPlace(document.folder / to.file, to)
+                answers[pin.id, pin.path, at.lo, at.hi] = NewPlace(document.folder / to.file, to, pin.left_behind)
         return answers
 
     def _kept(self, pin: PinnedText) -> Text | None:
-        """The version pin was last matched on, when this run kept it and the pin stands on it."""
+        """The version pin was last matched on, when this run kept it."""
         copies = self._copies()
         left = copies.left(str(pin.path), pin.id) if pin.lost else None
         version = copies.get(str(pin.path), pin.synced_at) if left is None else left.lines
-        return version if version is not None and stands_on([pin.stood], version) else None
+        return version
 
 
 def document_now(document: ReadDocument) -> DocumentText | None:
@@ -153,12 +166,14 @@ def document_now(document: ReadDocument) -> DocumentText | None:
         path = document.folder / file
         if not path.is_file():
             continue  # a name that means no file
-        size += path.stat().st_size
+        size += 0 if document.alone else path.stat().st_size
         if size > DOCUMENT_BYTES or len(texts) >= FILES:
             return None
         lines = _lines(document, path)
         if lines is None:
             return None
+        if document.alone:
+            return DocumentText({file: lines})
         texts[file] = read_part(file, lines)
         named = named_files(file, texts[file], main) - seen
         seen |= named

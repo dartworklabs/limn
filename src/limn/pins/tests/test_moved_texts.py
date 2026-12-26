@@ -18,11 +18,14 @@ from unittest import mock
 from limn.builds import built_source
 from limn.pins.location import moved_service
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.missing_service import MissingFiles
 from limn.pins.location.moved_rules import DocumentText, MovedText, moved_text, named_files, read_part
 from limn.platform.text import SourceLine
+from limn.runtime.documents import Doc, DocKind
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import Base, add_pin, ps, records
+from helpers_office import docx
 
 A = ["Pump number %d was opened and cleaned before the winter." % k for k in range(1, 9)]
 B = ["Valve number %d stayed shut while the tank was filled." % k for k in range(1, 9)]
@@ -243,6 +246,70 @@ class Upkeep(Base):
         with mock.patch.object(moved_service, "document_now", side_effect=AssertionError("the document was read")):
             self.save({"a.tex": ["A new opening.", *A]})
             self.assert_at("a.tex", 5)
+
+
+class OneFile(Base):
+    """A document of one file, served from a file of another name the next time, without git."""
+
+    def setUp(self):
+        """The folder, and no document yet."""
+        super().setUp()
+        self.root = ps.APP.C.src
+        self.addCleanup(ps.APP.set_docs, None)
+
+    def serve(self, name: str, kind: DocKind) -> None:
+        """Serve this file of the folder as the one document."""
+        file = self.root / name
+        ps.APP.set_docs([Doc("rp", "Paper", kind, self.root, file, paths=ps.APP.C.paths)])
+
+    def again(self, name: str, kind: DocKind) -> dict:
+        """The pin once a new server serves the document from this file."""
+        SyncedCopies.__init__(ps.APP.assembly.pins.commands.RT.pin_copies)
+        MissingFiles.__init__(
+            ps.APP.assembly.pins.commands.missing, lambda: ps.APP.assembly.pins.commands.RT.pin_copies
+        )
+        self.serve(name, kind)
+        ps.APP.docs[0].withheld_pages = ("pages", self.root.parent / "no pages")  # they are of the other file
+        ps.APP.assembly.pins.startup.maintain()
+        (pin,) = records(ps.APP.snapshot_pins())
+        return pin
+
+    def pinned(self, name: str, kind: DocKind, line: int) -> None:
+        """Serve the document and leave a pin on this line."""
+        self.serve(name, kind)
+        add_pin({"file": str(self.root / name), "lo": line, "hi": line, "note": "n", "doc": "rp"}, LOCAL_ACTOR)
+        ps.APP.assembly.pins.startup.maintain()
+
+    def assert_at(self, pin: dict, name: str, line: int) -> None:
+        """The pin is on this line of the file name."""
+        at = (pin["file"], pin["name"], pin["lo"], pin.get("stale"))
+        self.assertEqual(at, (str(self.root / name), name, line, None), pin)
+
+    def test_a_new_version_saved_beside_the_old_one_has_its_pins(self):
+        """paper.md stays where it is, and is not what the document is any more."""
+        (self.root / "paper.md").write_text("\n".join(A), encoding="utf-8")
+        self.pinned("paper.md", "markdown", 4)
+        (self.root / "paper_v2.md").write_text("\n".join(["A new opening.", *A]), encoding="utf-8")
+        self.assert_at(self.again("paper_v2.md", "markdown"), "paper_v2.md", 5)
+        self.assert_at(self.again("paper.md", "markdown"), "paper.md", 4)
+
+    def test_a_text_the_new_version_does_not_have_keeps_its_pin_on_the_old_one(self):
+        """The sentence was written anew there: nothing says which one it is."""
+        (self.root / "paper.md").write_text("\n".join(A), encoding="utf-8")
+        self.pinned("paper.md", "markdown", 4)
+        (self.root / "paper_v2.md").write_text("\n".join([*A[:3], *B]), encoding="utf-8")
+        self.assert_at(self.again("paper_v2.md", "markdown"), "paper.md", 4)
+
+    def test_a_renamed_word_document_has_its_pins(self):
+        """The old file is gone; its last build, which is not shown any more, tells what stood at the pin's paragraph."""
+        (self.root / "paper.docx").write_bytes(docx(*A))
+        self.pinned("paper.docx", "word", 4)
+        pages = ps.APP.docs[0].dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode({"paper.docx": A}), encoding="utf-8")
+        (self.root / "paper.docx").unlink()
+        (self.root / "paper_v2.docx").write_bytes(docx("A new opening.", *A))
+        self.assert_at(self.again("paper_v2.docx", "word"), "paper_v2.docx", 5)
 
 
 if __name__ == "__main__":
