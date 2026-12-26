@@ -107,6 +107,16 @@ for d in 'x=A;B:main.tex' 'x=코드:a;b.py'; do
 done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
 
+# A key, and so a --doc, may begin with a dash, and a file name with white space.
+printf 'x\n' > "$ms/ odd.md"
+"$PV" add docs-odd --manuscript "$ms" --label "-odd" --no-serve --doc '-k=메모: odd.md' --no-start > "$T/odd.out" 2>&1
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-odd 2>> "$T/odd.out")
+rc=$?
+chk "run gives a value that begins with a dash in one word with its option" \
+    "[[ $rc -eq 0 ]] && grep -qxF -- '--doc=-k=메모: odd.md' <<< \"\$argv\" && grep -qxF -- '--label=-odd' <<< \"\$argv\""
+"$PV" remove docs-odd > /dev/null 2>&1
+rm -f "$ms/ odd.md"
+
 docs13=()
 for i in $(seq 1 13); do docs13+=(--doc "d$i=문서$i:main.tex"); done
 "$PV" add docs-13 --manuscript "$ms" "${docs13[@]}" --no-start > /dev/null 2>&1

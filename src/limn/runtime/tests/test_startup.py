@@ -1200,6 +1200,26 @@ class DocArgs(unittest.TestCase):
         d = startup_documents.parse_doc_arg("rr=답변서:%s" % (self.ms / "sub" / "rr" / "rr.tex"), self.ms)
         self.assertEqual(d["kind"], "tex")
 
+    def test_a_path_names_the_file_that_has_that_name(self):
+        """Every name a file can have opens that file: white space at its start, which was taken off, is part of it when
+        a file of that name is there, and is still a slip of the hand when none is."""
+        for name in filter(is_text, odd_names()):
+            for written in (name + ".md", "sub/" + name + ".md", "sub::" + name + ".limnmap.json"):
+                path = self.ms / written.replace("::", "/")
+                if ("::" in written and "::" in name) or len(os.fsencode(path.name)) > 255:
+                    continue
+                try:
+                    path.write_text("{}\n", encoding="utf-8")
+                except OSError:
+                    continue
+                with self.subTest(written=written):
+                    got = startup_documents.parse_doc_arg("m=Notes:" + written, self.ms)
+                    self.assertEqual(got["main"], path.resolve())
+        self.assertEqual(
+            startup_documents.parse_doc_arg("m=Notes: sub/rr/rr.tex ", self.ms)["main"],
+            (self.ms / "sub" / "rr" / "rr.tex").resolve(),
+        )
+
     def test_rejects_bad_specs(self):
         """Each malformed --doc returns the refusal naming the first rule it breaks (never raises), and
         doc_refusal_message says it in English, the language of the command line."""

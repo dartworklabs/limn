@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -300,10 +301,14 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         return DocNameEmpty(key)
     if len(name) > DOC_NAME_MAX:
         return DocNameTooLong(key, name)
-    path = path.strip()
-    if not path:
+    if not path.strip():
         return DocPathEmpty(key)
     ms = ms.resolve()
+
+    def written(text: str, folder: Path) -> str:
+        """The path in text: as it is written when a file or a folder of that name is there, else without the white space
+        around it."""
+        return text if text != text.strip() and os.path.lexists(folder / text) else text.strip()
 
     def inside(p: Path, part: Literal["root", "path"]) -> Path | DocOutsideManuscript:
         """p resolved against --manuscript, or the refusal when it lands outside the manuscript tree."""
@@ -317,14 +322,14 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         root_s, main_s = path.split("::", 1)
         if "::" in main_s or not root_s.strip() or not main_s.strip():
             return DocExtendedMalformed(key, path)
-        root = inside(Path(root_s.strip()), "root")
+        root = inside(Path(written(root_s, ms)), "root")
         if isinstance(root, DocOutsideManuscript):
             return root
         if not root.is_dir():
             return DocRootMissing(key, root)
         if (dot := dot_part(root, ms)) is not None:
             return DocDotNamed(key, "root", dot, root)
-        mp = Path(main_s.strip())
+        mp = Path(written(main_s, root))
         if mp.is_absolute():
             return DocMainAbsolute(key, mp)
         try:
@@ -334,7 +339,7 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
             return DocExtendedWrongKind(key, main)
     else:
-        found = inside(Path(path), "path")
+        found = inside(Path(written(path, ms)), "path")
         if isinstance(found, DocOutsideManuscript):
             return found
         main, root = found, found.parent
