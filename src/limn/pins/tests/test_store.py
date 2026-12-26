@@ -352,6 +352,17 @@ class CorruptLineTest(StoreBase):
         self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), dump_jsonl([*rows, {"id": 3}]))
         self.assertEqual(list(self.state.glob("*.corrupt-*.bak")), [])
 
+    def test_line_separators_stored_raw_are_read_and_leave_the_file_at_the_next_write(self):
+        """A file of Limn 0.5.1 to 0.8.0 holds LINE_SEPARATORS raw. Its pins are read whole, and the next pin write
+        stores them as escapes, so that 0.5.0 reads all of them."""
+        rows = [{"id": 1, "note": "above%sbelow" % LINE_SEPARATORS}, {"id": 2}]
+        raw = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        self.put(raw)
+        self.assertEqual(self.read(), (rows, []))
+        self.store.transact(self.add(3))
+        stored = self.store.files.pins_jsonl.read_text(encoding="utf-8")
+        self.assertEqual([json.loads(line) for line in stored.splitlines()], [*rows, {"id": 3}])
+
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
@@ -367,10 +378,11 @@ class CorruptLineTest(StoreBase):
 
     @given(st.lists(ANY_TEXT, max_size=4))
     def test_a_written_record_reads_back_whatever_its_text_holds(self, notes):
-        """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken. Only LF
-        ends a line of these files: U+2028, U+2029 and U+0085 are stored raw inside a record (LINE_SEPARATORS), and a
-        reader that ends the line there loses the pin, which the next write then drops from the file."""
+        """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken - neither
+        here nor in Limn 0.5.0 and before, whose reader ended a line wherever str.splitlines() does (LINE_SEPARATORS):
+        a server put back to such a version did not show the pin."""
         rows = [{"id": i, "note": note} for i, note in enumerate(notes, 1)]
+        self.assertEqual([json.loads(line) for line in dump_jsonl(rows).splitlines()], rows)
         self.put(dump_jsonl(rows))
         self.assertEqual(self.read(), (rows, []))
         self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")

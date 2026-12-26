@@ -13,6 +13,7 @@ from .update_artifacts_service import latest_version, prepare
 from .update_fleet_service import ManualWindow, idle_fleet, preflight_fleet, restart_fleet
 from .update_journal_parse import Pending, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
+from .update_leftovers_service import drop_leftovers
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,9 @@ def refresh_unit(tools: Tools) -> None:
 
 
 def install(tools: Tools, wheel: Path, version: str) -> None:
-    """Install only the preverified wheel, using no index, interpreter download or network."""
+    """Install only the preverified wheel, using no index, interpreter download or network. A replacement cut off before this
+    one is cleared first: uv would refuse to go on from it."""
+    drop_leftovers(tools.uv)
     subprocess.run(
         [
             tools.uv,

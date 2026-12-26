@@ -16,7 +16,7 @@ pins.jsonl -> pins.md. pins.md is rendered in memory before anything is written,
 Reading hands out parsed pins: every pins.jsonl line goes through the record parse (limn.pins.record) into its state
 type (limn.pins.model.Pin) and every Trash line into a TrashedPin; a line the parse calls Broken is skipped and
 numbered. Writing turns each pin back into its stored line (`record`, in the stored field order), so a pin read and
-written back unchanged keeps its bytes.
+written back unchanged keeps its bytes, but for the line separators that dump_jsonl escapes.
 
 Reading for a caller that only reads may skip the parse of a line it has parsed before (KeptPinReader over the
 run's PinLines): what a line parses to is kept under the line's own text, the file is still read at every call, and
@@ -88,9 +88,13 @@ class PreparedPinWrite:
 def dump_jsonl(rows: Iterable[Row]) -> str:
     """rows as the stored text: one compact JSON object per line (non-ASCII kept), each ending in a newline.
 
-    LF ends a line and nothing else does: JSON escapes the control characters, but U+0085, U+2028 and U+2029 inside a
-    note stay as they are. A reader that splits with str.splitlines() ends a line at those too and loses the record."""
-    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    LF ends a line and nothing else does. U+0085, U+2028 and U+2029 inside a note are written as JSON escapes: Limn
+    0.5.0 and before read this file with str.splitlines(), which ends a line at them too, so a server put back to such a
+    version would miss the pin at once. (It still loses it after its own first write, which has them raw:
+    limn.administration.older_version_service names such pins before `limn update` goes back.)"""
+    text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    # In JSON text these stand only inside a string, where the escape means the same character.
+    return text.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 @dataclass(frozen=True)

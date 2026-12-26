@@ -8,8 +8,8 @@
 #
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
-#   1  an error before any restart: bad arguments, another update is running, no remote tag, the install failed, the unit file
-#      could not be written
+#   1  an error before any restart: bad arguments, a limn that uv tool did not install, another update is running, no remote tag,
+#      an older version that cannot go on with the documents or pins here, the install failed, the unit file could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
@@ -50,6 +50,25 @@ latest_tag() {
         with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
         | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
+# tell_left_behind — a warning for each running instance whose server answers that it runs another version than the installed one:
+# an update that was cut off before its restarts, or --no-restart, leaves it there. One that does not answer is not named.
+tell_left_behind() {
+    local n how tok url runs
+    for n in $(instances); do
+        [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || continue
+        load "$n" || continue
+        read -r how tok <<< "$(probe_auth "$n" "$C_PORT")"
+        url="http://127.0.0.1:$C_PORT/api/version"
+        if [[ "$how" == sent ]]; then
+            runs=$(curl -s -m 5 -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $tok" || true)
+        else
+            runs=$(curl -s -m 5 "$url" 2> /dev/null || true)
+        fi
+        runs=$(sed -n 's/.*"version": *"\([0-9A-Za-z.+-]*\)".*/\1/p' <<< "$runs")
+        [[ -z "$runs" || "$runs" == "$VERSION" ]] ||
+            warn "$n still runs limn $runs — limn update --force restarts the running instances on $VERSION"
+    done
+}
 cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
     while [[ $# -gt 0 ]]; do
@@ -63,6 +82,13 @@ cmd_update() {
         esac
     done
     [[ -z "$ref" || -z "$from" ]] || die "--ref and --from cannot be used together"
+    # A package that uv tool did not install stays as it is, whatever uv installs beside it, and the servers go on with it.
+    case "$_PKG_ROOT" in
+        */site-packages | */dist-packages)
+            [[ -f "$_PKG_ROOT/../../../uv-receipt.toml" ]] ||
+                die "this limn was not installed with uv tool ($_PKG_ROOT), so update cannot replace it — update it the way it was installed, for example: $PYTHON -m pip install --upgrade '${from:-$REPO${ref:+@$ref}}'; then restart each instance: limn stop <name> && limn start <name>"
+            ;;
+    esac
     local spec
     if [[ -n "$from" ]]; then
         spec=$from
@@ -73,9 +99,21 @@ cmd_update() {
         fi
         if [[ "$ref" == "v$VERSION" && "$force" == 0 ]]; then
             say "already $ref — not reinstalling (use --force to override)"
+            tell_left_behind
             return 0
         fi
         spec="$REPO@$ref"
+        # What an older release cannot do with the documents and pins of an instance is told before it is installed.
+        local here=() each
+        for each in $(instances); do
+            load "$each" && here+=("$each" "$C_STATE_DIR" "$C_DOCS" "$C_MAIN")
+        done
+        if ! "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.older_version_service import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[@]}"}"; then
+            [[ "$force" == 1 || "$dry" == 1 ]] || die "nothing was installed — do what is said above first, or go back anyway with --force"
+        fi
     fi
     local cmd=("$UV" tool install --force "$spec")
     local active=() n
@@ -96,7 +134,15 @@ cmd_update() {
         return 0
     fi
     say "installing: ${cmd[*]}"
-    "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
+    "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.update_leftovers_service import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" || true
+    if ! "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}"; then
+        "$LIMN_BIN" version > /dev/null 2>&1 ||
+            die "install failed, and the limn command does not run now — running servers go on; install again: uv tool uninstall dartwork-limn; ${cmd[*]}"
+        die "install failed — staying on the current version($VERSION)"
+    fi
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"
