@@ -10,7 +10,7 @@ import { drawNavigationView, switchDoc } from '../documents/flow-switch.ts';
 import { splitPane } from '../documents/state-seams.ts';
 import { drawPos, drawTabHints } from '../documents/view-tabs.ts';
 import { POINT_PX, boundScale } from '../pdf/view-pages.ts';
-import { PDFJS_VERSION, importPdfLibrary } from '../pdf/flow-open.ts';
+import { HAS_SOUND_DECODER, PDFJS_VERSION, importPdfLibrary } from '../pdf/flow-open.ts';
 import { VECTOR_PDF } from '../pdf/state-vector.ts';
 import { updateSectionStrip } from '../pdf/view-outline.ts';
 import { scheduleVectorDraw } from '../pdf/view-draw.ts';
@@ -1478,7 +1478,13 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
     const lib = VECTOR_PDF.lib || (await importPdfLibrary());
     if (!revisionCurrent(seq, docKey, id)) return;
     lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
-    const loading = lib.getDocument({ data: bytes, isEvalSupported: false, useWasm: false, enableXfa: false });
+    const loading = lib.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+      useWasm: false,
+      enableXfa: false,
+      isImageDecoderSupported: HAS_SOUND_DECODER,
+    });
     setComparisonLoading(loading);
     const pdf = await loading.promise;
     if (!revisionCurrent(seq, docKey, id)) {

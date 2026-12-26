@@ -26,6 +26,7 @@ import { pageChanges, pageMarkdown, pageMarks, pageVerdicts } from './state-seam
 import { updateSectionStripSoon } from './view-outline.ts';
 import { clampPage, arrivePage } from './view-page-jump.ts';
 import { ZOOM_STEP } from './rules-zoom-step.ts';
+import { keepPicturesComing } from './flow-again.ts';
 import { drawnWidths } from './rules-page-widths.ts';
 
 // The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
@@ -420,6 +421,7 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
+keepPicturesComing($('#doc'));
 // The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
 // does nothing.
 function goSheetPage() {
