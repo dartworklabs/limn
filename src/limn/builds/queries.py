@@ -211,7 +211,7 @@ class ShownBuild:
 @dataclass(frozen=True)
 class BuildQueries:
     """Build-owned implementation of purpose-specific query bindings for one run. pages is the run's memory of what
-    the page folders on screen hold (artifacts.PageFolderCache); the document summaries are its only readers."""
+    the page folders on screen hold (artifacts.PageFolderCache)."""
 
     maps: Callable[[], artifacts.BuildMapCache]
     marks: Callable[[], artifacts.RangeBoxCache] = field(default_factory=own_marks)
@@ -425,7 +425,7 @@ class BuildQueries:
         if not doc.builds_from_source:
             return None
         pages = artifacts.cur_pages(doc)
-        sizes = tuple((page["pt_w"], page["pt_h"]) for page in artifacts.page_sizes(pages, dpi))
+        sizes = tuple((page["pt_w"], page["pt_h"]) for page in self.pages().sizes(doc, pages, dpi))
         if not sizes:
             return None
         pdf = artifacts.cur_pdf(doc, pages)
@@ -608,7 +608,14 @@ class BuildQueries:
         """Bind checked manuscript and published-page parsing without exposing marker layout."""
         from limn.builds.document_facts import DocumentFacts
 
-        return DocumentFacts(doc, root, state, dpi, lambda d, b: self.maps().get(d, b))
+        return DocumentFacts(
+            doc,
+            root,
+            state,
+            dpi,
+            lambda d, b: self.maps().get(d, b),
+            lambda d, pdir, at: self.pages().sizes(d, pdir, at),
+        )
 
 
 def document_build_queries() -> DocumentBuildQueries:

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from limn.builds import artifacts as build
 from limn.builds.figure_map import FigureMap, MapRejected
@@ -9,11 +10,16 @@ from limn.platform.files import ManuscriptFile, tex_lines
 from limn.runtime.documents import Doc
 
 
+def _read_sizes(_doc: Doc, pdir: Path, dpi: int) -> list[dict[str, Any]]:
+    """The pages of pdir read from the disk now (limn.builds.artifacts.page_sizes): a DocumentFacts given no memory."""
+    return build.page_sizes(pdir, dpi)
+
+
 class DocumentFacts:
     """limn.web.parse.DocumentFacts for document D: what the location parsers read from this machine's disk - the
     manuscript tree root and the state folder the tree never includes, a file's lines, the pages of a build of D
     (sized at dpi). The composition root makes one per
-    request (server.document_facts); every method reads at call time."""
+    request (server.document_facts); every method answers for the time of its call."""
 
     def __init__(
         self,
@@ -22,11 +28,16 @@ class DocumentFacts:
         state: Path,
         dpi: int,
         figure_map: Callable[[Doc, str], FigureMap | MapRejected | None] = build.load_build_map,
+        page_sizes: Callable[[Doc, Path, int], list[dict[str, Any]]] = _read_sizes,
     ) -> None:
         """Bind the document, the manuscript root, the state folder and the dpi the page images were rendered at.
         figure_map reads the map of a build of a figure document by page directory name: the composition root hands in
-        the run's cache (server.figure_map); the default parses the build's copy on every call."""
+        the run's cache (server.figure_map); the default parses the build's copy on every call.
+        page_sizes gives the pages of a page directory of D as limn.builds.artifacts.page_sizes does; the composition
+        root hands in the run's memory of the pages on screen (PageFolderCache.sizes), so that a request that asks
+        several times does not open every page image each time."""
         self._doc, self._root, self._state, self._dpi, self._figure_map = D, root, state, dpi, figure_map
+        self._page_sizes = page_sizes
 
     @property
     def key(self) -> str:
@@ -89,7 +100,7 @@ class DocumentFacts:
     def page_count(self, name: str | None) -> int:
         """Pages of build `name` of D, or of the build on screen when name is None or gone (limn.builds.artifacts.pages_dir_for).
         A slimmed held build counts the pages it recorded (limn.builds.artifacts.page_sizes)."""
-        return len(build.page_sizes(build.pages_dir_for(self._doc, name), self._dpi))
+        return len(self._page_sizes(self._doc, build.pages_dir_for(self._doc, name), self._dpi))
 
     def current_build(self) -> str:
         """The name of D's page directory on screen."""
@@ -106,4 +117,4 @@ class DocumentFacts:
         if name is not None and not (self._doc.dir / name).is_dir():
             return None
         pdir = build.pages_dir_for(self._doc, name) if name is not None else build.cur_pages(self._doc)
-        return pdir, [(p["pt_w"], p["pt_h"]) for p in build.page_sizes(pdir, self._dpi)]
+        return pdir, [(p["pt_w"], p["pt_h"]) for p in self._page_sizes(self._doc, pdir, self._dpi)]

@@ -26,6 +26,7 @@ from limn.builds.artifacts import (
     read_folder_pages,
 )
 from limn.builds.png import Ppm, png_from_ppm
+from limn.builds.queries import BuildQueries
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import fs_calls
@@ -356,3 +357,42 @@ class CountingAFolder(Fixture):
         folder = publish(self.ms, B1, [(300, 150)] * 3)
         (folder / "page-3.png").write_bytes(b"")
         self.assertEqual(PageFolderCache().count(self.ms, folder), 3)
+
+
+class SizingForARequest(Fixture):
+    """PageFolderCache.sizes and the pin queries' document facts: a request that asks the page sizes of one build many
+    times (a pair place asks them about ten times) opens the page images of the build on screen once per run."""
+
+    def facts(self):
+        """The document facts the build queries of one run bind, over one memory of the pages on screen."""
+        maps = artifacts.BuildMapCache()
+        return BuildQueries(lambda: maps).pins().document_facts(self.ms, self.ms.src, self.ms.dir, 150)
+
+    def test_the_build_on_screen_is_opened_once(self):
+        """The second answer opens no page image, by name or as the build on screen, and is the first one."""
+        shown = publish(self.ms, B1, [(300, 150)] * 40)
+        facts = self.facts()
+        first = facts.pick_pages(None)
+        self.assertEqual(first, (shown, [(144.0, 72.0)] * 40))
+        for ask in (lambda: facts.pick_pages(None), lambda: facts.pick_pages(B1)):
+            counts, got = fs_calls(ask)
+            self.assertEqual(got, first)
+            self.assertLess(disk_reads(counts), 5)
+
+    def test_the_next_build_is_sized_from_its_own_images(self):
+        """Once another build is on screen its sizes are answered, and those of the one before under its own name."""
+        before = publish(self.ms, B1, [(300, 150)])
+        facts = self.facts()
+        facts.pick_pages(None)
+        after = publish(self.ms, B2, [(150, 150), (150, 300)])
+        self.assertEqual(facts.pick_pages(None), (after, [(72.0, 72.0), (72.0, 144.0)]))
+        self.assertEqual(facts.pick_pages(B1), (before, [(144.0, 72.0)]))
+
+    def test_a_held_build_without_images_answers_its_record(self):
+        """A build that is no longer on screen and lost its images is sized from what slimming recorded."""
+        held = publish(self.ms, B1, [(300, 150)])
+        cache = PageFolderCache()
+        cache.sizes(self.ms, held, 150)
+        publish(self.ms, B2, [(150, 150)])
+        artifacts.slim_pages(held)
+        self.assertEqual(cache.sizes(self.ms, held, 150), [{"name": "page-1.png", "pt_w": 144.0, "pt_h": 72.0}])

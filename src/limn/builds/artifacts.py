@@ -733,8 +733,9 @@ class PageFolderCache:
     - pages.cur still names that build after the read. A page swap during the read may be deleting the folder being
       read (engine.commit_pages), and half a listing must not be kept as the folder's.
 
-    Only the build queries' summaries ask it, and only about the build on screen. A build named by a request (a pick,
-    a pin's page check) may be a slimmed held folder and is read as before (page_sizes).
+    It is asked about the build on screen only: by the build queries' summaries, and by whatever resolves a request
+    against that build's page sizes (sizes: a pick, a pin's page check, the marks of a range, a pair place). Another
+    build named by a request may be a slimmed held folder and is read from the disk (page_sizes).
 
     What the product does not do it does not see: page images deleted or replaced by hand inside a published folder
     are answered as they were first read until the next build or restart - as a browser that holds those URLs shows
@@ -783,6 +784,13 @@ class PageFolderCache:
         if valid_build_name(pdir.name) and pdir.name != "pages":
             return self.pages(doc, pdir).count
         return count_folder_pages(pdir)
+
+    def sizes(self, doc: BuildDoc, pdir: Path, dpi: int) -> list[dict[str, Any]]:
+        """page_sizes(pdir, dpi) for pdir, a page directory of doc: from this memory (pages) while pdir is the one on
+        screen and holds its images, else read from the disk. One request can ask it many times."""
+        if cur_pages(doc) != pdir or is_slimmed(pdir):
+            return page_sizes(pdir, dpi)
+        return self.pages(doc, pdir).rows(dpi)
 
     def held(self) -> int:
         """How many page rows the cache holds now, summed over its folders: at most max_rows."""
