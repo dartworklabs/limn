@@ -65,7 +65,8 @@ def revision_refused(result: RevisionRefusal) -> NoReturn:
             )
         case HistoryUnread():  # before NoHistory too
             code, msg = UNREAD_REJECTIONS[type(result)]
-            raise HTTPError(code, msg, reason=UNREAD_REASONS[type(result)])
+            reason = UNREAD_REASONS[type(result)]
+            raise HTTPError(code, msg, reason=reason)
         case NoHistory():
             raise HTTPError(404, "이 문서는 원고 변경사항을 볼 수 없습니다.", reason="no_history")
         case CommitNotRecent():
