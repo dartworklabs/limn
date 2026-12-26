@@ -363,6 +363,7 @@ class BuildRequests:
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
             self._report_watch_failure("the run", error)
             return
+        listings: dict[Path, build.SourceListing] = {}
         for doc in docs:
             if stop.is_set():
                 return
@@ -371,7 +372,7 @@ class BuildRequests:
                     seen = engine.mapped_signature(doc, state)
                     if self.watched_attempts.setdefault(doc.key, seen) != seen or self.failures.due(doc):
                         self.build_async(doc)
-                if build.watch_src_mtime(doc, state):
+                if build.watch_src_mtime(doc, state, listings):
                     build.watch_outdated(doc, engine.outdated)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)

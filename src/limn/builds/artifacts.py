@@ -1467,6 +1467,44 @@ def iter_sources(
     yield from walk(root, ())
 
 
+@dataclass(frozen=True)
+class SourceListing:
+    """The manuscript and picture files below one build root with their mtimes, newest first, as one walk found them:
+    what every LaTeX document on that root chooses its own from. began is when the walk began, on the wall clock."""
+
+    root: Path
+    files: tuple[tuple[float, tuple[str, ...]], ...]
+    began: float
+
+    def newest(self, D: BuildDoc, reads: frozenset[str]) -> float:
+        """The newest mtime of D's own files (iter_sources with the same reads); 0.0 when it has none."""
+        main_pdf = (*D.main_rel.parent.parts, D.pdf_name)
+        return next((at for at, parts in self.files if parts != main_pdf and not set_apart(D.apart, parts, reads)), 0.0)
+
+
+def list_sources(root: Path, state_dir: Path, began: float) -> SourceListing:
+    """Walk root once for all the LaTeX documents built from it: the files iter_sources has for any of them."""
+    files: list[tuple[float, tuple[str, ...]]] = []
+    state_in_root = state_in_source(root, state_dir)
+    folders: list[tuple[str, tuple[str, ...]]] = [(str(root), ())]
+    while folders:
+        folder, above = folders.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                if not _excluded_dir(e.name) and (*above, e.name) not in state_in_root:
+                    folders.append((e.path, (*above, e.name)))
+            elif os.path.splitext(e.name)[1].lower() in SRC_MTIME_EXTS and not is_lock_file(e.name):
+                with contextlib.suppress(OSError):
+                    if e.is_file(follow_symlinks=False):
+                        files.append((e.stat().st_mtime, (*above, e.name)))
+    files.sort(reverse=True)
+    return SourceListing(root, tuple(files), began)
+
+
 def doc_fingerprint(D: BuildDoc, state_dir: Path) -> str:
     """The document's manuscript fingerprint: its source tree's (source_fingerprint) for a document built from source,
     else the hash of its main file's contents (a view-only PDF). A document built from source is fingerprinted as the
@@ -1686,6 +1724,7 @@ def _measure(
     key: tuple[str, str | None],
     build: str | None,
     by_watch: bool = False,
+    listing: SourceListing | None = None,
 ) -> float:
     """Measure D's manuscript mtime now, as build `build` saw the manuscript (the one on screen when None), store it in
     the memo under `key` and return it. The caller holds D.mcache_measuring, so no other measurement of D is under
@@ -1693,10 +1732,11 @@ def _measure(
     the build that has just left the screen. A document not built from source measures its main file alone; a tree
     that cannot be read measures as 0.0. by_watch marks a measurement of the manuscript watch: when it is stored,
     D.mcache_watched is set to now in the same step, so a value is never marked as the watch's without being in the
-    memo."""
+    memo. listing, a walk of D's build root already made, takes the place of the walk."""
     with D.mcache_lock:
         epoch = D.mcache_epoch
-    newest = _newest_source(D, state_dir, build_inputs(D, build) if D.builds_from_source else NO_INPUTS)
+    reads = build_inputs(D, build) if D.builds_from_source else NO_INPUTS
+    newest = _newest_source(D, state_dir, reads) if listing is None else listing.newest(D, reads)
     with D.mcache_lock:
         if D.mcache_epoch == epoch:  # not measured across an expiry: the answer is still about the build on screen
             D.mcache[0], D.mcache[1], D.mcache[2] = key, newest, D.mcache_clock.wall()
@@ -1766,7 +1806,7 @@ def shown_src_mtime(D: BuildDoc, state_dir: Path) -> float:
     return src_mtime(D, state_dir) if hit is None else hit
 
 
-def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
+def watch_src_mtime(D: BuildDoc, state_dir: Path, listings: dict[Path, SourceListing] | None = None) -> bool:
     """The manuscript watch's turn for D: measure its manuscript mtime against the build on screen and keep it for
     the summaries (shown_src_mtime). True when it measured.
 
@@ -1775,7 +1815,11 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
     value nobody is refreshing; and for one another thread is measuring right now, which fills the memo itself (the
     watch does not wait: the other documents are due). A document not built from source is never asked about
     (shown_src_mtime does not note it), so the watch has no turn for it. The watch only reads: folder listings,
-    stats, and the recorder file of the build on screen."""
+    stats, and the recorder file of the build on screen.
+
+    listings, one round's walks by build root, lets the LaTeX documents of one root share a walk: 20 documents of a
+    repository would else walk it 20 times a second. A walk that began before D was last measured is not used: it would
+    put an older manuscript in the memo. D's turn is over then, as the memo was filled a moment ago."""
     with D.mcache_lock:
         if D.mcache_clock.steady() - D.mcache_asked >= SRC_WATCH_ASKED_S:
             D.mcache_watched = NEVER
@@ -1783,7 +1827,14 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
     if not D.mcache_measuring.acquire(blocking=False):
         return False
     try:
-        _measure(D, state_dir, (str(D.src), None), None, by_watch=True)
+        listing: SourceListing | None = None
+        if listings is not None and not D.has_line_map:
+            listing = listings.get(D.src)
+            if listing is None:
+                listing = listings[D.src] = list_sources(D.src, state_dir, D.mcache_clock.wall())
+            elif listing.began <= D.mcache[2] <= D.mcache_clock.wall():
+                return True
+        _measure(D, state_dir, (str(D.src), None), None, by_watch=True, listing=listing)
     finally:
         D.mcache_measuring.release()
     return True

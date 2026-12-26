@@ -12,6 +12,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_source_watch.py
 """
 
 import contextlib
+import functools
 import io
 import os
 import shutil
@@ -565,6 +566,62 @@ class WatchLoop(Watched):
         with self.at(101):
             self.requests([unasked, pdf, self.doc]).watch_sources(Rounds(1))
         self.assertEqual((self.doc.mcache_watched, unasked.mcache_watched, pdf.mcache_watched), (101, NEVER, NEVER))
+
+    def twins(self) -> list[Doc]:
+        """Three LaTeX documents over one folder, each setting the others' main files and a figure set apart."""
+        docs = []
+        for key in ("one", "two", "three"):
+            main = self.src / ("%s.tex" % key)
+            main.write_text("x\n", encoding="utf-8")
+            others = tuple((name + ".tex",) for name in ("one", "two", "three") if name != key)
+            apart = ApartPaths(folders=(("figs",),), mains=others)
+            folder = self.state / key
+            folder.mkdir()
+            docs.append(
+                self.clocked(Doc(key, key, "tex", self.src, main, paths=RunPaths(self.src, main, folder), apart=apart))
+            )
+        return docs
+
+    def test_documents_of_one_folder_share_one_walk(self):
+        """A round over three documents of one folder lists each folder once, and each document's mtime is the one a
+        walk of its own gives: another document's main file, a figure set nobody read, a build's folder, a lock file
+        and the document's own PDF do not count."""
+        docs = self.twins()
+        names = ("two.tex", "figs/a.pdf", "build/x.tex", ".~lock.a.tex#", "one.pdf", "sec/a.tex", "three.tex", "b.PNG")
+        for rank, name in enumerate(names):
+            path = self.src / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+            os.utime(path, (self.old + 10 * rank, self.old + 10 * rank))
+            with self.subTest(newest=name):
+                want = [artifacts.src_mtime(doc, self.state, force=True) for doc in docs]
+                with self.at(100):
+                    for doc in docs:
+                        doc.mcache[0], doc.mcache[2], doc.mcache_asked = None, 0.0, 100
+                    counts, _ = fs_calls(functools.partial(self.requests(docs).watch_sources_round, threading.Event()))
+                self.assertEqual([doc.mcache[1] for doc in docs], want)
+                self.assertEqual([doc.mcache_watched for doc in docs], [100] * 3)
+                folders = 1 + sum(p.is_dir() and p.name != "build" for p in self.src.rglob("*"))
+                self.assertEqual(counts["scandir"], folders)
+
+    def test_a_shared_walk_does_not_take_a_newer_answer_back(self):
+        """The first document's walk saw the folder; then a summary measured the second one after an edit. The round
+        leaves that newer answer. One dated in the future, by a clock set back since, is measured again."""
+        first, second, _third = self.twins()
+        began = time.time()
+        listings = {self.src: artifacts.list_sources(self.src, self.state, began)}
+        newest = self.old + 500
+        for dated, want in ((began + 1, 777.0), (began + 9000, newest)):
+            with self.subTest(dated=dated - began), self.at(100):
+                os.utime(first.main, (newest, newest))
+                os.utime(second.main, (newest, newest))
+                listings[self.src] = artifacts.list_sources(self.src, self.state, began)
+                second.mcache_asked = 100
+                second.mcache[:] = [(str(self.src), None), 777.0, dated]
+                self.clock.wall_at = began + 2
+                artifacts.watch_src_mtime(second, self.state, listings)
+                self.clock.wall_at = None
+                self.assertEqual(second.mcache[1], want)
 
     def test_a_document_that_raises_does_not_stop_the_round(self):
         """A measurement that raises is reported on standard error and the documents after it are still measured."""
