@@ -1964,6 +1964,20 @@ class WarmWithLatexmk(unittest.TestCase):
         self.assertIsInstance(res, BuildOk)
         self.assertIn("secondtitle", self.text_of(res).lower())  # the plain style sets titles in sentence case
 
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "bibtex")
+    def test_a_bib_file_that_is_gone_is_told_as_a_build_from_nothing_tells_it(self):
+        """latexmk runs no BibTeX when a .bib is missing, and TeX reads the .bbl the last build left. The citation is
+        an entry nobody has any more: the build says which file is missing, as one from nothing does."""
+        bib = self.main.parent / "refs.bib"
+        bib.write_text("@article{k,title={GONETITLE},author={A},journal={J},year={2020}}\n", encoding="utf-8")
+        self.edit("WORD.", "WORD. \\cite{k}\\bibliographystyle{plain}\\bibliography{refs}")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        bib.unlink()
+        warm = self.tracked()
+        self.assertIsInstance(warm, BuildOkWithErrors)
+        self.assertNotIn("gonetitle", self.text_of(warm).lower())
+        self.assertEqual([error["msg"] for error in warm.errors], ["I couldn't open database file refs.bib"])
+
     def producer_of(self, res) -> str:
         """The Producer pdfinfo reads from the PDF published with build outcome res."""
         info = subprocess.run(

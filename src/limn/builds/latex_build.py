@@ -127,7 +127,7 @@ def compile_tex(
     not track (warm.cold_digest: rc files, toolchain, side tools' styles) before latexmk runs. Every outcome but BuildOk
     and BuildUnchanged, and a build that raises, clears them afterwards. What the good build before it left is held for
     the next build (limn.builds.good_byproducts_service); without it that one is cold (docs/handbook/build-sync.md
-    §따뜻한 LaTeX와 변경 없는 재빌드). A run that failed over a byproduct of the build before is made once more from nothing.
+    §따뜻한 LaTeX와 변경 없는 재빌드). A run that a byproduct of the build before misled is made once more from nothing.
 
     A mistake can keep TeX busy for ever, and until its time is up nobody could build the corrected manuscript. So a
     latexmk that stands still for STILL_S makes way once the manuscript has been edited: the same build starts over with
@@ -549,10 +549,13 @@ def _compile(
     said = told()
     tex = _tex_errors(D, said)
     # The kept byproducts are another manuscript's: the .aux of a package that is gone, or a table of contents with a
-    # command of its headings, is an error in one that is right. So a run that failed over them, or that failed from
-    # those given back, is made once more from nothing, and only what is then wrong is told.
+    # command of its headings, is an error in one that is right. The .bbl of a .bib that is gone hides one that is wrong.
+    # So a run that failed over them, that failed from those given back, or that printed such a .bbl is made once more
+    # from nothing, and only what is then wrong is told.
     started_warm = before[D.main.stem + ".aux"] is not None
-    if started_warm and not timed_out and ((given_back and rc != 0) or _over_byproducts(D, keep, tex)):
+    old_entries = bool(keep) and before[bbl.name] is not None and tex_log_parse.lacks_a_database(out)
+    misled = (given_back and rc != 0) or old_entries or _over_byproducts(D, keep, tex)
+    if started_warm and misled and not timed_out:
         clear_byproducts(D)
         D.good.take()
         rc, out, timed_out = latexmk()
