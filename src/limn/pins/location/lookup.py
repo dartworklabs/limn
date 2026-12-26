@@ -13,8 +13,17 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EarlierCount, EstContext, Previous, follow_by_diff, line_diff, lose_file, resync
+from limn.pins.location.mapping import TokenWeights, pin_rel_path
+from limn.pins.location.position import (
+    EarlierCount,
+    EstContext,
+    NormedLines,
+    Previous,
+    follow_by_diff,
+    line_diff,
+    lose_file,
+    resync,
+)
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -526,7 +535,7 @@ def sync_all(
     stat taken apart from this read, which could describe a newer file). A pin that a release through 0.6.0 numbered
     past a form feed or U+2028 gets today's numbers (EarlierCount), also when its file has not changed since."""
     changed = False
-    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights], EarlierCount]] = {}
+    cache: dict[Path, tuple[list[str], NormedLines, float, Callable[[str], TokenWeights], EarlierCount]] = {}
     kept: dict[tuple[Path, Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
     stood_on: dict[tuple[Path, float], Previous] = {}  # each file version lost pins stood on last, the same way
     lost_from: dict[tuple[Path, float], tuple[Previous, set[int]]] = {}  # the versions pins are lost from in this call
@@ -548,7 +557,7 @@ def sync_all(
         f = loc.path
         if f not in cache:
             ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)), EarlierCount(ls))
+            cache[f] = (ls, NormedLines(ls), mtime, _weigher(ls, str(f)), EarlierCount(ls))
         lines, nlines, mtime, weigh, earlier = cache[f]
         prev = None
         if copies is not None and pin.core.synced_at is not None:
