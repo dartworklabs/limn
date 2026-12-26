@@ -600,7 +600,10 @@ class ServerLines(unittest.TestCase):
 
     def test_only_the_lines_of_the_server_change_in_a_log(self):
         """The compiler's own lines stay as they came, wherever the server's line stands."""
-        log = "시간 초과로 멈췄습니다.\n! Undefined control sequence.\nl.7 \\제목\n[시간 초과 300초 — 빌드를 중단했습니다]"
+        log = (
+            build_answer.BUILD_FAILURES["timeout"]
+            + "\n! Undefined control sequence.\nl.7 \\제목\n[시간 초과 300초 — 빌드를 중단했습니다]"
+        )
         [said] = self.shown("en", log)
         first, *own, last = said.split("\n")
         self.assertEqual(own, ["! Undefined control sequence.", "l.7 \\제목"])

@@ -1170,10 +1170,12 @@ function templatePattern(template, place) {
 }
 const SERVER_LINES = [
   '원고 사본을 만들지 못했습니다: {detail}',
-  '시간 초과로 멈췄습니다.',
+  '{seconds}초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요.',
+  '시간 한도를 넘겨 멈췄습니다. 원고가 커서 오래 걸린다면 서버를 시작할 때 --build-timeout(초)을 늘리세요.',
   '새 PDF 가 나오지 않았습니다.',
   'synctex.gz 가 없습니다 — latexmk 가 -synctex=1 을 받았는지 확인하세요.',
   '쪽 이미지를 그리지 못했습니다(pdftoppm): {detail}',
+  '{page}쪽에서 쪽 그림의 시간 한도({seconds}초)가 끝났습니다. 서버를 시작할 때 --dpi 를 낮추면 빨리 그립니다.',
   'PDF 사본을 쪽 디렉토리에 두지 못했습니다: {detail}',
   'PDF 가 없습니다: {detail}',
   '그림 PDF 와 지도를 가져오지 못했습니다: {detail}',
