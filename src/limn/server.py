@@ -29,7 +29,7 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -88,7 +88,7 @@ from limn.revisions import (
 )
 from limn.runtime import documents as runtime_documents, startup
 from limn.runtime.activity import RequestActivity, StatusReporter
-from limn.runtime.args import asked_port, doc_build_values, pair_values, serve_parser, tex_image, tex_mode
+from limn.runtime.args import ServeOptions, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.paths import SERVE_LOCK_FILE
@@ -164,7 +164,13 @@ class Handler(WebHandler):
 def build_arg_parser() -> argparse.ArgumentParser:
     """The `limn serve` argument parser (limn.runtime.args) with this server's one-line description, version and --float-envs
     default. The environment default of --agent-token-file is read here, i.e. at startup in main()."""
-    return serve_parser(__doc__.splitlines()[0], "%s %s" % (APP_NAME, app_version()), DEFAULT_ENVS)
+    return serve_parser((__doc__ or "limn serve").splitlines()[0], "%s %s" % (APP_NAME, app_version()), DEFAULT_ENVS)
+
+
+def parsed_options(argv: Sequence[str] | None = None) -> ServeOptions:
+    """The options of a `limn serve` command line (this process's own without argv). A wrong one ends the process with
+    argparse's message."""
+    return build_arg_parser().parse_args(argv, ServeOptions(DEFAULT_ENVS))
 
 
 @dataclass(frozen=True)
@@ -176,7 +182,7 @@ class RunStart:
     docs: list[Doc] | None
 
 
-def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart | StartupRefused:
+def configure_run(a: ServeOptions, access_opts: AccessOptions) -> RunStart | StartupRefused:
     """The run settings of the arguments, with the access options the access step decided, in the order that decides
     which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
@@ -189,7 +195,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     known.
     """
     src = Path(a.manuscript).expanduser().resolve()
-    picked = pick_documents(src, a.doc, a.main, doc_build_values(a))
+    picked = pick_documents(src, a.doc, a.main, a.doc_build)
     if isinstance(picked, StartupRefused):
         return picked
     served = served_files(picked)
@@ -212,17 +218,17 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         state.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         return startup.state_refusal(state, error)
-    match run_doc_builds(doc_build_values(a), picked.docs, src, state):
+    match run_doc_builds(a.doc_build, picked.docs, src, state):
         case StartupRefused() as refused:
             return refused
         case dict() as builds:
             pass
-    match run_pairs(pair_values(a), picked.docs):
+    match run_pairs(a.pair, picked.docs):
         case StartupRefused() as refused:
             return refused
         case tuple() as pairs:
             pass
-    port = asked_port(a) or startup.free_port()
+    port = a.port or startup.free_port()
     if isinstance(port, StartupRefused):
         return port
     repo = startup.git_remote_url(src)
@@ -614,7 +620,7 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
             )
 
 
-def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
+def start(a: ServeOptions) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
     the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex)
@@ -626,9 +632,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
-    port = asked_port(a)
-    if port is not None:
-        refused = startup.probe_port(access_opts.bind, port)
+    if a.port:
+        refused = startup.probe_port(access_opts.bind, a.port)
         if refused is not None:
             return refused
     run = configure_run(a, access_opts)
@@ -655,7 +660,7 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     try:
         served = run.docs or [single_document(run.config)]
         latex = [doc.build for doc in served if doc.kind == "tex"]
-        match start_tex(tex_mode(a), tex_image(a), run.config.state, latex):
+        match start_tex(a.tex, a.tex_image or None, run.config.state, latex):
             case StartupRefused() as refused:
                 app.environment.RT.stop()
                 return refused
@@ -669,7 +674,7 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         if prepared is not None:
             app.environment.RT.stop()
             return prepared
-        result = listen(app.web) if port is not None else listen_on_free_port(app)
+        result = listen(app.web) if a.port else listen_on_free_port(app)
         if isinstance(result, StartupRefused):
             app.environment.RT.stop()
             return result
@@ -729,7 +734,7 @@ def _end_serving(activity: RequestActivity, runtime: RunResources) -> Callable[[
 
 
 @lasting_output()
-def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
+def serve(args: ServeOptions, listening: Callable[[int], None]) -> None:
     """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
     watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
     close the listening socket and stop the application's watch threads, even if socket closure fails, and let the pin
@@ -784,7 +789,7 @@ def main() -> None:
     for name in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(name) is signal.SIG_DFL:
             signal.signal(name, _end_tools)
-    serve(build_arg_parser().parse_args(), lambda _port: refresh_installed_skills())
+    serve(parsed_options(), lambda _port: refresh_installed_skills())
 
 
 if __name__ == "__main__":

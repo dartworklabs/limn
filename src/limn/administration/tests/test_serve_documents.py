@@ -30,7 +30,7 @@ from limn.administration.serve_documents import (
 from limn.builds.document_store import BuildConfig
 from limn.builds.latex_build import compile_tex
 from limn.builds.values import BuildOk
-from limn.runtime.args import pair_values, serve_parser
+from limn.runtime.args import serve_parser
 from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, PairDecl, RunPaths
 from limn.runtime.startup import StartupRefused
 
@@ -801,9 +801,9 @@ class PairsAtStartup(unittest.TestCase):
                 self.assertTrue(said.isascii(), said)
 
     def test_no_pair_argument_gives_no_pairs(self):
-        """A command line without --pair gives no pairs (pair_values, RunConfig.pairs)."""
+        """A command line without --pair gives no pairs (RunConfig.pairs)."""
         parsed = serve_parser("d", "v", "figure").parse_args(["--manuscript", str(self.ms)])
-        self.assertEqual(pair_values(parsed), [])
+        self.assertEqual(parsed.pair, [])
 
     def test_configure_run_carries_the_pairs_and_stops_on_a_refused_one(self):
         """configure_run puts the declared pairs into the run settings; a refused value is a StartupRefused."""

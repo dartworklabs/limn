@@ -155,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return run_demo(
                 args[1:],
-                lambda options, listening: server.serve(server.build_arg_parser().parse_args(options), listening),
+                lambda options, listening: server.serve(server.parsed_options(options), listening),
                 temporary_token,
             )
         except (RuntimeError, ValueError, OSError) as e:
