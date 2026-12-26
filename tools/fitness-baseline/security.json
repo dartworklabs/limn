@@ -2,7 +2,7 @@
   "security/access.py": {
     "role-unknown": 1,
     "web-import": 1,
-    "isinstance": 7
+    "isinstance": 6
   },
   "security/audit.py": {
     "role-unknown": 1

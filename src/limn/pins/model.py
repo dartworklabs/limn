@@ -52,7 +52,7 @@ def is_kind_req(v: object) -> TypeGuard[KindReq]:
 def is_thread_ev(v: object) -> TypeGuard[ThreadEv]:
     """Is v one of THREAD_EVENTS - a mark a thread entry may carry? A string compare only (never a hash, so any
     stored JSON value may be asked)."""
-    return isinstance(v, str) and v in THREAD_EVENTS
+    return v in THREAD_EVENTS
 
 
 def is_object(value: object) -> TypeGuard[Record]:

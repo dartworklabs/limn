@@ -327,8 +327,8 @@ class BuildQueries:
         and every page of any other document or of a map that does not load, keep {name, pt_w, pt_h}. Reads the map
         copy through the run's cache, and no file the map names."""
         facts: list[Json] = [dict(page) for page in pages]
-        fmap = self.maps().get(doc, build) if doc.has_element_map else None
-        if not isinstance(fmap, FigureMap):
+        fmap = self._map(doc, build)
+        if fmap is None:
             return facts
         for n, entry in enumerate(facts, 1):
             found = fmap.page(n)
@@ -402,20 +402,22 @@ class BuildQueries:
                     continue
         return OutlineInput(pages.name, "")
 
+    def _map(self, doc: Doc, build: str) -> FigureMap | None:
+        """The map build `build` of figure document doc published, through the run's cache; None for a document without
+        an element map, a build name that names no page directory and a build without a loadable map."""
+        fmap = self.maps().get(doc, build) if doc.has_element_map else None
+        return fmap if isinstance(fmap, FigureMap) else None
+
     def selection(self, doc: Doc, build: str, page: int, frac: Frac) -> ElementSelection | SelectionUnavailable:
         """Interpret a drag using exactly its build; cached maps do not authorize source reads."""
-        fmap = self.maps().get(doc, build) if doc.has_element_map else None
-        return select_element(fmap if isinstance(fmap, FigureMap) else None, page, frac)
+        return select_element(self._map(doc, build), page, frac)
 
     def page_root(self, doc: Doc, build: str, page: int, element: str) -> bool:
         """Whether element is the root - the figure - of page `page` (1-based) on the map build `build` of figure
-        document doc published. False for a document without an element map, a build name that names no page
-        directory, a build without a loadable map, and a map without that page: an unconfirmed root is never taken
-        for one. Reads the map copy through the run's cache, and no file the map names."""
-        if not doc.has_element_map:
-            return False
-        fmap = self.maps().get(doc, build)
-        found = fmap.page(page) if isinstance(fmap, FigureMap) else None
+        document doc published. False without a map (_map) and for a map without that page: an unconfirmed root is
+        never taken for one. Reads the map copy through the run's cache, and no file the map names."""
+        fmap = self._map(doc, build)
+        found = None if fmap is None else fmap.page(page)
         return found is not None and found.root().id == element
 
     def built_versions(self, doc: Doc, file: Path) -> tuple[BuiltVersion, ...]:
@@ -563,10 +565,10 @@ class BuildQueries:
     def elements(self, doc: Doc) -> ElementFollower | None:
         """Snapshot one current map privately, or no lookup for a non-figure/invalid build."""
         if not doc.has_element_map:
-            return None
+            return None  # without asking the disk which build is on screen
         pages = document_store.cur_pages(doc)
-        fmap = self.maps().get(doc, pages.name)
-        if not isinstance(fmap, FigureMap):
+        fmap = self._map(doc, pages.name)
+        if fmap is None:
             return None
         # A page folder that cannot be listed at this moment says nothing about how many pages the PDF has.
         return element_follower(fmap, self.pages().count(doc, pages) or None)
@@ -589,8 +591,8 @@ class BuildQueries:
             return (doc.main,)
         if not doc.has_element_map:
             return None
-        fmap = self.maps().get(doc, document_store.cur_pages(doc).name)
-        if not isinstance(fmap, FigureMap):
+        fmap = self._map(doc, document_store.cur_pages(doc).name)
+        if fmap is None:
             return (doc.main,)
         pdf = history_pdf(doc, fmap)
         named = tuple(doc.src / rel for rel in map_source_files(fmap))

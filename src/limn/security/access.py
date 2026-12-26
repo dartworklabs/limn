@@ -1061,7 +1061,7 @@ def bearer_of(headers: Message) -> str | None:
 
 def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
     """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
-    return isinstance(v, str) and v in AUTH_PROVIDERS
+    return v in AUTH_PROVIDERS
 
 
 def roles_of(rows: Sequence[PersonRow]) -> dict[str, Role]:

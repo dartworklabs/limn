@@ -37,7 +37,7 @@
     "role-imports": 3
   },
   "builds/input.py": {
-    "io": 2
+    "io": 1
   },
   "builds/latex_build.py": {
     "role-unknown": 1,
@@ -62,7 +62,7 @@
   "builds/queries.py": {
     "role-imports": 4,
     "web-import": 1,
-    "isinstance": 5
+    "isinstance": 1
   },
   "builds/routes.py": {
     "role-imports": 1

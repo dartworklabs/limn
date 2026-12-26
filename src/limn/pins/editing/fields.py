@@ -51,7 +51,7 @@ def parse_kind_req(v: object) -> KindReq | None | InputRejected:
     """Pin kind - 'fix' (fix request) | 'question'. None if absent (= fix, same as a legacy pin)."""
     if v is None:
         return None
-    if not isinstance(v, str) or not is_kind_req(v):
+    if not is_kind_req(v):
         return InputRejected("kind_req 는 %s 중 하나입니다." % "|".join(KIND_REQS), "bad_kind_req")
     return v
 

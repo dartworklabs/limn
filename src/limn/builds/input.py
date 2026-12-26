@@ -1,7 +1,7 @@
 """Names and switches accepted by build read routes."""
 
-import os
 import re
+from posixpath import basename
 from typing import NamedTuple
 
 from limn.builds.build_history_parse import valid_build_name
@@ -20,7 +20,7 @@ class PagePath(NamedTuple):
 
 def page_name(path: str) -> str | None:
     """A servable page image basename, or None for a path that falls through the route."""
-    name = os.path.basename(path)
+    name = basename(path)
     return name if PAGE_FILE_RE.fullmatch(name) else None
 
 
