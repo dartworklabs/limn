@@ -26,6 +26,7 @@ from limn.builds import answer as build_answer
 from limn.pins.claims import input as claims_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import http as location_http
+from limn.pins.location.resolve import SourceNotNamed
 from limn.revisions import answer as revision_answer, execution
 from limn.revisions.scope import ScopeUnreadable
 from limn.runtime import config
@@ -539,11 +540,13 @@ def server_line_sentences():
     """The Korean lines the server writes into a build's log, a comparison PDF's notes and a comparison's failure, as
     templates with {x} for each value: every Korean string of the modules that write them, documentation aside. The
     answers' refusals (builds/answer.py, builds/http.py) have a reason code of their own, so only the failures' table
-    of builds/answer.py and the two failures that share a code are taken from the modules of answers."""
+    of builds/answer.py, the two failures that share a code and the pick refusal that shares one are taken from the
+    modules of answers."""
     package = Path(build_answer.__file__).parents[1]
     modules = [path for path in sorted((package / "builds").glob("*.py")) if path.name not in ("answer.py", "http.py")]
     modules += [package / "revisions" / "execution.py", package / "platform" / "process.py"]
     said = [*build_answer.BUILD_FAILURES.values(), revision_answer.FONTS_MISSING, revision_answer.LUA_NEEDED]
+    said.append(location_http.PICK_REFUSALS[SourceNotNamed][0])
     for module in modules:
         tree = ast.parse(module.read_text(encoding="utf-8"))
         documentation = {

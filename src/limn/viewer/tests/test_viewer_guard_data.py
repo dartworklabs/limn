@@ -435,6 +435,7 @@ class StoredDrafts(Base):
             location_http.pick_answer(pick_resolve.GeneratedIndex()),
             location_http.pick_answer(pick_resolve.SynctexOutside(D.dir / "x.tex")),
             location_http.pick_answer(pick_resolve.SourceUnreadable(D.dir / "bin.tex")),
+            location_http.pick_answer(pick_resolve.SourceNotNamed(D.dir / "r\udce9sum\udce9.tex")),
             location_http.pick_answer(pick_resolve.NoSourceHere()),
             location_http.pick_build_gone(),
         ]

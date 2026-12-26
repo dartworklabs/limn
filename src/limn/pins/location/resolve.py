@@ -59,7 +59,7 @@ from limn.platform.files import (
     file_in_tree,
     tex_lines,
 )
-from limn.platform.text import PageNumber, SourceLine, truncate_quote
+from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
 from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source
 
@@ -253,6 +253,13 @@ class SourceUnreadable:
 
 
 @dataclass(frozen=True)
+class SourceNotNamed:
+    """The source file the selection lands in has a name that is not UTF-8, so no answer and no pin can name it."""
+
+    path: Path
+
+
+@dataclass(frozen=True)
 class NoSourceHere:
     """Neither SyncTeX nor the region's text leads to a line of the file."""
 
@@ -266,6 +273,7 @@ PickRefusal: TypeAlias = (
     | GeneratedCode
     | SynctexOutside
     | SourceUnreadable
+    | SourceNotNamed
     | NoSourceHere
 )
 
@@ -397,7 +405,7 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
             return file != placed.file.path or placed.raw[0] <= lo <= hi <= placed.raw[1]
         case Picked() | GeneratedFile() | GeneratedIndex() | GeneratedGlossary() | GeneratedCode(), _:
             return False
-        case SynctexOutside() | SourceUnreadable() | NoSourceHere(), _:
+        case SynctexOutside() | SourceUnreadable() | SourceNotNamed() | NoSourceHere(), _:
             return False
 
 
@@ -418,6 +426,8 @@ def _pick_by_points(
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
         return GeneratedFile(src.suffix) if entry is None else _entry_pick(request, ctx, publication, turned, entry)
     found = file_in_tree(str(src), ctx.root, ctx.state)
+    if not is_utf8(str(src)) and sy and src != Path(sy[0]):
+        return SourceNotNamed(src)
     if not isinstance(found, ManuscriptFile):
         if found in (NotAFile(), OutsideTree()) and sy:
             generated = _build_output(sy[0], D.build)
@@ -578,7 +588,8 @@ def _box_lines(
     D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
 ) -> tuple[BoxLines, Mapping[int, str]]:
     """The lines the words in request's box came from, by the build's own record of the page, with the inputs' names by
-    their number. NotTold for a build that kept no record of the page or of the lines it read."""
+    their number. NotTold for a build that kept no record of the page or of the lines it read, and for one that read a
+    file whose name no record can hold: its paragraphs would be told by the ones most like them."""
     built: dict[str, Sequence[str] | None] = {}
 
     def read(name: str) -> Sequence[str] | None:
@@ -592,7 +603,7 @@ def _box_lines(
         return source.level_words(ctx.words.read(publication.pdf, request.page, turned), turned)
 
     page = ctx.traced.read(publication.pdf, request.page, printed, read)
-    if page is None:
+    if page is None or not all(map(is_utf8, page.names.values())):
         return NotTold(), {}
     box = request.box if turned is None else turned.source_rect(*request.box)
     words = [

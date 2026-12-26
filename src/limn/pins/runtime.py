@@ -49,6 +49,7 @@ from limn.pins.location.resolve import (
     PickContext,
     Picked,
     PickedRegion,
+    SourceNotNamed,
     SourceUnreadable as PickUnreadable,
     SynctexOutside,
 )
@@ -670,7 +671,7 @@ class PinCommands:
                     return pair_model.NoTextHere()
                 lo, hi = pair_model.LineNo(traced.raw_lo), pair_model.LineNo(traced.raw_hi)
                 return pair_model.Located(pair_model.FileRel(rel), lo, hi)
-            case PickUnreadable():
+            case PickUnreadable() | SourceNotNamed():
                 return pair_model.SourceUnreadable()
             case PickNoSource():
                 if self.location_service.synctex_answers(doc, request):
