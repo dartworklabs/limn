@@ -1602,6 +1602,38 @@ class AnchorSearch(unittest.TestCase):
         now = para[:2] + ["See the tables below."] + FILLER + ["See the table below."]
         self.assertEqual(self.find(prev, 1, 3, now), Found(1, 3, False))
 
+    def test_the_window_for_the_tail_grows_with_the_passage(self):
+        """Ten lines put into a passage of three are looked past, eleven are not; into one of sixteen lines, fifteen.
+        The blank line that the drag took in below its last line stays with it."""
+        head, tail = "Opening line of the pinned paragraph.", "See the table below."
+        for between, added, found in ((1, 10, True), (1, 11, False), (14, 15, True), (14, 16, False)):
+            with self.subTest(between=between, added=added):
+                inner = ["inner line %d" % i for i in range(between)]
+                prev = [head, *inner, tail, "", FILLER[0]]
+                now = [head, *inner, *("new line %d" % i for i in range(added)), tail, "", FILLER[0]]
+                size = between + 3
+                want = Found(1, size + added, True) if found else Found(1, size, False)
+                self.assertEqual(self.find(prev, 1, size, now), want)
+
+    def test_a_last_line_reworded_past_its_first_40_characters_still_ends_the_range(self):
+        """A line was put in and the end of the last one changed: the range goes to it, and keeps the anchor it had."""
+        head, tail = "Opening line of the pinned paragraph.", "The closing sentence of this paragraph names the room."
+        now = [head, "a", "new", tail[:-5] + "building.", FILLER[0]]
+        self.assertEqual(self.find([head, "a", tail, FILLER[0]], 1, 3, now), Found(1, 4, False))
+
+    def test_the_nearest_of_several_tails_ends_the_range(self):
+        """The last line of the passage recurs: the one nearest to where the head puts it is the range's."""
+        head, tail = "Opening line of the pinned paragraph.", "\\end{proof}"
+        prev = [head, "a", "b", "c", tail]
+        now = [head, tail, "a", "b", "c", "d", tail, "e", "f", tail]
+        self.assertEqual(self.find(prev, 1, 5, now), Found(1, 7, True))
+
+    def test_a_range_found_by_its_last_line_keeps_the_blank_lines_at_its_edges(self):
+        """The first line is gone. The range is as long as it was around the last line, blank edges included."""
+        prev = [FILLER[0], "", "Opening line.", "Its middle line.", "See the table below.", "", FILLER[1]]
+        now = [FILLER[0], FILLER[2], *prev[1:2], "Another line.", *prev[3:]]
+        self.assertEqual(self.find(prev, 2, 6, now), Found(3, 7, False))
+
     def test_an_environment_pairs_its_own_end(self):
         """An itemize around another: the outer \\begin pairs with its own \\end, not the nearer inner one."""
         prev = FILLER[:3] + nested_list(1)
@@ -1700,6 +1732,84 @@ class AnchorSearch(unittest.TestCase):
         now = [FILLER[0], "Heat pumps draw warmth from colder air.", *para[1:], FILLER[1], *copy, FILLER[2]]
         quote = " ".join(para)
         self.assertIsNone(self.find(prev, 2, 4, now, weigh(quote, now), stale=True))
+
+    def test_a_line_that_names_nothing_stays_where_it_stands_however_often_it_recurs(self):
+        """A pinned \\midrule, and a \\midrule with the \\endhead below it, occur twice and stand where they stood."""
+        rows = ["\\midrule", "\\endhead", "Air & 3 \\\\", "\\midrule", "\\endhead"]
+        self.assertEqual(self.find(rows, 4, 4, rows), Found(4, 4, True))
+        self.assertEqual(self.find(rows, 4, 5, rows), Found(4, 5, True))
+        self.assertEqual(self.find(rows, 1, 1, rows), Found(1, 1, True))
+        self.assertIsNone(self.find(rows, 5, 5, [rows[1], *rows[:4]][:4]))
+        self.assertIsNone(self.find(rows, 4, 4, ["Air & 4 \\\\", *rows]))
+        spaced = ["\\midrule", "", "\\midrule", "\\hline", "\\endhead", "", ""]
+        self.assertEqual(self.find(spaced, 2, 7, spaced), Found(2, 7, True))
+
+    def test_two_lines_whose_second_is_cut_off_with_the_rest_of_the_file(self):
+        """The first of two pinned lines ends the file now: the pin keeps it."""
+        prev = ["Intro.", "Heat pumps move heat from cold air.", "Their output falls."]
+        self.assertEqual(self.find(prev, 2, 3, prev[:2]), Found(2, 2, False))
+
+    # The pinned paragraph, whose last line names no place, with a blank line above it that the drag took in.
+    LONG = "Heat pumps move heat from the cold air outside, "
+    PINNED = ["", LONG + "as shown.", "a second line", "...."]
+
+    def test_a_head_reworded_past_its_first_40_characters_is_found_at_its_old_place(self):
+        """The anchor counts from the first line with text. One line further down the same words may begin another
+        paragraph, a lost pin is not found by them, and a file cut shorter has no such line."""
+        prev = [FILLER[0], *self.PINNED, FILLER[1]]
+        now = [FILLER[0], "", self.LONG + "in Table 2.", *self.PINNED[2:], FILLER[1]]
+        self.assertEqual(self.find(prev, 2, 5, now), Found(2, 5, False))
+        self.assertIsNone(self.find(prev, 2, 5, now, stale=True))
+        self.assertIsNone(self.find(prev, 2, 5, [FILLER[2], *now]))
+        self.assertIsNone(self.find(prev, 2, 5, now[1:]))
+        self.assertIsNone(self.find(prev, 2, 5, now[:1]))
+        first = [self.LONG + "as shown.", "a second line", "...."]
+        self.assertEqual(self.find(first, 1, 3, [self.LONG + "in Table 2.", *first[1:]]), Found(1, 3, False))
+
+    def test_a_quote_that_speaks_against_the_only_candidate_leaves_the_pin_lost(self):
+        """Half of a head at the old place, or a last line alone, is a guess. The drag's words, none of which stand
+        there, are not found by it; one whole head that names its place is taken all the same."""
+        words = (("condenser", 1.0), ("frost", 1.0))
+        prev = [FILLER[0], *self.PINNED, FILLER[1]]
+        now = [FILLER[0], "", self.LONG + "in Table 2.", *self.PINNED[2:], FILLER[1]]
+        self.assertIsNone(self.find(prev, 2, 5, now, words))
+        by_tail = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, by_tail, words))
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC, words), Found(8, 9, True))
+        self.assertIsNone(self.find(DOC, 1, 2, FILLER[:7], words))
+
+    def test_a_last_line_that_stands_twice_finds_nothing(self):
+        """The head is gone and two places end alike."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, [*now, "Gap.", TRIAL[40]]))
+
+    def test_a_quote_chooses_by_half_its_words_and_a_clear_lead(self):
+        """Among three figures that are alike but for their captions: the one that holds at least half of the words and a
+        fifth more of them than any other, wherever it stands, also when its last line was rewritten."""
+
+        def places(*captions, end="\\end{figure}"):
+            """Figures with these captions, five lines apart."""
+            return [t for c in captions for t in ("\\begin{figure}", "\\centering", c, "\\label{x}", end)]
+
+        words = tuple((w, 1.0) for w in ("alpha", "beta", "gamma", "delta"))
+        prev = places("gone", "gone", "gone")
+        for captions, chosen in (
+            (("alpha beta gamma delta", "alpha beta gamma", "x"), 1),
+            (("alpha beta gamma", "alpha beta gamma", "x"), None),
+            (("x", "alpha beta", "alpha"), 2),
+            (("x", "y", "alpha"), None),
+            (("x", "alpha", "alpha beta gamma"), 3),
+        ):
+            with self.subTest(captions=captions):
+                want = None if chosen is None else Found(5 * chosen - 4, 5 * chosen, True)
+                self.assertEqual(self.find(prev, 6, 10, places(*captions), words), want)
+        for stale in (False, True):
+            now = places("x", "y", "alpha beta")
+            self.assertEqual(self.find(prev, 6, 10, now, words[:2], stale), Found(11, 15, True))
+        plain = ["\\hline", "a", "b", "c", "\\bottomrule"]
+        rewritten = ["\\hline", "x", "\\hline", "alpha", "beta", "gamma", "\\toprule"]
+        self.assertEqual(self.find(plain, 1, 5, rewritten, words), Found(3, 7, False))
+        self.assertIsNone(self.find(plain, 1, 5, rewritten, words, stale=True))
 
 
 class ResyncPaths(unittest.TestCase):
