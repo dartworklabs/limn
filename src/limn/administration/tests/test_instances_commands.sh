@@ -412,6 +412,7 @@ done
 # An install under another Python version puts the package, and with it the unit template, in another folder.
 mkdir -p "$T/oldpkg" "$T/uvmove"
 cp "$ROOT/src/limn/administration/systemd/limn@.service" "$T/oldpkg/limn@.service"
+# shellcheck disable=SC2016 # the stand-in's own $2
 printf '#!/bin/sh\n[ "$2" != install ] || rm -r "%s"\n' "$T/oldpkg" > "$T/uvmove/uv"
 chmod +x "$T/uvmove/uv"
 mkdir -p "$LIMN_USER_UNIT_DIR"
@@ -551,6 +552,19 @@ chk "the 'already vX' shortcut exits 0 and neither installs nor restarts, even w
 out=$("$PV" update --help 2>&1)
 rc=$?
 chk "update --help prints the shortcut, the restart rule and the exit codes, and does nothing" "[[ $rc -eq 0 ]] && grep -q 'already vX' <<< \"\$out\" && grep -q 'active before the install' <<< \"\$out\" && grep -q '^  3  ' <<< \"\$out\" && ! grep -q . '$STUB_LOG'"
+# v0.4.77 does not start with a Typst document.
+printf 'MAIN="plan.typ"\n' >> "$T/src/upd-b.env"
+: > "$STUB_LOG"
+out=$("$PV" update --ref v0.4.77 --no-restart 2>&1)
+rc=$?
+chk "going back to a version that does not know a document's kind installs nothing and says what to do" \
+    "[[ $rc -eq 1 ]] && grep -q 'upd-b: .*plan.typ needs 0.4.78' <<< \"\$out\" && grep -q 'nothing was installed' <<< \"\$out\" && ! grep -q '^uv ' '$STUB_LOG'"
+out=$("$PV" update --ref v0.4.77 --dry-run 2>&1)
+rc=$?
+chk "...--dry-run says it too, and shows the rest" "[[ $rc -eq 0 ]] && grep -q 'plan.typ needs 0.4.78' <<< \"\$out\" && grep -q 'rollback:' <<< \"\$out\""
+out=$("$PV" update --ref v0.4.77 --force --no-restart 2>&1)
+rc=$?
+chk "...and --force goes back anyway" "[[ $rc -eq 0 ]] && grep -q 'plan.typ needs 0.4.78' <<< \"\$out\" && grep -q '^uv tool install --force .*@v0.4.77' '$STUB_LOG'"
 for u in a b c; do "$PV" remove "upd-$u" > /dev/null 2>&1; done
 chk "the update tests' instances are gone again" "[[ -z \$(ls '$T'/src/upd-*.env 2>/dev/null) ]]"
 

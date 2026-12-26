@@ -432,7 +432,13 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 - **중간에 끊긴 업데이트는 다시 실행하면 이어진다.** `uv`는 옛 판의 파일과 그 목록(`RECORD`)을 지운 뒤 새 판을 놓는다. 그 사이에 SSH 접속이 끊기거나 머신이 꺼지면 목록 없는 메타데이터 폴더가 남는다. 이후의 `uv tool install`은 `limn` 명령을 지운 다음 `failed to open file …/RECORD`로 실패한다. 그래서 `limn update`와 자동 업데이트의 설치·복구는 설치 직전에 `uv` 도구 폴더에서 목록 없는 Limn 메타데이터만 치운다([`update_leftovers_service.py`](../../src/limn/administration/update_leftovers_service.py)). `limn` 명령이 이미 없으면 `uv tool uninstall dartwork-limn`을 실행하고 [operations.md](operations.md)의 설치 명령으로 다시 설치한다. 설정과 핀은 그대로다.
 - 한 계정에서 `limn update`는 한 번에 하나만 돈다. 다른 수동 업데이트나 자동 업데이트가 도는 동안에는 아무것도 하지 않고 `another Limn update is running`으로 끝난다. 한쪽이 패키지를 바꾸는 사이에 다른 쪽이 서버를 재시작하지 않게 하기 위해서다. 잠금은 `<설정 폴더>/.update-lock`에 건다. 설정 폴더가 없으면 재시작할 인스턴스도 없으므로 걸지 않는다. 잠금이 없는 파일 시스템이면 경고하고 잠금 없이 업데이트한다. 업데이트가 부른 `git`이나 `uv`가 남긴 데몬(`git credential-cache` 등)은 잠금을 이어받지 않으므로 다음 업데이트를 막지 않는다. `--dry-run`은 잠금 없이 돈다.
 
-되돌리기는 이전 태그를 다시 설치하는 것이다. `limn update --ref v<이전 판>`을 실행한다. 업데이트할 때마다 이 명령을 찍어 준다. 수동 업데이트는 별도 앱 사본을 남기지 않는다. 설치된 태그가 곧 판이다. `.md` 등록이 없는 판(0.4.47 이하)으로 되돌릴 때는 먼저 Markdown 문서를 `limn doc remove <이름> <키>`로 뺀다. 그 판은 Markdown 문서가 있는 설정으로 시작하지 않는다. 텍스트 문서 등록이 없는 판(0.4.50 이하)으로 되돌릴 때도 같다. 먼저 텍스트 문서를 뺀다. 핀은 상태 폴더에 그대로 남는다([operations.md](operations.md) §여러 문서 (`--doc`)). 번역 짝이 없는 판으로 되돌릴 때는 짝을 먼저 풀 필요가 없다. 옛 관리 스크립트는 `PAIRS` 를 읽지 않아 서버가 짝 없이 선다. 다만 옛 판의 `limn doc add`·`remove`·`build` 가 설정을 다시 쓰면 `PAIRS` 줄이 사라지므로, 다시 올린 뒤 `limn doc pair` 로 다시 선언한다. 상태 폴더의 `pairs.json` 은 남아 그 값이 이어진다.
+되돌리기는 이전 태그를 다시 설치하는 것이다. `limn update --ref v<이전 판>`을 실행한다. 업데이트할 때마다 이 명령을 찍어 준다. 수동 업데이트는 별도 앱 사본을 남기지 않는다. 설치된 태그가 곧 판이다. **`--ref`가 지금보다 낮은 정식 판이면 설치하기 전에 그 판이 여기 있는 것을 감당하는지 본다.** 규칙은 [`older_version_service.py`](../../src/limn/administration/older_version_service.py)에 있다. 걸리면 아무것도 설치하지 않고, 인스턴스마다 무엇을 먼저 해야 하는지 알린 뒤 1로 끝난다. `--force`를 주면 알리기만 하고 되돌린다. `--dry-run`도 같은 내용을 보여 준다. 브랜치·커밋·후보 판과 `--from`은 판을 알 수 없어 보지 않는다.
+
+- **그 판이 모르는 종류의 문서.** 설정에 그런 문서가 있으면 옛 서버는 시작하지 않는다. 그림 문서는 0.3.8, Markdown은 0.4.48, 텍스트는 0.4.51, Typst는 0.4.78, HWP·Word는 0.6.0부터 등록할 수 있다. 먼저 `limn doc remove <이름> <키>`로 뺀다.
+- **HWP·Word 파일의 열린 핀.** 0.4.50–0.5.3은 핀을 쓸 때마다 열린 핀의 원고를 UTF-8로 읽는다. HWP·Word 파일은 그렇게 읽히지 않으므로, 문서를 설정에서 빼도 이런 핀이 하나라도 열려 있으면 다른 문서의 핀까지 모든 쓰기가 `500`이 된다. 먼저 그 핀을 닫거나 지운다. 이미 되돌렸으면 새 판으로 다시 올려서 닫는다.
+- **유니코드 줄 구분 문자(U+2028·U+2029·U+0085)가 든 핀.** 0.5.0까지의 판은 핀 파일을 읽을 때 이 문자에서도 줄을 나누는데, 쓸 때는 날것으로 적는다. 그래서 한 번 쓴 뒤에는 그 핀이 깨진 두 줄로 읽혀 목록과 파일에서 빠지고 `pins.jsonl.corrupt-<시각>.bak`에만 남는다. PDF에서 붙여 넣은 글에 들어 있을 수 있다. 휴지통의 핀도 센다. 되돌리기 전에 그 글을 따로 옮겨 두고 `--force`로 되돌린다.
+
+핀은 상태 폴더에 그대로 남는다([operations.md](operations.md) §여러 문서 (`--doc`)). 번역 짝이 없는 판으로 되돌릴 때는 짝을 먼저 풀 필요가 없다. 옛 관리 스크립트는 `PAIRS` 를 읽지 않아 서버가 짝 없이 선다. 다만 옛 판의 `limn doc add`·`remove`·`build` 가 설정을 다시 쓰면 `PAIRS` 줄이 사라지므로, 다시 올린 뒤 `limn doc pair` 로 다시 선언한다. 상태 폴더의 `pairs.json` 은 남아 그 값이 이어진다.
 
 ### 계정별 자동 업데이트
 
@@ -490,7 +496,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 실패한 것이 없다. `already vX` 단축, `--dry-run`, `--no-restart`, 켜진 인스턴스가 없는 경우, 재시작한 인스턴스가 401을 답한 경우도 0이다 |
-| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
+| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
 | 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
 
 3으로 끝날 때도 모든 인스턴스를 끝까지 시도하며, 마지막에 실패한 인스턴스와 이유를 한 줄로 알린다(`limn: update installed, but 2 of 3 running instance(s) did not come back: paper-a (restart failed), paper-b (not responding)`). 이어서 `limn status <이름>`과 `journalctl --user -u limn@<이름>`으로 원인을 보고, 되돌리려면 위의 `limn update --ref v<이전 판>`을 쓴다. 첫 빌드가 `LIMN_WAIT`보다 오래 걸리는 인스턴스는 서버가 정상이어도 `not responding`으로 센다.

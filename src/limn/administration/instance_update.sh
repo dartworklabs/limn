@@ -8,8 +8,8 @@
 #
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
-#   1  an error before any restart: bad arguments, another update is running, no remote tag, the install failed, the unit file
-#      could not be written
+#   1  an error before any restart: bad arguments, another update is running, no remote tag, an older version that cannot go on
+#      with the documents or pins here, the install failed, the unit file could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
@@ -76,6 +76,17 @@ cmd_update() {
             return 0
         fi
         spec="$REPO@$ref"
+        # What an older release cannot do with the documents and pins of an instance is told before it is installed.
+        local here=() each
+        for each in $(instances); do
+            load "$each" && here+=("$each" "$C_STATE_DIR" "$C_DOCS" "$C_MAIN")
+        done
+        if ! "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.older_version_service import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[@]}"}"; then
+            [[ "$force" == 1 || "$dry" == 1 ]] || die "nothing was installed — do what is said above first, or go back anyway with --force"
+        fi
     fi
     local cmd=("$UV" tool install --force "$spec")
     local active=() n

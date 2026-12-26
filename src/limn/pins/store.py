@@ -90,7 +90,8 @@ def dump_jsonl(rows: Iterable[Row]) -> str:
 
     LF ends a line and nothing else does. U+0085, U+2028 and U+2029 inside a note are written as JSON escapes: Limn
     0.5.0 and before read this file with str.splitlines(), which ends a line at them too, so a server put back to such a
-    version would lose the pin."""
+    version would miss the pin at once. (It still loses it after its own first write, which has them raw:
+    limn.administration.older_version_service names such pins before `limn update` goes back.)"""
     text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     # In JSON text these stand only inside a string, where the escape means the same character.
     return text.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")

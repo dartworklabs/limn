@@ -21,13 +21,15 @@ def drop_leftovers(uv: Path | str) -> list[str]:
     """Remove those folders, in the tool folder this uv uses, and give their names. An uv that does not name its folder, or a
     folder that cannot be removed, changes nothing here: the installation after it says what is wrong."""
     try:
-        said = subprocess.run([uv, "tool", "dir"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        said = subprocess.run(
+            [uv, "tool", "dir"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL, check=False
+        )
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
     folder = said.stdout.strip()
     if said.returncode or not folder:
         return []
-    names = []
+    names: list[str] = []
     for metadata in cut_off_metadata(Path(folder)):
         shutil.rmtree(metadata, ignore_errors=True)
         if not metadata.exists():

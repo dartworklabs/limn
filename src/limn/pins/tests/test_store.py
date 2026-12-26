@@ -354,7 +354,7 @@ class CorruptLineTest(StoreBase):
 
     def test_line_separators_stored_raw_are_read_and_leave_the_file_at_the_next_write(self):
         """A file of Limn 0.5.1 to 0.8.0 holds LINE_SEPARATORS raw. Its pins are read whole, and the next pin write
-        stores them as escapes, so that going back to 0.5.0 loses none of them."""
+        stores them as escapes, so that 0.5.0 reads all of them."""
         rows = [{"id": 1, "note": "above%sbelow" % LINE_SEPARATORS}, {"id": 2}]
         raw = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
         self.put(raw)
@@ -371,7 +371,7 @@ class CorruptLineTest(StoreBase):
     def test_a_written_record_reads_back_whatever_its_text_holds(self, notes):
         """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken - neither
         here nor in Limn 0.5.0 and before, whose reader ended a line wherever str.splitlines() does (LINE_SEPARATORS):
-        a server put back to such a version lost the pin at its next write."""
+        a server put back to such a version did not show the pin."""
         rows = [{"id": i, "note": note} for i, note in enumerate(notes, 1)]
         self.assertEqual([json.loads(line) for line in dump_jsonl(rows).splitlines()], rows)
         self.put(dump_jsonl(rows))
