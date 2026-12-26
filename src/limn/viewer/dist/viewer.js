@@ -16928,7 +16928,9 @@ function isSettled(pageBox) {
 }
 const numberOf = (pageBox) => Number(pageBox.dataset.page);
 function stillToAsk(pages) {
-  return [...pages].filter((pageBox) => pictureIn(pageBox)?.dataset.picture).sort((a, b) => numberOf(a) - numberOf(b));
+  return [...pages]
+    .filter((pageBox) => pictureIn(pageBox)?.dataset.picture)
+    .sort((one, other) => numberOf(one) - numberOf(other));
 }
 function nextNear() {
   const left = stillToAsk(near).filter((pageBox) => !pageBox.classList.contains('drawn')),

@@ -46,7 +46,9 @@ function isSettled(pageBox: HTMLElement) {
 const numberOf = (pageBox: HTMLElement) => Number(pageBox.dataset.page);
 /** The pages of a set whose picture is still to be asked for, from the first one down. */
 function stillToAsk(pages: Set<HTMLElement>) {
-  return [...pages].filter((pageBox) => pictureIn(pageBox)?.dataset.picture).sort((a, b) => numberOf(a) - numberOf(b));
+  return [...pages]
+    .filter((pageBox) => pictureIn(pageBox)?.dataset.picture)
+    .sort((one, other) => numberOf(one) - numberOf(other));
 }
 /** Of the near pages whose picture is still to be asked for, the one read next: below the screen, else above it. */
 function nextNear() {

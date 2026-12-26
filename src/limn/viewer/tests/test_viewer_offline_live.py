@@ -70,6 +70,29 @@ class WorkerCopies(LiveBase):
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
 
 
+class LetGo(LiveBase):
+    """A file the page gives up while it is on its way (pdf/flow-open.ts, pdf/flow-pictures.ts)."""
+
+    # Asks for a file, gives it up once its head is there, and says whether that ended the request.
+    GIVE_UP = """async url => {const leave = new AbortController(), answer = await fetch(url, {signal: leave.signal});
+      leave.abort(); return answer.arrayBuffer().then(() => 'whole', error => error.name);}"""
+
+    def test_a_pdf_the_page_gave_up_is_not_fetched_to_its_end_for_the_copy(self):
+        """The worker passes the PDF on and keeps a copy of it. Once the page wants it no longer, the worker lets go of
+        it as well: it used to read on to the last byte, on a line the page needed for something else."""
+        tab = self.open_live()
+        tab.keep()
+        pdf = next(url for url in tab.cache_urls() if url.startswith("/pdf"))
+        given_up, wanted = (re.sub("&v=[^&]*", "&v=" + time, pdf) for time in ("1", "2"))
+        self.stop_finishing()
+        self.assertEqual(tab.page.evaluate(self.GIVE_UP, given_up), "AbortError")
+        self.answer_again()
+        got = tab.fetch(wanted)
+        self.assertTrue(got["ok"], (wanted, got))
+        tab.until(lambda: wanted in tab.cache_urls(), what="the copy of the PDF asked for after it")
+        self.assertNotIn(given_up, tab.cache_urls())
+
+
 class Deploys(LiveBase):
     """A new version of Limn comes to the server during a test."""
 

@@ -262,6 +262,20 @@ async function whole(r, ms) {
   }
   return new Response(new Blob(parts), { status: r.status, statusText: r.statusText, headers: r.headers });
 }
+// Response r for the page, of whose body a copy is being kept. A page that gives it up - it has gone to another document -
+// calls left: reading the copy to its end by itself would hold a thin line for what nobody looks at.
+function handedOn(r, left) {
+  const reader = r.body.getReader(),
+    body = new ReadableStream({
+      async pull(page) {
+        const piece = await reader.read();
+        if (piece.done) page.close();
+        else page.enqueue(piece.value);
+      },
+      cancel: left,
+    });
+  return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+}
 self.addEventListener('fetch', (e) => {
   const request = e.request;
   if (request.method !== 'GET') return;
@@ -291,8 +305,9 @@ self.addEventListener('fetch', (e) => {
         written();
         return copy;
       }
-      // Only a request that has a copy is ever ended: its signal is what lets go of a connection that stopped answering.
-      const ctl = copy ? new AbortController() : null;
+      // What ends the request: a connection that stopped answering, where there is a copy to answer with, or a page that
+      // wants a document's file no longer (handedOn).
+      const ctl = copy || docFile(url) ? new AbortController() : null;
       const ask = (req, init) => fetch(req, ctl ? Object.assign({ signal: ctl.signal }, init) : init);
       const down = () => {
         downUntil = Date.now() + DOWN_MS;
@@ -325,7 +340,7 @@ self.addEventListener('fetch', (e) => {
         }
         downUntil = 0;
         keep(url, r, since).then(written, written);
-        return r;
+        return !copy && docFile(url) && r.ok && r.body ? handedOn(r, () => ctl.abort()) : r;
       } catch (err) {
         written();
         if (copy) return copy;
