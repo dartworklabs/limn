@@ -15,10 +15,10 @@ from limn.revisions.history_parse import (
     REVISION_ID_RE,
     REVISION_RECENT,
     HistoryPage,
+    HistoryRow,
     Json,
     history_page,
     parse_log_row,
-    row_id,
 )
 from limn.revisions.image_service import ImageReads
 from limn.revisions.pathspec_service import HISTORY_PATHS_MAX, RevisionDoc, revision_scope
@@ -50,11 +50,13 @@ class WindowCache:
 
     def __init__(self, keep: int = 8) -> None:
         """An empty cache of at most keep windows."""
-        self._rows: dict[tuple[str, ...], tuple[str, list[Json], dict[tuple[str, ...], str]]] = {}
-        self._lock = threading.Lock()
-        self.keep = keep
+        self._rows: dict[tuple[str, ...], tuple[str, list[HistoryRow], dict[tuple[str, ...], str]]] = {}
+        self._lock: threading.Lock = threading.Lock()
+        self.keep: int = keep
 
-    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json] | HistoryUnread:
+    def rows(
+        self, repo: Path, paths: Sequence[str], images: ImageReads | None = None
+    ) -> list[HistoryRow] | HistoryUnread:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
         when HEAD moved or the window is not held. No rows for a repository without a commit; HistoryUnread when git
         cannot tell HEAD or list the history. Neither that nor the window of a shallow clone is stored."""
@@ -75,14 +77,14 @@ class WindowCache:
             case list() as rows:
                 pass
         if images is not None:
-            source = {row_id(row) for row in rows}
+            source = {row["id"] for row in rows}
             recent = images.recent(repo, head, paths, source)
             match _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source]):
                 case HistoryUnread():
                     images.limited, pictures = True, []
                 case list() as pictures:
                     pass
-            rows = _with_pictures(rows, recent, {row_id(row): row for row in pictures})
+            rows = _with_pictures(rows, recent, {row["id"]: row for row in pictures})
             if images.limited:
                 return rows
         if _is_shallow(repo):  # git fetch --unshallow brings older commits and leaves HEAD where it is
@@ -94,13 +96,15 @@ class WindowCache:
             self._rows[key] = (head, rows, {})
         return rows
 
-    def answer(self, rows: Sequence[Json], question: tuple[str, ...], read: Callable[[str], str | None]) -> str | None:
+    def answer(
+        self, rows: Sequence[HistoryRow], question: tuple[str, ...], read: Callable[[str], str | None]
+    ) -> str | None:
         """What read(head) finds for question about the window rows, read again only when rows is no window held here
         (HEAD moved since) or the answer is not. head is the commit the window was read at - "HEAD" for rows not held -
         so an answer kept with the window never comes from another HEAD. One read() cannot give (None: git failed) is
         not stored."""
         with self._lock:
-            unheld: tuple[str, Sequence[Json], dict[tuple[str, ...], str]] = ("HEAD", rows, {})
+            unheld: tuple[str, Sequence[HistoryRow], dict[tuple[str, ...], str]] = ("HEAD", rows, {})
             head, _, answers = next((held for held in self._rows.values() if held[1] is rows), unheld)
             known = answers.get(question)
         if known is not None:
@@ -122,9 +126,9 @@ class ImageWindow:
         """Use only the Markdown history file and keep the text and image cache keys distinct."""
         self.cache = cache
         self.images = ImageReads(doc, read_git, REVISION_SOURCE_MAX)
-        self.listed: list[Json] = []
+        self.listed: list[HistoryRow] = []
 
-    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json] | HistoryUnread:
+    def rows(self, repo: Path, paths: Sequence[str]) -> list[HistoryRow] | HistoryUnread:
         """Remember the current window for range counts without issuing another discovery scan."""
         match self.cache.rows(repo, paths, self.images):
             case HistoryUnread() as why:
@@ -134,26 +138,30 @@ class ImageWindow:
                 self.listed = rows
                 return rows
 
-    def answer(self, rows: Sequence[Json], question: tuple[str, ...], read: Callable[[str], str | None]) -> str | None:
+    def answer(
+        self, rows: Sequence[HistoryRow], question: tuple[str, ...], read: Callable[[str], str | None]
+    ) -> str | None:
         """The shared cache's answer about these rows (WindowCache.answer)."""
         return self.cache.answer(rows, question, read)
 
     def range_ids(self, repo: Path, span: str, ids: list[str]) -> tuple[list[str], int]:
         """Add just the authorized image-only ids in the range, keeping diff paths source-only."""
-        pictures = {row_id(row) for row in self.listed if row.get("images_only")}
+        pictures = {row["id"] for row in self.listed if row.get("images_only")}
         if not pictures:
             return ids, 0
         pictures.intersection_update(self.images.span(repo, span))
         selected = pictures.union(ids)
-        ordered = [row_id(row) for row in self.listed if row["id"] in selected]
+        ordered = [row["id"] for row in self.listed if row["id"] in selected]
         return (ordered + [sha for sha in ids if sha not in ordered])[:REVISION_HISTORY_MAX], len(pictures)
 
 
-def _with_pictures(source: list[Json], recent: Sequence[tuple[str, bool]], pictures: Mapping[str, Json]) -> list[Json]:
+def _with_pictures(
+    source: list[HistoryRow], recent: Sequence[tuple[str, bool]], pictures: Mapping[str, HistoryRow]
+) -> list[HistoryRow]:
     """Insert proved picture changes (ImageReads.recent), whose rows by commit id are pictures, in Git topology order
     and preserve all older source history."""
-    remaining = {row_id(row): row for row in source}
-    rows: list[Json] = []
+    remaining = {row["id"]: row for row in source}
+    rows: list[HistoryRow] = []
     for sha, referenced in recent:
         original = remaining.pop(sha, None)
         if original is not None:
@@ -180,19 +188,19 @@ def _why_unread(repo: Path) -> HistoryDamaged | HistoryNotFetched:
     return HistoryNotFetched() if rc == 0 else HistoryDamaged()
 
 
-def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | HistoryUnread:
+def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[HistoryRow] | HistoryUnread:
     """The count most recent commits of the pathspec paths in repo as history rows (_read_rows), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
     why git did not list them."""
     return _read_rows(repo, ["-%d" % count, "--topo-order"], [head, "--", *paths])
 
 
-def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | HistoryUnread:
+def _commit_rows(repo: Path, ids: Sequence[str]) -> list[HistoryRow] | HistoryUnread:
     """The commits ids, and none of their ancestors, as history rows (_read_rows), or why git did not list them."""
     return _read_rows(repo, ["--no-walk=unsorted"], [*ids, "--"]) if ids else []
 
 
-def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | HistoryUnread:
+def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[HistoryRow] | HistoryUnread:
     """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or why it did
     not. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
     commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked for in
@@ -221,7 +229,7 @@ def revision_window(
     files: Sequence[Path] | None = None,
     windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
-) -> tuple[Path, list[str], list[Json]] | NoHistory:
+) -> tuple[Path, list[str], list[HistoryRow]] | NoHistory:
     """The document's history window - the one list every revision path reads: its repository, pathspec
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base

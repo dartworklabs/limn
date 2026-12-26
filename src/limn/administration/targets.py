@@ -6,7 +6,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Any, NamedTuple, TypeAlias
 
 from limn.administration.instance_config_store import (
     CliError as CliError,
@@ -21,7 +21,18 @@ OptionSpec: TypeAlias = tuple[tuple[str, ...], dict[str, Any]]
 
 # One CLI state change audit: (action, details) -> append to audit.jsonl as the OS account.
 # The state writer calls it under its lock after the file change; I/O failure only warns.
-AuditSink: TypeAlias = Callable[[str, dict[str, Any]], object]
+AuditSink: TypeAlias = Callable[[str, Mapping[str, object]], object]
+
+
+class Target(NamedTuple):
+    """What a `limn token` or `limn member` command line names: the state folder to work on, the words after the
+    instance, the instance (None with --state-dir: a plain `limn serve` has none, so no token file either), and the
+    command's own options."""
+
+    state: Path
+    operands: list[str]
+    instance: str | None
+    options: argparse.Namespace
 
 
 def instance_state_dir(name: str) -> Path:
@@ -52,11 +63,10 @@ def split_target(
     argv: Sequence[str],
     operands: Sequence[str] = (),
     extra: Sequence[OptionSpec] | None = None,
-) -> tuple[Path, list[str], argparse.Namespace]:
+) -> Target:
     """Parses '<instance> <positionals...> [options]' or '--state-dir DIR <positionals...> [options]'
-    -> (state dir, positionals, options namespace). The namespace's `instance` is the instance name, None for
-    --state-dir (a plain `limn serve` has no instance, so no token file). operands names the positionals after the
-    instance and description says what the command does, for its usage text. extra adds options (OptionSpec).
+    -> Target. operands names the positionals after the instance and description says what the command does, for its
+    usage text. extra adds options (OptionSpec).
 
     -h and --help print the usage and exit 0. Wrong usage - no instance, or not one positional per operand - exits through argparse (usage on stderr, status 2);
     an invalid or unconfigured instance name raises CliError."""
@@ -72,21 +82,22 @@ def split_target(
         ap.add_argument(*args, **kw)
     ap.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     ns = ap.parse_intermixed_args(argv)
+    pos: list[str]
+    instance = None
     pos = list(ns.args)
-    ns.instance = None
     if ns.state_dir:
         state = Path(ns.state_dir).expanduser().resolve()
     else:
         if not pos:
             ap.error("an instance name (or --state-dir <dir>) is required")
-        ns.instance = pos.pop(0)
-        state = instance_state_dir(ns.instance)
+        instance = pos.pop(0)
+        state = instance_state_dir(instance)
     if len(pos) != len(operands):
         ap.error(
             "expected %d argument(s) after the instance, got %d: %s"
             % (len(operands), len(pos), " ".join(pos) or "(none)")
         )
-    return state, pos, ns
+    return Target(state, pos, instance, ns)
 
 
 def missing_note(state: Path) -> str:
@@ -98,13 +109,13 @@ def missing_note(state: Path) -> str:
     return " - that folder is not there: the instance was never started, or the drive it is on is not mounted"
 
 
-def cli_audit(state: Path) -> Callable[[str, Mapping[str, Any]], bool]:
+def cli_audit(state: Path) -> Callable[[str, Mapping[str, object]], bool]:
     """The audit sink of `limn token` / `limn member` on state (AuditSink): each change becomes one
     audit.jsonl line (limn.security.audit) as the OS account running the command (os_actor), via "cli", stamped with the clock
     when it is recorded. The action is narrowed by audit_action (ValueError for one limn.security.audit does not name - a
     defect of the caller). A failed write only warns on stderr and returns False, as append_audit does."""
 
-    def record(action: str, details: Mapping[str, Any]) -> bool:
+    def record(action: str, details: Mapping[str, object]) -> bool:
         """Append one audit line for action with details."""
         return append_audit(state, audit_entry(audit_action(action), os_actor(), "cli", details, time.time()))
 

@@ -1205,7 +1205,8 @@ class AccentValidation(unittest.TestCase):
         self.assertTrue(startup.valid_accent("#AABBCC"))
 
     def test_invalid_formats_rejected(self):
-        for bad in ("1d4ed8", "#1d4ed", "#1d4ed8ff", "#gggggg", "red", "", None):
+        """Only # and six hexadecimal digits are a colour."""
+        for bad in ("1d4ed8", "#1d4ed", "#1d4ed8ff", "#gggggg", "red", ""):
             self.assertFalse(startup.valid_accent(bad))
 
     def test_pick_accent_is_deterministic_for_same_label(self):

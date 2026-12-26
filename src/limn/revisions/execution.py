@@ -23,7 +23,6 @@ from limn.revisions.comparison import (
     REVISION_TREE_MAX,
     BuildFailure,
     ComparisonBuilt,
-    ComparisonEngine,
     FontsMissing,
     RevisionSpec,
 )
@@ -40,6 +39,7 @@ from limn.revisions.listing_parse import (
 from limn.revisions.macros import text_macros
 from limn.revisions.refusal_values import LuaNeeded, StepFailed
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
+from limn.revisions.status_parse import ComparisonEngine
 from limn.revisions.tex_error_parse import MISSING_LETTER, missing_fonts, stopped_early, tex_errors, wanted_engine
 from limn.revisions.unmarked_parse import unmarked_text
 

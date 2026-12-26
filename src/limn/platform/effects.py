@@ -1,6 +1,6 @@
 """Request-local read capabilities and mutation observations, independent of feature ownership."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -19,7 +19,7 @@ _changes: ContextVar[Changes | None] = ContextVar("changes", default=None)
 
 
 @contextmanager
-def reading() -> Iterator[None]:
+def reading() -> Generator[None, None, None]:
     """Deny writers and work scheduling throughout this request, including nested collaborators."""
     token = _read_only.set(True)
     try:
@@ -40,7 +40,7 @@ def require_writer() -> None:
 
 
 @contextmanager
-def observing_changes() -> Iterator[Changes]:
+def observing_changes() -> Generator[Changes, None, None]:
     """Observe real changes on this request only; failures never register a person."""
     changes = Changes()
     token = _changes.set(changes)

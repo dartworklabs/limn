@@ -3,10 +3,10 @@ composition root injects (RevisionContext)."""
 
 import contextlib
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from limn.revisions.comparison import BuildFailure
 from limn.revisions.engine_service import AskedEngine, no_engine_asked
@@ -34,9 +34,9 @@ class ScopeCache:
     def __init__(self, keep: int = SCOPE_CACHE_KEEP, slots: int = SCOPE_SLOTS) -> None:
         """An empty cache of at most keep entries with `slots` git-reading slots."""
         self._rows: dict[tuple[str, ...], PinScope] = {}
-        self._lock = threading.Lock()
-        self._slots = threading.BoundedSemaphore(slots)
-        self.keep = keep
+        self._lock: threading.Lock = threading.Lock()
+        self._slots: threading.BoundedSemaphore = threading.BoundedSemaphore(slots)
+        self.keep: int = keep
 
     def get(self, key: tuple[str, ...]) -> PinScope | None:
         """The stored scope for key, or None."""
@@ -51,7 +51,7 @@ class ScopeCache:
             self._rows[key] = value
 
     @contextlib.contextmanager
-    def slot(self) -> Iterator[bool]:
+    def slot(self) -> Generator[bool]:
         """Yields True while holding one of the git-reading slots, or False after waiting SCOPE_SECONDS_MAX."""
         got = self._slots.acquire(timeout=SCOPE_SECONDS_MAX)
         try:
@@ -77,9 +77,9 @@ class RevisionJobs:
 
     def __init__(self, slots: int = 2) -> None:
         """No job running, `slots` builds allowed at once."""
-        self.lock = threading.RLock()
+        self.lock: threading.RLock = threading.RLock()
         self.active: dict[str, RunningComparison] = {}
-        self.slots = threading.BoundedSemaphore(slots)
+        self.slots: threading.BoundedSemaphore = threading.BoundedSemaphore(slots)
 
     def busy(self) -> bool:
         """Report a pending comparison or a contended jobs registry without delaying the accepting loop."""
@@ -109,7 +109,7 @@ class RevisionContext:
     # changes are (None for a LaTeX document), and the two builds a figure document's overlay lays one over the other
     # (None for any other document).
     history_files: Callable[[Doc], tuple[Path, ...] | None]
-    overlay: Callable[[Doc], dict[str, Any] | None]
+    overlay: Callable[[Doc], Mapping[str, object] | None]
     windows: WindowCache  # the run's history windows per HEAD (revision_window), so a status poll does not walk the log
     # The build owner's answer for a LaTeX document: the files in its folder that are another LaTeX document's alone
     # (revision_scope leaves them out of its history); none for any other document.

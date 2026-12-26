@@ -9,7 +9,7 @@ from pathlib import Path
 from limn.revisions.close_ref_service import referenced_commit
 from limn.revisions.context import SCOPE_SECONDS_MAX, RevisionContext
 from limn.revisions.git_service import git_exec
-from limn.revisions.history_parse import Json
+from limn.revisions.history_parse import HistoryRow
 from limn.revisions.needs import PinChange, PinProjection
 from limn.revisions.pathspec_service import RevisionDoc, registered_file
 from limn.revisions.refusal_values import PinNotInDoc, StepFailed
@@ -70,7 +70,8 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
         entries = parse_raw_entries(ran[1])
         if len(entries) > SCOPE_FILES_MAX:
             return None
-        budget, files = [SCOPE_BYTES_MAX], []
+        budget = [SCOPE_BYTES_MAX]
+        files: list[FileChange] = []
         deadline = time.monotonic() + SCOPE_SECONDS_MAX
         for old_path, new_path, old_oid, new_oid, modes, text in entries:
             if time.monotonic() > deadline:
@@ -88,7 +89,7 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
                 files.append(FileChange(old_path, new_path, (), (), (), True, modes))
                 continue
             if old == new:
-                blocks = []
+                blocks: list[scope_Block] = []
             elif old_path is None or new_path is None:
                 blocks = [scope_Block(0, len(git_lines(old)), 0, len(git_lines(new)))]
             else:
@@ -158,7 +159,7 @@ def revision_pin_scope(
     base: str,
     head: str,
     pid: int,
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     ctx: RevisionContext,
     read: list[FileChange] | None = None,
 ) -> PinScope | PinNotInDoc:

@@ -6,7 +6,7 @@
     "role-imports": 2
   },
   "web/connection_policy.py": {
-    "isinstance": 11
+    "isinstance": 1
   },
   "web/connections.py": {
     "isinstance": 7
@@ -15,7 +15,7 @@
     "isinstance": 1
   },
   "web/handler.py": {
-    "isinstance": 3
+    "isinstance": 1
   },
   "web/parse.py": {
     "io": 1

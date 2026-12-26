@@ -24,6 +24,7 @@ from unittest import mock
 from limn.pins.application import people_facts
 from limn.security import people_store as people
 from limn.security.access import LOCAL_ACTOR
+from limn.security.people_parse import people_rows
 from limn.security.people_store import (
     PeopleBook,
     PeopleUnreadable,
@@ -33,7 +34,6 @@ from limn.security.people_store import (
     load_people,
     people_text,
     record_person,
-    valid_people,
 )
 
 from helpers import Base, add_pin, ps, req, split_resp
@@ -56,13 +56,19 @@ class ModuleBoundary(unittest.TestCase):
     """people.py sits below the server: the state dir, lock, memo, clock and agent rule come in as arguments."""
 
     def test_imports_only_the_standard_library_and_limn_files(self):
-        """No server, HTTP, subprocess or clock import; of limn only limn.platform.files, the paths and the leaf limn.security.values."""
+        """No server, HTTP, subprocess or clock import; of limn only the file helpers, the paths, the row parser and leaf modules."""
         tree = ast.parse(PEOPLE_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         self.assertEqual(
             {m for m in modules if m.startswith("limn")},
-            {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
+            {
+                "limn.platform.files",
+                "limn.platform.text",
+                "limn.runtime.paths",
+                "limn.security.people_parse",
+                "limn.security.values",
+            },
         )
         self.assertFalse({"http", "http.server", "urllib", "subprocess", "time"} & modules)
 
@@ -74,10 +80,10 @@ class ModuleBoundary(unittest.TestCase):
 
 
 class Records(unittest.TestCase):
-    """valid_people(), is_actor() and people_text(): what a people.json entry may be and how it is stored."""
+    """people_rows(), is_actor() and people_text(): what a people.json entry may be and how it is stored."""
 
-    def test_only_entries_with_a_login_and_string_fields_are_kept(self):
-        """Bad entries and documents of another shape are dropped, never raised."""
+    def test_only_entries_with_a_login_are_kept(self):
+        """Entries that name nobody are dropped, never raised; a bad name goes and its row stays, as it holds a role."""
         d = {
             "people": [
                 {"login": "a", "name": "A"},
@@ -88,9 +94,7 @@ class Records(unittest.TestCase):
                 {"login": "c", "pic": None},
             ]
         }
-        self.assertEqual([x["login"] for x in valid_people(d)], ["a", "c"])
-        self.assertEqual(valid_people([1]), [])
-        self.assertEqual(valid_people({"people": None}), [])
+        self.assertEqual([x["login"] for x in people_rows(d)], ["a", "b", "c"])
         self.assertFalse(is_actor({"login": "a", "pic": 1}))
         self.assertFalse(is_actor("a"))
 
@@ -466,11 +470,10 @@ class PeopleOnTheServer(Base):
         self.assertEqual([p["login"] for p in ps.APP.people_directory.load()], [self.S["login"]])
 
     def test_a_failure_to_record_a_person_never_sends_a_second_answer(self):
-        """people.json holds a name no file can hold as UTF-8, so it cannot be written again. The pin was saved and
-        answered: a 500 after that answer would be read as the answer to the connection's next request."""
-        odd = {"login": "odd@example.com", "name": "\ud800"}
-        ps.APP.C.people_file.write_text(json.dumps({"version": 1, "people": [odd]}), encoding="utf-8")
-        with contextlib.redirect_stderr(io.StringIO()) as err:
+        """The write of people.json fails in a way nobody foresaw. The pin was saved and answered: a 500 after that
+        answer would be read as the answer to the connection's next request."""
+        unforeseen = mock.patch.object(people, "people_text", side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "odd"))
+        with contextlib.redirect_stderr(io.StringIO()) as err, unforeseen:
             out = self.talk(self.add_request())
         self.assertEqual((split_resp(out)[0], out.count(b"HTTP/1.1 ")), (200, 1), out)
         self.assertIn("UnicodeEncodeError", err.getvalue())

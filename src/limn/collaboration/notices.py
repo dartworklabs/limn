@@ -4,15 +4,15 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from limn.collaboration import events
 from limn.collaboration.contracts import Notice
+from limn.collaboration.event_parse import EventRow
 from limn.runtime.documents import Doc
 from limn.security import access
 from limn.security.access import is_agent_actor
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ class Notices:
         """Create a log view with this run's shared lock and read cache."""
         return events.EventLog(self.path(), self.lock(), self.cache(), self.clock, self.stamp)
 
-    def read(self) -> tuple[list[events.Row], events.Signature | None]:
+    def read(self) -> tuple[list[EventRow], events.Signature | None]:
         """Read the current event file through the run's cache."""
         return self.log().read()
 
@@ -42,7 +42,7 @@ class Notices:
         """Append committed pin notices and retain the configured recent window."""
         self.log().emit(notices, events.EVENTS_KEEP)
 
-    def since(self, actor: Json, cursor: int | None) -> Json:
+    def since(self, actor: access.Actor, cursor: int | None) -> Json:
         """Select the browser notifications visible to this actor after cursor."""
         rows, _ = self.read()
         me = (actor or {}).get("login")

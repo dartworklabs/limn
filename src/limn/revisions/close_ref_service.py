@@ -8,7 +8,7 @@ from pathlib import Path
 from limn.platform.git import GIT_TIMEOUT, git
 from limn.revisions.git_service import read_git
 from limn.revisions.history_access_service import MainLine, merged_source, unanswered
-from limn.revisions.history_parse import REVISION_ID_RE, REVISION_RECENT, Json, Record, row_id
+from limn.revisions.history_parse import REVISION_ID_RE, REVISION_RECENT, HistoryRow
 from limn.revisions.window_service import REVISION_HISTORY_MAX, ImageWindow, WindowCache
 
 # Merges asked about for one close reference, the newest that hold its number: a tracker's number can be in the name of
@@ -20,17 +20,17 @@ _REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,64}\b", re.ASCII)
 _REF_PR_RE = re.compile(r"#(\d+)", re.ASCII)
 
 
-def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
+def ref_commit(ref: str | None, revisions: Sequence[HistoryRow]) -> str | None:
     """The commit a close reference names, among revisions (the history window rows, in their order): a 7-64 digit hash
     is looked for in every row, a PR number only in the first REVISION_RECENT - a hash names one commit wherever it is, a
     #N deeper in the history is another PR's. A number is first looked for as the subject of its own merge has it, then
     anywhere in a subject (_pull_forms). The viewer's matchRevision applies the same rule (tests compare the two).
     Pure."""
-    text = ref if isinstance(ref, str) else ""
-    for token in _REF_SHA_RE.findall(text):
+    text = ref or ""
+    for token in (match[0] for match in _REF_SHA_RE.finditer(text)):
         for revision in revisions:
-            if str(revision["id"]).startswith(token):
-                return str(revision["id"])
+            if revision["id"].startswith(token):
+                return revision["id"]
     for forms in _pull_forms(text):
         for form in forms:
             found = _recent_subject(form, revisions)
@@ -39,11 +39,11 @@ def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
     return None
 
 
-def _recent_subject(form: re.Pattern[str], revisions: Sequence[Record]) -> str | None:
+def _recent_subject(form: re.Pattern[str], revisions: Sequence[HistoryRow]) -> str | None:
     """The first of the REVISION_RECENT newest revisions whose subject has form. Pure."""
     for revision in revisions[:REVISION_RECENT]:
-        if form.search(revision.get("subject") or ""):
-            return row_id(revision)
+        if form.search(revision["subject"]):
+            return revision["id"]
     return None
 
 
@@ -61,7 +61,11 @@ def _pull_forms(text: str) -> list[tuple[re.Pattern[str], re.Pattern[str]]]:
 
 
 def referenced_commit(
-    repo: Path, paths: Sequence[str], rows: Sequence[Json], ref: str | None, windows: WindowCache | ImageWindow | None
+    repo: Path,
+    paths: Sequence[str],
+    rows: Sequence[HistoryRow],
+    ref: str | None,
+    windows: WindowCache | ImageWindow | None,
 ) -> str | None:
     """The commit a pin's close_ref names in the document's history, "" for none, None when git cannot tell. windows keeps
     the answer with the rows, an answer of none too, so a status poll does not walk the history for it again."""
@@ -75,7 +79,11 @@ def referenced_commit(
 
 
 def read_referenced_commit(
-    line: MainLine, paths: Sequence[str], rows: Sequence[Json], text: str, windows: WindowCache | ImageWindow | None
+    line: MainLine,
+    paths: Sequence[str],
+    rows: Sequence[HistoryRow],
+    text: str,
+    windows: WindowCache | ImageWindow | None,
 ) -> str | None:
     """referenced_commit's search, among the rows and the history of line.head: "" when text names no commit, None when
     git cannot tell. A hash comes first: a window row's (ref_commit's rule), else a merge the list leaves out
@@ -100,7 +108,7 @@ def read_referenced_commit(
                 return None
             if source:
                 return commit
-    recent = {row_id(row) for row in rows[:REVISION_RECENT]}
+    recent = {row["id"] for row in rows[:REVISION_RECENT]}
     merges: list[tuple[str, str]] | None = None
     asked: set[str] = set()
     for forms in _pull_forms(text):

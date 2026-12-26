@@ -39,7 +39,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Generator, Iterator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,7 +195,7 @@ def text_if_there(path: Path) -> str | None:
 
 
 @contextlib.contextmanager
-def store_lock(state: Path, name: str) -> Iterator[None]:
+def store_lock(state: Path, name: str) -> Generator[None, None, None]:
     """Cross-process lock around one read-modify-write of a state file. The running server (record_person) and
     `limn member` / `limn token` may write the same file at once; a thread lock alone would let one of them
     overwrite the other's change with stale data. The lock file (.<name>.lock) stays in the state dir."""
@@ -785,7 +785,7 @@ class ManuscriptFile:
         return str(self.path)
 
     @contextlib.contextmanager
-    def _folder(self) -> Iterator[int]:
+    def _folder(self) -> Generator[int, None, None]:
         """Yield a no-follow descriptor of the folder that holds the file, walked from the filesystem root one no-follow
         descriptor at a time, and close every opened descriptor on exit. The file itself is not opened.
 
@@ -797,7 +797,7 @@ class ManuscriptFile:
             yield directory
 
     @contextlib.contextmanager
-    def _descriptor(self) -> Iterator[int]:
+    def _descriptor(self) -> Generator[int, None, None]:
         """Yield a regular no-follow descriptor and close every opened descriptor on exit.
 
         The leaf is nonblocking so replacement with a FIFO cannot stall a request.
@@ -887,8 +887,8 @@ class ManuscriptFile:
         st_mtime and identity too: one fstat, made before the first byte is read, stamps what was read, so no
         replacement of the file between a stamp and a read can pair one version's bytes with another's stamp. ReadRefused when the walk, the
         open or a read fails (the file was removed or replaced by a link, is not a regular file, cannot be read).
-        A limit that is not a non-negative integer is the caller's defect (ValueError)."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        A limit below zero is the caller's defect (ValueError)."""
+        if limit < 0:
             raise ValueError("a bounded read needs a non-negative byte limit")
         try:
             with self._descriptor() as descriptor:
@@ -973,7 +973,7 @@ def tex_lines(file: ManuscriptFile) -> list[str]:
 VENDOR_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+")
 
 
-def vendor_file(base: Path, name: object, suffixes: Collection[str]) -> Path | None:
+def vendor_file(base: Path, name: str, suffixes: Collection[str]) -> Path | None:
     """The file of the bundled-library directory `base` that GET /vendor/<library>/<name> serves, or None.
 
     Accepts only a single name component - letters, digits, '_' and '-' in dot-separated parts, ending in one of
@@ -981,7 +981,7 @@ def vendor_file(base: Path, name: object, suffixes: Collection[str]) -> Path | N
     already filters out '/', '..', '%' and a leading dot, and resolve() adds a second check against escaping via
     symlinks and the like. The resolved file must lie directly in the directory and keep an admitted suffix, so a link
     to the folder's README is not served as a stylesheet. A missing directory or file is None."""
-    if not isinstance(name, str) or not VENDOR_FILE_RE.fullmatch(name) or ".." in name:
+    if not VENDOR_FILE_RE.fullmatch(name) or ".." in name:
         return None
     if Path(name).suffix not in suffixes:
         return None

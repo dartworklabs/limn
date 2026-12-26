@@ -56,6 +56,14 @@ class ReadAccess(StateCase):
         got = read_access(self.put('{"version":1,"managed":false}'))
         self.assertEqual((got.managed, got.reason), ("not-managed", None))
 
+    def test_a_stamp_no_answer_can_hold_is_left_out(self):
+        """Half of a surrogate pair, or a value that is no text: the flag holds, and GET /api/access can be sent."""
+        for value in ("\ud800", 3, ["x"], None):
+            with self.subTest(value=value):
+                body = {"version": 1, "managed": True, "managed_at": value, "managed_by": value}
+                got = read_access(self.put(json.dumps(body)))
+                self.assertEqual((got.managed, got.at, got.by, got.reason), ("managed", None, None, None))
+
     def test_unknown_version_is_unusable(self):
         self.assert_unusable('{"version":2,"managed":true}')
 

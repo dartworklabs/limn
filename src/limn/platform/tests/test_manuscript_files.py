@@ -274,14 +274,13 @@ def test_bounded_read_stops_one_byte_past_the_limit_when_the_file_grows(tmp_path
     assert sum(got) == 17
 
 
-@pytest.mark.parametrize("limit", [-1, 1.5, True, "16"])
-def test_bounded_read_refuses_a_limit_that_is_not_a_count(tmp_path, limit):
-    """A negative, fractional, boolean or textual limit is a caller's defect, not a read."""
+def test_bounded_read_refuses_a_limit_below_zero(tmp_path):
+    """A negative limit is a caller's defect, not a read."""
     source = tmp_path / "words.json"
     source.write_bytes(b"{}")
     checked = file_in_tree(str(source), tmp_path, tmp_path / "state")
     with pytest.raises(ValueError):
-        checked.read_bounded(limit)
+        checked.read_bounded(-1)
 
 
 def test_bounded_read_refuses_a_file_replaced_by_a_link(tmp_path):

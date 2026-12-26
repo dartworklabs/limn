@@ -535,9 +535,9 @@ def pick_accent(label: str) -> str:
     return ACCENT_PALETTE[idx]
 
 
-def valid_accent(v: object) -> bool:
+def valid_accent(v: str) -> bool:
     """Whether v is a #rrggbb color."""
-    return isinstance(v, str) and ACCENT_RE.fullmatch(v) is not None
+    return ACCENT_RE.fullmatch(v) is not None
 
 
 def run_accent(accent_arg: str | None, label: str) -> str | StartupRefused:

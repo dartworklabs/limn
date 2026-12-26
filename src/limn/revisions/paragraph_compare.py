@@ -11,7 +11,7 @@ from limn.platform.paragraph_parts import Unreadable
 from limn.revisions.commit_scope import revision_pin_scope, unscoped
 from limn.revisions.context import RevisionContext, ScopeCache
 from limn.revisions.git_service import commit_parents, read_git
-from limn.revisions.history_parse import Json
+from limn.revisions.history_parse import HistoryRow, Json
 from limn.revisions.paragraph_service import ParagraphsAt, Unread, paragraphs_at, unread_json
 from limn.revisions.pathspec_service import RevisionDoc, literal_path
 from limn.revisions.refusal_values import DiffUnavailable, NoHistory, PinNotInDoc
@@ -126,7 +126,7 @@ def paragraph_diff(
     D: RevisionDoc,
     repo: Path,
     paths: Sequence[str],
-    rows: Sequence[Json],
+    rows: Sequence[HistoryRow],
     commit: str,
     pin: int | None,
     ctx: RevisionContext,
@@ -169,7 +169,7 @@ def paragraph_range(
         case OnlyFormat(file) as change:
             files = [{"path": file.new_path, "add": 0, "del": 0}]
         case Compared(file) as change:
-            row = {
+            row: Json = {
                 "path": file.new_path or file.old_path,
                 "add": sum(block.new_n for block in file.blocks),
                 "del": sum(block.old_n for block in file.blocks),

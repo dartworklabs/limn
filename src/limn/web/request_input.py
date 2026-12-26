@@ -3,8 +3,8 @@
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import TypeGuard
 from urllib.parse import parse_qsl
 
 from limn.web.errors import InputRejected
@@ -25,9 +25,12 @@ def header_block(raw: bytes) -> bool:
     return _HEADER_BLOCK.fullmatch(raw) is not None
 
 
-def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+_loads: Callable[..., object] = json.loads
+
+
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """Build one JSON object, rejecting repeated decoded keys at any nesting depth."""
-    result: dict[str, Any] = {}
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("duplicate JSON key")
@@ -35,7 +38,7 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _constant(value: str) -> None:
+def _constant(_name: str) -> None:
     """Reject Python's nonstandard NaN and infinity JSON extensions."""
     raise ValueError("non-JSON numeric constant")
 
@@ -48,29 +51,39 @@ def _finite_float(value: str) -> float:
     return number
 
 
+def _is_object(value: object) -> TypeGuard[dict[str, object]]:
+    """A JSON object, as _object makes one."""
+    return isinstance(value, dict)
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """A JSON list."""
+    return isinstance(value, list)
+
+
 def _unicode_scalars(value: object) -> None:
     """Require every decoded string, including keys, to encode as valid UTF-8."""
     if isinstance(value, str):
         value.encode("utf-8")
-    elif isinstance(value, dict):
+    elif _is_object(value):
         for key, item in value.items():
             _unicode_scalars(key)
             _unicode_scalars(item)
-    elif isinstance(value, list):
+    elif _is_list(value):
         for item in value:
             _unicode_scalars(item)
 
 
-def json_object(raw: bytes) -> dict[str, Any] | InputRejected:
+def json_object(raw: bytes) -> dict[str, object] | InputRejected:
     """Decode an object without duplicate keys or non-JSON constants; empty input is {}."""
     if not raw.strip():
         return {}
     try:
-        value = json.loads(raw, object_pairs_hook=_object, parse_constant=_constant, parse_float=_finite_float)
+        value = _loads(raw, object_pairs_hook=_object, parse_constant=_constant, parse_float=_finite_float)
         _unicode_scalars(value)
     except (ValueError, RecursionError):
         return InputRejected("본문이 올바른 JSON 이 아닙니다.", "bad_json")
-    if not isinstance(value, dict):
+    if not _is_object(value):
         return InputRejected("본문은 JSON 객체여야 합니다.", "bad_json")
     return value
 

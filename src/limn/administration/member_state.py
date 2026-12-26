@@ -7,12 +7,12 @@ too; this module is the CLI's thin face over them. Request-time role interpretat
 from pathlib import Path
 
 from limn.administration.targets import AuditSink, CliError
-from limn.security.access import Json
 from limn.security.access_service import add_one, remove_one, set_one_role
+from limn.security.people_parse import PersonRow
 from limn.security.people_store import PEOPLE_FILE, LastOwner, PeopleUnreadable, load_people
 
 
-def load_people_file(state: Path) -> list[Json]:
+def load_people_file(state: Path) -> list[PersonRow]:
     """people.json for the CLI: its valid entries, [] if absent, ValueError with the reason if it exists but cannot be
     used - the same judgement the server makes (limn.security.people_store.load_people), so `limn member` never overwrites a file the
     server would not read either."""
@@ -30,14 +30,14 @@ def _last_owner_refusal(state: Path, e: LastOwner) -> CliError:
     )
 
 
-def member_add(state: Path, login: str, role: str, name: str | None, audit: AuditSink) -> Json:
+def member_add(state: Path, login: str, role: str, name: str | None, audit: AuditSink) -> PersonRow:
     """Adds login to people.json with role (name defaults to the part of the login before @) -> the new entry, and
     audits `member_added` {login, role}. Raises ValueError for an invalid login or role (the command line's text is
     parsed there, is_role), or an existing member."""
     return add_one(Path(state), login, role, name, audit)
 
 
-def member_remove(state: Path, login: str, audit: AuditSink) -> Json | None:
+def member_remove(state: Path, login: str, audit: AuditSink) -> PersonRow | None:
     """Removes login from people.json -> the removed entry, or None if it was not a member (or there is no file).
     A removal audits `member_removed` {login, previous_role}. Raises CliError for the last owner."""
     try:
@@ -46,7 +46,7 @@ def member_remove(state: Path, login: str, audit: AuditSink) -> Json | None:
         raise _last_owner_refusal(state, e) from None
 
 
-def member_set_role(state: Path, login: str, role: str, audit: AuditSink) -> Json | None:
+def member_set_role(state: Path, login: str, role: str, audit: AuditSink) -> PersonRow | None:
     """Sets login's role in people.json -> the updated entry, or None if it is not a member (or there is no file).
     A change of the effective role audits `member_role` {login, role, previous_role}; setting the role it already has
     writes the field but no audit line. Raises ValueError for an unknown role (judged before the file is looked at)

@@ -55,6 +55,11 @@ class Projection(unittest.TestCase):
         got = project_users(status(entries))
         self.assertEqual([x.login for x in got], ["has space@example.com", "local", "ok@example.com"])
 
+    def test_a_text_no_answer_can_hold_is_not_passed_on(self):
+        """Half of a surrogate pair made the whole member page a 500: as a login it names nobody, elsewhere it is absent."""
+        entries = [user("a\ud800"), user("b@example.com", "B\ud800", "https://pics.example.com/\udfff.png")]
+        self.assertEqual(project_users(status(entries)), (TailnetUser("b@example.com", "b@example.com", None),))
+
     def test_sorts_by_name_ignoring_case(self):
         """The list is ordered by display name, upper and lower case alike."""
         entries = [user("c@example.com", "carol"), user("a@example.com", "Bob"), user("b@example.com", "alice")]

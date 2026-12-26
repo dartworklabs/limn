@@ -1,7 +1,7 @@
 """HTTP responses for viewer meta, document list, published outline labels and a browser-drawn document's source."""
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 from limn.documents import input as document_input
 from limn.documents.assets import (
@@ -23,7 +23,7 @@ from limn.web.asset import asset_refusal
 from limn.web.errors import HTTPError
 from limn.web.reply import Reply, etag_matches
 
-Json = dict[str, Any]
+Json = dict[str, object]
 # Keeps the lines a file had at an mtime, (path, mtime, lines), for the saves of line numbers counted in them. The
 # composition root hands in the run's copies; this slice reads nothing back.
 KeepCounted: TypeAlias = Callable[[str, float, Sequence[str]], None]
@@ -32,7 +32,7 @@ KeepCounted: TypeAlias = Callable[[str, float, Sequence[str]], None]
 def meta(
     service: DocumentViews,
     doc: Doc,
-    actor: Json,
+    actor: access.Actor,
     role: access.Role,
     query: Mapping[str, list[str]],
 ) -> Json:
@@ -45,7 +45,7 @@ def meta(
     return out
 
 
-def docs(service: DocumentViews) -> Json:
+def docs(service: DocumentViews) -> Mapping[str, object]:
     """GET /api/docs."""
     return service.docs_payload()
 

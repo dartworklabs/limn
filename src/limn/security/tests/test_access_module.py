@@ -130,11 +130,17 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_the_people_format_member_state_imports_brings_no_server_store_or_notices(self):
         """member_state.py takes people.json's entry check and text from limn.security.people_store; that module imports only the standard
-        library, limn.platform.files and the leaf limn.security.values - never the server, the pin store, notices or HTTP."""
+        library, limn.platform.files, its own parser and leaf modules - never the server, the pin store, notices or HTTP."""
         self.assertIn("limn.security.people_store", self.imported(ACCESS_PY))
         self.assertEqual(
             {n for n in self.imported(PEOPLE_PY) if n.startswith("limn")},
-            {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
+            {
+                "limn.platform.files",
+                "limn.platform.text",
+                "limn.runtime.paths",
+                "limn.security.people_parse",
+                "limn.security.values",
+            },
         )
         # access.py only reads: of the file helpers it takes the one that tells a missing file from one that is away.
         names = {
@@ -159,7 +165,8 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_limn_member_writes_people_json_in_the_people_stores_format(self):
         """`limn member` and the running server write one format: what member_add writes is people_text of its rows,
-        and an entry people.valid_people drops is dropped by the CLI's read too."""
+        and a row that names nobody is left out by the CLI's read too, while one with an unusable name keeps its login
+        (limn.security.people_parse)."""
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "people.json").write_text(
@@ -175,10 +182,12 @@ class ModuleBoundary(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(member_state.load_people_file(state), [{"login": "zed@example.com", "name": "Zed"}])
+            kept = [{"login": "zed@example.com", "name": "Zed"}, {"login": "x@example.com"}]
+            self.assertEqual(member_state.load_people_file(state), kept)
             member_state.member_add(state, "amy@example.com", "viewer", None, lambda action, details: None)
             rows = [
                 {"login": "amy@example.com", "name": "amy", "role": "viewer"},
+                {"login": "x@example.com"},
                 {"login": "zed@example.com", "name": "Zed"},
             ]
             self.assertEqual((state / "people.json").read_text(encoding="utf-8"), people.people_text(rows))

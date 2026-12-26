@@ -7,8 +7,7 @@
     "isinstance": 1
   },
   "collaboration/events.py": {
-    "role-unknown": 1,
-    "isinstance": 1
+    "role-unknown": 1
   },
   "collaboration/http.py": {
     "role-imports": 1

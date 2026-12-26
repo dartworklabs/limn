@@ -326,7 +326,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         known_people=lambda records: collaboration.people.known(records),
         notice_sink=lambda notice: collaboration.notices.make_event(notice),
         emit_events=lambda events: collaboration.notices.emit_events(events),
-        recent_events=lambda: collaboration.notices.read()[0],
+        recent_events=lambda: [dict(row) for row in collaboration.notices.read()[0]],
         role_of=lambda login: security.role_of(login),
         audit=lambda action, by, details: security.http_audit(action, by, details),
         now=timestamp,

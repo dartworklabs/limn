@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.platform.files import settle_folder, staged_write, text_if_there
+from limn.platform.text import is_text
 from limn.security.values import ManagedAccess
 
 
@@ -35,8 +36,8 @@ def _unusable(reason: str) -> AccessFile:
 
 
 def _text_or_none(value: object) -> str | None:
-    """value when it is a string, else None (a stamp or actor that is not text is left out, not an error)."""
-    return value if type(value) is str else None
+    """value when it is a text (limn.platform.text.is_text), else None (a stamp or actor that no answer can hold is left out, not an error)."""
+    return value if is_text(value) else None
 
 
 class _Object(dict[str, object]):
