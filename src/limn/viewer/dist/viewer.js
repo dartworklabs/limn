@@ -26761,8 +26761,18 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+function restAfter(took) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+function pollInTurn() {
+  if (performance.now() >= restUntil) void pollLight();
 }
 let NOTIFY_HIDDEN_TIMER = undefined,
   NOTIFY_HIDDEN_INFLIGHT = null;
@@ -26926,7 +26936,7 @@ function noteOtherDocs(list) {
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  LIGHT_TIMER = setInterval(pollInTurn, 5000);
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();

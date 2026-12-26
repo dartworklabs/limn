@@ -229,6 +229,39 @@ class SlowPdf(unittest.TestCase):
         self.assertEqual(got, {"got": "AbortError", "ended": True, "timers": 0})
 
 
+class PollingPace(unittest.TestCase):
+    """The light poll leaves most of a thin line to everything else (documents/flow-polling.ts)."""
+
+    def setUp(self):
+        """Skip without node."""
+        node_or_skip(self)
+
+    def polls_in_a_minute(self, took, fails=0):
+        """How many polls go out in a minute of the five-second timer when each takes `took` ms and then `fails` are
+        counted as unanswered."""
+        script = [
+            LINE,
+            "const document={hidden:false}; let POLL_FAILS=0, polls=0, LIGHT_INFLIGHT=null, lastDraftInput=-Infinity,"
+            "lastEditPoll=-Infinity; const EDIT_POLL_MS=60000;",
+            "async function pollLightOnce(){polls++; await new Promise(r=>setTimeout(r,%d)); POLL_FAILS=%d;}"
+            % (took, fails),
+            *(js_const(name) for name in ("REST_SHARE", "restUntil")),
+            *(extract_js_fn(name) for name in ("restAfter", "pollLight", "pollInTurn")),
+            "(async()=>{for(let i=0;i<12;i++){await pass(5000); pollInTurn();} console.log(polls);})();",
+        ]
+        return json.loads(run_node("\n".join(script)))
+
+    def test_a_poll_that_takes_long_is_followed_by_a_rest(self):
+        """On a good line a poll goes out at every turn. One that takes three seconds goes out at every other: it kept a
+        thin line busy more than half of the time."""
+        self.assertEqual(self.polls_in_a_minute(200), 12)
+        self.assertEqual(self.polls_in_a_minute(3000), 6)
+
+    def test_a_lost_connection_is_asked_about_at_the_usual_pace(self):
+        """A poll that ended unanswered after its eight seconds is followed by the next one at the timer's next turn."""
+        self.assertEqual(self.polls_in_a_minute(8000, fails=1), 6)
+
+
 class PageByPage(SearchBase):
     """Fourteen pages on a phone whose line brings one file at a time: what is asked for, and in which order
     (pdf/flow-pictures.ts)."""

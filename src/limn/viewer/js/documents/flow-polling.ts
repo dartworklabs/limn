@@ -46,8 +46,24 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+// On a thin line the poll itself is the load: the meta of a book is 17 KB, a quarter of 100 kbit/s every five seconds. So
+// a poll that was long on its way, with what it had read again, is followed by a rest of REST_SHARE times as long, up to
+// LONGEST_REST_MS: the next one goes out before the 15 seconds after which the server stops watching a document nobody asks about
+// (docs/handbook/build-sync.md). A lost connection is found out at the usual pace.
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+/** Note how long a poll took, for the timer's next turns. */
+function restAfter(took: number) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+/** The timer's turn: a poll, unless the line is resting from the last one. */
+function pollInTurn() {
+  if (performance.now() >= restUntil) void pollLight();
 }
 // While the tab is hidden the list is never redrawn, but if notifications are on (notifyOn) a light /api/meta?light=1
 // call (slow - the browser throttles it anyway) is still made just to surface events as notifications, so a hidden tab
@@ -247,7 +263,7 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  LIGHT_TIMER = setInterval(pollInTurn, 5000);
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
