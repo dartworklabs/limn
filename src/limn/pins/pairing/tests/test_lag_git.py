@@ -635,6 +635,24 @@ class LagPaths(unittest.TestCase):
         self.assertEqual(rows[0].source.ranges[0].file, "kr.tex")
         self.assertEqual(git_queries.repository(repo.root, Budget()).prefix, "paper/")
 
+    def test_a_name_git_writes_in_quotes_is_the_file_it_names(self):
+        """git writes a name with a quote, a backslash or a control character in C quotes and with escapes, and the
+        lines changed in it are still that file's."""
+        repo = Repo(Path(self.tmp.name) / "quoted", source='원문 "1"\\초안.tex', translation="en\t2.tex")
+        repo.write(kr(), en())
+        repo.commit()
+        repo.write(kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다."))
+        repo.commit(repo.source)
+        rows = repo.rows()
+        self.assertEqual(summary(rows), [("changed", "block", 8, 8)])
+        self.assertEqual(rows[0].source.ranges[0].file, repo.source)
+
+    def test_a_repository_with_no_commit_yet_cannot_tell_which_side_came_first(self):
+        """No commit is no failure of git: every paragraph of the two new files is there, unsure and since no commit."""
+        repo = Repo(Path(self.tmp.name) / "empty")
+        repo.write(kr(), en())
+        self.assertEqual({(row.why, row.since) for row in repo.rows()}, {("unsure", None)})
+
     def test_a_folder_name_with_a_line_separator_is_a_repository(self):
         """git names the folders one to a line, and only LF ends a line: U+2028 in a folder's name does not cut the top
         in two, which would answer no_git and take the pair's list of late paragraphs away."""
