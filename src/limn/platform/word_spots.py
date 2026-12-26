@@ -2,7 +2,7 @@
 them it stands between (docs/adr/0107-lines-by-reading-order.md)."""
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import pairwise, product
 
@@ -283,13 +283,21 @@ def _drawing_of(row: Node) -> Node | None:
     return out
 
 
-def _moved(spots: Iterable[Spot | None]) -> set[int]:
+def _moved(spots: Sequence[Spot | None], areas: Sequence[Area], page: _Sheet) -> set[int]:
     """The numbers of the drawings that stand elsewhere than the record has them: XeTeX moves what is in one as it writes
-    the PDF. Half of the words over their rows at least do not begin and end where something in the row does."""
+    the PDF. At least half of the words that the drawing may have set, those over its rows and those in the box of its size
+    that no row holds, do not begin and end where something in a row of it does."""
     held: dict[int, list[bool]] = {}
+    sized: dict[int, set[int]] = {}  # by the box of their size, the drawings in it
     for spot in spots:
         if spot is not None and (drawing := _drawing_of(spot.row)) is not None:
             held.setdefault(drawing.at, []).append(spot.is_exact)
+            if drawing.parent is not None:
+                sized.setdefault(drawing.parent.at, set()).add(drawing.at)
+    for spot, area in zip(spots, areas, strict=True):
+        if sized and spot is None and (box := _box_over(area, page)) is not None:
+            for drawing_at in sized.get(box.at, ()):
+                held[drawing_at].append(False)
     return {at for at, fits in held.items() if fits.count(False) >= DRAWING_MOVED_SHARE * len(fits)}
 
 
@@ -304,7 +312,7 @@ def spotted(
     against = stretches or {}
     spots = recorded = [_spot_of(area, page, against.get(at)) for at, area in enumerate(areas)]
     drawn: set[int] = set()  # the words over a box that holds a moved drawing, by number, that fill nothing in it
-    if drawings := _moved(spots):
+    if drawings := _moved(spots, areas, page):
         page = _page_sheet(record, drawings)
         spots = [_spot_of(area, page, against.get(at)) for at, area in enumerate(areas)]
         around = {box.at for at in drawings if (box := record.nodes[at].parent) is not None}
