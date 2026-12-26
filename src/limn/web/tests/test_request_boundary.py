@@ -162,6 +162,16 @@ class RequestBoundary(Base):
         crowded = "GET http://[/ HTTP/1.1\r\n%s\r\n" % ("X-N: a\r\n" * 200)
         self.assertEqual(split_resp(self.talk(crowded.encode()))[0], 431)
 
+    def test_a_request_the_parser_refuses_gets_that_one_answer(self):
+        """A request line of the wrong shape, a version nobody speaks and too many headers get the parser's own page and
+        nothing after it: a second answer would be read as the next request's."""
+        crowded = "GET /api/pins HTTP/1.1\r\n%s\r\n" % ("X-N: a\r\n" * 200)
+        for raw, status in (("GET /api/pins x HTTP/1.1\r\n\r\n", 400), ("GET / HTTP/3.0\r\n\r\n", 505), (crowded, 431)):
+            with self.subTest(status=status):
+                response = self.talk(raw.encode())
+                self.assertEqual(split_resp(response)[0], status)
+                self.assertEqual(response.count(b"HTTP/1.1 "), 1)
+
     def test_json_ambiguity_never_records_a_person(self):
         """Duplicate nested/escaped keys and nonstandard constants do not update people."""
         for body in (
