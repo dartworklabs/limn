@@ -73,8 +73,10 @@ from limn.pins import (
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git, git_until
+from limn.platform.lasting_output import lasting_output
 from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
+from limn.platform.spare_memory import return_spare_memory
 from limn.platform.tailnet import read_directory as read_tailnet_directory
 from limn.revisions import (
     RevisionJobs,
@@ -715,6 +717,7 @@ def _end_serving(started: StartedServer) -> Callable[[int, object], None]:
     return end
 
 
+@lasting_output()
 def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
     watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
@@ -722,7 +725,10 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     write in progress end with its notice and its answer. A serving error
     retains priority over cleanup errors; secondary cleanup errors are warned on stderr. Explicit fatal connection
     failures stay nonzero even if warning output fails.
+    What it prints meanwhile may be lost without harm (limn.platform.lasting_output), and the memory it is done with goes
+    back to the system (limn.platform.spare_memory).
     The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
+    return_spare_memory()
     started = start(args)
     if isinstance(started, StartupRefused):
         print(started.message, file=sys.stderr)

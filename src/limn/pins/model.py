@@ -19,8 +19,7 @@ next state at once.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from functools import cached_property
+from dataclasses import InitVar, dataclass, field
 from typing import Any, ClassVar, Literal, TypeAlias, TypeGuard, TypeVar, get_args
 
 from limn.platform.values import is_int, is_num
@@ -255,23 +254,24 @@ class ThreadEntry:
     mentions: Sequence[str] | None = None
     fields: Record = field(default_factory=dict)
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # The entry as stored, put together once when it is made. Never handed out: record copies it.
+    _written: Record = field(init=False, compare=False, repr=False)
+    # The lifted fields as stored, from a parse that has just taken them apart; read from the parts when not given.
+    _parsed: InitVar[Record | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _parsed: Record | None) -> None:
         """Reject a part held both lifted and kept (writing the entry back would have to pick one): a defect."""
-        twice = _stored(self, THREAD_ENTRY_SHAPES).keys() & self.fields.keys()
+        stored = _stored(self, THREAD_ENTRY_SHAPES) if _parsed is None else _parsed
+        twice = stored.keys() & self.fields.keys()
         if twice:
             raise ValueError("ThreadEntry lifts %s but also keeps it" % sorted(twice))
+        object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
     @classmethod
     def from_record(cls, entry: Record) -> ThreadEntry:
         """The entry a stored thread object describes; never fails."""
-        taken = _taken(entry, THREAD_ENTRY_SHAPES)
-        return cls(**taken, fields=_others(entry, _fitting(entry, THREAD_ENTRY_SHAPES)), order=tuple(entry))
-
-    @cached_property
-    def _written(self) -> Record:
-        """The entry as stored, put together once. Never handed out: record copies it."""
-        return _render(self.fields, self.order, _stored(self, THREAD_ENTRY_SHAPES))
+        taken = _fitting(entry, THREAD_ENTRY_SHAPES)  # each is stored under its attribute's name
+        return cls(**taken, fields=_others(entry, taken), order=tuple(entry), _parsed=taken)
 
     @property
     def record(self) -> dict[str, Any]:
@@ -484,10 +484,16 @@ class OpenPin:
     claim: Claim | None
     fields: Record
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # The pin as stored, put together once when it is made. Never handed out: record copies it (_copied).
+    _written: Record = field(init=False, compare=False, repr=False)
+    # The lifted fields as stored, from a parse that has just taken them apart; _lifted() when not given.
+    _parsed: InitVar[Record | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _parsed: Record | None) -> None:
         """Reject a stored done that says closed, or a core or claim field held twice."""
-        _check(self, self.fields, self._lifted())
+        stored = self._lifted() if _parsed is None else _parsed
+        _check(self, self.fields, stored)
+        object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
     def _lifted(self) -> dict[str, Any]:
         """The core and the claim as stored fields."""
@@ -499,12 +505,7 @@ class OpenPin:
         core = PinCore.from_record(record)
         claim = _lift(record, CLAIM_SHAPES, Claim, required=("by",))
         lifted = {**core.stored(), **_stored(claim, CLAIM_SHAPES)}
-        return cls(core, claim, _others(record, lifted), tuple(record))
-
-    @cached_property
-    def _written(self) -> Record:
-        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
-        return _render(self.fields, self.order, self._lifted())
+        return cls(core, claim, _others(record, lifted), tuple(record), lifted)
 
     @property
     def record(self) -> dict[str, Any]:
@@ -522,10 +523,16 @@ class ReviewPin:
     close: Close
     fields: Record
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # The pin as stored, put together once when it is made. Never handed out: record copies it (_copied).
+    _written: Record = field(init=False, compare=False, repr=False)
+    # The lifted fields as stored, from a parse that has just taken them apart; _lifted() when not given.
+    _parsed: InitVar[Record | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _parsed: Record | None) -> None:
         """Reject stored done/review that do not say awaiting review, or a core or close field held twice."""
-        _check(self, self.fields, self._lifted())
+        stored = self._lifted() if _parsed is None else _parsed
+        _check(self, self.fields, stored)
+        object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
     def _lifted(self) -> dict[str, Any]:
         """The core and the close as stored fields."""
@@ -537,12 +544,7 @@ class ReviewPin:
         core = PinCore.from_record(record)
         close = Close(**_taken(record, CLOSE_SHAPES))
         lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES)}
-        return cls(core, close, _others(record, lifted), tuple(record))
-
-    @cached_property
-    def _written(self) -> Record:
-        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
-        return _render(self.fields, self.order, self._lifted())
+        return cls(core, close, _others(record, lifted), tuple(record), lifted)
 
     @property
     def record(self) -> dict[str, Any]:
@@ -561,10 +563,16 @@ class DonePin:
     confirmation: Confirmation | None
     fields: Record
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # The pin as stored, put together once when it is made. Never handed out: record copies it (_copied).
+    _written: Record = field(init=False, compare=False, repr=False)
+    # The lifted fields as stored, from a parse that has just taken them apart; _lifted() when not given.
+    _parsed: InitVar[Record | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _parsed: Record | None) -> None:
         """Reject stored done/review that do not say done, or a core, close or confirmation field held twice."""
-        _check(self, self.fields, self._lifted())
+        stored = self._lifted() if _parsed is None else _parsed
+        _check(self, self.fields, stored)
+        object.__setattr__(self, "_written", _render(self.fields, self.order, stored))
 
     def _lifted(self) -> dict[str, Any]:
         """The core, the close and the confirmation as stored fields."""
@@ -582,12 +590,7 @@ class DonePin:
         close = Close(**_taken(record, CLOSE_SHAPES))
         confirmation = _lift(record, CONFIRMATION_SHAPES, Confirmation, required=("by", "at"))
         lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES), **_stored(confirmation, CONFIRMATION_SHAPES)}
-        return cls(core, close, confirmation, _others(record, lifted), tuple(record))
-
-    @cached_property
-    def _written(self) -> Record:
-        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
-        return _render(self.fields, self.order, self._lifted())
+        return cls(core, close, confirmation, _others(record, lifted), tuple(record), lifted)
 
     @property
     def record(self) -> dict[str, Any]:

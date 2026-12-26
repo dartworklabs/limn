@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from limn.pins import idem as pin_idem
+from limn.pins import idem as pin_idem, record as pin_record
 from limn.pins.editing import service as editing_service
 from limn.pins.editing.fields import parse_idem
 from limn.pins.model import parse_pin
@@ -170,6 +170,20 @@ class Replay(IdemBase):
                 self.assertEqual((code, fresh["reason"]), (400, reason))
                 self.assertEqual(self.post(sent), (200, {"id": first["id"], "replay": True}))
                 self.assertEqual(self.files(), before)
+
+    def test_a_new_key_parses_each_live_pin_once_and_no_removed_one(self):
+        """A keyed save of a pin parses the live pins for its own transaction and nothing more: not those pins a second
+        time to look for the key, and not the Trash. Every save of the viewer has a key, so this is what saving costs."""
+        for n in range(6):
+            self.post(self.body(idem="key-%016d" % n))
+        for pid in (1, 2, 3):
+            self.assertTrue(self.call("POST", "/api/pins/%d/drop" % pid, {})[1]["ok"])
+        parsed, fits_record = [], pin_record.fits_record
+        with mock.patch.object(
+            pin_record, "fits_record", lambda r, *a, **k: (parsed.append(r), fits_record(r, *a, **k))[1]
+        ):
+            self.assertEqual(self.post(self.body(idem=KEY)), (200, {"id": 7}))
+        self.assertEqual([r["id"] for r in parsed], [4, 5, 6])
 
     def test_a_replay_whose_body_differs_still_answers_the_first_pin(self):
         """The first send wins: another note, other lines, a suggestion that would be refused, a verdict an agent may
