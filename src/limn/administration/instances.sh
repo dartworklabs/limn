@@ -1009,9 +1009,10 @@ token_of() {
 
 # shell_path <path> — the path as an agent's shell should see it: ~/… under $HOME (the tilde still expands inside
 # $(cat …)), else as is. For text people paste, never for this script's own file access.
-# The server's shell_path() follows the same rule: ~/ only for a plain rest under a non-empty $HOME, else quoted.
+# The server's shell_path() follows the same rule: ~/ only for a plain rest under a non-empty $HOME, else in single quotes.
+# Never printf %q: for a letter this locale does not know it writes $'...', which sh does not read.
 shell_path() {
-    local rest re='^[A-Za-z0-9._/-]+$'
+    local rest plain='^[A-Za-z0-9._/@%+=:,-]+$' quote="'\"'\"'" re='^[A-Za-z0-9._/-]+$'
     if [[ -n "${HOME:-}" && "$1" == "$HOME"/* ]]; then
         rest=${1#"$HOME"/}
         if [[ "$rest" =~ $re ]]; then
@@ -1021,7 +1022,7 @@ shell_path() {
             return
         fi
     fi
-    printf '%q' "$1"
+    if [[ "$1" =~ $plain ]]; then printf '%s' "$1"; else printf "'%s'" "${1//\'/$quote}"; fi
 }
 
 # own_listener <port> — is every socket listening on <port> this account's (and is there one)? The token goes only to
@@ -1117,7 +1118,7 @@ refused_hint() {
     local f
     f=$(token_file_of "$1")
     case "$2" in
-        sent) printf 'the token in %s was refused (revoked?) — make a new one: limn token create %s --save --force' "$f" "$1" ;;
+        sent) printf 'the token in %s was refused: it was revoked, or another server answers on the port (limn list shows the ports) — for a new token: limn token create %s --save --force' "$f" "$1" ;;
         withheld) printf 'no process of this account listens on the port, so the token was not sent — is the instance down, or another account on its port?' ;;
         unusable) printf 'the token file %s is not usable (see the warning) — chmod 600 it, or replace it: limn token create %s --save --force' "$f" "$1" ;;
         *) printf 'it refuses requests without a token (AGENT_LOOPBACK=0, or AUTH other than tailscale) and there is no token file — limn token create %s --save' "$1" ;;

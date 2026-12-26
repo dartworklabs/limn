@@ -980,6 +980,38 @@ entry()
                 )
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
 
+    def test_the_snippet_names_a_file_that_every_shell_reads_in_any_locale(self):
+        """Bash's own quoting writes Hangul as $'\\355…' under LC_ALL=C, which sh does not read."""
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        folder = self.box.home / "내 설정 it's"
+        self.box.cfg.rename(folder)
+        (folder / "paper.token").write_text("limn_abc\n", encoding="utf-8")
+        for locale in ("C.UTF-8", "C"):
+            env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder), LC_ALL=locale)
+            shown = run_limn("snippet", "paper", env=env).stdout.split("Bearer $(cat ", 1)[1].split(')"', 1)[0]
+            for shell in ("sh", "bash"):
+                with self.subTest(locale=locale, shell=shell):
+                    read = subprocess.run([shell, "-c", "cat %s" % shown], capture_output=True, text=True, check=False)
+                    self.assertEqual(read.stdout, "limn_abc\n", shown)
+
+    def test_the_snippet_gives_no_address_that_leads_nowhere(self):
+        """limn publishes no --auth local instance, so its tailnet address would lead an agent nowhere; and a folder that
+        is not there now is not a folder without a repository."""
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        with (self.box.cfg / "paper.env").open("a", encoding="utf-8") as config:
+            config.write("AUTH=local\n")
+        out = self.limn("snippet", "paper").stdout
+        self.assertIn("Viewer: http://127.0.0.1:%d/ on the machine that serves it" % self.port, out)
+        self.assertNotIn("ts.net", out)
+        self.assertNotIn("LIMN_TOKEN", out)
+        self.assertIn("is not a git repo", out)
+        shutil.rmtree(self.box.ms)
+        r = self.limn("snippet", "paper")
+        self.assertIn("the manuscript folder is not there", r.stderr)
+        self.assertNotIn("is not a git repo", r.stdout)
+
     def test_the_printed_lines_for_this_machine_give_no_proxy_the_token(self):
         """An agent copies them into a shell whose http_proxy names a company's proxy: curl would send it the request with
         the token in it, also one to 127.0.0.1."""
