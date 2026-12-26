@@ -1110,8 +1110,13 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
     The build left one digest of its reads (warm.reads_digest) and one of how latexmk ran; both are made again over the
     manuscript itself. So a deleted, renamed or replaced file counts whatever time it bears, and a file no build read
     does not. Then the files are asked for that TeX would have found first. While a build of D rewrites the copy they
-    cannot be compared with it, and only what was read is judged."""
-    if D.has_line_map or not (pages / (D.main.stem + ".fls")).is_file():
+    cannot be compared with it, and only what was read is judged.
+
+    A Typst, HWP or Word build makes no such record; this process remembers what the pages were made from."""
+    if D.has_line_map:
+        made = D.freshness.made_from(pages.name)
+        return None if made is None else _mapped_outdated(D, made)
+    if not (pages / (D.main.stem + ".fls")).is_file():
         return None
     stored = stored_recipe(pages)
     reads = warm.stored_reads(stored)
@@ -1128,6 +1133,20 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
     if manuscript_cold_digest(D, warm.stored_styles(stored)) != warm.stored_cold(stored):
         return True
     return not D.lock.locked() and _files_came(D, pages, reads)
+
+
+def _mapped_outdated(D: BuildDoc, made: Mapping[str, bytes]) -> bool:
+    """Does the manuscript of a Typst, HWP or Word document hold other files now than `made`, those its pages were made
+    from? A snapshot takes no file through a link, so one that became a link counts as gone. HWP and Word read all the
+    files there are for them, so a font that came counts; Typst has no way to ask for a file that may be missing."""
+    if D.numbers_paragraphs and set(made) != {name for name, _entry in build.iter_sources(D, D.src, D.dir)}:
+        return True
+    root = os.path.realpath(D.src)
+    for name, digest in made.items():
+        kept = _kept_file(D, D.src / name)
+        if kept is None or kept.digest != digest or os.path.realpath(D.src / name) != os.path.join(root, name):
+            return True
+    return False
 
 
 def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: warm.Reads | None) -> list[str]:
@@ -2272,5 +2291,7 @@ def compile_mapped(
         if len(list(new.glob("page-*.png"))) != count:
             shutil.rmtree(new)
             return BuildFailed(phase, "PDF page count mismatch", tail, [], elapsed, pulled, when, src_hash)
+        made_from = scan if doc.numbers_paragraphs else {name: scan[name] for name in reads}
+        doc.freshness.keep_made_from(new.name, {name: file.digest for name, file in made_from.items()})
         short = commit_pages(doc, new, lambda: build.expire_src_mtime(doc), head=head)
         return BuildOk(tail, elapsed, pulled, when, src_hash, short, new.name, count)

@@ -259,6 +259,7 @@ class FreshnessMemo:
     epoch: int = 0
     _files: dict[str, KeptFile] = field(default_factory=dict)
     _given: tuple[str, GivenVerdict] | None = None
+    _made_from: tuple[str, Mapping[str, bytes]] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def file(self, path: str) -> KeptFile | None:
@@ -284,6 +285,17 @@ class FreshnessMemo:
         with self._lock:
             if self.epoch == epoch:
                 self._given = (pages, GivenVerdict(outdated, at, by_watch))
+
+    def made_from(self, pages: str) -> Mapping[str, bytes] | None:
+        """The digest of each file the build of page folder `pages` was made from, by its path below the build root;
+        None when this process did not make it, or it is a LaTeX build, which keeps its record with its pages."""
+        with self._lock:
+            return self._made_from[1] if self._made_from is not None and self._made_from[0] == pages else None
+
+    def keep_made_from(self, pages: str, files: Mapping[str, bytes]) -> None:
+        """Keep what a build that writes a line map was made from; it is about to be the one on screen."""
+        with self._lock:
+            self._made_from = (pages, files)
 
     def forget(self) -> None:
         """Drop the verdict, and every one still being measured."""

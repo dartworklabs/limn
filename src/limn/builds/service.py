@@ -356,7 +356,7 @@ class BuildRequests:
         The round ends early, between two documents, once stop is set. Nothing a round raises ends the watch: a turn
         that raises costs that document its turn, the run's settings or document list failing costs the round, and
         either is reported once per cause (a round comes every second; limn.platform.diagnostics). A document with a line
-        map (Typst, HWP, Word) is also built when a snapshot input changed, or when its failed build is due again
+        map (Typst, HWP, Word) is also built when a file its pages were made from changed, or when its failed build is due again
         (FailedInputs.due). No lock is held between documents."""
         try:
             state, docs = self.settings().state, list(self.docs())
@@ -370,12 +370,20 @@ class BuildRequests:
             try:
                 if doc.has_line_map and not doc.lock.locked():
                     seen = engine.mapped_signature(doc, state)
-                    if self.watched_attempts.setdefault(doc.key, seen) != seen or self.failures.due(doc):
+                    changed = self.watched_attempts.setdefault(doc.key, seen) != seen
+                    if changed and not self._reaches_the_pages(doc):
+                        self.watched_attempts[doc.key], changed = seen, False
+                    if changed or self.failures.due(doc):
                         self.build_async(doc)
                 if build.watch_src_mtime(doc, state, listings):
                     build.watch_outdated(doc, engine.outdated)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)
+
+    def _reaches_the_pages(self, doc: Doc) -> bool:
+        """Can a change in the folder of a document with a line map have changed its pages? Not when all they were made
+        from is as it was. What a failed build would have read is not known, so after one every change counts."""
+        return build.last_build_failed(doc) or engine.outdated(doc, build.cur_pages(doc)) is not False
 
     def _report_watch_failure(self, what: str, error: Exception) -> None:
         """Say on standard error, once per kind of failure, that the manuscript watch could not measure `what`. The

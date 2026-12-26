@@ -2,13 +2,15 @@
 
 The build on screen keeps what it read. engine.outdated makes that record again over the manuscript and compares; the
 summaries (limn.builds.queries) say it as stale_build. The `tex` cases build one manuscript that reads a file in every
-way with the real latexmk; the others use a latexmk stand-in that writes the recorder file it is told to.
+way with the real latexmk; the others use a latexmk stand-in that writes the recorder file it is told to. Typst, HWP and
+Word documents keep no such record: the process that built them remembers what their pages were made from.
 
 Run: uv run pytest -q src/limn/builds/tests/test_outdated.py
 """
 
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -222,6 +224,108 @@ class StandIn(Built):
         self.assertEqual((paths, answer), ([], False))
         requests.watch_sources_round(threading.Event())
         self.assertTrue(said())
+
+
+LIMN_TYPST = """#!%s
+import hashlib, json, os, pathlib, sys
+main, out = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+if "broken" in main.read_text():
+    sys.exit("main.typ:1: broken")
+pdf = b"%%PDF-1.4 " + main.read_bytes()
+(out / "document.pdf").write_bytes(pdf)
+told = dict(version=1, pages=1, marks=[], inputs=["main.typ", "read.json"], pdf_sha256=hashlib.sha256(pdf).hexdigest())
+(out / "typst.json").write_text(json.dumps(told))
+"""
+
+
+class WatchedKinds(Built):
+    """Typst, HWP and Word documents, which the manuscript watch builds by itself."""
+
+    def setUp(self):
+        """A Typst document that reads one of two data files, with a limn-typst stand-in, built once."""
+        super().setUp()
+        tools = self.top / "bin"
+        tools.mkdir()
+        helper = LIMN_TYPST % sys.executable
+        for name, text in (("limn-typst", helper), ("pdftoppm", PDFTOPPM), ("pdfinfo", PDFINFO)):
+            (tools / name).write_text(text, encoding="utf-8")
+            (tools / name).chmod(0o755)
+        patched = mock.patch.dict(os.environ, {"PATH": str(tools) + os.pathsep + os.environ["PATH"]})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.write("main.typ", "= One\n")
+        self.write("read.json", "1\n")
+        self.write("package.json", "2\n")
+        folder = self.state / "ty"
+        folder.mkdir()
+        main = self.ms / "main.typ"
+        self.typst = Doc("ty", "Typst", "typst", self.ms, main, paths=RunPaths(self.ms, main, folder))
+        settings = SimpleNamespace(state=self.state, dpi=36, timeout=60, git_pull=False)
+        self.requests = BuildRequests(
+            lambda: settings, lambda: {}, lambda: [self.typst], lambda: "T", build_failure_log
+        )
+        self.assertIsInstance(self.requests.build_all(self.typst), BuildOk)
+
+    def round_builds(self) -> int:
+        """How many builds one round of the watch starts; each is run at once."""
+        with mock.patch.object(self.requests, "build_async", side_effect=self.requests.build_all) as started:
+            self.requests.watch_sources_round(threading.Event())
+        return started.call_count
+
+    def test_only_a_file_its_pages_were_made_from_is_built(self):
+        """A package.json, a new table and a chapter saved without an edit lie in the folder and start no build; the
+        data the document reads does, whatever time it bears, and once."""
+        self.assertEqual(self.round_builds(), 0)
+        self.write("package.json", "3\n", ago=0)
+        self.write("new.csv", "x\n", ago=0)
+        self.write("main.typ", "= One\n", ago=0)
+        self.assertEqual(self.round_builds(), 0)
+        self.assertIs(self.outdated(self.typst), False)
+        self.write("read.json", "4\n", ago=9 * HOUR)
+        self.assertIs(self.outdated(self.typst), True)
+        self.assertEqual((self.round_builds(), self.round_builds()), (1, 0))
+        self.assertIs(self.outdated(self.typst), False)
+
+    def test_a_file_that_became_a_link_is_gone(self):
+        """A build takes no file through a link, so the same bytes behind one are not the file it read."""
+        (self.ms / "read.json").rename(self.top / "away.json")
+        (self.ms / "read.json").symlink_to(self.top / "away.json")
+        self.assertIs(self.outdated(self.typst), True)
+
+    def test_after_a_failed_build_any_change_is_built(self):
+        """What a failed build would have read is not known, and its message stands until one succeeds: the text put
+        back as it was is built too."""
+        self.write("main.typ", "broken\n", ago=0)
+        self.assertEqual(self.round_builds(), 1)
+        self.assertTrue(build.last_build_failed(self.typst))
+        self.write("main.typ", "= One\n", ago=0)
+        self.assertEqual(self.round_builds(), 1)
+        self.assertFalse(build.last_build_failed(self.typst))
+
+    def test_pages_of_another_process_are_judged_by_times(self):
+        """What the pages were made from is remembered by the process that made them, and for those pages alone."""
+        self.assertIsNone(engine.outdated(self.typst, self.typst.dir / "pages-20200101000000"))
+
+    def test_a_word_document_counts_its_file_and_its_fonts(self):
+        """A Word document is made from its file and the fonts beside it: an edit, a changed font and a font that came
+        or went count, and nothing else does."""
+        main = self.write("a.docx", "AAA")
+        font = self.write("fonts/f.ttf", "font")
+        folder = self.state / "wo"
+        folder.mkdir()
+        doc = Doc("wo", "Word", "word", self.ms, main, paths=RunPaths(self.ms, main, folder))
+        pages = folder / "pages-20260101000000"
+        files = {name: engine.file_digest(self.ms / name) or b"" for name in ("a.docx", "fonts/f.ttf")}
+        doc.freshness.keep_made_from(pages.name, files)
+        self.write("notes.txt", "x", ago=0)
+        self.write("a.docx", "AAA", ago=0)
+        self.assertIs(engine.outdated(doc, pages), False)
+        came = self.write("fonts/g.ttf", "other", ago=9 * HOUR)
+        self.assertIs(engine.outdated(doc, pages), True)
+        came.unlink()
+        self.assertIs(engine.outdated(doc, pages), False)
+        font.write_text("FONT")
+        self.assertIs(engine.outdated(doc, pages), True)
 
 
 MAIN = r"""\documentclass{house}
