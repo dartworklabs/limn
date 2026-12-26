@@ -35,6 +35,34 @@ class NamesIn(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual({a.name for a in names_in(text).asked if a.wants == wants}, names)
 
+    def test_what_stands_between_a_command_and_its_file_hides_no_name(self):
+        """An option may hold commands, groups, brackets and line breaks, and a beamer picture an overlay; an argument
+        before the name may hold a command. The name after them is asked for, and so is a file inside the option."""
+        for text, name in (
+            (r"\includegraphics[width=0.5\textwidth]{pic}", "pic"),
+            (r"\includegraphics[width=\linewidth, trim={0 1cm 0 0}, clip]{pic}", "pic"),
+            ("\\includegraphics[\n  width=\\columnwidth,\n  angle=90\n]%\n  {pic}", "pic"),
+            (r"\includegraphics<2->[height=.3\paperheight]{pic}", "pic"),
+            (r"\includegraphics[width=\dimexpr\textwidth-\foo[2]\relax]{pic}", "pic"),
+            (r"\lstinputlisting[caption={See \ref{x} and \texttt{y}}]{code.py}", "code.py"),
+            (r"\ourfigure{0.8\textwidth}{plot}", "plot"),
+            (r"\begin{tabular}{l} [0, 1) \includegraphics[width=\textwidth]{pic}", "pic"),
+            (r"\foo[extra=\input{more}]{x}", "more"),
+            (r"\immediate\write18{python table.py}", "table.py"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(name, {a.name for a in names_in(text).asked})
+
+    def test_words_that_follow_a_command_at_a_distance_are_no_names(self):
+        """A group after other text, or after a group that ended, is no argument of the command before it."""
+        self.assertEqual(names_in(r"\foo and {pic}").asked, frozenset())
+        self.assertEqual(names_in(r"{\foo} {pic} \\[2pt]{pic}").asked, frozenset())
+
+    def test_a_declared_order_of_picture_suffixes_is_kept(self):
+        """\\DeclareGraphicsExtensions names an order, and no file."""
+        found = names_in("\\DeclareGraphicsExtensions{.png, .pdf}")
+        self.assertEqual((found.suffixes, found.asked), (((".png", ".pdf"),), frozenset()))
+
     def test_the_folders_searched_are_kept_in_order(self):
         """\\graphicspath's folders come back in the order TeX tries them."""
         self.assertEqual(names_in(r"\graphicspath{{fig/new/}{fig/}}").folders, ("fig/new/", "fig/"))
@@ -52,6 +80,9 @@ class NamesIn(unittest.TestCase):
             "\\input{" * 70_000,
             "\\input " + "a" * 500_000,
             "\\a{b}" * 100_000,
+            "\\a[" * 170_000,
+            "\\a x" + "{b}" * 170_000,
+            "\\a<" * 170_000,
             "\\" * 500_000,
         ):
             with self.subTest(text=text[:12]):
@@ -63,7 +94,7 @@ class NamesIn(unittest.TestCase):
     def test_no_text_leads_out_of_the_manuscript(self, text):
         """Whatever the text says, a path sought is below the build root and is not one that was read."""
         read = {"a", "a.tex", "b/a.tex"}
-        for folder, names in sought([names_in(text)], "b", read, ["/tl/x.sty"]).items():
+        for folder, names in (sought([names_in(text)], "b", read, ["/tl/x.sty"]) or {}).items():
             for name in names:
                 path = posixpath.join(folder, name)
                 self.assertFalse(path.startswith(("/", "../")), path)
@@ -76,6 +107,7 @@ class Sought(unittest.TestCase):
     def paths(self, text: str, read: set[str], elsewhere: tuple[str, ...] = (), run_folder: str = "") -> set[str]:
         """The sought files as paths below the root."""
         found = sought([names_in(text)], run_folder, read, elsewhere)
+        assert found is not None
         return {posixpath.join(folder, name) for folder, names in found.items() for name in names}
 
     def test_only_what_comes_before_the_file_read_is_sought(self):
@@ -83,6 +115,19 @@ class Sought(unittest.TestCase):
         got = self.paths(r"\graphicspath{{new/}{fig/}}\includegraphics{pic}", {"fig/pic.png"})
         self.assertLessEqual({"pic.pdf", "new/pic.pdf", "fig/pic.pdf", "pic.png", "new/pic.png"}, got)
         self.assertTrue(got.isdisjoint({"fig/pic.png", "fig/pic.jpg", "pic.jpg"}))
+
+    def test_the_order_a_text_declares_takes_the_place_of_tex_s_own(self):
+        """With .png declared before .pdf, the picture that was printed as .pdf would have been a .png, and no other."""
+        got = self.paths(r"\DeclareGraphicsExtensions{.png,.pdf}\includegraphics{pic}", {"pic.pdf"})
+        self.assertEqual(got, {"pic.png"})
+
+    def test_more_paths_than_can_be_looked_for_are_not_listed(self):
+        """400 folders times 400 names in a few kilobytes are millions of paths: the answer is that it is not known."""
+        folders = "".join("{d%d/}" % i for i in range(400))
+        text = r"\graphicspath{%s}" % folders + "".join(r"\ourfigure{a%d}" % i for i in range(400))
+        start = time.process_time()
+        self.assertIsNone(sought([names_in(text)], "", set(), ()))
+        self.assertLess(time.process_time() - start, cpu_budget(3))
 
     def test_a_file_that_was_not_there_is_sought_beside_the_main_file(self):
         """An optional file read by nobody is sought where TeX ran, with .tex and as it is written."""

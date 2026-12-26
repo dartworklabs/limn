@@ -7,7 +7,7 @@ Names in, paths out: no file is asked here (limn.builds.engine does).
 
 import posixpath
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
@@ -28,8 +28,13 @@ TEX_READS = SUPPORT_SUFFIXES | {".bib", ".ltx", ".tikz", ".pgf", ".ist"} | {s.lo
 """Suffixes of files TeX and BibTeX open themselves: one that was there and was not read is not part of the document. A
 file of another suffix may have been read by a program the manuscript starts, which no recorder file shows."""
 
-# A command, or an argument without braces, line breaks or commands in it.
-_PIECE = re.compile(r"\\([A-Za-z@]+)|\{([^{}\\\n]{1,%d})\}" % (4 * NAME_MAX))
+ARGUMENT_MAX = 4 * NAME_MAX
+"""The longest argument that is looked at for names: a list of some packages, no paragraph."""
+# A command, a sign that a backslash takes the meaning from, or a bracket.
+_PIECE = re.compile(r"\\([A-Za-z@]+)|\\[^A-Za-z@]|[{}\[\]]")
+# What may stand between a command and its argument: the number of \write18, then stars, blanks and a beamer overlay
+# (\includegraphics<2>).
+_BETWEEN = re.compile(r"(?:18)?(?:[ \t\n*]|<[^<>{}\\\n]{1,40}>)*")
 _PLAIN_INPUT = re.compile(r"\\input[ \t]+([^\s{}\\%]{1,255})")
 _NOT_A_NAME = frozenset('\\#$&^~<>|*?"')
 _NO_FILES = """
@@ -54,10 +59,12 @@ class Asked:
 
 @dataclass(frozen=True)
 class Names:
-    """What one text asks for, and the folders it names (\\graphicspath, the first argument of \\import), in order."""
+    """What one text asks for, the folders it names (\\graphicspath, the first argument of \\import), in order, and each
+    list of picture suffixes it puts in the place of PICTURE_SUFFIXES (\\DeclareGraphicsExtensions)."""
 
     asked: frozenset[Asked]
     folders: tuple[str, ...]
+    suffixes: tuple[tuple[str, ...], ...] = ()
 
 
 def _wants(command: str) -> Wants | None:
@@ -80,10 +87,61 @@ def _wants(command: str) -> Wants | None:
     return "any"
 
 
-def _is_argument(between: str) -> bool:
-    """Is `between`, from a command or its last argument to the next one, nothing but a star, an option and blanks?"""
-    rest = between.strip(" \t\n*{")
-    return not rest or (rest[0] == "[" and rest[-1] == "]")
+@dataclass
+class _Group:
+    """An open {...} or [...], or the whole text, while it is read."""
+
+    brace: bool
+    start: int
+    argument_of: str
+    """The command it is an argument of, or ""."""
+    command: str
+    """The command whose next argument may begin at `last`, or ""."""
+    last: int
+    plain: bool = True
+    """Whether it holds neither a command nor a group so far."""
+
+
+def _closed(bracket: _Group, around: _Group) -> _Group:
+    """The group around a bracket that ended: it holds what the bracket held."""
+    around.plain = around.plain and bracket.plain
+    return around
+
+
+def _arguments(body: str) -> Iterator[tuple[str, str]]:
+    """Each command of the text with each of its arguments in braces that holds no command and no group, in order.
+
+    An option in between is passed over whatever is in it (\\includegraphics[width=0.5\\textwidth]{fig}), and so is an
+    argument that holds a command. A group that begins an argument is an argument too (\\graphicspath{{a/}{b/}}). A
+    bracket nothing closes - an interval [0, 1) - ends with the group around it. One pass, whatever the text."""
+    around: list[_Group] = []
+    here = _Group(brace=True, start=0, argument_of="", command="", last=0)
+    for piece in _PIECE.finditer(body):
+        sign = piece.group()
+        if sign in ("{", "["):
+            here.plain = here.plain and sign == "["  # a name may hold brackets
+            between = _BETWEEN.match(body, here.last) if here.command else None
+            if between is None or between.end() < piece.start():
+                here.command = ""
+            around.append(here)
+            command = here.command if sign == "{" else ""
+            here = _Group(sign == "{", piece.end(), argument_of=command, command=command, last=piece.end())
+        elif sign == "]":
+            if not here.brace:
+                here = _closed(here, around.pop())
+                here.last = piece.end()
+        elif sign == "}":
+            while around and not here.brace:
+                here = _closed(here, around.pop())
+            if not around:
+                continue  # it closes nothing
+            if here.argument_of and here.plain and piece.start() - here.start <= ARGUMENT_MAX:
+                yield here.argument_of, body[here.start : piece.start()]
+            here = around.pop()
+            here.last = piece.end()
+        else:
+            here.plain = False
+            here.command, here.last = piece.group(1) or "", piece.end()
 
 
 def _uncommented(text: str) -> str:
@@ -103,16 +161,15 @@ def names_in(text: str) -> Names:
     body = _uncommented(text)
     asked: set[Asked] = {Asked("text", m.group(1)) for m in _PLAIN_INPUT.finditer(body)}
     folders: dict[str, None] = {}
-    command, last = "", 0
-    for piece in _PIECE.finditer(body):
-        if piece.group(1) is not None:
-            command, last = piece.group(1), piece.end()
+    suffixes: dict[tuple[str, ...], None] = {}
+    for command, argument in _arguments(body):
+        if command == "DeclareGraphicsExtensions":
+            suffixes[tuple(word.strip() for word in argument.split(",") if word.strip())] = None
             continue
-        wants = _wants(command) if command and _is_argument(body[last : piece.start()]) else None
-        if wants is None:
+        wants = _wants(command)
+        if wants is None or "\n" in argument:
             continue
-        last = piece.end()
-        for word in piece.group(2).split(","):
+        for word in argument.split(","):
             name = word.strip()
             if not name or len(name) > NAME_MAX or name.startswith("/") or not _NOT_A_NAME.isdisjoint(name):
                 continue
@@ -122,33 +179,40 @@ def names_in(text: str) -> Names:
                 asked.add(Asked(wants, name))
                 if wants == "any" and " " in name:  # \write18{python table.py}
                     asked |= {Asked("any", part) for part in name.split() if "." in part}
-    return Names(frozenset(asked), tuple(folders))
+    return Names(frozenset(asked), tuple(folders), tuple(suffixes))
 
 
-def _searched(one: Asked, folders: Sequence[str]) -> list[list[str]]:
-    """The paths TeX tries for one name, first to last, from the folder it runs in: one list, or two when it is not
-    known whether the command takes a text or a picture."""
+def _searched(one: Asked, folders: Sequence[str], orders: Iterable[Sequence[str]]) -> list[list[str]]:
+    """The paths TeX tries for one name, first to last, from the folder it runs in: one list, or more when it is not
+    known whether the command takes a text or a picture, or which of several orders of picture suffixes is in force."""
     name, suffix = one.name, posixpath.splitext(one.name)[1]
     text = [folder + tried for folder in folders for tried in (name + ".tex", name)]
-    pictured = [suffix] if suffix.lower() in {s.lower() for s in PICTURE_SUFFIXES} else []
-    picture = [folder + (name if pictured else name + s) for s in pictured or PICTURE_SUFFIXES for folder in folders]
+    if suffix.lower() in {s.lower() for s in PICTURE_SUFFIXES}:
+        pictures = [[folder + name for folder in folders]]
+    else:
+        pictures = [[folder + name + s for s in order for folder in folders] for order in orders]
     match one.wants:
         case "text":
             return [text]
         case "picture":
-            return [picture]
+            return pictures
         case "any":
-            return [[folder + name for folder in folders]] if suffix else [text, picture]
+            return [[folder + name for folder in folders]] if suffix else [text, *pictures]
         case "style" | "class" | "bst" | "bib" as kind:
             own = SUFFIX_OF[kind]
             return [[folder + (name if suffix == own else name + own) for folder in folders]]
 
 
+SOUGHT_MAX = 500_000
+"""The most paths that are looked for: more than any manuscript seen asks for, and a second of work."""
+
+
 def sought(
     texts: Iterable[Names], run_folder: str, read: Collection[str], read_elsewhere: Iterable[str]
-) -> dict[str, frozenset[str]]:
+) -> dict[str, frozenset[str]] | None:
     """The files that would be read if they were there: by folder below the build root ('' for the root itself), the
-    names TeX tries before the file it read, or all it tries when it read none.
+    names TeX tries before the file it read, or all it tries when it read none. None when they are more than SOUGHT_MAX,
+    as many folders times many names are.
 
     texts are those the build read, run_folder is where TeX ran, read the files it read below the root, and
     read_elsewhere the paths of the others: a file of the same name beside the main file is found before those."""
@@ -162,11 +226,15 @@ def sought(
 
     named = list(texts)
     folders = ("", *dict.fromkeys(folder for names in named for folder in names.folders))
+    orders = tuple(dict.fromkeys(order for names in named for order in names.suffixes)) or (PICTURE_SUFFIXES,)
     asked = {one for names in named for one in names.asked}
+    tried = 0
     for one in asked:
-        ways = [
-            [posixpath.normpath(posixpath.join(run_folder, path)) for path in way] for way in _searched(one, folders)
-        ]
+        searched = _searched(one, folders, orders)
+        tried += sum(len(way) for way in searched)
+        if tried > SOUGHT_MAX:
+            return None
+        ways = [[posixpath.normpath(posixpath.join(run_folder, path)) for path in way] for way in searched]
         hits = [way for way in ways if any(path in read for path in way)]
         for way in hits or ways:
             for path in way:

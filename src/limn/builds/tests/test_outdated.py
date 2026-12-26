@@ -8,6 +8,7 @@ Word documents keep no such record: the process that built them remembers what t
 Run: uv run pytest -q src/limn/builds/tests/test_outdated.py
 """
 
+import json
 import os
 import shutil
 import sys
@@ -122,6 +123,35 @@ class StandIn(Built):
         self.assertIs(self.outdated(), False)
         self.assertIsInstance(self.rebuild(), BuildUnchanged)
 
+    def test_a_picture_that_is_found_first_counts_whatever_it_is_called(self):
+        """A figure printed as .png with its width in \\textwidth, in a folder of its own and named as the manuscript is:
+        the .pdf that comes beside it is found before it. The manuscript's own PDF beside the main file is no picture."""
+        os.environ["LIMN_TEST_READS"] = "figs/main.png"
+        self.write("main.tex", "\\graphicspath{{figs/}}\n\\includegraphics[width=0.5\\textwidth]{main}\n")
+        self.write("figs/main.png", "png")
+        self.rebuild()
+        self.write("main.pdf", "an older export")
+        self.assertIs(self.outdated(), False)
+        self.write("figs/main.pdf", "pdf")
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
+
+    def test_the_last_pdf_is_not_left_where_a_picture_of_its_name_is_looked_for(self):
+        """TeX looks beside the main file before it looks in the folders of \\graphicspath. The PDF a warm build copy
+        keeps there would be printed in the place of figs/main.png. Any other manuscript keeps it, and builds warm."""
+        os.environ["LIMN_TEST_READS"] = "figs/main.png a.tex"
+        self.write("figs/main.png", "png")
+        for picture, kept in (("main", False), ("other", True)):
+            with self.subTest(picture=picture):
+                self.write("main.tex", "\\graphicspath{{figs/}}\\includegraphics{%s}\n" % picture)
+                self.write("a.tex", "AAA\n")
+                self.rebuild()
+                self.write("a.tex", "BBB\n")
+                seen = self.top / "seen"
+                with mock.patch.dict(os.environ, {"LIMN_TEST_DURING": "ls > '%s'" % seen}):
+                    self.assertIsInstance(self.rebuild(), BuildOk)
+                self.assertEqual("main.pdf" in seen.read_text().split(), kept)
+
     def test_a_file_no_build_read_makes_nothing_new(self):
         """A new note and an edited one leave the PDF up to date, and a rebuild answers so without running latexmk,
         also when a build of the folder's other document made none of it."""
@@ -145,6 +175,53 @@ class StandIn(Built):
         self.assertIsInstance(self.rebuild(), BuildOk)
         self.assertIs(self.outdated(), False)
 
+    def test_a_link_a_run_makes_is_not_read_through(self):
+        """What the build copy holds after a run may be a link the run made. The manuscript's own links are followed;
+        any other that leads out of the copy is not opened, also in the place of a manuscript file, and also under the
+        name of a style file."""
+        far = self.top / "far.txt"
+        far.write_text("elsewhere\n")
+        away = self.top / "away.tex"
+        away.write_text("\\input{data}\n")
+        self.write("chapter.tex", "own\n")
+        near = self.top / "near.tex"
+        near.write_text("own\n")
+        (self.ms / "linked.tex").symlink_to(near)
+        self.write("data.csv", "elsewhere\n")
+        making = (
+            "ln -sf '%s' made.txt; ln -sf '%s' data.csv; ln -sf '%s' chapter.tex; mkdir -p d; ln -sfn '%s' d/up"
+            % (far, far, away, self.top)
+        )
+        reads = "made.txt data.csv chapter.tex d/up/far.txt linked.tex"
+        opened_files: set[str] = set()
+
+        def noted(read: Callable[..., object]) -> Callable[..., object]:
+            """`read`, which notes the file it is given as it lies at that moment."""
+
+            def reading(f: Path, *rest: object) -> object:
+                """Read f."""
+                opened_files.add(os.path.realpath(f))
+                return read(f, *rest)
+
+            return reading
+
+        with (
+            mock.patch.dict(os.environ, {"LIMN_TEST_DURING": making, "LIMN_TEST_READS": reads}),
+            mock.patch.object(engine, "file_digest", noted(engine.file_digest)),
+            mock.patch.object(engine, "_head_text", noted(engine._head_text)),
+        ):
+            self.rebuild()
+            styles = engine._cold_digest(self.doc, [str(self.doc.build / "made.txt")], None)
+        self.assertTrue(opened_files.isdisjoint({str(far), str(away)}))
+        self.assertIn(str(near), opened_files)
+        self.assertEqual(len(styles), 32)
+        recipe = engine.stored_recipe(build.cur_pages(self.doc))
+        reads_now = engine.warm.stored_reads(recipe)
+        assert reads_now is not None
+        self.assertEqual(reads_now.inside, {"main.tex", "data.csv", "chapter.tex", "linked.tex"})
+        self.assertIn(str(far), reads_now.outside)
+        self.assertIs(self.outdated(), True)  # which data.csv was printed is not known
+
     def test_a_file_the_run_wrote_is_not_part_of_the_manuscript(self):
         """The .aux a run writes and reads back is in the recorder file; that the manuscript has none, or an old one,
         says nothing about the PDF."""
@@ -164,6 +241,117 @@ class StandIn(Built):
         self.assertIs(self.outdated(), True)
         self.write("a.tex", "AAA\n", ago=0)
         self.assertIs(self.outdated(), False)
+
+    def test_a_latexmkrc_that_only_a_failed_build_had_leaves_no_mark(self):
+        """A latexmkrc that breaks the build and is taken away again: the build copy still holds it, the manuscript is
+        the one the pages were made from."""
+        self.rebuild()
+        self.write(".latexmkrc", "$pdf_mode = 4;\n")
+        self.write("fail", "")
+        self.assertIsInstance(self.rebuild(), BuildFailed)
+        self.assertIs(self.outdated(), True)
+        (self.ms / ".latexmkrc").unlink()
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_counts_though_the_server_died_building_it_in(self):
+        """The build copy of a build that was killed holds the new file already, and no history says so. The pages on
+        screen were made without it: they are out of date, and the next rebuild makes new ones."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        self.write("local.cfg", "x\n")
+        engine.copy_manuscript(self.ms, self.doc.build, self.state)
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_is_built_in_by_the_build_that_started_over(self):
+        """latexmk stands still in a new file, which is corrected meanwhile, and makes way: the build that starts over
+        reads the corrected one instead of finding that nothing changed."""
+        self.write("main.tex", "\\InputIfFileExists{extra.tex}{}{}\n")
+        self.rebuild()
+        self.write("extra.tex", "endless\n", ago=HOUR)
+        during = "grep -q endless extra.tex && echo right > '%s' && exec sleep 30" % (self.ms / "extra.tex")
+        with (
+            mock.patch.dict(os.environ, {"LIMN_TEST_DURING": during, "LIMN_TEST_READS": "extra.tex"}),
+            mock.patch.object(engine, "STILL_S", 0.3),
+        ):
+            self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_is_said_while_a_build_runs(self):
+        """A round of the watch during a build, with no earlier answer to keep, tells what is so: the answer outlives
+        the build when that one fails."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        self.write("local.cfg", "x\n")
+        self.doc.freshness.forget()
+        with self.doc.lock:
+            build.watch_outdated(self.doc, engine.outdated)
+        mtime = build.shown_src_mtime(self.doc, self.state)
+        self.assertTrue(build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated))
+
+    def test_a_link_to_an_old_file_is_a_new_file(self):
+        """After a failed build too: when the file behind the link was written says nothing of when the link came."""
+        far = self.top / "far.cfg"
+        far.write_text("x\n")
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        self.write("a.tex", "BBB\n")
+        self.write("fail", "")
+        self.assertIsInstance(self.rebuild(), BuildFailed)
+        self.write("a.tex", "AAA\n")
+        self.assertIs(self.outdated(), False)
+        (self.ms / "local.cfg").symlink_to(far)
+        self.assertIs(self.outdated(), True)
+
+    def test_a_link_that_leads_nowhere_from_the_build_copy_is_no_new_file(self):
+        """A relative link out of the manuscript is broken in the build copy, so no build reads it. It was there all the
+        same: the PDF is current, and a rebuild finds nothing changed."""
+        for name in ("local.cfg", "table.csv"):
+            (self.top / name).write_text("x\n")
+            (self.ms / name).symlink_to(Path("..") / name)
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\ourtable{table.csv}\n")
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+
+    def test_a_file_the_run_made_does_not_hide_the_manuscripts_own(self):
+        """A run asks for a file, finds none and writes one of that name. When the manuscript gets its own, the next
+        build prints that."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        with mock.patch.dict(os.environ, {"LIMN_TEST_DURING": "echo made > local.cfg", "LIMN_TEST_READS": ""}):
+            self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.write("local.cfg", "own\n")
+        self.assertIs(self.outdated(), True)
+
+    def test_pages_of_an_older_limn_count_what_changed_since_they_were_made(self):
+        """A recipe that does not say which files were there: only what came after the pages counts, and the first
+        rebuild makes new pages, whose recipe says it."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\write18{python plot.py}\n")
+        self.write("plot.py", "1\n")
+        self.rebuild()
+        recipe = build.cur_pages(self.doc) / "recipe.json"
+        stored = json.loads(recipe.read_text())
+        self.assertEqual(list(stored.pop("unread")), ["plot.py"])
+        recipe.write_text(json.dumps(stored))
+        self.assertIs(self.outdated(), False)
+        self.write("local.cfg", "x\n")
+        self.assertIs(self.outdated(), True)
+        (self.ms / "local.cfg").unlink()
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+
+    def test_a_program_the_text_names_counts_when_it_is_edited(self):
+        """No recorder file shows what \\write18 starts, so an edit of the script it names counts."""
+        self.write("main.tex", "\\immediate\\write18{python plot.py}\n")
+        self.write("plot.py", "1\n")
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.write("plot.py", "2\n", ago=0)
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
 
     def test_a_build_that_kept_no_record_is_judged_by_times(self):
         """Without a recorder file or a recipe there is nothing to compare."""
@@ -185,6 +373,54 @@ class StandIn(Built):
         with mock.patch.object(engine, "SETTLED_S", 60.0):
             self.outdated()
         self.assertIsNone(self.doc.freshness.file(str(self.ms / "a.tex")))
+
+    def test_every_file_of_a_long_document_is_read_once(self):
+        """4,200 chapters stay remembered together. A build that reads fewer lets the others go."""
+        names = ["c/%04d.tex" % i for i in range(4200)]
+        for name in names:
+            self.write(name, name)
+        with mock.patch.dict(os.environ, {"LIMN_TEST_READS": " ".join(names)}):
+            self.rebuild()
+        with mock.patch.object(engine, "SETTLED_S", -1.0):
+            self.assertIs(self.outdated(), False)
+        with mock.patch.object(engine, "file_digest", side_effect=AssertionError("read again")):
+            self.assertIs(self.outdated(), False)
+        self.write("main.tex", "shorter\n", ago=0)
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.assertIsNone(self.doc.freshness.file(str(self.ms / names[0])))
+
+    def test_what_to_look_for_is_found_once_for_one_text(self):
+        """The paths TeX would have tried follow from the texts alone, so a round of the watch that finds the texts as
+        they were does not list them again."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        with (
+            mock.patch.object(engine, "SETTLED_S", -1.0),
+            mock.patch.object(engine.tex_names, "sought", side_effect=engine.tex_names.sought) as listed,
+        ):
+            self.assertIs(self.outdated(), False)
+            self.write("local.cfg", "x\n")
+            self.assertIs(self.outdated(), True)
+        self.assertEqual(listed.call_count, 1)
+
+    def test_a_text_that_asks_for_too_much_is_judged_by_times_and_always_built(self):
+        """When the files that may have come are too many to look for, nothing says that the PDF is current: times
+        decide what is shown, and a rebuild runs latexmk. An edit of what was read counts as ever."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        with mock.patch.object(engine.tex_names, "SOUGHT_MAX", 1):
+            self.rebuild()
+            self.assertIsNone(self.outdated())
+            self.assertIsInstance(self.rebuild(), BuildOk)
+            self.write("main.tex", "edited\n")
+            self.assertIs(self.outdated(), True)
+
+    def test_a_long_recipe_is_read(self):
+        """The record of a build that read many files is longer than a megabyte, and counts."""
+        self.rebuild()
+        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe.write_text(recipe.read_text() + " " * (2 << 20))
+        self.assertIs(self.outdated(), False)
 
     def test_the_run_judges_its_documents_by_what_they_read(self):
         """The queries a run is composed with say stale_build of an old-dated chapter and not of a new note."""

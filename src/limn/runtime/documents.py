@@ -19,7 +19,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeAlias
@@ -174,9 +174,6 @@ INPUT_CACHE_MAX = (
 )
 
 
-FRESH_FILES_MAX = 4096  # manuscript files one document remembers the digest of
-
-
 class MemoClock:
     """The two clocks a document's manuscript-mtime memo is read against (limn.builds.artifacts owns the rules): the
     wall clock, which dates a measurement for the 2 second memo, and a clock that never goes back, on which the times
@@ -232,6 +229,10 @@ FileStamp: TypeAlias = tuple[int, int, int, int, int]
 """Device, inode, size, mtime_ns and ctime_ns of a file: a write, a replacement and a set-back mtime all change it."""
 
 
+Sought: TypeAlias = Mapping[str, frozenset[str]]
+"""Names of files a build would have read, had they been there, by folder below the build root."""
+
+
 @dataclass(frozen=True)
 class KeptFile:
     """What was read of one manuscript file while it had this stamp: its digest, and the names of files it asks for."""
@@ -258,6 +259,7 @@ class FreshnessMemo:
 
     epoch: int = 0
     _files: dict[str, KeptFile] = field(default_factory=dict)
+    _sought: tuple[str, tuple[Names | None, ...], Sought | None] | None = None
     _given: tuple[str, GivenVerdict] | None = None
     _made_from: tuple[str, Mapping[str, bytes]] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -268,12 +270,27 @@ class FreshnessMemo:
             return self._files.get(path)
 
     def keep_file(self, path: str, kept: KeptFile) -> None:
-        """Keep what was read of the file at path; the entries of the oldest files go first."""
+        """Keep what was read of the file at path until keep_only leaves it out."""
         with self._lock:
-            self._files.pop(path, None)
             self._files[path] = kept
-            while len(self._files) > FRESH_FILES_MAX:
-                del self._files[next(iter(self._files))]
+
+    def keep_only(self, paths: Collection[str]) -> None:
+        """Drop the files that the build now judged did not read, so that the memo holds one build's files."""
+        with self._lock:
+            if self._files.keys() - paths:
+                self._files = {path: kept for path, kept in self._files.items() if path in paths}
+
+    def sought(self, pages: str, texts: tuple[Names | None, ...], find: Callable[[], Sought | None]) -> Sought | None:
+        """What find gives for the build of page folder `pages` and the names its texts ask for: found once while
+        neither changes. find is called without the lock."""
+        with self._lock:
+            held = self._sought
+        if held is not None and held[:2] == (pages, texts):
+            return held[2]
+        found = find()
+        with self._lock:
+            self._sought = (pages, texts, found)
+        return found
 
     def given(self, pages: str) -> GivenVerdict | None:
         """The last verdict on the build of page folder `pages`, when that is the one kept."""
