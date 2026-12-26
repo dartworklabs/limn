@@ -9509,10 +9509,12 @@ function showDoc(view) {
 }
 function docTitle(review) {
   if (!META) return;
+  const name = multiDoc() ? META.doc_name || META.main : META.main;
+  if ($('#page-name').textContent !== name) $('#page-name').textContent = name;
   document.title =
     'Limn · ' +
     (META.label ? META.label + ' · ' : '') +
-    (multiDoc() ? META.doc_name || META.main : META.main) +
+    name +
     ' · ' +
     translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
     (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');
@@ -17101,6 +17103,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
     const pageElement = document.createElement('div');
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
+    pageElement.setAttribute('role', 'group');
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
     pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }

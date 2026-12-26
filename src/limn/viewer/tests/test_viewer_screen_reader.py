@@ -199,7 +199,19 @@ class PageForAListener(SearchBase):
 
 
 class PageOutline(SearchBase):
-    """What a listener jumps by: the pins on the page."""
+    """What a listener jumps by: the page's regions and headings, and the pins on the page."""
+
+    def test_the_page_has_one_main_part_a_named_panel_and_the_documents_name_as_its_heading(self):
+        """Document and pin panel are landmarks, and the first heading is the manuscript; the help's headings step down
+        one level at a time."""
+        page = self.view(lang="en")
+        self.assertEqual(page.get_by_role("main").get_attribute("id"), "main")
+        self.assertEqual(page.get_by_role("complementary", name="Pin panel").get_attribute("id"), "right")
+        self.assertEqual(page.get_by_role("heading", level=1).all_text_contents(), ["main.tex"])
+        page.keyboard.press("?")
+        page.wait_for_selector("#help[open]")
+        self.assertEqual(page.locator("#help").get_by_role("heading", level=4).count(), 0)
+        self.assertGreater(page.locator("#help").get_by_role("heading", level=3).count(), 3)
 
     def test_a_pins_badge_says_the_pins_state_and_lines(self):
         """The colour of a badge tells an open pin from one that waits for review; its name says it, with the lines, and

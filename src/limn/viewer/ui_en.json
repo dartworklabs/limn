@@ -2181,5 +2181,7 @@
  "다른 문서 {n}건 보기": "Show {n} in other documents",
  "나를 부른 핀 밖에서 찾기": "Find beyond pins that mention me",
  "찾기 지우기": "Clear find",
+ "핀 패널": "Pin panel",
+ "비교 PDF": "Comparison PDF",
  "찾은 핀: 열린 핀 {open} · 검토 대기 {review} · 완료 {done}": "Pins found: Open {open}, Review {review}, Done {done}"
 }

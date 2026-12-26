@@ -640,13 +640,16 @@ function showDoc(view: KeptView | undefined) {
   resetBuildForDoc(); // if a previous document's request is still in flight, queue after it
   docTitle(false);
 }
-// The tab title: 'Limn · <label> · <document> · 열린 N' (+ ' · 검토 N' once the pin list knows the review count).
+// The tab title: 'Limn · <label> · <document> · 열린 N' (+ ' · 검토 N' once the pin list knows the review count). The page's
+// first heading, which only a screen reader finds, is the document's name.
 function docTitle(review: boolean) {
   if (!META) return;
+  const name = multiDoc() ? META.doc_name || META.main : META.main;
+  if ($('#page-name').textContent !== name) $('#page-name').textContent = name;
   document.title =
     'Limn · ' +
     (META.label ? META.label + ' · ' : '') +
-    (multiDoc() ? META.doc_name || META.main : META.main) +
+    name +
     ' · ' +
     translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
     (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');

@@ -1671,7 +1671,7 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn(sq("placeMore(); if (!sheet.open) showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
-        right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
+        right = HTML[HTML.index('<div id="right"') : HTML.index('<div id="tip"')]
         comp = right[right.index('<div id="composer"') : right.index('<div id="list">')]
         self.assertNotIn('id="btn-save"', comp)
         acts = right.index('<div id="c-actions">')
@@ -2652,8 +2652,12 @@ class HtmlTemplateStructure(unittest.TestCase):
     def test_document_title_prefixes_label(self):
         # with multiple documents, the document name (META.doc_name) is used instead of the main filename — the label prefix stays the same.
         self.assertIn(
+            sq("const name=multiDoc()?META.doc_name||META.main:META.main;"),
+            sq(extract_js_fn("docTitle")),
+        )
+        self.assertIn(
             sq(
-                "document.title='Limn · '+(META.label?META.label+' · ':'')+(multiDoc()?META.doc_name||META.main:META.main)"
+                "document.title='Limn · '+(META.label?META.label+' · ':'')+name"
                 "+' · '+translateTemplate('열린 {n}',{n:review?PIN_LIST_COUNTS.open:PINS.length})"
             ),
             sq(extract_js_fn("docTitle")),

@@ -180,6 +180,7 @@ interface PageElements {
   'outline-reopen': HTMLButtonElement;
   'outline-search': HTMLInputElement;
   'outline-sr': HTMLSpanElement;
+  'page-name': HTMLHeadingElement;
   'page-pop': HTMLDivElement;
   'page-pop-in': HTMLInputElement;
   'page-pop-list': HTMLDivElement;

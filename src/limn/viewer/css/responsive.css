@@ -840,7 +840,7 @@ body:not(.compact) :is(#help,#trash,#more) .ns-grab{display:none}
 body.compact :is(#more,#nav-sheet,#help,#trash){margin:auto auto 0;width:100%;max-width:640px;border-radius:var(--radius-lg) var(--radius-lg) 0 0;
   padding:var(--space-3) max(calc(var(--edge) - 1px),env(safe-area-inset-right)) calc(var(--space-3) + env(safe-area-inset-bottom)) max(calc(var(--edge) - 1px),env(safe-area-inset-left))}
 body.compact :is(#nav-sheet,#more,#help,#trash){padding-top:0}   /* their sticky grab band is the top */
-body.compact :is(#nav-sheet-h,#nav-sheet .ns-h,#ns-page label,#trash-h,#help-h,#help h4,#trash-note,#more-label,#more-info,#more .m-l,#more .more-brand,#help .help-legend,#help .help-steps,#help .help-guide,#help-pins-md){padding-left:var(--space-3)}
+body.compact :is(#nav-sheet-h,#nav-sheet .ns-h,#ns-page label,#trash-h,#help-h,#help h3,#trash-note,#more-label,#more-info,#more .m-l,#more .more-brand,#help .help-legend,#help .help-steps,#help .help-guide,#help-pins-md){padding-left:var(--space-3)}
 /* Help's guide line is its first, right under the sheet's sticky head: 4px clear it, so a mouse's centred 24px hit on [사용 안내서]
    stays out of the head (it reached 2px into it and lost the top 2px). Touch reaches down instead (#help-guide.hit::after). */
 body.compact #help .help-guide{padding-top:var(--space-1)}
