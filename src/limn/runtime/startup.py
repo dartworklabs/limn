@@ -38,7 +38,7 @@ from typing import NamedTuple
 
 from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
-from limn.platform.text import truncate_quote
+from limn.platform.text import name_fault, truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
 from limn.security.access import (
     AUTH_PROVIDERS,
@@ -283,6 +283,21 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
     finally:
         s.close()
     return None
+
+
+# ---------------------------------------------------------------- names
+
+
+def name_refusal(what: str, path: Path) -> StartupRefused | None:
+    """The refusal of a folder or a document whose path no answer can tell (limn.platform.text.name_fault), or None. what
+    says which one it is. Pure."""
+    fault = name_fault(str(path))
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of %s %s, so it cannot be told to the viewer and to agents: %s\n"
+        "Rename it, and start again." % (what, fault, ascii(str(path)))
+    )
 
 
 # ---------------------------------------------------------------- state folder (§Multiple documents)

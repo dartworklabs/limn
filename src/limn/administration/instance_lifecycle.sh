@@ -259,7 +259,7 @@ cmd_add() {
     ((${#docs[@]} == 0)) || docs_str=$(join_semi "${docs[@]}")
     local v
     for v in "$manuscript" "$main" "$label" "$state" "$extra_args" "$docs_str"; do
-        safe_value "$v" || die "contains characters not allowed in a config file (quote/backslash/\$/backtick/newline): $v"
+        safe_value "$v" || die "contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8): $v"
     done
     [[ "$state" == /* ]] || die "--state-dir must be an absolute path: $state"
 

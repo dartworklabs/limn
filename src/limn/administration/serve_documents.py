@@ -14,6 +14,7 @@ from limn.platform.files import executable_in_tree, listed_path, read_below, res
 from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
 from limn.platform.paragraphs import read_paragraphs
+from limn.platform.tex_names import main_name_fault
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -33,7 +34,7 @@ from limn.runtime.documents import (
     kind_has_element_map,
     name_suffix,
 )
-from limn.runtime.startup import APP_NAME, StartupRefused
+from limn.runtime.startup import APP_NAME, StartupRefused, name_refusal
 
 # ---------------------------------------------------------------- document selection (§Multiple documents)
 
@@ -877,10 +878,10 @@ def main_refusal(main: str) -> StartupRefused | None:
     return StartupRefused("%s - %s document is served with --doc <key>=<name>:%s" % (MAIN_TAKES, opened, main))
 
 
-def pick_documents(
+def chosen_documents(
     src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
 ) -> RunDocuments | StartupRefused:
-    """The documents of a command line with manuscript folder src (already resolved), or the refusal, in this order: a
+    """The documents a command line with manuscript folder src (already resolved) names, or the refusal, in this order: a
     missing manuscript folder, --doc together with --main, a bad --doc, an unsupported --main suffix, no unique
     detected main, a missing or dot-named main, or a --main outside the manuscript root folder. The run's main file is
     the first --doc document whose kind builds from source, else the first document's.
@@ -933,6 +934,36 @@ def pick_documents(
             [DocSpec(key=DEFAULT_DOC_KEY, name="본문", kind="typst", src=src, main=main_file)], main_file
         )
     return RunDocuments(None, main_file)
+
+
+def pick_documents(
+    src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
+) -> RunDocuments | StartupRefused:
+    """The documents of a command line with manuscript folder src (already resolved), or the refusal: the one chosen_documents
+    gives, else that of a name no document can be served by - the manuscript folder's or a document's that no answer can
+    tell (startup.name_refusal), or a LaTeX main file's that no build can end with (latex_name_refusal)."""
+    match chosen_documents(src, specs, main, builds):
+        case StartupRefused() as refused:
+            return refused
+        case RunDocuments() as picked:
+            pass
+    other = {doc["key"] for doc in picked.docs or () if doc["kind"] != "tex"}
+    named = [("the manuscript folder", src), *(("document %s" % key, file) for key, file in served_files(picked))]
+    refusals = [name_refusal(what, path) for what, path in named]
+    refusals += [latex_name_refusal(key, file) for key, file in served_files(picked) if key not in other]
+    return next(filter(None, refusals), picked)
+
+
+def latex_name_refusal(key: str, main: Path) -> StartupRefused | None:
+    """The refusal of LaTeX document key whose main file has a name no build can end with (tex_names.main_name_fault), or
+    None. Pure."""
+    fault = main_name_fault(main.name)
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of the main file of document %s %s: %s\nRename it, and start again."
+        % (key, fault, main.name)
+    )
 
 
 def served_files(picked: RunDocuments) -> list[tuple[str, Path]]:

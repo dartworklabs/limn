@@ -112,15 +112,6 @@ def is_list(value: object) -> TypeGuard[list[object]]:
     return isinstance(value, list)
 
 
-def is_utf8(rel: str) -> bool:
-    """Whether the name rel can be written as UTF-8: False for one holding a lone surrogate."""
-    try:
-        rel.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 FORWARD_NAMES_MAX = 8
 
 

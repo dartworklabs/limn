@@ -15,6 +15,7 @@ Wants: TypeAlias = Literal["text", "style", "class", "bst", "bib", "picture", "a
 """What kind of file a command takes; "any" for a command that is not known, such as a manuscript's own."""
 
 NAME_MAX = 255
+MAIN_STEM_MAX = NAME_MAX - len(".synctex(busy)")  # the longest name TeX makes of the main file's is its open SyncTeX
 TEXT_SUFFIXES = (".tex", ".sty", ".cls", ".ltx", ".def", ".cfg", ".clo", ".tikz", ".pgf")
 """The files whose text is searched for names."""
 PICTURE_SUFFIXES = (".pdf", ".png", ".jpg", ".mps", ".jpeg", ".jbig2", ".jb2", ".PDF", ".PNG", ".JPG", ".JPEG", ".eps")
@@ -47,6 +48,19 @@ NeedsTeXFormat DeclareOption ExecuteOptions newif bfseries
 """
 """Commands whose arguments name no file, though a file may bear the same name (\\label{intro})."""
 _WITHOUT_FILES = frozenset(_NO_FILES.split())
+
+
+def main_name_fault(name: str) -> str | None:
+    """What about a main file's name keeps every LaTeX build of it from ending, whatever the file holds, where the build's
+    log does not name the cause; None for nothing. latexmk cannot take a backtick, and TeX writes files beside the main
+    file whose names no file system takes when its own is too long. Any other name TeX does not take, one with a percent
+    or a dollar sign, is told by its log. Pure."""
+    if "`" in name:
+        return "holds a backtick, which latexmk cannot build"
+    size = len(posixpath.splitext(name)[0].encode("utf-8", "surrogateescape"))
+    if size > MAIN_STEM_MAX:
+        return "is %d bytes long without its suffix, and TeX takes one of %d at most" % (size, MAIN_STEM_MAX)
+    return None
 
 
 @dataclass(frozen=True)

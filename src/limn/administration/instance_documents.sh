@@ -745,10 +745,10 @@ cmd_doc_add() {
     validate_doc_specs "$C_MANUSCRIPT" "${specs[@]}"
     local docs_str
     docs_str=$(join_semi "${specs[@]}")
-    safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+    safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
     for e in "${newbuilds[@]+"${newbuilds[@]}"}"; do
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$docs_str" "$C_STATE_DIR" "${e%%=*}" "${e#*=}"
-        safe_value "${e#*=}" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+        safe_value "${e#*=}" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
     done
     C_DOC_BUILDS=$builds_str
     # Every document the instance would serve after this, as its next start sees them (§Document claims).
@@ -845,7 +845,7 @@ cmd_doc_build() {
     else
         [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$key" "$path"
-        safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+        safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
         C_DOC_BUILDS=$(join_semi ${rest:+"$rest"} "$key=$path")
         # Every document the instance would serve with this command, as its next start sees them (§Document claims).
         config_server_args

@@ -29,11 +29,11 @@ from pathlib import Path
 
 from limn.builds import warm
 from limn.builds.contracts import References
-from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs
 from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
-from limn.platform.text import BibliographyText, SyncTeXInputName, manuscript_text, split_lines
+from limn.platform.text import BibliographyText, SyncTeXInputName, is_utf8, manuscript_text, split_lines
 from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import

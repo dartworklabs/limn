@@ -105,6 +105,15 @@ for d in 'x=A;B:main.tex' 'x=코드:a;b.py'; do
     chk "--doc refuses $d (';' separates the documents of DOCS)" \
         "[[ $drc -eq 1 ]] && grep -qF \"cannot contain ';'\" <<< \"\$dout\""
 done
+# A name the server would not start with is refused before the config is written, not by a unit that starts again and again.
+for f in $'a\u2028b.md' $'a\x0cb.md' $'r\xe9sum\xe9.md'; do
+    printf 'x\n' > "$ms/$f" 2> /dev/null || continue # macOS takes no name that is not UTF-8
+    dout=$("$PV" add docs-x --manuscript "$ms" --doc "x=X:$f" --no-start 2>&1)
+    drc=$?
+    chk "--doc refuses a file name with a line end or bytes that are not UTF-8: $(printf %q "$f")" \
+        "[[ $drc -eq 1 ]] && grep -aqF 'line break, or bytes that are not UTF-8' <<< \"\$dout\""
+    rm -f "$ms/$f"
+done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
 
 # A key, and so a --doc, may begin with a dash, and a file name with white space.

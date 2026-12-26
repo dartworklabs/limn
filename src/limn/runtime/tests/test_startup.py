@@ -57,7 +57,7 @@ from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
 from helpers_folder_names import another_name
-from helpers_odd_names import is_text, odd_names
+from helpers_odd_names import LINE_ENDS, is_text, odd_names
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -472,6 +472,57 @@ class Documents(unittest.TestCase):
                 kept = slug[:-9]
                 self.assertTrue(kept == name or name.startswith(kept) and len(name.encode()) > 246, slug)
                 (self.ms / slug).mkdir()
+
+    def test_a_name_no_answer_can_tell_is_refused_and_any_other_is_not(self):
+        """The refusal is one line that names the document, the reason and the name, all of it printable; the name is
+        refused just when a JSON answer or a line of pins.md would lose it."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                got = startup.name_refusal("document m", Path("/m") / (name + ".tex"))
+                ended = [end for end in LINE_ENDS if end in name]
+                if is_text(name) and not ended:
+                    self.assertIsNone(got)
+                    continue
+                self.assertTrue(got.message.startswith("limn serve: the name of document m "), got.message)
+                self.assertEqual(got.message.count("\n"), 1)
+                self.assertTrue(got.message.isascii())
+                self.assertIn("line break" if is_text(name) else "not valid UTF-8", got.message)
+
+    def test_a_run_is_refused_for_such_a_name_before_it_makes_a_state_folder(self):
+        """A Latin-1 name of one document ended the whole run in a traceback; a line break in one gave agents another
+        name. The manuscript folder's own name is judged too."""
+        folder = self.ms / "one\u2028two"
+        folder.mkdir()
+        (folder / "main.tex").write_text(TEX, encoding="utf-8")
+        got = startup_documents.pick_documents(folder, [], None)
+        self.assertRegex(got.message, "the manuscript folder holds a line break .U.2028.")
+        for name, why in ((os.fsdecode(b"r\xe9sum\xe9.md"), "not valid UTF-8"), ("a\nb.md", "line break")):
+            try:
+                (self.ms / name).write_text("x\n", encoding="utf-8")
+            except OSError:
+                self.skipTest("this disk takes no such name")
+            got = startup_documents.pick_documents(self.ms, ["ok=Ok:main.tex", "m=Notes:" + name], None)
+            self.assertRegex(got.message, "the name of document m .*" + why)
+
+    def test_a_latex_main_no_build_can_end_with_is_refused_by_name(self):
+        """latexmk cannot take a backtick, and TeX leaves no SyncTeX beside a main file whose name is too long, which the
+        build's log put down to a switch. The longest name TeX takes is served, and so is a text document of any."""
+        for stem, why in (
+            ("a`b", "holds a backtick"),
+            ("a" * 242, "is 242 bytes long without its suffix"),
+            ("가" * 81, "is 243 bytes long without its suffix"),
+            ("a" * 241, None),
+        ):
+            with self.subTest(stem=stem[:4]):
+                for suffix in (".tex", ".txt"):
+                    (self.ms / (stem + suffix)).write_text(TEX, encoding="utf-8")
+                got = startup_documents.pick_documents(self.ms, [], stem + ".tex")
+                if why is None:
+                    self.assertEqual(got, RunDocuments(None, self.ms / (stem + ".tex")))
+                else:
+                    self.assertRegex(got.message, "the main file of document main " + why)
+                text = startup_documents.pick_documents(self.ms, ["t=T:%s.txt" % stem], None)
+                self.assertIsInstance(text, RunDocuments)
 
     def test_tighten_only_group_or_world_writable_people_json(self):
         """0666 becomes 0600; 0644 and a missing file are left alone."""
