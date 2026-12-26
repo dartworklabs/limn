@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.8.6 — 2026-12-27
+
+Japanese and Chinese manuscripts:
+
+- A drag gives the lines of its words when the page and the file part the words
+  differently. The words are laid on the lines by their letters.
+- The quote of a pin is spaced as the manuscript is, and a pin finds its text again
+  by its letters.
+- A manuscript of before UTF-8 (Shift_JIS, EUC-JP, GB 18030, Big5) is read in its own
+  encoding. One that writes a letter and its mark apart (か and ゛ for が) is read as if
+  they stood in one.
+- Documents of jsarticle and jsbook in 12pt: every place was sought a row lower.
+- An abstract that `\maketitle` prints is answered by its own lines.
+- Search finds a phrase past the space that TeX sets beside a Latin word, and one
+  that goes over the end of a line.
+- The outline shows the chapter numbers of a Chinese book.
+
+Formulas, tables, algorithms and pictures:
+
+- A drag on a row of an `align` that stands at the end of its page, on a macro inside
+  a formula, or on a label of a TikZ picture gives that row's own lines. Of 2,417 drags
+  on made documents 94 gave a wrong line without a warning, and 31 still do.
+- A mark is drawn only where the build recorded the pin's own lines, not where the
+  nearest other line stands. Where nothing is recorded, the rectangle that was dragged
+  is drawn.
+- A pick on a page with a long `align` took 7 to 11 seconds and takes under one.
+
+Slides (beamer):
+
+- A pin is marked where its lines print, on every overlay of its frame. After a rebuild
+  the mark used to go to the foot of another slide, or away. In 46 public decks the
+  mark held the dragged place for 212 of 1,412 drags, and does for 1,144.
+- The title of a slide is told from the section that is named alike, and no line of the
+  `.vrb` file that beamer leaves is given.
+- A comparison says when words changed inside a command with slides (`\only<2>{…}`) or
+  in the title of a slide or block, which it cannot mark.
+- The marks of 100 pins in a deck come in half the time.
+
+Fixed:
+
+- The lines of a selection that a lost connection left unread are read again by
+  themselves. They stayed `…` under a banner until the next press.
+- A drag in a document whose file has become shorter since the build no longer ends in
+  an error.
+- A drag over text that is read with `\input` in the middle of a sentence gives the line
+  of that sentence too.
+- [View changes] of a pin finds the pin's own change in a manuscript of before UTF-8.
+  It went by the line number alone.
+- `pins.md` is written faster for many pins.
+
+Development:
+
+- No type error is recorded any more, and none is allowed.
+- A function has at most thirty branches, and the check holds every one to it.
+- Tests that failed now and then no longer depend on a free port, on the clock or on
+  how busy the machine is.
+
+The agent contract (`pins.md`, the HTTP API) is unchanged.
+
 ## 0.8.5 — 2026-12-27
 
 New:
