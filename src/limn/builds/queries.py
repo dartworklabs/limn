@@ -152,14 +152,18 @@ def select_element(fmap: FigureMap | None, page_no: int, frac: Frac) -> ElementS
     )
 
 
-def element_follower(fmap: FigureMap | None) -> ElementFollower | None:
-    """Bind one published map privately; queries return only the completed element position."""
+def element_follower(fmap: FigureMap | None, pages: int | None = None) -> ElementFollower | None:
+    """Bind one published map privately; queries return only the completed element position. pages is how many pages the
+    build has (None: not asked). A map can name a page its PDF does not have: an element there is nowhere on screen, so
+    it is lost, like one the map does not name."""
     if fmap is None:
         return None
 
     def follow(identifier: str, page: int, frac: Frac) -> ElementPosition:
         """Follow one stored element without exposing the map or reading any source file."""
         got = follow_element(fmap, identifier, page, frac)
+        if pages is not None and got.page is not None and got.page > pages:
+            return ElementPosition(None, None, "lost")
         return ElementPosition(got.page, got.frac, got.sync)
 
     return follow
@@ -529,8 +533,11 @@ class BuildQueries:
         """Snapshot one current map privately, or no lookup for a non-figure/invalid build."""
         if not doc.has_element_map:
             return None
-        fmap = self.maps().get(doc, artifacts.cur_pages(doc).name)
-        return element_follower(fmap if isinstance(fmap, FigureMap) else None)
+        pages = artifacts.cur_pages(doc)
+        fmap = self.maps().get(doc, pages.name)
+        if not isinstance(fmap, FigureMap):
+            return None
+        return element_follower(fmap, self.pages().pages(doc, pages).count)
 
     def history_files(self, doc: Doc) -> tuple[Path, ...] | None:
         """The files whose Git history is document doc's changes, chosen by what the document can do; None for a LaTeX

@@ -564,7 +564,7 @@ LaTeX·Typst·HWP·Word·Markdown·텍스트·그림 스크립트의 줄 핀에 
 | --- | --- | --- |
 | 핀의 쪽과 같은 쪽, 찍은 때와 같은 영역(네 값 모두 차이 `1e-4` 이하) | `ok` | `mark`, `mark_page` |
 | 다른 영역이나 다른 쪽 | `moved` | `mark`, `mark_page`(새 자리) |
-| 지도에 그 id가 없다 | `lost` | 없음 |
+| 지도에 그 id가 없다. 또는 지도가 그 요소를 PDF에 없는 쪽(쪽 수보다 큰 `page`)에 적었다 | `lost` | 없음 |
 
 찍은 때의 영역은 `el.frac`, 곧 찍을 때 그 요소의 영역이다. `el.frac` 없이 저장된 핀은 핀의 `frac`과 비교한다. 둘 다 없거나 유한수 넷이 아니면 쪽 밖의 영역(`NO_FRAC`, 원점이 쪽 밖인 `(-1, -1, 0, 0)`)과 비교한다. 어떤 요소의 영역도 그 값에서 `1e-4` 안에 들 수 없으므로, 요소를 찾아도 이런 핀은 `ok`가 되지 않고 `moved`다. 지도를 읽지 못하면(지도가 없거나 검사를 어겼거나 문서가 그림 문서가 아니면) 세 필드가 모두 없다. 계산은 순수 함수 [`pins/listing/projection.py`](../../src/limn/pins/listing/projection.py)의 `element_marks`이고 `follow_element`([`builds/figure_map.py`](../../src/limn/builds/figure_map.py))를 부른다. 지도는 조립 지점이 문서마다 한 번 넘긴다.
 
