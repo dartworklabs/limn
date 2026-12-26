@@ -372,7 +372,7 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
     state, tools, log = fake_account
     targets = {"paper": os.getpid(), "review": 456}
     people = state / "people.json"
-    monkeypatch.setattr(viewer, "running_fleet", lambda: targets)
+    monkeypatch.setattr(viewer, "running_fleet", lambda **_options: targets)
     monkeypatch.setattr(viewer, "systemctl", lambda *args: "enabled")
     monkeypatch.setattr(viewer, "release_commit", lambda *args: "a" * 40)
     monkeypatch.setattr(viewer, "reload_units", lambda: None)
