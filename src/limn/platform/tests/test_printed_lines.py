@@ -423,6 +423,25 @@ def test_a_short_entry_of_the_contents_is_told_its_heading_whatever_the_class_ca
     ]
 
 
+@pytest.mark.parametrize("label", ["제 3 장", "제3장"])
+def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_right_behind_the_label(label):
+    """A thesis class leaves no space between the two, so the page has 장본론 for a word. A heading that itself begins with such
+    a syllable is found whole."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{본론}",
+        "\\chapter{장비}",
+        "\\chapter{비교}",
+        "\\end{document}",
+    ]
+    rows = [(2, 1, label + "본론 2"), (2, 2, label + " 장비 7"), (2, 3, label + "없음 8")]
+    told = _rows_told(rows, source)
+    assert told == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 2), strict=True)
+    ]
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]

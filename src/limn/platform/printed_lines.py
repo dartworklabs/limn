@@ -9,8 +9,9 @@ Nothing is guessed: a word whose place cannot be told is answered with every lin
 head or foot, which TeX sets while it reads something else, with none.
 """
 
+import re
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain, islice, pairwise
 from pathlib import PurePath
@@ -248,6 +249,10 @@ def _read_paragraphs(
                 yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
+# What counts a heading in Korean (장, 절, 부 ...) and the heading behind it, by where in an entry the two stand.
+_GLUED_RE = {0: re.compile(r"(제\d+[가-힣])([가-힣].*)"), 2: re.compile(r"([가-힣])([가-힣].*)")}
+
+
 def _label(runs: Sequence[str]) -> int:
     """How many of the runs an entry of a list begins with are what the class calls its heading: Chapter 3, Appendix C,
     제3장, 제 3 장. None where it begins with the number, or with a word that no number follows."""
@@ -259,6 +264,16 @@ def _label(runs: Sequence[str]) -> int:
     if first.isdigit() or not (second.isascii() and is_number(second)):
         return 0
     return 3 if len(runs) > 2 and len(runs[2]) == 1 and not runs[2].isascii() else 2
+
+
+def _parted(runs: Sequence[str], known: Collection[str]) -> list[str]:
+    """The runs of an entry of a list, with a Korean label parted from a heading that the class prints right behind it (제 2
+    장본론, 제2장본론), unless one of the headings (known) holds the two as one."""
+    for at in (0, 2):
+        glued = None if len(runs) <= at or runs[at] in known else _GLUED_RE[at].fullmatch(runs[at])
+        if glued and (not at or (runs[0] == "제" and is_number(runs[1]))):
+            return [*runs[:at], *glued.groups(), *runs[at + 1 :]]
+    return list(runs)
 
 
 def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnother]) -> Iterator[tuple[int, WordLines]]:
@@ -275,6 +290,7 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         by = order.named(order.lists.get(PurePath(bounds.record.names[number]).suffix, ()))
         entries = [sorted(lines[line]) for line in sorted(lines)]
         runs = [[run for index in entry for run in runs_in(folded(words[index].text))] for entry in entries]
+        runs = [_parted(run, order.listed.where) for run in runs]
         pairs = [
             [(atom, weight_of(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry
         ]
