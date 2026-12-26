@@ -465,16 +465,32 @@ def _compile(
     lost_synctex = before[D.main.stem + ".synctex.gz"] is None
     rerun = ["-g"] if digest_now is None or changed_reads or came or lost_synctex else []
     began = run_mark(D)
+
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
-    rc, out, timed_out = run_logged(
-        ["latexmk", *args, *rerun, D.main.name],
-        D.out,
-        cfg.timeout,
-        env=latexmk_env(D),
-        stdin=subprocess.DEVNULL,
-        give_up=waiting,
-    )
+    def latexmk(*force_rules: str) -> tuple[int | None, str, bool]:
+        """Run latexmk on the copy: its exit code, what it printed, and whether it ran out of time."""
+        return run_logged(
+            ["latexmk", *args, *force_rules, D.main.name],
+            D.out,
+            cfg.timeout,
+            env=latexmk_env(D),
+            stdin=subprocess.DEVNULL,
+            give_up=waiting,
+        )
+
+    def vouches(printed: str, rc: int | None, timed_out: bool, pdf_now: tuple[int, int, int] | None) -> bool:
+        """What latexmk printed vouches for the PDF that was in the copy before the run (warm.vouched)."""
+        return warm.vouched(
+            printed, D.main.stem, bool(keep), rc, timed_out, before[D.main.stem + ".pdf"], pdf_now, is_file_in(D.out)
+        )
+
+    rc, out, timed_out = latexmk(*rerun)
+    # A latexmk that compiled nothing and does not say of what in words known here (4.67 names no target at all) is asked
+    # to compile: then the PDF is this run's or there is none.
+    idle = bool(keep) and not rerun and rc == 0 and not timed_out and not warm.ran_a_rule(out)
+    if idle and not waiting.ended and not vouches(out, rc, timed_out, _signature_below(D, D.main.stem + ".pdf")):
+        rc, out, timed_out = latexmk("-g")
     if waiting.ended:
         return _MadeWay()
     with contextlib.suppress(OSError):
@@ -507,16 +523,7 @@ def _compile(
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
     # proves nothing: this run must have left the PDF untouched, and latexmk's target must be exactly <main>.pdf
     # (warm.vouched; an $out_dir or -jobname names another).
-    settled = warm.vouched(
-        out,
-        D.main.stem,
-        bool(keep),
-        rc,
-        timed_out,
-        before[pdf.name],
-        outputs.signatures.get(pdf.name),
-        is_file_in(D.out),
-    )
+    settled = vouches(out, rc, timed_out, outputs.signatures.get(pdf.name))
 
     def current(f: Path) -> bool:
         """f is a plain file this run wrote, or one that latexmk vouched for (settled)."""

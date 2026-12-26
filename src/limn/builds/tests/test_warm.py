@@ -109,11 +109,13 @@ class WarmDoc:
 # (none when LIMN_TEST_RECORDER=off), and $LIMN_TEST_FDB as its .fdb_latexmk and $LIMN_TEST_BLG as a .blg when set;
 # LIMN_TEST_LATEXMK=nopdf writes nothing and fails. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
 # is a link to that one afterwards, and with $LIMN_TEST_LINKED that output is a link into $LIMN_TEST_FOLDER_OF_LINKED.
+# With $LIMN_TEST_IDLE a warm run without -g compiles nothing and prints that.
 FAKE_LATEXMK = """#!/bin/sh
-for a; do main=$a; done
+for a; do [ "$a" = -g ] && forced=1; main=$a; done
 stem=${main%.tex}
 if [ -f "$stem.aux" ]; then echo warm >> "$LIMN_TEST_CALLS"; else echo cold >> "$LIMN_TEST_CALLS"; fi
 [ "$LIMN_TEST_LATEXMK" = nopdf ] && exit 12
+if [ -n "$LIMN_TEST_IDLE" ] && [ -z "$forced" ] && [ -f "$stem.aux" ]; then echo "$LIMN_TEST_IDLE"; exit 0; fi
 cp "$main" "$stem.pdf"
 printf 'synctex' > "$stem.synctex.gz"
 : > "$stem.log"
@@ -157,6 +159,7 @@ def stand_ins(case: unittest.TestCase, root: Path) -> Path:
             "LIMN_TEST_BLG": "",
             "LIMN_TEST_FOLDER": "",
             "LIMN_TEST_LINKED": "",
+            "LIMN_TEST_IDLE": "",
         },
     )
     env.start()
@@ -240,6 +243,8 @@ class KeptPaths(unittest.TestCase):
             with self.subTest(found):
                 self.assertFalse(warm.main_targets(found, "main", steps))
         self.assertTrue(warm.main_targets("main.pdf", "main", NO_FILES))
+        self.assertTrue(warm.main_targets("main.pdf, main.synctex.gz", "main", NO_FILES), "latexmk 4.90")
+        self.assertFalse(warm.main_targets("build/main.pdf, build/main.synctex.gz", "main", NO_FILES))
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", NO_FILES), "no main.xdv: not a step")
         jobname = {"main.xdv", "main.xdv main.pdf"}.__contains__
         self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", jobname), "one file of that whole name")
@@ -743,6 +748,23 @@ class Warm(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
         self.assertEqual(self.page_dirs(), [])
 
+    def test_a_run_that_compiled_nothing_ends_in_pages_with_every_latexmk(self):
+        """A rebuild that only changes the dpi: latexmk 4.87 and 4.90 vouch for the PDF in the copy, each in its own words.
+        4.67 (Ubuntu 20.04) names no target, and words nobody knows yet name none either: latexmk is then asked to
+        compile, and the build ends well too."""
+        self.assertIsInstance(self.tracked(), BuildOk)
+        for dpi, targets, runs in (
+            (80, "main.pdf", 1),
+            (90, "main.pdf, main.synctex.gz", 1),
+            (100, "", 2),
+            (110, "main.pdf and more", 2),
+        ):
+            with self.subTest(targets):
+                self.calls.unlink()
+                said = f"Latexmk: All targets ({targets}) are up-to-date"
+                self.assertIsInstance(self.tracked(dpi=dpi, LIMN_TEST_IDLE=said), BuildOk)
+                self.assertEqual(self.latexmk_runs(), ["warm"] * runs)
+
     def test_a_run_folder_that_became_a_link_gives_no_output_and_loses_no_file(self):
         """What latexmk left is taken from the build copy alone: a latexmkrc that puts a link to another folder in the
         place of the one latexmk ran in gets neither that folder's files published nor any of them removed."""
@@ -1114,28 +1136,6 @@ ENGINE_DOC = r"""\documentclass{article}
 """
 
 
-class WarmWithLatexmk(unittest.TestCase):
-    """The real latexmk on a small manuscript: one pdflatex run per edit, labels that follow a rename, a committed PDF
-    that never stands in for the build's, a failure the next build recovers from, and the cases where what latexmk left
-    in the copy must not stand for a build (a recorder switched off, a shipped .fls, an $out_dir)."""
-
-    def setUp(self):
-        """A manuscript with main.tex in 1st/ (and a committed main.pdf there), and its document."""
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.state = root / "state"
-        src = root / "ms"
-        (src / "1st").mkdir(parents=True)
-        self.main = src / "1st" / "main.tex"
-        self.main.write_text(TEX_DOC, encoding="utf-8")
-        (src / "1st" / "main.pdf").write_bytes(b"%PDF-1.4 COMMITTED, not the build's\n")
-        self.D = WarmDoc(src=src, main=self.main, dir=self.state / "docs" / "ms")
-        self.D.dir.mkdir(parents=True)
-
-    def tracked(self, dpi: int = 50):
-        """One tracked real build at dpi."""
-        cfg = document_store.BuildConfig(state=self.state, dpi=dpi, timeout=120)
 # How latexmk 4.67 (Ubuntu 20.04; 4.70 of Debian 11 alike) reads its rc files: it imports no abs_path, and puts the file of
 # LATEXMKRCSYS last in the list of system files. Prints $pdf_mode, and "again" when that file is read a second time.
 OLD_LATEXMK = r"""
@@ -1174,6 +1174,28 @@ def test_limns_rc_reads_the_manuscripts_rc_with_an_older_latexmk(tmp_path):
     assert (ran.stdout, ran.returncode) == ("5", 0), ran.stderr
 
 
+class WarmWithLatexmk(unittest.TestCase):
+    """The real latexmk on a small manuscript: one pdflatex run per edit, labels that follow a rename, a committed PDF
+    that never stands in for the build's, a failure the next build recovers from, and the cases where what latexmk left
+    in the copy must not stand for a build (a recorder switched off, a shipped .fls, an $out_dir)."""
+
+    def setUp(self):
+        """A manuscript with main.tex in 1st/ (and a committed main.pdf there), and its document."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.state = root / "state"
+        src = root / "ms"
+        (src / "1st").mkdir(parents=True)
+        self.main = src / "1st" / "main.tex"
+        self.main.write_text(TEX_DOC, encoding="utf-8")
+        (src / "1st" / "main.pdf").write_bytes(b"%PDF-1.4 COMMITTED, not the build's\n")
+        self.D = WarmDoc(src=src, main=self.main, dir=self.state / "docs" / "ms")
+        self.D.dir.mkdir(parents=True)
+
+    def tracked(self, dpi: int = 50):
+        """One tracked real build at dpi."""
+        cfg = document_store.BuildConfig(state=self.state, dpi=dpi, timeout=120)
         return build_run.run_tracked(
             self.D, self.state, lambda: latex_build.compile_tex(self.D, cfg, None), "t0", build_failure_log
         )

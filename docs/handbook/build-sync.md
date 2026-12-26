@@ -288,7 +288,9 @@ latexmk가 아무것도 컴파일하지 않아도 빌드가 남은 파일로 쪽
 
 1. 부산물을 남긴 사본이고, latexmk가 종료 코드 0으로 끝났고, 시간 초과가 아니다.
 2. 이번 실행이 PDF를 쓰지 않았다. 실행 전에 있던 PDF의 (mtime_ns, 크기, inode)가 그대로다.
-3. latexmk 출력의 마지막 `Latexmk: All targets (X) are up-to-date` 줄의 `X` 가 `<main>.pdf` 이거나, 그것과 그리로 가는 중간 파일(`<main>.xdv`·`<main>.dvi`·`<main>.ps`)뿐이다(`warm.main_targets`). XeLaTeX 길은 `main.xdv main.pdf` 를 적는다. 길마다 적는 목록(`main.pdf`, `main.xdv main.pdf`, `main.dvi main.pdf`, `main.dvi main.ps main.pdf`)과 정확히 같아야 한다. 줄은 이름을 따옴표로 감싸지 않으므로, 중간 파일이 있는 목록이면 그 파일이 폴더에 있어야 하고 `X` 전체가 한 파일의 이름이 아니어야 한다. `-jobname` 이 `main.xdv main` 이면 PDF 하나를 같은 줄로 적기 때문이다.
+3. latexmk 출력의 마지막 `Latexmk: All targets (X) are up-to-date` 줄의 `X` 가 `<main>.pdf` 이거나, 그것과 그리로 가는 중간 파일(`<main>.xdv`·`<main>.dvi`·`<main>.ps`)뿐이다(`warm.main_targets`). XeLaTeX 길은 `main.xdv main.pdf` 를 적는다. 길마다 적는 목록(`main.pdf`, `main.xdv main.pdf`, `main.dvi main.pdf`, `main.dvi main.ps main.pdf`)과 정확히 같아야 한다. 줄은 이름을 따옴표로 감싸지 않으므로, 중간 파일이 있는 목록이면 그 파일이 폴더에 있어야 하고 `X` 전체가 한 파일의 이름이 아니어야 한다. `-jobname` 이 `main.xdv main` 이면 PDF 하나를 같은 줄로 적기 때문이다. latexmk 4.90은 넘겨주는 파일을 `main.pdf, main.synctex.gz` 로 적으며 이것도 받는다.
+
+아무 규칙도 돌리지 않은 실행의 줄이 이 가운데 어느 것도 아니면(latexmk 4.67은 `X` 를 비운다) `-g` 로 한 번 더 돌린다. 그러면 PDF는 이번 실행이 쓴 것이거나 없다.
 
 latexmk 4.87은 오류 없이 끝난 모든 실행 뒤에 이 줄을 찍는다. 컴파일한 실행도 그렇다. 그래서 줄만으로는 아무것도 증명하지 않고, 2가 있어야 한다. 원고 rc 의 `$out_dir`·`$aux_dir`·`$jobname` 은 `-e` 코드가 비우므로 그 빌드는 그대로 된다. 3은 그 코드를 지나 출력을 옮기는 설정을 잡는다. 원고 rc 가 `@ARGV` 끝에 붙인 `-outdir`·`-jobname` 스위치, 원고에 rc 가 없을 때 기계·사용자 rc 의 `$out_dir` 이 그렇다. 이런 설정이면 latexmk의 대상이 다른 이름이고, 사본의 `<main>.pdf` 는 latexmk가 만든 PDF가 아니다. 이때 빌드는 `no_pdf` 로 실패하고 화면은 이전 쪽 그대로다. 기계·사용자 rc 가 `$aux_dir` 만 둔 설정은 대상이 여전히 `<main>.pdf` 라 3이 잡지 못한다. 그래도 안전하다. 그 폴더는 원고에 없으므로 사본 복사(`rsync --delete`)가 빌드마다 지우고, 그 안의 `.fdb_latexmk` 가 사라진 latexmk는 매번 PDF를 다시 쓴다. 그러면 2가 맞지 않는다.
 
