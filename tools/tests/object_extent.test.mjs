@@ -151,6 +151,15 @@ test('a number on the left belongs to the equation behind it', () => {
   assert.ok(blank.left <= 90 && blank.right >= 235, JSON.stringify(blank));
 });
 
+test('an equation numbered only in its parts is all of them', () => {
+  const page = new Page().body(100);
+  page.text('a = b', 200, 170).text('(1a)', 508, 170).text('c = d', 200, 190).text('(1b)', 508, 190).body(230);
+  const { area, marked, blank } = page.extent('equation', '1');
+  near(area, [200, 163, 528, 193]);
+  assert.equal(marked.length, 2);
+  assert.ok(blank.left >= 220 && blank.right <= 512, JSON.stringify(blank));
+});
+
 test('a title centred under its label belongs to the caption', () => {
   const page = new Page().body(100).text('TABLE I', 282, 160, 318, 8);
   page.text('THE ORDER OF THE TESTS AND THE MEAN ERRORS OF ALL THE MODELS', 170, 170, 430, 8);

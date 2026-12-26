@@ -679,6 +679,20 @@ function equationExtent(
   };
 }
 
+/** The lines of all the parts of an equation that is numbered only in parts. */
+function partsExtent(extents: readonly ObjectExtent[]): ObjectExtent {
+  const marked = extents.flatMap((extent) => extent.marked);
+  const areas = extents.flatMap((extent) => extent.area ?? []);
+  const blanks = extents.flatMap((extent) => extent.blank ?? []);
+  const left = Math.max(...blanks.map((blank) => blank.left)),
+    right = Math.min(...blanks.map((blank) => blank.right));
+  return {
+    area: areas.length ? areaAround([...areas, ...marked]) : null,
+    marked,
+    blank: blanks.length === extents.length && left < right ? { left, right } : null,
+  };
+}
+
 /** Where the object of a target stands on its page. Pure. */
 function objectExtent(
   rows: readonly PageRow[],
@@ -688,6 +702,10 @@ function objectExtent(
   width: number,
   height: number,
 ): ObjectExtent {
+  if (target.parts) {
+    const parts = targets.filter((other) => !other.parts && target.parts?.includes(other.row));
+    return partsExtent(parts.map((part) => equationExtent(rows, grid, targets, part, width, height)));
+  }
   return target.kind === 'equation'
     ? equationExtent(rows, grid, targets, target, width, height)
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);

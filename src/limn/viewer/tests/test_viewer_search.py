@@ -156,7 +156,7 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
     (title, page) - pointing at the top of its page (1-based) - or (title, page, top), top being the destination's top
     edge in points from the page's bottom (XYZ at x 72), or None for the whole page (Fit). drawings holds the operators
     that draw on a page besides its text, by page number, and links each page's own internal links by page number, as
-    (rectangle, page, x, y) of where they lead."""
+    (rectangle, page, x, y) of where they lead, with the destination's name as a fifth item where it has one."""
     chars = sorted({c for page in pages for line in page for font, text in line[2] if font == "F2" for c in text})
     cid = {c: i + 1 for i, c in enumerate(chars)}
 
@@ -194,6 +194,14 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
     catalog = "<< /Type /Catalog /Pages 2 0 R%s >>" % (" /Outlines %d 0 R" % root if entries else "")
     if references:
         catalog = catalog[:-2] + " /Names << /Dests << /Names [(cite.sample) [10 0 R /XYZ 72 410 null]] >> >> >>"
+    places = {
+        (link[4] if len(link) > 4 else ""): "[%d 0 R /XYZ %d %d null]" % (6 + 2 * link[1], *link[2:4])
+        for page in (links or {}).values()
+        for link in page
+    }
+    named = " ".join("(%s) %s" % (name, places[name]) for name in sorted(places) if name)
+    if named:
+        catalog = catalog[:-2] + " /Names << /Dests << /Names [%s] >> >> >>" % named
     objs = [
         catalog.encode(),
         ("<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, n)).encode(),
@@ -234,8 +242,9 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
             objs[-1] = objs[-1][:-2] + annotations
         elif links and links.get(i + 1):
             annotations = " ".join(
-                "<< /Subtype /Link /Rect [%s] /Dest [%d 0 R /XYZ %d %d null] >>" % (rect, 6 + 2 * at, x, y)
-                for rect, at, x, y in links[i + 1]
+                "<< /Subtype /Link /Rect [%s] /Dest %s >>"
+                % (rect, "(%s)" % name[0] if name else "[%d 0 R /XYZ %d %d null]" % (6 + 2 * at, x, y))
+                for rect, at, x, y, *name in links[i + 1]
             )
             objs[-1] = objs[-1][:-2] + (" /Annots [%s] >>" % annotations).encode("ascii")
         objs.append(stream(body.encode("ascii")))

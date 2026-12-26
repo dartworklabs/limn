@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chooseTarget, nameTargets, targetsOn } from '../../src/limn/viewer/js/pdf/rules-caption.ts';
-import { destinationKind, destinationTarget } from '../../src/limn/viewer/js/pdf/rules-destination.ts';
-import { mentionsIn } from '../../src/limn/viewer/js/pdf/rules-mention.ts';
+import { destinationKind, destinationTarget, isOtherObject } from '../../src/limn/viewer/js/pdf/rules-destination.ts';
+import { bareLabels, mentionsIn } from '../../src/limn/viewer/js/pdf/rules-mention.ts';
 
 /** What a text names, each as "kind label|label" with the words it takes. */
 function named(printed) {
@@ -298,6 +298,31 @@ test('what the other column prints at the same height does not hide a caption', 
     targets([...side(60, 290, [4, 5, 6, 7, 8]), ...captions, ...side(310, 540, [4, 5, 6, 7, 8]), ...numbers]),
     ['figure 1', 'figure 2', 'equation 6', 'equation 7'],
   );
+});
+
+test('an equation that prints only the numbers of its parts is known by its own number', () => {
+  const line = (number, base) => [row('a = b', 200, base, 240), row('(' + number + ')', 505, base, 528)];
+  const page = (...numbers) => [...body(60, 3), ...numbers.flatMap((number, at) => line(number, 200 + 20 * at))];
+  assert.deepEqual(targets(page('4a', '4b', '4c')), ['equation 4a', 'equation 4', 'equation 4b', 'equation 4c']);
+  assert.deepEqual(targets(page('4', '4a', '4b')), ['equation 4', 'equation 4a', 'equation 4b']);
+  assert.deepEqual(targets(page('4a')), ['equation 4a'], 'one part may be a variant of another equation');
+  const found = (...pages) =>
+    chooseTarget(nameTargets(pages.flatMap((numbers) => targetsOn(page(...numbers), 600))), 'equation', ['4']);
+  assert.deepEqual(found(['4a', '4b'], ['4c', '4d']).parts, [4, 6], 'it is named where it begins');
+  assert.equal(found(['4a', '4b'], ['4']).parts, undefined, 'a number of its own comes first');
+});
+
+test('a destination named after another counter is no figure, whatever is printed beside the link', () => {
+  for (const name of ['cite.smith2019', 'section.2', 'theorem.4', 'cite.0@key']) assert.ok(isOtherObject(name), name);
+  for (const name of ['figure.2', 'equation.2.4', 'fig:flow', '_Ref123', 'G1.1', undefined])
+    assert.ok(!isOtherObject(name), String(name));
+});
+
+test('the words of a link are a number with or without its kind', () => {
+  const cases = { '(6)': ['6'], 6: ['6'], '2b': ['2b', '2'], iv: ['iv'], 'fig. 3a': ['3a', '3'], '(a.1),': ['a.1'] };
+  for (const [text, labels] of Object.entries(cases)) assert.deepEqual(bareLabels(text), labels, text);
+  for (const text of ['', 'the model', 'section 2 and 3', '6 of them', 'smith 2019'])
+    assert.equal(bareLabels(text), null);
 });
 
 test('a name leads to its only caption, a sure one before a doubtful one, and nowhere when two fit', () => {

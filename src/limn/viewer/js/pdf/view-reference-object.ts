@@ -87,7 +87,7 @@ function findObject(
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
   const target =
-    targets.find((known) => known.row === row) ??
+    targets.find((known) => known.row === row && (meant.labels?.includes(known.label) ?? true)) ??
     destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];

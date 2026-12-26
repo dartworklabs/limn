@@ -12529,7 +12529,7 @@ function replayPassage(pin, page, frac, quote) {
 }
 const inkByPage = new WeakMap();
 function pageInk(number) {
-  const page = measuredPage(number);
+  const page = measuredPage$1(number);
   if (!page) return [];
   const existing = inkByPage.get(page);
   if (existing) return existing;
@@ -12542,7 +12542,7 @@ function pageInk(number) {
   return lines;
 }
 
-function measuredPage(number) {
+function measuredPage$1(number) {
   const doc = VECTOR_PDF.doc;
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
   if (page) return page;
@@ -12665,7 +12665,7 @@ function pinQuotePieces(pin) {
     if (pin.quote === '' && (region || pin.scope === 'para' || pin.scope === 'raw' || pin.scope?.startsWith('env')))
       return [placement];
     if (pin.quote && (region || isTextSelection(pin) || pin.scope?.startsWith('env'))) {
-      const page = measuredPage(pin.page);
+      const page = measuredPage$1(pin.page);
       const passage = page && replayPassage(pin, page, pin.frac, pin.quote);
       if (passage) return passage.pieces.map((frac) => ({ page: pin.page, frac }));
     }
@@ -12675,7 +12675,7 @@ function pinQuotePieces(pin) {
   if (!buildsFromSource(META.kind) || !isTextSelection(pin)) return null;
   const number = boxes[0]?.page;
   if (!number || !boxes.every((piece) => piece.page === number)) return null;
-  const page = measuredPage(number);
+  const page = measuredPage$1(number);
   return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 
@@ -13003,6 +13003,24 @@ function readNumber(text, end, length, open, korean) {
   return { to, number: end - length, labels };
 }
 
+const BARE = new RegExp(
+  '^[ ,;(\\[]*(?:' +
+    KIND_WORDS +
+    SPACE +
+    '?)?\\(?(?:(?<number>' +
+    NUMBER +
+    ')(?<part>[a-z])?|(?<roman>' +
+    ROMAN +
+    '))[ .,;:)\\]]*$',
+  'u',
+);
+function bareLabels(text) {
+  const found = BARE.exec(text)?.groups;
+  if (!found) return null;
+  const label = labelOf(found.number || found.roman);
+  return found.part ? [label + found.part, label] : [label];
+}
+
 
 
 const OPENING = '<[(【〈《「『{';
@@ -13299,11 +13317,33 @@ function targetsOn(rows, pageWidth) {
     ),
   );
   const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
+  return [...own, ...equations, ...wholeEquations(equations)].sort((one, other) => one.row - other.row);
 }
 
-function likeliest(targets, uses) {
+function wholeEquations(equations) {
+  const groups = new Map();
+  for (const target of equations) {
+    if (!/\d[a-z]$/.test(target.label)) continue;
+    const whole = target.label.slice(0, -1);
+    groups.set(whole, [...(groups.get(whole) ?? []), target]);
+  }
+  return [...groups].flatMap(([label, parts]) => {
+    const letters = new Set(parts.map((part) => part.label));
+    if (letters.size < 2 || letters.size < parts.length || equations.some((target) => target.label === label))
+      return [];
+    const [first] = parts;
+    return [{ ...first, label, printed: first.printed.slice(0, -1), parts: parts.map((part) => part.row) }];
+  });
+}
+
+function likeliest(
+  targets,
+  uses,
+) {
   if (targets.length === 1) return targets[0];
+  const single = targets.filter((target) => !target.parts);
+  if (!single.length) return targets[0];
+  if (single.length < targets.length) return likeliest(single, uses);
   const count = (target) => uses.get(target.kind + target.form) ?? 0;
   const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
   const usual = targets.filter((target) => count(target) === most),
@@ -13395,17 +13435,21 @@ function pageRows(page) {
   return { rows, lines, places };
 }
 
-function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
-  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+function pageMentions(page, { rows, lines }) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
     const { at, cut, n: length } = page.flow.rows[lines[index]];
     for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
   });
+  return mentionsIn(page.flow.t, printed.join(''));
+}
+
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
   let line = 0;
-  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
@@ -13498,7 +13542,7 @@ function printedLinks(doc, number) {
 function printedElsewhere(doc, kind, labels, number) {
   const index = INDEXES.get(doc);
   if (!index?.links) return null;
-  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind && !target.parts);
   if (alike.some(({ label }) => labels.includes(label))) return null;
   const target = chooseTarget(index.named, kind, labels);
   return target && (target.sure || alike.length) ? target : null;
@@ -13511,6 +13555,49 @@ async function mentionAt(doc, number, x, y) {
       ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
     ) ?? null
   );
+}
+
+const MEASURED = new WeakMap();
+
+function measuredPage(doc, number) {
+  const known = MEASURED.get(doc);
+  if (known?.number === number) return known.page;
+  const library = VECTOR_PDF.lib;
+  const page = readTextPage(doc, number, true).then(
+    async (text) => (library && (await readGlyphPage(library, doc, number, text).catch(() => null))) || text,
+  );
+  MEASURED.set(doc, { number, page });
+  return page;
+}
+
+function flowUnder(page, [left, top, width, height]) {
+  const middle = top + height / 2;
+  for (const [index, line] of page.lines.entries()) {
+    const { at, cut, n: length } = page.flow.rows[index];
+    if (!length) continue;
+    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
+    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+      continue;
+    const under = [];
+    for (let place = cut; place < cut + length; place++) {
+      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
+      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    }
+    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
+  }
+  return null;
+}
+
+async function labelsUnder(doc, number, kind, box) {
+  const page = await measuredPage(doc, number);
+  const under = flowUnder(page, box);
+  if (!under) return null;
+  const { from, to } = under;
+  const near = pageMentions(page, pageRows(page)).filter((mention) => mention.from < to && mention.to > from);
+  const numbered = (mention) => mention.number >= from && mention.number < to;
+  const mention = near.find(numbered) ?? near[0];
+  if (mention) return mention.kind === kind ? mention.labels : null;
+  return bareLabels(page.flow.t.slice(from, to));
 }
 
 function watchReaderActivity() {
@@ -13526,6 +13613,10 @@ function destinationKind(name) {
   if (!found) return null;
   const word = (found[2] || found[3] || 'equation').toLowerCase();
   return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
+}
+
+function isOtherObject(name) {
+  return /^[a-z]+\*?\.[^ ]/i.test(name ?? '') && !destinationKind(name);
 }
 
 function destinationTarget(
@@ -14709,6 +14800,19 @@ function equationExtent(
   };
 }
 
+function partsExtent(extents) {
+  const marked = extents.flatMap((extent) => extent.marked);
+  const areas = extents.flatMap((extent) => extent.area ?? []);
+  const blanks = extents.flatMap((extent) => extent.blank ?? []);
+  const left = Math.max(...blanks.map((blank) => blank.left)),
+    right = Math.min(...blanks.map((blank) => blank.right));
+  return {
+    area: areas.length ? areaAround([...areas, ...marked]) : null,
+    marked,
+    blank: blanks.length === extents.length && left < right ? { left, right } : null,
+  };
+}
+
 function objectExtent(
   rows,
   grid,
@@ -14717,6 +14821,10 @@ function objectExtent(
   width,
   height,
 ) {
+  if (target.parts) {
+    const parts = targets.filter((other) => !other.parts && target.parts?.includes(other.row));
+    return partsExtent(parts.map((part) => equationExtent(rows, grid, targets, part, width, height)));
+  }
   return target.kind === 'equation'
     ? equationExtent(rows, grid, targets, target, width, height)
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
@@ -14764,7 +14872,7 @@ function findObject(
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
   const target =
-    targets.find((known) => known.row === row) ??
+    targets.find((known) => known.row === row && (meant.labels?.includes(known.label) ?? true)) ??
     destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];
@@ -15002,17 +15110,18 @@ async function meantObject({ source, doc, destination, target }) {
   if (target) return { kind: target.kind, labels: [target.label] };
   const host = source.closest('.pg');
   if (!(host instanceof HTMLElement)) return null;
-  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const name = typeof destination === 'string' ? destination : undefined;
+  if (isOtherObject(name)) return null;
+  const kind = destinationKind(name);
   const page = host.getBoundingClientRect(),
     box = source.getBoundingClientRect();
-  const mention = await mentionAt(
-    doc,
-    Number(host.dataset.page),
-    (box.left + box.width / 2 - page.left) / page.width,
-    (box.top + box.height / 2 - page.top) / page.height,
-  );
-  if (!kind) return mention;
-  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+  const number = Number(host.dataset.page),
+    left = (box.left - page.left) / page.width,
+    top = (box.top - page.top) / page.height,
+    width = box.width / page.width,
+    height = box.height / page.height;
+  if (!kind) return mentionAt(doc, number, left + width / 2, top + height / 2);
+  return { kind, labels: await labelsUnder(doc, number, kind, [left, top, width, height]).catch(() => null) };
 }
 
 async function drawReference(current) {

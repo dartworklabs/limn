@@ -20,7 +20,8 @@ interface Column {
 /** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
  * tells a form only a caption has from one that a sentence can open with, too: a title or a full stop behind the number.
  * `form` is how the name is printed, its word and the marks round its number, which a document's captions have in
- * common. `end` is where the number ends in the row's text. */
+ * common. `end` is where the number ends in the row's text. `parts` are the rows of the numbers (4a), (4b) and (4c) where
+ * the target is the equation 4 that they make up and that prints no number of its own. */
 interface PageTarget {
   row: number;
   kind: ObjectKind;
@@ -29,6 +30,7 @@ interface PageTarget {
   sure: boolean;
   form: string;
   end: number;
+  parts?: readonly number[];
 }
 
 const OPENING = '<[(【〈《「『{';
@@ -361,14 +363,38 @@ function targetsOn(rows: readonly PageRow[], pageWidth: number): PageTarget[] {
     ),
   );
   const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
+  return [...own, ...equations, ...wholeEquations(equations)].sort((one, other) => one.row - other.row);
+}
+
+/** The equations that a page prints only in parts: (4a), (4b) and (4c) are the equation 4 that a text names. */
+function wholeEquations(equations: readonly PageTarget[]): PageTarget[] {
+  const groups = new Map<string, PageTarget[]>();
+  for (const target of equations) {
+    if (!/\d[a-z]$/.test(target.label)) continue;
+    const whole = target.label.slice(0, -1);
+    groups.set(whole, [...(groups.get(whole) ?? []), target]);
+  }
+  return [...groups].flatMap(([label, parts]) => {
+    const letters = new Set(parts.map((part) => part.label));
+    if (letters.size < 2 || letters.size < parts.length || equations.some((target) => target.label === label))
+      return [];
+    const [first] = parts;
+    return [{ ...first, label, printed: first.printed.slice(0, -1), parts: parts.map((part) => part.row) }];
+  });
 }
 
 /** The caption among those with one name that the name stands for, or null where nothing tells them apart. A sentence at
  * a page's top can open like a caption, so the form that most captions have is the right one. A surer form decides
  * between two as frequent, and nothing is chosen against it. */
-function likeliest<Target extends PageTarget>(targets: readonly Target[], uses: ReadonlyMap<string, number>) {
+function likeliest<Target extends PageTarget>(
+  targets: readonly Target[],
+  uses: ReadonlyMap<string, number>,
+): Target | null {
   if (targets.length === 1) return targets[0];
+  // An equation in parts goes on over a page's end: it is named where it begins, and not where a number is its own.
+  const single = targets.filter((target) => !target.parts);
+  if (!single.length) return targets[0];
+  if (single.length < targets.length) return likeliest(single, uses);
   const count = (target: Target) => uses.get(target.kind + target.form) ?? 0;
   const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
   const usual = targets.filter((target) => count(target) === most),

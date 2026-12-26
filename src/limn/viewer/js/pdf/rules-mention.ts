@@ -209,5 +209,25 @@ function readNumber(text: string, end: number, length: number, open: boolean, ko
   return { to, number: end - length, labels };
 }
 
-export { mentionsIn, matchAt, labelOf, isCapital, KIND_WORDS, NUMBER, PARTICLE, ROMAN };
+const BARE = new RegExp(
+  '^[ ,;(\\[]*(?:' +
+    KIND_WORDS +
+    SPACE +
+    '?)?\\(?(?:(?<number>' +
+    NUMBER +
+    ')(?<part>[a-z])?|(?<roman>' +
+    ROMAN +
+    '))[ .,;:)\\]]*$',
+  'u',
+);
+/** The labels that a link's own words give where they are a number, with or without the word for its kind: (6), 2b, IV and
+ * Fig. 3. Null for other words. The text is folded. Pure. */
+function bareLabels(text: string): string[] | null {
+  const found = BARE.exec(text)?.groups;
+  if (!found) return null;
+  const label = labelOf(found.number || found.roman);
+  return found.part ? [label + found.part, label] : [label];
+}
+
+export { bareLabels, mentionsIn, matchAt, labelOf, isCapital, KIND_WORDS, NUMBER, PARTICLE, ROMAN };
 export type { Mention, ObjectKind };

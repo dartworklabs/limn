@@ -2,7 +2,9 @@
 import { SEARCH, readTextPage, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
 import { chooseTarget, nameTargets, targetsOn } from './rules-caption.ts';
 import type { PageRow, PageTarget } from './rules-caption.ts';
-import { mentionsIn, type ObjectKind } from './rules-mention.ts';
+import { readGlyphPage } from './flow-glyphs.ts';
+import { bareLabels, mentionsIn } from './rules-mention.ts';
+import type { Mention, ObjectKind } from './rules-mention.ts';
 import type { Area } from './rules-page-ink.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 
@@ -103,18 +105,23 @@ function pageRows(page: SearchPage) {
   return { rows, lines, places };
 }
 
-/** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
-function pageReferences(page: SearchPage, number: number): PageReferences {
-  const { rows, lines, places } = pageRows(page);
-  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+/** The references that a page's text names, in order. `rows` and `lines` are those of pageRows. */
+function pageMentions(page: SearchPage, { rows, lines }: Pick<ReturnType<typeof pageRows>, 'rows' | 'lines'>) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
     const { at, cut, n: length } = page.flow.rows[lines[index]];
     for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
   });
+  return mentionsIn(page.flow.t, printed.join(''));
+}
+
+/** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
+function pageReferences(page: SearchPage, number: number): PageReferences {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
   let line = 0;
-  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     // A reference broken over a line end is linked where its number stands.
     const { at, cut, n: length } = page.flow.rows[line];
@@ -221,7 +228,7 @@ function printedLinks(doc: PdfDocument, number: number): Readonly<PrintedPage> {
 function printedElsewhere(doc: PdfDocument, kind: ObjectKind, labels: readonly string[], number: number) {
   const index = INDEXES.get(doc);
   if (!index?.links) return null;
-  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind && !target.parts);
   if (alike.some(({ label }) => labels.includes(label))) return null;
   const target = chooseTarget(index.named, kind, labels);
   return target && (target.sure || alike.length) ? target : null;
@@ -237,11 +244,60 @@ async function mentionAt(doc: PdfDocument, number: number, x: number, y: number)
   );
 }
 
+/** The page of each document whose letters were measured last. */
+const MEASURED = new WeakMap<PdfDocument, { number: number; page: Promise<SearchPage> }>();
+
+/** A page's text with its letters where they are drawn, or where a generic font would set them if that cannot be read. */
+function measuredPage(doc: PdfDocument, number: number): Promise<SearchPage> {
+  const known = MEASURED.get(doc);
+  if (known?.number === number) return known.page;
+  const library = VECTOR_PDF.lib;
+  const page = readTextPage(doc, number, true).then(
+    async (text) => (library && (await readGlyphPage(library, doc, number, text).catch(() => null))) || text,
+  );
+  MEASURED.set(doc, { number, page });
+  return page;
+}
+
+/** The letters whose middle lies in a box of a page, as a range of its flow, or null. A box over a line end holds one of
+ * the lines. */
+function flowUnder(page: SearchPage, [left, top, width, height]: readonly number[]) {
+  const middle = top + height / 2;
+  for (const [index, line] of page.lines.entries()) {
+    const { at, cut, n: length } = page.flow.rows[index];
+    if (!length) continue;
+    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
+    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+      continue;
+    const under: number[] = [];
+    for (let place = cut; place < cut + length; place++) {
+      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
+      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    }
+    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
+  }
+  return null;
+}
+
+/** The labels that the words under a link name, or null where they name no object of its kind. The link may cover the
+ * number alone, whose word stands before it, or is not printed at all: (6). `box` is in page fractions. */
+async function labelsUnder(doc: PdfDocument, number: number, kind: ObjectKind, box: readonly number[]) {
+  const page = await measuredPage(doc, number);
+  const under = flowUnder(page, box);
+  if (!under) return null;
+  const { from, to } = under;
+  const near = pageMentions(page, pageRows(page)).filter((mention) => mention.from < to && mention.to > from);
+  const numbered = (mention: Mention) => mention.number >= from && mention.number < to;
+  const mention = near.find(numbered) ?? near[0];
+  if (mention) return mention.kind === kind ? mention.labels : null;
+  return bareLabels(page.flow.t.slice(from, to));
+}
+
 /** Note when the reader last did something, so that reading waits for a pause. */
 function watchReaderActivity() {
   for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
     window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
 }
 
-export { indexReferences, mentionAt, pageRows, printedElsewhere, printedLinks, watchReaderActivity };
+export { indexReferences, labelsUnder, mentionAt, pageRows, printedElsewhere, printedLinks, watchReaderActivity };
 export type { PrintedTarget };
