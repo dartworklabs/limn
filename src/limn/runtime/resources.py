@@ -109,6 +109,12 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
             while self.closers:
                 self.closers.pop()()
 
+    def finish_pin_write(self, timeout: float = 5.0) -> None:
+        """Wait, at most timeout seconds, until the pin write in progress has ended with the notice that tells the
+        people it concerns, and let none start: pin_lock, which every writer holds until the notice is written, stays
+        taken. For a process about to exit, whose request threads end wherever they are."""
+        self.pin_lock.acquire(timeout=timeout)
+
     def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go
         (folder_holds), so another run may write it.
