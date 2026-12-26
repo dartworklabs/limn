@@ -442,6 +442,36 @@ class Retention(AccessBase):
         self.assertEqual(held_builds(self.D, now), {B1})
         self.assertEqual(self.stored_holds()[B1]["holders"], {HA: later})
 
+    def test_an_end_that_is_no_time_goes(self):
+        """An end spelled as a word or a day no calendar has holds nothing; the other share of the entry stays."""
+        now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
+        later = iso(now + timedelta(days=2))
+        self.store({B1: {"until": later, "holders": {HA: "soon", HB: "2999-02-30T00:00:00+09:00", "": later}}})
+        self.assertEqual(held_builds(self.D, now), {B1})
+        self.assertEqual(self.stored_holds()[B1]["holders"], {"": later})
+
+    def test_an_entry_that_is_no_hold_goes_and_the_others_stay(self):
+        """A key that names no build and a value that is no object are dropped from the file; the hold beside them stays."""
+        now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
+        entry = {"until": iso(now + timedelta(days=2)), "at": iso(now), "by": "alice@example.com"}
+        self.store({"../elsewhere": entry, B2: iso(now + timedelta(days=2)), B1: entry})
+        self.assertEqual(held_builds(self.D, now), {B1})
+        self.assertEqual(set(self.stored_holds()), {B1})
+
+    def test_a_hold_file_of_another_shape_or_past_its_limit_holds_nothing(self):
+        """A list in place of the object, and a file past HOLDS_MAX_BYTES whose entries are sound: no build is held, and
+        the next hold is stored as the only one."""
+        now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds
+        entry = {"until": iso(now + timedelta(days=2)), "by": "a" * hold_store.HOLDS_MAX_BYTES}
+        (self.D.dir / B2).mkdir()
+        for body in ([B1], {B1: entry}):
+            with self.subTest(shape=type(body).__name__):
+                self.store(body)
+                self.assertEqual(held_builds(self.D, now), set())
+                self.store(body)
+                hold_store.set_hold(self.D, B2, 1, "alice@example.com", now=now)
+                self.assertEqual(set(self.stored_holds()), {B2})
+
     def test_holders_that_is_not_an_object_reads_as_the_older_single_share(self):
         """An entry whose holders is not an object is read as an older Limn's: the share "" until its until. Its
         until decides whether it is held; the file is rewritten with the share spelled out."""

@@ -1280,6 +1280,26 @@ class HistoryRestore(unittest.TestCase):
             self.assertEqual(kept[0].read_bytes(), broken)
             self.assertEqual(list(build_history_store.load_builds(doc)["by"]), ["pages-20260101000002"])
 
+    def test_two_histories_broken_in_one_second_are_both_kept(self):
+        """The copy kept aside is named by the second; a second one in that second gets a name of its own and the first
+        stays as it was."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            with mock.patch("sys.stderr"), mock.patch("time.strftime", return_value="20260101-000000"):
+                for broken in (b"{first", b"{second"):
+                    history.write_bytes(broken)
+                    build_history_store.record_build(
+                        doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0}
+                    )
+            kept = {path.name: path.read_bytes() for path in history.parent.glob("builds.json.corrupt-*")}
+            self.assertEqual(
+                kept,
+                {
+                    "builds.json.corrupt-20260101-000000.bak": b"{first",
+                    "builds.json.corrupt-20260101-000000-1.bak": b"{second",
+                },
+            )
+
     def test_a_history_that_cannot_be_read_is_not_written_over(self):
         """A read that fails (an I/O error, no permission) may be passing: the build records nothing this time, keeps
         counting its seq in memory, and leaves the history file as it was."""
