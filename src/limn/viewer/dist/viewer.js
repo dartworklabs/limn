@@ -38811,7 +38811,7 @@ function documentPart(range, column) {
   const elements = lineElements();
   if (!elements.length) return null;
   const first = elements.find((element) => !element.querySelector('[data-line],[data-lo]')) || elements[0];
-  const part = range.cloneRange();
+  const part = copyRange(range);
   if (!column.contains(range.startContainer)) part.setStart(first, 0);
   if (!column.contains(range.endContainer)) {
     part.setEndAfter(elements[elements.length - 1]);
@@ -38855,6 +38855,12 @@ function rangeText(range) {
     box.remove();
   }
 }
+function copyRange(range) {
+  const copy = document.createRange();
+  copy.setStart(range.startContainer, range.startOffset);
+  copy.setEnd(range.endContainer, range.endOffset);
+  return copy;
+}
 function widenToFormulas(range) {
   const formulaAt = (node) => {
     const element = node && (node instanceof Element ? node : node.parentElement);
@@ -38863,7 +38869,7 @@ function widenToFormulas(range) {
   const startFormula = formulaAt(range.startContainer),
     endFormula = formulaAt(range.endContainer);
   if (!startFormula && !endFormula) return range;
-  const widened = range.cloneRange();
+  const widened = copyRange(range);
   if (startFormula) widened.setStartBefore(startFormula);
   if (endFormula) widened.setEndAfter(endFormula);
   return widened;

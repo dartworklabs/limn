@@ -90,7 +90,7 @@ function documentPart(range: Range, column: HTMLElement) {
   // The start goes to the first element that carries lines and holds none of its own (a paragraph's first line span,
   // not the paragraph: that would read as all its lines); the last element in document order is always such a leaf.
   const first = elements.find((element) => !element.querySelector('[data-line],[data-lo]')) || elements[0];
-  const part = range.cloneRange();
+  const part = copyRange(range);
   if (!column.contains(range.startContainer)) part.setStart(first, 0);
   if (!column.contains(range.endContainer)) {
     part.setEndAfter(elements[elements.length - 1]); // past it: it may have no character of its own (a closing rule)
@@ -146,7 +146,15 @@ function rangeText(range: Range) {
     box.remove();
   }
 }
-// The range with either end inside a drawn formula moved out to that formula's edge - a clone, the selection itself is
+// A range of the same ends, free to be moved. Not cloneRange: in Firefox a clone of the selection's own range breaks once
+// an end is moved - its contents lose what was added, or reading them throws, and the pick with it.
+function copyRange(range: Range): Range {
+  const copy = document.createRange();
+  copy.setStart(range.startContainer, range.startOffset);
+  copy.setEnd(range.endContainer, range.endOffset);
+  return copy;
+}
+// The range with either end inside a drawn formula moved out to that formula's edge - a copy, the selection itself is
 // never touched - so a selection that cuts into drawn math reads that formula whole, by its source TeX. The range
 // itself when neither end is in one.
 function widenToFormulas(range: Range): Range {
@@ -157,7 +165,7 @@ function widenToFormulas(range: Range): Range {
   const startFormula = formulaAt(range.startContainer),
     endFormula = formulaAt(range.endContainer);
   if (!startFormula && !endFormula) return range;
-  const widened = range.cloneRange();
+  const widened = copyRange(range);
   if (startFormula) widened.setStartBefore(startFormula);
   if (endFormula) widened.setEndAfter(endFormula);
   return widened;
