@@ -628,6 +628,15 @@ out=$(env PATH="$T/curlstub:$PATH" LIMN_UV="$T/trial/uv" "$PV" update --ref v9.9
 rc=$?
 chk "...and --force installs it all the same" "[[ $rc -eq 0 ]] && grep -q 'does not work here' <<< \"\$out\" && grep -q '^uv tool install' '$STUB_LOG'"
 
+# Whoever ends the trial does not want the installation that follows it.
+# shellcheck disable=SC2016 # the stand-in's own $1 and $PPID
+printf '#!/bin/sh\necho "uv $*" >> "$STUB_LOG"\n[ "$1" != venv ] || { kill -TERM "$PPID"; sleep 1; }\n' > "$T/trial/uv"
+: > "$STUB_LOG"
+out=$(run_upd STUB_ACTIVE="$ALL" LIMN_UV="$T/trial/uv" 2>&1)
+rc=$?
+chk "a trial that somebody ends installs nothing" \
+    "[[ $rc -eq 1 ]] && grep -q 'nothing was installed' <<< \"\$out\" && ! grep -q '^uv tool install' '$STUB_LOG'"
+
 printf '#!/bin/sh\nexit 1\n' > "$T/trial/limn"
 chmod +x "$T/trial/limn"
 : > "$STUB_LOG"

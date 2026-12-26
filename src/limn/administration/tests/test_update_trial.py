@@ -1,8 +1,10 @@
 """A release is started in a folder of its own before it replaces the installed one."""
 
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -104,3 +106,28 @@ def test_no_server_of_a_trial_is_left(tmp_path):
     assert trial.release_fault(command, tmp_path, seconds=20) is None
     left = subprocess.run(["pgrep", "-f", str(command)], capture_output=True, text=True, check=False)
     assert left.stdout == ""
+
+
+@pytest.mark.parametrize("gone", [signal.SIGHUP, signal.SIGTERM])
+def test_a_trial_that_is_ended_leaves_no_server_and_no_files(tmp_path, gone):
+    """A terminal that is closed ends the command. The trial's server has a session of its own and would go on."""
+    started = tmp_path / "started"
+    made = release(tmp_path, serve="import os; open(%r, 'w').write(str(os.getpid())); time.sleep(60)" % str(started))
+    uv = tmp_path / "uv"
+    uv.write_text(
+        '#!/bin/sh\ncase "$1" in venv) for d; do :; done; mkdir -p "$d/bin";; pip) cp %s "$(dirname "$4")/limn";; esac\n'
+        % made,
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    code = "import sys; from limn.administration.update_trial_service import main; sys.exit(main(sys.argv[1:]))"
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    trying = subprocess.Popen([sys.executable, "-c", code, str(uv), "source"], env=env)
+    deadline = time.monotonic() + 20
+    while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    trying.send_signal(gone)
+    assert trying.wait(20) not in (0, trial.FAULTY, trial.UNTRIED)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(started.read_text()), 0)
+    assert not list((tmp_path / "cache/limn").iterdir())

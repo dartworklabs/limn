@@ -87,6 +87,7 @@ try_release() {
 sys.path.insert(0, sys.argv[1])
 from limn.administration.update_trial_service import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" "$1" || rc=$?
+    [[ $rc -lt 128 ]] || die "the trial was ended — nothing was installed"
     [[ $rc -ne 3 ]] # FAULTY there
 }
 cmd_update() {

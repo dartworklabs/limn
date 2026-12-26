@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
@@ -133,6 +133,22 @@ def release_fault(command: Path, within: Path, *, seconds: float = _SECONDS) -> 
         return fault
 
 
+def _leave(number: int, _frame: object) -> None:
+    """End as the signal would have, but through the ends of the blocks that stop the server and remove its files."""
+    raise SystemExit(128 + number)
+
+
+@contextlib.contextmanager
+def _ended_in_order() -> Generator[None, None, None]:
+    """A closed terminal (SIGHUP) or a SIGTERM ends the block as an exception does, not the process on the spot."""
+    before = [(number, signal.signal(number, _leave)) for number in (signal.SIGHUP, signal.SIGTERM)]
+    try:
+        yield
+    finally:
+        for number, handler in before:
+            signal.signal(number, handler)
+
+
 def main(argv: list[str]) -> int:
     """`limn update` calls this with its uv and the source it is about to install: 0 when the release serves, FAULTY
     when it does not, with the reason on stderr, and UNTRIED when it could not be installed apart. uv's tool folder, where the
@@ -141,7 +157,10 @@ def main(argv: list[str]) -> int:
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "limn"
     try:
         cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache, prefix="trial-", ignore_cleanup_errors=True) as tmp:
+        with (
+            _ended_in_order(),
+            tempfile.TemporaryDirectory(dir=cache, prefix="trial-", ignore_cleanup_errors=True) as tmp,
+        ):
             place = Path(tmp) / "env"
             for words in (
                 ["venv", "--no-project", place],
