@@ -314,6 +314,60 @@ class SourceReadsOfASelection(TwoDocuments):
                 self.assertEqual(page.evaluate(self.FAILED), 0)
                 page.context.close()
 
+    # The excerpt's lines whose text nobody gave; the row of folded lines ('… 35줄') is none of them.
+    UNREAD = "[...document.querySelectorAll('#c-xp .xp-row .tx')].filter(text => text.textContent === '…').length"
+
+    def lose(self, page):
+        """The server cannot be reached from now on, for any request."""
+        page.route("**/api/**", lambda route: route.abort())
+
+    def back(self, page):
+        """The server answers again, and the page asks it for its state."""
+        page.unroute("**/api/**")
+        page.evaluate("() => { pollLight() }")
+
+    def test_a_range_widened_while_cut_off_is_read_once_the_server_answers_again(self):
+        """The range was widened with the server gone: the excerpt has '…' for the lines nobody gave it and the message
+        says so. The first poll the server answers brings the lines, the range's own answer and the end of the message."""
+        page = self.open(0, **DESK)
+        self.write(page, "범위를 고치는 메모")
+        self.lose(page)
+        self.widen(page, 2)
+        self.assertEqual(page.evaluate(self.FAILED), 1)
+        self.assertGreater(page.evaluate(self.UNREAD), 0)
+        with page.expect_response(lambda answer: "/api/snippet" in answer.url and "boxes=1" in answer.url):
+            self.back(page)
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 0 === "))
+        self.assertEqual(page.evaluate(self.UNREAD), 0)
+
+    def test_an_edit_card_opened_while_cut_off_reads_its_lines_once_the_server_answers_again(self):
+        """A pin was opened for editing with the server gone. The card stays open: the first poll the server answers
+        reads its lines and its rungs."""
+        pin = add_pin({"file": str(self.main), "lo": 3, "hi": 3, "note": "핀"}, actor(ALICE))
+        page = self.open(1, **DESK)
+        self.lose(page)
+        page.click('#list .pin.card[data-id="%d"] [data-act=edit]' % pin.record["id"])
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 1 === "))
+        self.back(page)
+        page.wait_for_function("() => !!EDITOR.current.snippet && EDITOR.current.levels.length > 0")
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 0 === "))
+
+    def test_the_message_of_a_closed_edit_card_ends_once_the_server_answers_again(self):
+        """The card whose lines could not be read is closed: nothing on screen needs them, so nothing asks for them, and
+        the message does not stay on when the server answers again."""
+        pin = add_pin({"file": str(self.main), "lo": 3, "hi": 3, "note": "핀"}, actor(ALICE))
+        page = self.open(1, **DESK)
+        self.lose(page)
+        page.click('#list .pin.card[data-id="%d"] [data-act=edit]' % pin.record["id"])
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 1 === "))
+        settle(page)
+        page.click("#list .edit [data-act=ecancel]")
+        asked = []
+        page.on("request", lambda request: asked.append(request.url) if "/api/snippet" in request.url else None)
+        self.back(page)
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 0 === "))
+        self.assertEqual(asked, [])
+
     def test_an_edit_cards_failed_read_is_over_once_its_file_is_read(self):
         """The lines of a pin opened for editing could not be read, and it is closed. Another pin of that file is
         opened and its lines come: the message about the file is gone."""

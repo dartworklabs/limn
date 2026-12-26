@@ -363,6 +363,7 @@ import { setLastPinsRevision, setLastSrcMtime, startLightPolling, pollLight } fr
 import { drawMeta } from './documents/view-meta.ts';
 import { renderEdit, editDirty } from './pins/view-edit.ts';
 import { cancelRepick, bannerCompare } from './composer/flow-repick-banner.ts';
+import { readUnreadLines } from './composer/view-levels.ts';
 import {
   pageVerdictPins,
   verdictBadge,
@@ -454,6 +455,7 @@ setDocumentWork({
   syncSelectionTranslation,
   editDirty,
   cancelEdit,
+  readUnreadLines,
   replyNote,
 });
 setDocumentPins({ load: loadPins, draw: drawPins, marks });

@@ -13,7 +13,14 @@ import { NOTICE_KIND } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
-import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
+import {
+  documentPins,
+  documentWork,
+  markdownSurface,
+  offlineQueue,
+  pinNotifications,
+  splitPane,
+} from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
 import { buildFailureSource } from './state-build.ts';
 import { PAIR_PINS_STALE, forgetPlace, markPairPins, touchPair } from './state-pair.ts';
@@ -176,6 +183,7 @@ async function pollLightOnce(editing = false) {
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
+  documentWork().readUnreadLines();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),

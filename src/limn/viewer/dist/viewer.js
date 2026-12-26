@@ -27005,6 +27005,7 @@ async function pollLightOnce(editing = false) {
   if (was >= 2) refreshPair();
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
+  documentWork().readUnreadLines();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   if (noteOtherDocs(meta.docs) || PAIR_PINS_STALE) {
@@ -27135,6 +27136,18 @@ function sameVersion(owner, answer) {
 }
 function sourceReads(owner) {
   return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
+}
+let UNREAD_LINES = [];
+function keepUnread(owner, error, ask) {
+  if (!isApiError(error)) UNREAD_LINES.push({ owner, ask });
+}
+function readUnreadLines() {
+  const unread = UNREAD_LINES;
+  UNREAD_LINES = [];
+  const isShown = ({ owner }) =>
+    owner === COMPOSE.current || owner === EDITOR.current || (!!REPICK && REPICK.cand === owner);
+  unread.filter((read) => !isShown(read)).forEach((read) => sourceOk(sourceReads(read.owner)));
+  unread.filter(isShown).forEach((read) => read.ask());
 }
 function wireScope(scope) {
   return scope === 'blocks' ? 'lines' : scope;
@@ -27418,6 +27431,7 @@ function refetchSnip(owner, after) {
       }
     } catch (error) {
       ended();
+      if (stillOwns(owner, role, visit)) keepUnread(owner, error, () => refetchSnip(owner, after));
       if (question.isAwaited && stillOwns(owner, role, visit)) after();
     }
   }, 250);
@@ -29443,7 +29457,14 @@ async function excerptFetch(owner, redraw) {
       excerptTake(owner, data.snippet);
       if (data.n_lines) owner.n_lines = data.n_lines;
     }
-  } catch (error) {}
+  } catch (error) {
+    keepUnread(owner, error, () => {
+      miss.forEach((line) => {
+        if (lines.get(line) === null) lines.delete(line);
+      });
+      excerptRedraw(owner, redraw);
+    });
+  }
   miss.forEach((line) => {
     if (!lines.has(line)) lines.set(line, null);
   });
@@ -47815,7 +47836,9 @@ async function editSnip(withLevels) {
       }
     }
     renderEdit();
-  } catch (error) {}
+  } catch (error) {
+    if (onLines(card)) keepUnread(card, error, () => void editSnip(withLevels));
+  }
 }
 function growEditedField(event) {
   const target = event.target;
@@ -49684,6 +49707,7 @@ setDocumentWork({
   syncSelectionTranslation,
   editDirty,
   cancelEdit,
+  readUnreadLines,
   replyNote,
 });
 setDocumentPins({ load: loadPins, draw: drawPins, marks });

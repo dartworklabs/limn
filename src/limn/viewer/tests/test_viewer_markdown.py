@@ -1780,6 +1780,21 @@ class SourceChangedSincePick(MarkdownBase):
         page.wait_for_function("OFF.n===0", timeout=8000)
         self.assertEqual(page.evaluate("[...NOTICES.values()].filter(notice=>notice.undo).length"), 0)
 
+    FAILED_READS = "[...NOTICES.values()].filter(notice=>notice.title.startsWith('원문 읽기 실패')).length"
+
+    def test_lines_the_server_did_not_answer_for_are_read_once_it_answers_again(self):
+        """A line picked while the server is gone shows '…' for the source lines nobody gave it, and says that the read
+        failed. The first poll the server answers reads them: the lines come and the message goes, with no press."""
+        page = self.open_md()
+        page.route("**/api/**", lambda route: route.abort())
+        self.pick_line(page, 4)
+        page.wait_for_function(self.FAILED_READS + "===1", timeout=5000)
+        self.assertIn("…", page.locator("#c-xp").inner_text())
+        page.unroute("**/api/**")
+        page.evaluate("()=>{pollLight()}")
+        page.wait_for_function(self.FAILED_READS + "===0", timeout=8000)
+        self.assertNotIn("…", page.locator("#c-xp").inner_text())
+
 
 class Limits(MarkdownBase):
     """Each limit fixture gives a drawn document or the plain source-line view, in time, under the element limit, with every
