@@ -11,9 +11,34 @@ from limn.administration import token_files, token_state
 from limn.administration.answer_output_service import hand_over
 from limn.administration.instance_config_store import config_file, env_get
 from limn.administration.private_token_store import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
-from limn.administration.targets import CliError, Target, cli_audit, missing_note, split_target, unknown_command
+from limn.administration.targets import (
+    CliError,
+    Target,
+    TargetOptions,
+    cli_audit,
+    missing_note,
+    read_target,
+    split_target,
+    target_parser,
+    unknown_command,
+)
 from limn.platform.text import one_reason
 from limn.security.token_parse import TokenRow
+
+
+class CreateOptions(TargetOptions):
+    """The options of `limn token create`."""
+
+    name: str | None = None
+    save: bool = False
+    force: bool = False
+    print: bool = False
+
+
+class PathOptions(argparse.Namespace):
+    """The words of `limn token path`."""
+
+    instance: str = ""
 
 
 @contextmanager
@@ -26,27 +51,27 @@ def temporary_token(state: Path, name: str) -> Generator[str]:
         token_state.token_revoke(state, name, cli_audit(state))
 
 
-def create_saved_token(target: Target) -> int:
+def create_saved_token(target: Target, options: CreateOptions) -> int:
     """`limn token create <instance> --save`: check the target, create the token, write it to the token file.
 
     Every check runs before the token exists, and a failed write revokes the new token again, so a failure never
     leaves a valid token nobody holds. The token is printed only with --print."""
     from limn.security import access
 
-    state, _, instance, ns = target
+    state, _, instance = target
     if instance is None:
         raise CliError(
             "--save needs an instance name: the token file is <config dir>/<instance>.token "
             "(see limn token path <instance>)"
         )
     path = token_files.token_file_path(instance)
-    previous = token_files.read_token_file(path) if ns.force else None
-    refusal = token_files.save_refusal(token_files.inspect_save_target(path), path, ns.force)
+    previous = token_files.read_token_file(path) if options.force else None
+    refusal = token_files.save_refusal(token_files.inspect_save_target(path), path, options.force)
     if refusal:
         raise CliError(refusal)
-    entry, plain = token_state.token_create(state, ns.name, cli_audit(state))
+    entry, plain = token_state.token_create(state, options.name, cli_audit(state))
     try:
-        token_files.write_token_file(path, plain, replace=ns.force)
+        token_files.write_token_file(path, plain, replace=options.force)
     except OSError as e:
         try:
             token_state.token_revoke(state, entry["id"], cli_audit(state))
@@ -57,7 +82,7 @@ def create_saved_token(target: Target) -> int:
             ) from e
         raise CliError("could not write %s: %s - the new token %s was revoked again" % (path, e, entry["id"])) from e
     lost, shown = None, ", not printed"
-    if ns.print:
+    if options.print:
         lost, shown = _print_token(plain), ""
     print(
         "limn: created token %s (name %s) in %s" % (entry["id"], entry["name"], state / "tokens.json"), file=sys.stderr
@@ -118,6 +143,32 @@ def _print_new_token(state: Path, instance: str | None, entry: TokenRow, plain: 
     return 0
 
 
+def _create_token(argv: Sequence[str]) -> int:
+    """`limn token create`: a new token, printed once or written to the instance's token file (--save)."""
+    ap = target_parser(
+        "limn token create",
+        "Create an API token for an agent. The server stores only its hash. The token itself is printed once, or "
+        "with --save written to the token file of an instance, readable by this account alone.",
+    )
+    ap.add_argument("--name", help="token name (default agent, agent-2, ...)")
+    ap.add_argument(
+        "--save",
+        action="store_true",
+        help="write the token to the instance's token file (limn token path) instead of printing it; needs "
+        "an instance name, not --state-dir",
+    )
+    ap.add_argument("--force", action="store_true", help="with --save: replace an existing token file")
+    ap.add_argument("--print", action="store_true", help="with --save: print the token as well")
+    options = CreateOptions()
+    target = read_target(ap, argv, options)
+    if options.save:
+        return create_saved_token(target, options)
+    if options.force or options.print:
+        raise CliError("--force and --print only go with --save")
+    entry, plain = token_state.token_create(target.state, options.name, cli_audit(target.state))
+    return _print_new_token(target.state, target.instance, entry, plain)
+
+
 def cmd_token(argv: Sequence[str]) -> int:
     """`limn token create|path|list|revoke ...` -> exit status.
 
@@ -129,43 +180,17 @@ def cmd_token(argv: Sequence[str]) -> int:
     from limn.security import access
 
     if sub == "create":
-        target = split_target(
-            "limn token create",
-            "Create an API token for an agent. The server stores only its hash. The token itself is printed once, or "
-            "with --save written to the token file of an instance, readable by this account alone.",
-            rest,
-            (),
-            [
-                (("--name",), {"help": "token name (default agent, agent-2, ...)"}),
-                (
-                    ("--save",),
-                    {
-                        "action": "store_true",
-                        "help": "write the token to the instance's token file (limn token path) instead of printing it; needs "
-                        "an instance name, not --state-dir",
-                    },
-                ),
-                (("--force",), {"action": "store_true", "help": "with --save: replace an existing token file"}),
-                (("--print",), {"action": "store_true", "help": "with --save: print the token as well"}),
-            ],
-        )
-        state, _, _, ns = target
-        if ns.save:
-            return create_saved_token(target)
-        if ns.force or ns.print:
-            raise CliError("--force and --print only go with --save")
-        entry, plain = token_state.token_create(state, ns.name, cli_audit(state))
-        return _print_new_token(state, target.instance, entry, plain)
+        return _create_token(rest)
     if sub == "path":
         ap = argparse.ArgumentParser(
             usage="limn token path <instance>",
             description="Print the path of the token file agents on this machine read. The file is not read here.",
         )
         ap.add_argument("instance", help=argparse.SUPPRESS)
-        print(token_files.token_file_path(ap.parse_args(rest).instance))
+        print(token_files.token_file_path(ap.parse_args(rest, PathOptions()).instance))
         return 0
     if sub == "list":
-        state, _, instance, _ = split_target(
+        state, _, instance = split_target(
             "limn token list", "List tokens: id, name and creation time, never the token itself.", rest
         )
         rows = access.load_tokens(state, strict=True) if state.is_dir() else []
@@ -190,7 +215,7 @@ def cmd_token(argv: Sequence[str]) -> int:
                     pass
         return 0
     if sub in ("revoke", "rm"):
-        state, pos, instance, _ = split_target(
+        state, pos, instance = split_target(
             "limn token revoke",
             "Revoke a token. A running server refuses it from the next request.",
             rest,

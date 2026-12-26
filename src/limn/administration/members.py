@@ -3,7 +3,37 @@
 from collections.abc import Sequence
 
 from limn.administration import member_state
-from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
+from limn.administration.targets import (
+    CliError,
+    TargetOptions,
+    cli_audit,
+    missing_note,
+    read_target,
+    split_target,
+    target_parser,
+    unknown_command,
+)
+from limn.security.values import DEFAULT_ROLE, ROLES, role_value
+
+
+class AddOptions(TargetOptions):
+    """The options of `limn member add`."""
+
+    role: str = DEFAULT_ROLE
+    name: str | None = None
+
+
+def _add_person(argv: Sequence[str], note: str) -> int:
+    """`limn member add`: add the person and say so, with note about when it takes effect."""
+    operands = ("<login>",)
+    ap = target_parser("limn member add", "Add a person. A running server applies it from the next request.", operands)
+    ap.add_argument("--role", choices=ROLES, help="role (default editor)")
+    ap.add_argument("--name", help="display name (default: the part of the login before @)")
+    options = AddOptions()
+    state, pos, _ = read_target(ap, argv, options, operands)
+    e = member_state.member_add(state, pos[0], options.role, options.name, cli_audit(state))
+    print("added %s as %s (%s) — %s" % (e["login"], e.get("role"), e.get("name"), note))
+    return 0
 
 
 def cmd_member(argv: Sequence[str]) -> int:
@@ -16,35 +46,18 @@ def cmd_member(argv: Sequence[str]) -> int:
     """
     sub = argv[0] if argv else ""
     rest = argv[1:]
-    from limn.security import access
-
     note = "the running server applies it from the next request"
     if sub == "add":
-        state, pos, _, ns = split_target(
-            "limn member add",
-            "Add a person. A running server applies it from the next request.",
-            rest,
-            ("<login>",),
-            [
-                (
-                    ("--role",),
-                    {"default": access.DEFAULT_ROLE, "choices": access.ROLES, "help": "role (default editor)"},
-                ),
-                (("--name",), {"help": "display name (default: the part of the login before @)"}),
-            ],
-        )
-        e = member_state.member_add(state, pos[0], ns.role, ns.name, cli_audit(state))
-        print("added %s as %s (%s) — %s" % (e["login"], e.get("role"), e.get("name"), note))
-        return 0
+        return _add_person(rest, note)
     if sub in ("list", "ls"):
-        state, _, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
+        state, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
         rows = member_state.load_people_file(state) if state.is_dir() else []
         if not rows:
             print("no members in %s%s" % (state, missing_note(state)))
             return 0
         print("%-32s %-7s %-24s %s" % ("LOGIN", "ROLE", "NAME", "LAST SEEN"))
         for x in rows:
-            role = access.role_value(x.get("role"))
+            role = role_value(x.get("role"))
             print(
                 "%-32s %-7s %-24s %s"
                 % (x["login"], role + ("" if "role" in x else "*"), x.get("name") or "", x.get("last_seen") or "-")
@@ -53,7 +66,7 @@ def cmd_member(argv: Sequence[str]) -> int:
             print("* no role recorded — editor by default (set one with `limn member role <instance> <login> <role>`)")
         return 0
     if sub in ("remove", "rm"):
-        state, pos, _, _ = split_target(
+        state, pos, _ = split_target(
             "limn member remove", "Remove a person. The last owner cannot be removed.", rest, ("<login>",)
         )
         if member_state.member_remove(state, pos[0], cli_audit(state)) is None:
@@ -61,11 +74,11 @@ def cmd_member(argv: Sequence[str]) -> int:
         print("removed %s — %s" % (pos[0], note))
         return 0
     if sub == "role":
-        state, pos, _, _ = split_target(
+        state, pos, _ = split_target(
             "limn member role",
             "Change a person's role. The last owner cannot lose that role.",
             rest,
-            ("<login>", "<%s>" % "|".join(access.ROLES)),
+            ("<login>", "<%s>" % "|".join(ROLES)),
         )
         changed = member_state.member_set_role(state, pos[0], pos[1], cli_audit(state))
         if changed is None:
