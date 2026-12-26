@@ -937,6 +937,8 @@ chk "a v0.1 config adds no --tailnet-agent" "! LIMN_PRINT_ARGV=1 '$PV' run v01 2
 
 "$PV" add acc-add --manuscript "$ms" --port 19131 --ts-port 19031 --auth local --no-serve --no-start > /dev/null 2>&1
 chk "add --auth local writes AUTH=local" "grep -qx 'AUTH=local' '$T/src/acc-add.env'"
+chk "url gives an instance that limn does not publish the address on its own machine, and says so" \
+    "[[ \$('$PV' url acc-add 2> '$T/acc-url.err') == 'http://127.0.0.1:19131/' ]] && grep -q 'on this machine only' '$T/acc-url.err' && '$PV' url 2>/dev/null | has -E '^acc-add +http://127.0.0.1:19131/$'"
 chk "add without --auth writes no AUTH line (server default = tailscale)" "! grep -q '^AUTH=' '$T/src/nonstd.env'"
 chk "add rejects an unknown --auth" "! '$PV' add acc-bad --manuscript '$ms' --port 19132 --ts-port 19032 --auth oidc --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/acc-bad.env' ]]"
 chk "add --auth local refuses tailscale serve (no browser could open the viewer through it)" \

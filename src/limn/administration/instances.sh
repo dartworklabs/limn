@@ -32,7 +32,7 @@
 #                                          one of them did not come back (limn update --help: the shortcut and exit codes)
 #   limn list                              instance table (label, port, status, open pins, doc count, manuscript)
 #   limn status [<name>]                   detailed (includes document list)
-#   limn url [<name>]                      tailnet address
+#   limn url [<name>]                      the address people open
 #   limn snippet <name>                    prints the blurb to paste into that paper repo's AGENTS.md (print only)
 #   limn doc list <name>                            document key/name/path table
 #   limn doc add <name> --doc '<key>=<name>:<path>' [--build <path>] [--doc …] [--restart] [--ignore-claims]

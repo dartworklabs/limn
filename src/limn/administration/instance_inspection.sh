@@ -83,19 +83,35 @@ cmd_status() {
     done
 }
 
+# address_of <name> — sets ADDRESS to where people open the loaded instance: its tailnet address when its AUTH lets limn
+# publish it there, else its first public host (claims_py address), else this machine's own address, which no other
+# device can open.
+address_of() {
+    if serve_allowed_for "$C_AUTH"; then
+        ADDRESS=$(url_of "$C_TS_PORT")
+        return
+    fi
+    config_server_args
+    claims_args "$1" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    ADDRESS=$(claims_py address "${CLAIMS_ARGS[@]}")
+    [[ -n "$ADDRESS" ]] || ADDRESS="http://127.0.0.1:$C_PORT/"
+}
+
 cmd_url() {
     local n
     (($# <= 1)) || misuse "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
         load "$1" || die "no config found: $1; limn list shows the instances there are"
-        url_of "$C_TS_PORT"
-        printf '\n'
+        address_of "$1"
+        say "$ADDRESS"
+        [[ "$ADDRESS" != "http://127.0.0.1:$C_PORT/" ]] || warn "limn does not publish $1 (AUTH=$C_AUTH): this address opens on this machine only"
         return
     fi
     for n in $(instances); do
         load "$n" || continue
-        printf '%-14s %s\n' "$n" "$(url_of "$C_TS_PORT")"
+        address_of "$n"
+        printf '%-14s %s\n' "$n" "$ADDRESS"
     done
 }
 
