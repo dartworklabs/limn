@@ -7,10 +7,18 @@ the machine it runs on.
 import json
 import unittest
 
-from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, long_pages, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import (
+    PDF_READY,
+    FiveDocsBase,
+    SearchBase,
+    build_dir,
+    long_pages,
+    put_build,
+    search_pdf,
+)
 
 from helpers import extract_js_fn, js_const, js_patience, js_request_api, js_seam_wired, run_node
-from helpers_browser import booted
+from helpers_browser import booted, until
 from helpers_notices import node_or_skip
 
 # The page around api(): its texts and notices, the kept copies answering nothing, a clock that moves only in pass(), and
@@ -279,6 +287,32 @@ class ListReadAgain(SearchBase):
         page.evaluate("pollLight()")
         self.assertGreater(page.evaluate("PINS_APPLIED_SEQ"), read)
         self.assertFalse(page.evaluate(self.FAILED))
+
+
+class LeftDocument(FiveDocsBase):
+    """What a document asked for does not go on once the reader has left it (pdf/flow-open.ts)."""
+
+    def test_the_pdf_of_a_document_that_was_left_is_given_up(self):
+        """The response letter's PDF is on its way when the reader goes back to the manuscript: it is given up, and the
+        letter's is asked for again when it is opened again. It used to come to its end, before the pages looked at."""
+        page = self.view()
+        held, ended = [], []
+        page.on("requestfailed", lambda request: ended.append(request.url))
+        page.route("**/pdf?*", lambda route: held.append(route))
+        page.click("#doc-links button:has-text('Response letter')")
+        until(page, "document.querySelectorAll('#doc .pg').length === 2")
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        self.assertEqual(ended, [])
+        page.click("#doc-links button:has-text('본문 원고')")
+        page.wait_for_function(PDF_READY)
+        page.wait_for_timeout(100)
+        self.assertEqual(ended, [held[0].request.url])
+        page.unroute("**/pdf?*")
+        page.click("#doc-links button:has-text('Response letter')")
+        page.wait_for_function("VECTOR_PDF.doc?.numPages === 2")
 
 
 class PageByPage(SearchBase):

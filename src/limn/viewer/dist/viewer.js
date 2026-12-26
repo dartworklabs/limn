@@ -17717,6 +17717,13 @@ async function loadPdfBuild(
     throw error;
   }
 }
+let onItsWay = null;
+function startOpening(key) {
+  if (onItsWay?.key === key) return onItsWay;
+  onItsWay?.leave.abort();
+  onItsWay = key ? { key, leave: new AbortController() } : null;
+  return onItsWay;
+}
 const reopening = askAgain(() => {
   if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
@@ -17753,6 +17760,7 @@ function showNoPdf() {
 async function openVectorDocument() {
   if (isMarkdownDoc()) {
     advanceVectorGeneration();
+    startOpening('');
     cancelVectorDraw();
     return;
   }
@@ -17761,10 +17769,12 @@ async function openVectorDocument() {
     return;
   }
   const gen = advanceVectorGeneration(),
+    current = () => gen === VECTOR_PDF.gen,
     build = META.pages_build || '',
     pageCount = META.pages.length,
     key = vectorCacheKey(DOC, build);
   let doc = VECTOR_PDF.cache.get(key);
+  const opening = startOpening(doc ? '' : key);
   cancelVectorDraw();
   searchClear();
   outlineForget();
@@ -17780,10 +17790,11 @@ async function openVectorDocument() {
     try {
       const library = VECTOR_PDF.lib,
         docKey = DOC,
-        builtAt = META.built_at || '',
-        current = () => gen === VECTOR_PDF.gen;
+        builtAt = META.built_at || '';
       const opened = await trackVectorOpening(
-        firstPicture().then(() => (current() ? loadPdfBuild(library, docKey, build, builtAt, current) : null)),
+        firstPicture().then(() =>
+          current() ? loadPdfBuild(library, docKey, build, builtAt, current, opening?.leave.signal) : null,
+        ),
       );
       if (!opened) return;
       doc = opened;
@@ -17793,6 +17804,8 @@ async function openVectorDocument() {
         if (error instanceof PdfUnanswered) reopening.later();
       }
       return;
+    } finally {
+      if (opening === onItsWay && current()) onItsWay = null;
     }
     if (gen !== VECTOR_PDF.gen) {
       closeVectorDocument(doc);

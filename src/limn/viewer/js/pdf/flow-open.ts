@@ -153,6 +153,16 @@ async function loadPdfBuild(
     throw error;
   }
 }
+// The PDF being opened: its document and build, and what gives it up.
+let onItsWay: { key: string; leave: AbortController } | null = null;
+/** Note the PDF about to be opened, '' for none. The one of a document or build that was left is given up: it would keep
+ * a thin line from the pages now on screen. The same one goes on, and a second request for it takes what that brings. */
+function startOpening(key: string) {
+  if (onItsWay?.key === key) return onItsWay;
+  onItsWay?.leave.abort();
+  onItsWay = key ? { key, leave: new AbortController() } : null;
+  return onItsWay;
+}
 // Opens the document on screen again once the server answers, after its PDF or PDF.js itself did not arrive.
 const reopening = askAgain(() => {
   if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
@@ -200,6 +210,7 @@ async function openVectorDocument() {
   // stale from here, or its outline would land over the Markdown headings.
   if (isMarkdownDoc()) {
     advanceVectorGeneration();
+    startOpening('');
     cancelVectorDraw();
     return;
   }
@@ -208,10 +219,12 @@ async function openVectorDocument() {
     return;
   }
   const gen = advanceVectorGeneration(),
+    current = () => gen === VECTOR_PDF.gen,
     build = META.pages_build || '',
     pageCount = META.pages.length,
     key = vectorCacheKey(DOC, build);
   let doc = VECTOR_PDF.cache.get(key);
+  const opening = startOpening(doc ? '' : key);
   cancelVectorDraw();
   // Another document or build: its search starts empty (pdf/flow.ts), and the outline and page names of the document
   // left behind are not the new one's (pdf/view-outline.ts).
@@ -231,11 +244,12 @@ async function openVectorDocument() {
     try {
       const library = VECTOR_PDF.lib,
         docKey = DOC,
-        builtAt = META.built_at || '',
-        current = () => gen === VECTOR_PDF.gen;
+        builtAt = META.built_at || '';
       // after a picture of the pages just put up, which would share a thin line with the whole PDF
       const opened = await trackVectorOpening(
-        firstPicture().then(() => (current() ? loadPdfBuild(library, docKey, build, builtAt, current) : null)),
+        firstPicture().then(() =>
+          current() ? loadPdfBuild(library, docKey, build, builtAt, current, opening?.leave.signal) : null,
+        ),
       );
       if (!opened) return;
       doc = opened;
@@ -245,6 +259,8 @@ async function openVectorDocument() {
         if (error instanceof PdfUnanswered) reopening.later();
       }
       return;
+    } finally {
+      if (opening === onItsWay && current()) onItsWay = null; // open now, or failed: nothing is left to give up
     }
     if (gen !== VECTOR_PDF.gen) {
       closeVectorDocument(doc);

@@ -974,7 +974,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("loadPdfBuild(library,docKey,build,builtAt,current)", body)
+        self.assertIn("loadPdfBuild(library,docKey,build,builtAt,current,opening?.leave.signal)", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -1086,6 +1086,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),
+                extract_js_fn("startOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
@@ -1118,6 +1119,7 @@ class FrontendVectorLogic(unittest.TestCase):
             VECTOR_PDF.lib={getDocument(){return {promise:new Promise(res=>{resolveGetDoc=res;})};}};
 
             const firstPicture=()=>Promise.resolve();   // the new document's first page is there
+            let onItsWay=null;
             const p=openVectorDocument();
             const results={translationSources};
             results.docNulledBeforeFetch=(VECTOR_PDF.doc===null);
