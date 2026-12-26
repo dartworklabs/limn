@@ -49,32 +49,33 @@ def spaced_as(before: Sequence[str], now: Sequence[str], gone: Set[int], came: S
     and none where it has none; now itself when no line changes by it. gone and came are the 0-based lines of either
     version that the other does not have.
 
-    A line of the same letters as one of gone is that line. In any other the REACH letters on either side tell; where the
-    lines of gone do not have them, or space them both ways, the line's own space stays. No letter is changed, and no
+    A line of the same letters as one of gone is that line. In any other, and where two of gone have those letters and are
+    spaced two ways, the REACH letters on either side tell; where the lines of gone do not have them, or space them both
+    ways, the line's own space stays, as does one that no Hangul syllable is beside. No letter is changed, and no
     line is added or taken away. Lines of more than SPACING_CHARACTERS characters together are left as they are."""
     old = [before[i] for i in sorted(gone) if _HANGUL_RE.search(before[i])]
     new = [j for j in sorted(came) if _HANGUL_RE.search(now[j])]
     if not old or not new or sum(map(len, old)) + sum(len(now[j]) for j in new) > SPACING_CHARACTERS:
         return now
-    whole: dict[str, set[int]] = {}
+    whole: dict[str, set[int] | None] = {}  # by the letters of a line, None for two ways
     is_spaced: dict[str, bool | None] = {}  # by the letters around a place, None for both ways
     for line in old:
         words, places = _places(line)
         spaces = _spaces(words)
-        whole.setdefault("".join(words), spaces)
+        letters = "".join(words)
+        whole[letters] = spaces if whole.get(letters, spaces) == spaces else None
         for at, around in places:
             is_spaced[around] = (at in spaces) if is_spaced.get(around, at in spaces) == (at in spaces) else None
     out = list(now)
     for j in new:
         words, places = _places(now[j])
         letters, spaces = "".join(words), _spaces(words)
-        read = whole.get(letters)
-        if read is None:
-            read = set(spaces)
-            for at, around in places:
-                told = is_spaced.get(around)
-                if told is not None:
-                    (read.add if told else read.discard)(at)
+        line_of_old = whole.get(letters)
+        read = set(spaces)
+        for at, around in places:
+            told = is_spaced.get(around) if line_of_old is None else at in line_of_old
+            if told is not None:
+                (read.add if told else read.discard)(at)
         if read != spaces:
             cuts = [0, *sorted(read), len(letters)]
             indent = now[j][: len(now[j]) - len(now[j].lstrip())]

@@ -51,6 +51,19 @@ def test_a_space_that_the_text_before_writes_both_ways_stays_as_the_edit_has_it(
     assert spaced_as(before, now, {0, 1}, {0}) is now
 
 
+def test_two_lines_that_differ_in_their_spaces_alone_are_not_taken_for_one_another() -> None:
+    """The one that was taken out may be either, so the edited line keeps its own spaces, and the pin of the line that went
+    is not carried to it by the order of the two."""
+    before = ["할 수 있다.", "다른 문장이 여기 있다.", "할수있다."]
+    now = ["할 수있다."]
+    assert spaced_as(before, now, {0, 2}, {0}) is now
+
+
+def test_a_space_that_stands_beside_no_hangul_syllable_is_left_as_it_is() -> None:
+    """Between digits it tells one number from another, also in a line whose letters are all the same."""
+    assert spaced_as(["표 1 23의 값"], ["표12 3 의 값"], {0}, {0}) == ["표 12 3의 값"]
+
+
 def test_lines_past_the_bound_are_read_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reading is under the pin lock, so a rewritten book is not read for its spaces."""
     now = [EDITS["spaces taken out"]]
