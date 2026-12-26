@@ -41,15 +41,19 @@ _BY_HAND_PART = 600  # bytes after the name in which it is looked for, up to an 
 _BY_HAND_END = re.compile(rb"\n[ \t]*\r?\n|\\(?:re)?newenvironment")
 
 _SHORT_VERB = re.compile(
-    rb"\\(?:MakeShortVerb\*?|DefineShortVerb|lstMakeShortInline)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{?[ \t]*\\?([!-/:-@^_`|~])"
+    rb"\\(?:MakeShortVerb\*?|DefineShortVerb|lstMakeShortInline)[ \t]*(?:\[[^\]\n]*\][ \t]*)?(?:\{[ \t]*)?\\?([!-/:-@^_`|~])"
 )
 _INLINE = re.compile(
     rb"\\(?:(?:Verb|spverb)\*?(?:\[[^\]\n]{0,300}\])?|mint(?:inline)?(?:\[[^\]\n]{0,300}\])?\{[^{}\n]{0,60}\})"
     rb"(?:([^\s\w{}\[*\\])[^\n]*?\1|\{[^{}\n]*\})"
 )
 INLINE = b"\\LimnInlineListing"
-# A length written plain TeX's way, whose digits latexdiff parts from their unit; and what stands for it.
-_NUMBER = rb"[ \t]*[-+]*[ \t]*[0-9]*[.,]?[0-9]*[ \t]*(?:true[ \t]*)?(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu|fill?l?|\\[A-Za-z@]+)"
+# A length written plain TeX's way, whose digits latexdiff parts from their unit; and what stands for it. No two of its
+# parts can hold the same blanks: tried in every way, a line of them takes the square of its length.
+_NUMBER = (
+    rb"[ \t]*(?:[-+]+[ \t]*)?(?:(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]*)[ \t]*)?(?:true[ \t]*)?"
+    rb"(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu|fill?l?|\\[A-Za-z@]+)"
+)
 _LENGTH = re.compile(
     rb"\\(?:[vhm]skip|m?kern)(?![A-Za-z@])"
     + _NUMBER
@@ -81,7 +85,7 @@ def verbatim_environments(sources: Iterable[bytes]) -> tuple[bytes, ...]:
     some source defines with a listing package's command or, by hand, around such an environment. Sorted, each once, at
     most NAMES_MAX, without the ones latexdiff knows itself. A definition is read in the first PREAMBLE_MAX bytes of a
     source. A name defined for something else too counts: latexdiff then marks nothing inside it, which is said
-    (unmarked_listings), while marks inside a listing are printed."""
+    (limn.revisions.unmarked_parse), while marks inside a listing are printed."""
     used: set[bytes] = set()
     prints = set(KNOWN)
     for data in sources:

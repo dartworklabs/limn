@@ -20,6 +20,8 @@ from limn.revisions.listing_parse import (
 )
 from limn.revisions.unmarked_parse import unmarked_text
 
+from helpers_cpu import cpu_budget
+
 
 class Listings(unittest.TestCase):
     """The names and the short forms a document gives its listings."""
@@ -82,6 +84,17 @@ class Listings(unittest.TestCase):
                 got = hide_lengths(data)
                 self.assertEqual(re.sub(rb"\\LimnLength\{[0-9a-f]+\}", b"", got), left)
                 self.assertEqual(show_hidden(got), data)
+
+    def test_blanks_without_end_behind_a_command_cost_one_pass(self):
+        """A line of blanks behind a command that takes a length or a letter is read once, not once for each way to deal
+        the blanks out among the places that may hold some."""
+        blanks = b" " * 3000
+        for command in (rb"\vskip", rb"\vskip-", rb"\vskip1pt plus", rb"\MakeShortVerb", rb"\lstMakeShortInline[a]"):
+            with self.subTest(command=command):
+                start = time.process_time()
+                self.assertEqual(show_hidden(hide_lengths(command + blanks + b"word")), command + blanks + b"word")
+                self.assertEqual(short_verb_characters([command + blanks + b"word"]), b"")
+                self.assertLess(time.process_time() - start, cpu_budget(0.1))
 
 
 class UnmarkedText(unittest.TestCase):

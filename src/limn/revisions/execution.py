@@ -88,7 +88,7 @@ PART_BY_TEX = re.compile(
 PART_HIDDEN = re.compile(rb"\\Limn(?=(?:(?:sub)?" + IMPORTS + rb"|subfile)\b)")
 # The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
 # while latexdiff reads.
-LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
+LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\][ \t]*)?\{[^{}\n]*\}")
 LINK_PERCENT = b"LimnLinkPercent"
 # A bracket or a group right behind the start of a display formula, which latexdiff takes for arguments of an environment.
 FORMULA_START = re.compile(
@@ -614,7 +614,8 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
 
 def spell_snapshot_for_latexdiff(side: Path, folder: bytes, short_verbs: bytes, encoding: str) -> dict[Path, bytes]:
     """Write spell_for_latexdiff (its folder and short_verbs) of every source of a written snapshot over the file, as text
-    of the encoding latexdiff is told (source_encoding, hide_stray_bytes). Returns the files it changed with their bytes from before, for the caller to write back: TeX reads some of them itself."""
+    of the encoding latexdiff is told (source_encoding, hide_stray_bytes). Returns the files it changed with their bytes
+    from before, for the caller to write back: TeX reads some of them itself."""
     before: dict[Path, bytes] = {}
     for path in side.rglob("*"):
         if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
