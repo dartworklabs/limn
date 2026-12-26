@@ -325,7 +325,6 @@ class FrontendLogic(unittest.TestCase):
             function lineNote(m,k){said.push(k);} function showBuildErr(b){panels.push(b.state);} function hideBuildErr(){}
             async function refreshDoc(){refreshes++; META.build_seq=nextState.seq;} // the build's meta came
             const META={pages:[1,2],build_seq:3};
-            let timers=0; function setInterval(){timers++; return 1;} function clearInterval(){}
             const BUILD={timer:null,lastSeq:3,booted:false,inflight:null}; const SHOWN_BUILD={error:null};
             // 여러 문서(§Multiple documents) 전역 — 단일 문서 뷰어와 같은 값
             const DOC='main', SWITCHSEQ=0, DOC_SEQ=new Map(), BUILD_ERR_BY=new Map(); function withDocQuery(u){return u;}
@@ -606,15 +605,14 @@ class FrontendStructure(unittest.TestCase):
     def test_build_polling_is_conditional_not_permanent(self):
         # bug: startBuildPolling() used to unconditionally set setInterval(pollBuild,1000), calling
         # /api/build every second even when the tab was hidden or there was nothing to do.
+        # test_viewer_document_visit.py LooksWhileSomethingMoves counts the requests of a build that runs and one that ended.
         start = sq(js_fn_body("startBuildPolling"))
         self.assertNotIn("setInterval(pollBuild", start)
+        self.assertNotIn("pollBuildIn", start)
         self.assertIn("pollBuild()", start)
         poll = sq(js_fn_body("pollBuild"))
         self.assertIn(sq("if(document.hidden)return Promise.resolve()"), poll)
         self.assertIn(sq("if(BUILD.inflight)return BUILD.inflight"), poll)
-        body = sq(js_fn_body("pollBuildOnce"))
-        self.assertIn(sq("if(!BUILD.timer)BUILD.timer=setInterval(pollBuild,1000)"), body)
-        self.assertIn("clearInterval(BUILD.timer)", body)
 
     def test_light_poll_kicks_off_build_polling_when_running_or_seq_changed(self):
         body = sq(js_fn_body("pollLightOnce"))

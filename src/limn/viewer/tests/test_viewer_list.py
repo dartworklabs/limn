@@ -554,6 +554,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("showDoc"),
                 js_seams_wired(DOCUMENT_SEAMS),  # what documents asks the features above it, wired as js/main.ts does
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("stopBuildTimer"),
                 extract_js_fn("buildFailureSource"),
                 "function sourceOk(){}",
                 """
@@ -811,6 +812,7 @@ class ViewerPollingVisits(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("stopBuildTimer"),
                 extract_js_fn("buildFailureSource"),
                 "function sourceOk(){}",
                 """

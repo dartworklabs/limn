@@ -143,7 +143,8 @@ JS_API_WAIT = "var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000
 JS_UPDATE_STUBS = (
     JS_API_WAIT
     + r"""
-var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
+var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null,LIVE_FOR_MS=120000,liveUntil=-Infinity;
+function stopBuildTimer(){} function pollBuildIn(){} function buildPollGap(){return 1000;}
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
 function drawStatus(){} function announce(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
 var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}

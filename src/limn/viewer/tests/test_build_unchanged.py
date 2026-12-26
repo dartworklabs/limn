@@ -60,7 +60,7 @@ class UnchangedAnswer(unittest.TestCase):
             const withDocQuery=u=>u; const pullSuffix=()=>''; const hideBuildErr=()=>{}; const showBuildErr=()=>{};
             const api=async()=>REPLY; const refreshDoc=async()=>{REFRESHES++; META.build_seq=REPLY.data.seq;};
             const lineNote=(m,k,a)=>{SAID.push([m,k,a?a.label:null]);};
-            const pollBuildIn=()=>{}, buildPollGap=()=>250, pollBuild=()=>{}, quietNote=()=>{};
+            const pollBuild=()=>{}, quietNote=()=>{};
             async function poll(reply, asked){REPLY={data:reply}; if(asked)BUILD.asked=true; await pollBuildOnce();}""",
                 *[
                     extract_js_fn(n)
