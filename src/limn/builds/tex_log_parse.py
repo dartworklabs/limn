@@ -158,6 +158,12 @@ _VETOED = re.compile(
 _UNCITED = re.compile(r"Citation [`'].+?' .*undefined")
 
 
+def lacks_a_database(printed: str) -> bool:
+    """Whether latexmk printed that it ran neither BibTeX nor biber because a .bib is missing: a .bbl beside it is then
+    of an earlier manuscript."""
+    return _VETOED.search(printed) is not None
+
+
 def missing_databases(printed: str) -> list[LoggedError]:
     """The .bib files for whose lack latexmk ran neither BibTeX nor biber and left a citation without its entry, from
     what it printed, each in the words BibTeX has for it."""

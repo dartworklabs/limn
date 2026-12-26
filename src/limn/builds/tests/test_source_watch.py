@@ -727,6 +727,27 @@ class WatchLoop(Watched):
                 self.clock.wall_at = None
                 self.assertEqual(second.mcache[1], want)
 
+    def test_a_newer_answer_than_the_shared_walk_is_kept_as_the_watchs(self):
+        """After the first document's walk began, a summary or a pick measured the second one. Its turn leaves the
+        summaries an answer about the build on screen that is no older, so the next one, five seconds on, asks the
+        file system nothing: not when the memo was a pick's, about the build it was made on, and not when it was a
+        summary's, which alone is good for two seconds."""
+        first, second, _third = self.twins()
+        newest = self.old + 500
+        for whose, build in (("a summary's", None), ("a pick's", B1)):
+            with self.subTest(whose), self.at(100):
+                second.mcache_asked, second.mcache_watched = 100, source_mtime_store.NEVER
+                walks = source_mtime_store.WatchRound(source_list_queries.KeptFolders())
+                walks.listing(first, self.state)
+                os.utime(second.main, (newest, newest))  # the walk of the first did not see this edit
+                source_mtime_store.src_mtime(second, self.state, force=True, build=build)
+                self.assertTrue(source_mtime_store.watch_src_mtime(second, self.state, walks))
+                forget_memo_age(second)
+                self.clock.steady_at = 105
+                counts, answer = fs_calls(functools.partial(self.read, second))
+                self.assertEqual((answer, sum(counts.values())), (newest, 0))
+                newest += 10
+
     def test_a_document_that_raises_does_not_stop_the_round(self):
         """A measurement that raises is reported on standard error and the documents after it are still measured."""
         other = self.second_doc()

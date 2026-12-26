@@ -112,13 +112,15 @@ class WarmDoc:
 # latexmk stand-in: appends "warm" or "cold" to $LIMN_TEST_CALLS (was main.aux there when it started?), then writes
 # the PDF (the .tex), SyncTeX, log, aux, fdb_latexmk and a recorder file listing the main file and $LIMN_TEST_INPUTS
 # (none when LIMN_TEST_RECORDER=off), and $LIMN_TEST_FDB as its .fdb_latexmk and $LIMN_TEST_BLG as a .blg when set;
-# LIMN_TEST_LATEXMK=nopdf writes the aux alone and fails, =errors logs a TeX error and goes on. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
+# LIMN_TEST_LATEXMK=nopdf writes the aux alone and fails, =errors logs a TeX error and goes on,
+# =old logs one while there is an .aux of a run before and leaves no PDF, $LIMN_TEST_ERROR by its text. What a latexmkrc may do: with $LIMN_TEST_FOLDER the folder it ran in
 # is a link to that one afterwards, and with $LIMN_TEST_LINKED that output is a link into $LIMN_TEST_FOLDER_OF_LINKED.
 # With $LIMN_TEST_IDLE a warm run without -g compiles nothing and prints that.
 FAKE_LATEXMK = """#!/bin/sh
 for a; do [ "$a" = -g ] && forced=1; main=$a; done
 stem=${main%.tex}
 if [ -f "$stem.aux" ]; then echo warm >> "$LIMN_TEST_CALLS"; else echo cold >> "$LIMN_TEST_CALLS"; fi
+if [ "$LIMN_TEST_LATEXMK" = old ] && [ -f "$stem.aux" ]; then echo "$LIMN_TEST_ERROR" > "$stem.log"; exit 12; fi
 [ "$LIMN_TEST_LATEXMK" = nopdf ] && { echo broken > "$stem.aux"; exit 12; }
 if [ -n "$LIMN_TEST_IDLE" ] && [ -z "$forced" ] && [ -f "$stem.aux" ]; then echo "$LIMN_TEST_IDLE"; exit 0; fi
 cp "$main" "$stem.pdf"
@@ -182,6 +184,7 @@ def stand_ins(case: unittest.TestCase, root: Path) -> Path:
             "LIMN_TEST_FOLDER": "",
             "LIMN_TEST_LINKED": "",
             "LIMN_TEST_IDLE": "",
+            "LIMN_TEST_ERROR": "",
         },
     )
     env.start()
@@ -933,15 +936,15 @@ class Warm(unittest.TestCase):
                 self.assertEqual(self.latexmk_runs()[-1], start)
 
     def test_what_a_good_build_left_comes_back_once(self):
-        """A second build that fails had it, and may have failed for it: the third starts cold. So does a build that is
-        forced, or whose rc file is another one, whatever failed before it."""
+        """A second build that fails had it, and may have failed for it: it runs once more from nothing, and the third
+        starts cold. So does a build that is forced, or whose rc file is another one, whatever failed before it."""
         self.tracked()
         for text in ("F", "G"):
             self.edit("A" if text == "F" else "F", text)
             self.assertIsInstance(self.tracked(LIMN_TEST_LATEXMK="nopdf"), BuildFailed)
         self.edit("G", "H")
         self.assertIsInstance(self.tracked(), BuildOk)
-        self.assertEqual(self.latexmk_runs(), ["cold", "warm", "warm", "cold"])
+        self.assertEqual(self.latexmk_runs(), ["cold", "warm", "warm", "cold", "cold"])
         for name in ("force", "rc"):
             with self.subTest(name):
                 self.edit("H", "I")
@@ -951,6 +954,33 @@ class Warm(unittest.TestCase):
                     (self.D.main.parent / ".latexmkrc").write_text("$x = 1;\n", encoding="utf-8")
                 self.assertIsInstance(self.tracked(force=name == "force"), BuildOk)
                 self.assertEqual(self.latexmk_runs()[-1], "cold")
+
+    def test_a_right_manuscript_is_built_over_what_the_last_one_left(self):
+        """TeX stops in the .aux of a manuscript that loaded another package, or names it: the same build runs once more
+        from nothing and is ok, and nothing of the failed run is told or held."""
+        for told in (
+            "./main.aux:2: Undefined control sequence.",
+            "! Package x Error: File 'main.aux' not created by x.",
+        ):
+            with self.subTest(told):
+                self.tracked(force=True)
+                self.edit("A", "B")
+                self.assertIsInstance(self.tracked(LIMN_TEST_LATEXMK="old", LIMN_TEST_ERROR=told), BuildOk)
+                self.assertEqual(self.latexmk_runs()[-3:], ["cold", "warm", "cold"])
+                self.assertIsNone(self.D.good.held)
+                self.edit("B", "A")
+
+    def test_a_manuscript_right_at_last_is_built_at_its_second_build_at_the_latest(self):
+        """What the last one left may stop TeX in a place of the manuscript's own, which does not tell the two apart.
+        The build fails then; so would the next one from the same byproducts, and that one runs once more from nothing."""
+        self.tracked()
+        broken = {"LIMN_TEST_LATEXMK": "old", "LIMN_TEST_ERROR": "./main.tex:1: Undefined control sequence."}
+        self.edit("A", "B")
+        self.assertIsInstance(self.tracked(**broken), BuildFailed)
+        self.assertEqual(self.latexmk_runs(), ["cold", "warm"])
+        self.edit("B", "C")
+        self.assertIsInstance(self.tracked(**broken), BuildOk)
+        self.assertEqual(self.latexmk_runs(), ["cold", "warm", "warm", "cold"])
 
     def test_too_many_byproducts_and_those_behind_a_link_are_not_held(self):
         """The build after the failed one is cold then, and reads nothing from outside the copy."""
@@ -1379,6 +1409,32 @@ class WarmWithLatexmk(unittest.TestCase):
                 self.assertGreater(self.pdflatex_runs(), 1)
                 self.assertEqual(page_digests((self.D.dir / cold.build / "main.pdf").read_bytes()), shown)
                 self.assertNotIn(None, shown)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_manuscript_without_a_command_of_the_last_one_builds_at_once(self):
+        """The table of contents, or a chapter's .aux, of the last build holds a command that this manuscript has no
+        more. It is right, so its first build is ok and prints what a build from nothing prints: after a good build as
+        after one with a mistake."""
+        folder = self.book()
+        write = "\\makeatletter\\immediate\\write\\@auxout{\\string\\mine}\\makeatother "
+        start = "\\begin{document}"
+        whole = BOOK_DOC.replace(start, "\\DeclareRobustCommand\\mine{}\n" + start)
+        for name, chapter, mistake in (
+            ("contents", "\\section{One \\mine}\nWORD.\n", ""),
+            ("chapter", "\\section{One}\nWORD. " + write, "\\undefinedthing"),
+        ):
+            with self.subTest(name):
+                self.main.write_text(whole, encoding="utf-8")
+                (folder / "ch1.tex").write_text(chapter, encoding="utf-8")
+                self.assertIsInstance(self.tracked(), BuildOk)
+                if mistake:
+                    (folder / "ch1.tex").write_text(chapter + mistake, encoding="utf-8")
+                    self.assertIsInstance(self.tracked(), BuildOkWithErrors)
+                self.main.write_text(BOOK_DOC, encoding="utf-8")
+                (folder / "ch1.tex").write_text("\\section{One}\\label{sec:a}\nTERM.\n", encoding="utf-8")
+                res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertIn("See section 1", self.text_of(res))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_the_contents_of_the_chapters_are_published_in_the_order_of_the_book(self):
@@ -1907,6 +1963,20 @@ class WarmWithLatexmk(unittest.TestCase):
         res = self.tracked()
         self.assertIsInstance(res, BuildOk)
         self.assertIn("secondtitle", self.text_of(res).lower())  # the plain style sets titles in sentence case
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "bibtex")
+    def test_a_bib_file_that_is_gone_is_told_as_a_build_from_nothing_tells_it(self):
+        """latexmk runs no BibTeX when a .bib is missing, and TeX reads the .bbl the last build left. The citation is
+        an entry nobody has any more: the build says which file is missing, as one from nothing does."""
+        bib = self.main.parent / "refs.bib"
+        bib.write_text("@article{k,title={GONETITLE},author={A},journal={J},year={2020}}\n", encoding="utf-8")
+        self.edit("WORD.", "WORD. \\cite{k}\\bibliographystyle{plain}\\bibliography{refs}")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        bib.unlink()
+        warm = self.tracked()
+        self.assertIsInstance(warm, BuildOkWithErrors)
+        self.assertNotIn("gonetitle", self.text_of(warm).lower())
+        self.assertEqual([error["msg"] for error in warm.errors], ["I couldn't open database file refs.bib"])
 
     def producer_of(self, res) -> str:
         """The Producer pdfinfo reads from the PDF published with build outcome res."""

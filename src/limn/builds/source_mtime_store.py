@@ -217,21 +217,27 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path, watch: WatchRound | None = Non
     stats, and the recorder file of the build on screen.
 
     watch, the round this turn belongs to, has the walks of LaTeX and Typst documents (WatchRound). One that began before
-    D was last measured is not used: it would put an older manuscript in the memo. D's turn is over then, as the memo
-    was filled a moment ago. A HWP or Word document is one file and its fonts, looked at without a walk."""
+    D was last measured is not used: it would put an older manuscript in the memo. What was measured then is the watch's
+    answer when it is about the build on screen; a pick's, about the build it was made on, is none, and D gets a walk of
+    its own. A HWP or Word document is one file and its fonts, looked at without a walk."""
     with D.mcache_lock:
         if D.mcache_clock.steady() - D.mcache_asked >= SRC_WATCH_ASKED_S:
             D.mcache_watched = NEVER
             return False
+    key = (str(D.src), None)
     if not D.mcache_measuring.acquire(blocking=False):
         return False
     try:
         listing: SourceListing | None = None
         if watch is not None and not D.numbers_paragraphs:
             listing, fresh = watch.listing(D, state_dir)
-            if not fresh and listing.began <= D.mcache[2] <= D.mcache_clock.wall():
-                return True
-        _measure(D, state_dir, (str(D.src), None), None, by_watch=True, listing=listing)
+            with D.mcache_lock:
+                if not fresh and listing.began <= D.mcache[2] <= D.mcache_clock.wall():
+                    if D.mcache[0] == key:
+                        D.mcache_watched = D.mcache_clock.steady()
+                        return True
+                    listing = None
+        _measure(D, state_dir, key, None, by_watch=True, listing=listing)
     finally:
         D.mcache_measuring.release()
     return True
