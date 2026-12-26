@@ -10,7 +10,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_read_windows.py
 import pytest
 
 from limn.platform.page_nodes import Kind, Node, PageRecord
-from limn.platform.read_windows import Bounds, in_order
+from limn.platform.read_windows import Bounds, Window, in_order
 from limn.platform.tex_order import reading_order
 
 KINDS: dict[str, Kind] = {"[": "[", "(": "(", "h": "h", "k": "k", "z": "k", "g": "g", "$": "$", "r": "r", "x": "x"}
@@ -116,6 +116,19 @@ def test_a_head_or_a_foot_was_read_nowhere():
     """Nothing in it or beside it names a line but the one the page was put out at."""
     bounds, word = page("[12 (12 g12 ^ ) [12 (5 g2 g4 g5 ) ] ]")
     assert bounds.window(*word) is None
+
+
+def test_the_rows_of_a_display_that_the_page_was_put_out_at_the_end_of_are_one_text():
+    """TeX read the display whole before it made any of it, so that its rows, with the boxes of a fraction in them, name
+    nothing but the line the page was put out at. The row of text above them in the column tells that they are no foot."""
+    told: list[tuple[Window, int]] = []
+    for rows in ("(8 g8 ^ (8 (8 g8 ) ) ) (8 g8 )", "(8 g8 (8 (8 g8 ^ ) ) ) (8 g8 )", "(8 g8 (8 (8 g8 ) ) ) (8 g8 ^ )"):
+        bounds, word = page(f"[8 [8 (5 g2 g4 g5 ) {rows} ] ]")
+        said = bounds.window(*word)
+        assert said is not None
+        told.append(said)
+    assert (told[0][0].first + 1, told[0][0].last + 1) == (6, 8)
+    assert told[1:] == told[:1] * 2
 
 
 def test_the_words_of_the_rows_of_one_paragraph_are_one_text():
