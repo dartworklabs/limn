@@ -57,7 +57,8 @@ if TYPE_CHECKING:
 Record: TypeAlias = Mapping[str, Any]
 Json: TypeAlias = dict[str, Any]
 
-REVISION_ID_RE = re.compile(r"[0-9a-f]{40}")
+# A whole object id: 40 hexadecimal digits, or 64 in a repository made with --object-format=sha256.
+REVISION_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 SCOPE_FILES_MAX = 60  # a commit touching more manuscript files than this stays a whole-commit view
 SCOPE_BYTES_MAX = 16 * 1024 * 1024  # both sides of every changed file together
 SCOPE_CACHE_KEEP = 32  # entries: counts, block key and the two patches, each cut at REVISION_DIFF_MAX + 1 bytes
@@ -825,7 +826,7 @@ _LOG_FORMAT_NO_TEXTS = "--format=%H%x1f%P%x1f%x1f%cI%x1f%cs%x1f"
 
 def parse_log_row(line: str) -> Json | None:
     """What `git log` prints for one commit in _LOG_FORMAT as a history row {id, date, subject, author, time, parents},
-    or None when it does not parse (the id or a parent is not a full SHA-1). The subject is cut to 180 characters and
+    or None when it does not parse (the id or a parent is not a whole commit id). The subject is cut to 180 characters and
     the author's name to 120, both without the spaces _LOG_FORMAT pads them with. Pure."""
     parts = line.split("\x1f", 5)
     if len(parts) != 6 or not REVISION_ID_RE.fullmatch(parts[0]):
@@ -901,7 +902,7 @@ def revision_window(
 def in_history(
     repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
 ) -> bool:
-    """Whether a request may read commit alone (a full SHA-1): a commit of the window rows, or a merge the list leaves
+    """Whether a request may read commit alone (a whole commit id): a commit of the window rows, or a merge the list leaves
     out that brought the document a change (merged_source)."""
     return any(row["id"] == commit for row in rows) or bool(merged_source(repo, paths, rows, commit, windows))
 
@@ -949,7 +950,7 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Json
     pull request whose document the main line did not touch meanwhile - and lists the merged commits instead.
 
     commit is such a merge only when all of these hold, so nothing outside the document's own history is read: it is the
-    full SHA-1 of a commit itself (git answers for the hash of an annotated tag with the commit it names, and any other
+    whole commit id of a commit itself (git answers for the hash of an annotated tag with the commit it names, and any other
     word could be an option of git's); it has more than one parent and is an ancestor of line.head; no parent after the
     first lies on line (a merge of the main line into a topic branch brought the main line nothing); the files of paths
     differ from the first parent's; and the commit that gave the document its text is one of rows on both sides, in the
@@ -1125,7 +1126,11 @@ def _has_history(repo: Path, paths: Sequence[str]) -> bool:
 
 
 OLD_SIDE_TEXT = "text"  # old_side_text: the history has the text of a merge base, but not the commit
-_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id of a tree without files, known to every repository
+# git's id of a tree without files, known to every repository, by the length of the repository's ids
+_EMPTY_TREE = {
+    40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
 
 
 class RangeEnds(NamedTuple):
@@ -1144,7 +1149,7 @@ def window_base(rows: Sequence[Json], base: str) -> bool:
 
 
 def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent | BaseTooOld:
-    """Why base (a full SHA-1 that window_base refused) cannot be a range's base: BaseTooOld when it is this document's
+    """Why base (a whole commit id that window_base refused) cannot be a range's base: BaseTooOld when it is this document's
     commit beyond the window - an ancestor of HEAD that changed the pathspec paths - else CommitNotRecent. Says only
     whether the commit is in the document's own history, never what it holds."""
     rc, _, _ = git(["merge-base", "--is-ancestor", base, "HEAD"], repo)
@@ -1157,7 +1162,7 @@ def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent
 def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead | NoMergeBase | DiffFailed:
     """The sides a range from base to head compares: base itself when it is head or an ancestor of head; the merge base
     of the two when base is on another line (like a three-dot comparison); BaseAfterHead when base descends from head,
-    NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are full SHA-1s the caller has
+    NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are whole commit ids the caller has
     checked against the history window."""
     if base == head:
         return RangeEnds(base, head, None)
@@ -1209,7 +1214,10 @@ def read_old_side_text(repo: Path, paths: Sequence[str], commit: str, head: str)
     if commit.encode() in ids:
         return commit
     files = _read_git(
-        ["diff-tree", "-r", "--no-renames", _EMPTY_TREE, commit, "--", *paths], repo, GIT_TIMEOUT, FOLDER_FILES_MAX
+        ["diff-tree", "-r", "--no-renames", _EMPTY_TREE[len(commit)], commit, "--", *paths],
+        repo,
+        GIT_TIMEOUT,
+        FOLDER_FILES_MAX,
     )
     readable = None if files is None else _history_files(repo, paths, head, ids)
     if files is None or readable is None:
@@ -1376,7 +1384,7 @@ def revision_diff(
     image_window: ImageWindow | None = None,
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff: the selected commit's unified diff against its first parent (a merge too, as in the
-    comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
+    comparison PDF; a root commit against nothing) (commit is a whole commit id, checked by the request parser). With pin
     (v0.3), an additive `scope` says which of its hunks belong to that pin (scope_payload); the whole-commit `diff` is
     returned unchanged either way. With base (issue #188, never together with pin - the request parser refuses that),
     the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read. files are a
@@ -1703,7 +1711,7 @@ def _side_text(repo: Path, sha: str, rel: str) -> str | Json | None:
     the size git reports), source_not_utf8, not_a_file (a symlink or a submodule at that path), source_unreadable (git
     could not read it - in a partial clone, a blob that is not here; HTTP reads never fetch it, limn.platform.git).
 
-    Read by file_at within REVISION_SOURCE_MAX bytes. sha is a full SHA-1 the caller checked against the history window."""
+    Read by file_at within REVISION_SOURCE_MAX bytes. sha is a whole commit id the caller checked against the history window."""
     match file_at(_read_git, repo, sha, rel, REVISION_SOURCE_MAX):
         case NotThere():
             return None
@@ -1871,12 +1879,12 @@ def matching_pin_changes(pin: PinProjection, head: str, named: str | None) -> Se
     return pin.changes if named == head else ()
 
 
-_REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.ASCII)
+_REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,64}\b", re.ASCII)
 _REF_PR_RE = re.compile(r"#(\d+)", re.ASCII)
 
 
 def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
-    """The commit a close reference names, among revisions (the history window rows, in their order): a 7-40 digit hash
+    """The commit a close reference names, among revisions (the history window rows, in their order): a 7-64 digit hash
     is looked for in every row, a PR number only in the first REVISION_RECENT - a hash names one commit wherever it is, a
     #N deeper in the history is another PR's. A number is first looked for as the subject of its own merge has it, then
     anywhere in a subject (_pull_forms). The viewer's matchRevision applies the same rule (tests compare the two).
@@ -2006,10 +2014,10 @@ def _blob(repo: Path, oid: str, budget: list[int]) -> bytes | None:
 def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> list[FileChange] | None:
     """The commit's manuscript files as FileChange values (renames detected), or None when they cannot be read or are
     over the scoping limits - the caller then shows the whole commit, exactly as before 0.3. git runs without a
-    shell; only full SHA-1s from revision_history() and git's own object ids reach its arguments."""
+    shell; only whole commit ids from revision_history() and git's own object ids reach its arguments."""
     try:
         ran = git_exec(
-            ["diff", "--raw", "-z", "-M", "--abbrev=40", "--no-ext-diff", base, head, "--"] + list(paths),
+            ["diff", "--raw", "-z", "-M", "--no-abbrev", "--no-ext-diff", base, head, "--"] + list(paths),
             repo,
             30,
             2 * 1024 * 1024,
@@ -2019,7 +2027,7 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
         entries = parse_raw_entries(ran[1])
         if len(entries) > SCOPE_FILES_MAX:
             return None
-        budget, zero, files = [SCOPE_BYTES_MAX], "0" * 40, []
+        budget, files = [SCOPE_BYTES_MAX], []
         deadline = time.monotonic() + SCOPE_SECONDS_MAX
         for old_path, new_path, old_oid, new_oid, modes, text in entries:
             if time.monotonic() > deadline:
@@ -2027,10 +2035,10 @@ def revision_changes(repo: Path, base: str, head: str, paths: Sequence[str]) -> 
             if not text:  # symlink or submodule: never lines (the whole-commit snapshot refuses it)
                 files.append(FileChange(old_path, new_path, (), (), (), False, modes))
                 continue
-            old = _blob(repo, old_oid, budget) if old_path is not None and old_oid != zero else b""
+            old = _blob(repo, old_oid, budget) if old_path is not None and old_oid.strip("0") else b""
             if old is None:
                 return None
-            new = _blob(repo, new_oid, budget) if new_path is not None and new_oid != zero else b""
+            new = _blob(repo, new_oid, budget) if new_path is not None and new_oid.strip("0") else b""
             if new is None:
                 return None
             if b"\0" in old[:8000] or b"\0" in new[:8000]:
@@ -2142,14 +2150,14 @@ def revision_pin_scope(
 
 
 def revision_first_parent(repo: Path, commit: str) -> str | None:
-    """The full SHA-1 of commit's first parent, or None for a root commit or when git cannot tell (the source diff
+    """The whole commit id of commit's first parent, or None for a root commit or when git cannot tell (the source diff
     then shows the whole commit for a pin)."""
     parents = _parents(repo, commit)
     return parents[0] if parents else None
 
 
 def _parents(repo: Path, commit: str) -> list[str] | None:
-    """The full SHA-1s of commit's parents, first to last ([] for a root commit), or None when git cannot tell."""
+    """The whole commit ids of commit's parents, first to last ([] for a root commit), or None when git cannot tell."""
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     named = out.split()
     return named[1:] if rc == 0 and named and all(map(REVISION_ID_RE.fullmatch, named)) else None

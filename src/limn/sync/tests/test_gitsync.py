@@ -33,6 +33,7 @@ from limn.sync import run as gitsync
 from limn.sync.rules import Pulled, PullFailed, PullSkipped, UpToDate
 from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
 from limn.sync.service import SyncContext, SyncService
+from limn.sync.undo_service import before_merge, undo_merge
 
 from helpers import Base, needs_tex, ps, set_config
 from helpers_authority import post_authority
@@ -820,6 +821,30 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(
             [(d / name).read_bytes() for name in ("f.txt", "gone.txt")], [b"seed\r\n", b"to be removed\r\n"]
         )
+
+    def test_a_link_goes_back_in_a_repository_with_sha256_names(self):
+        """The blob a symbolic link stands for is named as the repository names its objects (--object-format=sha256)."""
+        d = self.root / "c22"
+        try:
+            self._run(["git", "init", "--quiet", "-b", "main", "--object-format=sha256", str(d)], self.root)
+        except subprocess.CalledProcessError:
+            self.skipTest("this git has no SHA-256 repositories")
+        (d / "f.txt").write_text("seed\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], d)
+        self._run(["git", "commit", "--quiet", "-m", "a file"], d)
+        self._run(["git", "branch", "next"], d)
+        self._run(["git", "checkout", "--quiet", "next"], d)
+        (d / "f.txt").unlink()
+        (d / "f.txt").symlink_to("gone.txt")
+        self._run(["git", "commit", "--quiet", "-am", "a link"], d)
+        self._run(["git", "checkout", "--quiet", "main"], d)
+        self._run(["git", "branch", "--quiet", "--set-upstream-to=next"], d)
+        before = before_merge(gitrun.git, str(d), self._head(d))
+        (d / "f.txt").unlink()
+        (d / "f.txt").symlink_to("gone.txt")  # what a merge writes before it breaks off at a later file
+        undo_merge(gitrun.git, str(d), before)
+        self.assertEqual(self._changes(d), "")
+        self.assertEqual((d / "f.txt").read_bytes(), b"seed\n")
 
     def test_a_merge_out_of_time_leaves_no_new_file_among_the_old_ones(self):
         """A merge stopped while it writes the checkout leaves git's own lock, which a person removes, and nothing else:

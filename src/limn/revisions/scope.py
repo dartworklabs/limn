@@ -512,7 +512,7 @@ _TEXT_MODES = ("100644", "100755")
 
 
 def parse_raw_entries(raw: bytes) -> list[RawEntry]:
-    """The entries of `git diff --raw -z --abbrev=40` output. A side whose mode is not a regular file (symlink
+    """The entries of `git diff --raw -z --no-abbrev` output. A side whose mode is not a regular file (symlink
     120000, submodule 160000) makes the entry non-text. Raises ValueError or UnicodeError on output it cannot read
     (a non-UTF-8 path included); revision_changes() then shows the whole commit."""
     tokens, out, i = raw.split(b"\0"), [], 0
