@@ -202,6 +202,13 @@ WRAPPED_ANEW = ["The heat pump kept the room", "warm all winter."]
             None,
             id="commented out below a new line that keeps little of it",
         ),
+        pytest.param(
+            ["\\midrule", "\\makecell{Daegu \\\\ north} & 3.4 \\\\", "\\makecell{Seoul \\\\ north} & 9.0"],
+            ["\\midrule", "\\makecell{Busan \\\\ north} & 1.5 \\\\", "\\makecell{Daegu \\\\ north} & 5.5"],
+            (2, 2),
+            (3, 3),
+            id="a row of new values under a name on two lines, last in the table now: its name tells it",
+        ),
     ],
 )
 def test_where_the_lines_are_after_a_small_edit(before, after, pinned, now):

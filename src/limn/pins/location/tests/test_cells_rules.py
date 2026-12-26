@@ -65,8 +65,10 @@ class Texts(unittest.TestCase):
 
     def test_a_cell_broken_into_lines_is_one_cell(self):
         """The mark that ends a row ends none within a group."""
-        cells = cells_of(LineText("\\makecell{Seoul \\\\ north} & 3.4 \\\\"))
-        self.assertEqual(len(cells), 2)
+        for name in ("\\makecell{Seoul \\\\ north}", "\\makecell{\\textbf{Seoul} \\\\ north}"):
+            for end in (" \\\\", ""):  # the last row of a table needs no end
+                with self.subTest(name=name, end=end):
+                    self.assertEqual(len(cells_of(LineText(name + " & 3.4" + end))), 2)
 
     def test_what_is_written_as_a_name(self):
         """A word, a letter as a command, an ordinal with its word; not a measurement, a number or a mark."""
