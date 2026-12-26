@@ -137,6 +137,21 @@ test('a named citation finds its entry in each style of label', () => {
       ],
       [line('associacao. resumo', 72, 542), line('apresentacao. 2003.', 72, 530)],
     ],
+    'the last entry of a list set flush': [
+      [
+        line('lyu, j. tabulars and arrays with', 72, 588),
+        line('latex3. [s. l.: s. n.], 2025. disponivel em:', 72, 576),
+        line('example.com. acesso em: 14 mar. 2025.', 72, 564),
+      ],
+      [],
+    ],
+    'a long label on one line with its text': [
+      [
+        line('[lam94] l. lamport. a document preparation system. addison', 72, 588),
+        line('second edition, 1994.', 116, 576),
+      ],
+      [line('[wil96] p. wilson. the next', 72, 554)],
+    ],
     'a year at the start of the last line': [
       [
         line('[4] r. whitney. authors guide', 72, 588),

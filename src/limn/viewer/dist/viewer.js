@@ -12724,12 +12724,13 @@ function flushEnd(rows, { x0, y, size }) {
   if (entry.slice(0, 2).every((row) => publicationYear.test(row.text))) return null;
   if (entry.slice(1).some((row) => row.label || numberedStart.test(row.text))) return null;
   const wide = pitches.findIndex((other) => other > 1.25 * pitch);
-  return wide < 0 ? null : entry[wide].box.y;
+  if (wide >= 0) return entry[wide].box.y;
+  return first + entry.length === flush.length && entry.length <= 6 ? entry[entry.length - 1].box.y : null;
 }
 
 function continuationRows(rows, first, right, hang = first.x0) {
   const { size, x0, y } = first;
-  const furthest = Math.max(x0 + 4 * size, hang + size);
+  const furthest = Math.max(x0 + (rows.some((row) => row.box === first && marked(row)) ? 5.5 : 4) * size, hang + size);
   const flushTo = flushEnd(rows, first);
   const below = rows
     .filter((row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, furthest))
