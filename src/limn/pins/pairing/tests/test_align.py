@@ -291,6 +291,28 @@ def test_a_heading_whose_section_looks_like_another_gives_way_to_the_paragraphs(
     assert pairs == {((1,), (0,)), ((2,), (2,)), ((3,), (3,)), ((5,), (4,))}
 
 
+def test_an_environment_moved_without_a_label_is_paired_out_of_order():
+    """A table the translation puts two paragraphs further on is found by what it holds; a paragraph moved as far, with
+    as much of its own, is not, since only what is in no language stands without the order."""
+    source = Doc().para("\\cite{a}").env("tabular", "3.14 & 2.71").para("\\cite{b}").para("\\cite{c}")
+    moved = Doc().para("\\cite{a}").para("\\cite{b}").para("\\cite{c}").env("tabular", "3.14 & 2.71")
+    alignment = run(source, moved)
+    assert shape(alignment)[-1] == ("block", "tokens", (1,), (3,))
+    assert {b.level for b in alignment.bundles} == {"block"}
+    text = Doc().para("\\cite{a}").para("3.14 2.71").para("\\cite{b}").para("\\cite{c}")
+    text_moved = Doc().para("\\cite{a}").para("\\cite{b}").para("\\cite{c}").para("3.14 2.71")
+    assert bundle_with(run(text, text_moved), 1) == Bundle("group", "between", (1,), ())
+
+
+def test_an_environment_whose_label_names_another_block_does_not_leave_the_order():
+    """Two equations hold the same formula, but the label of one is the label of another equation of the source: the
+    two say different things about it, and no pair is made."""
+    source = Doc().env("equation", "\\label{eq:one}", "a=1").env("equation", "\\label{eq:two}", "3.14")
+    translation = Doc().env("equation", "\\label{eq:one}", "3.14").env("equation", "\\label{eq:one}", "a=1")
+    pairs = {(b.source, b.translation) for b in run(source, translation).bundles if b.level == "block"}
+    assert ((1,), (0,)) not in pairs
+
+
 def test_past_the_work_of_a_pair_the_rest_is_sections(monkeypatch):
     """Regions of 3 x 3 blocks between label anchors. Each region costs 22: its two cited blocks a side meet one block
     each (4), and the two scores look up one token each (2 x (SCORE_WORK + 1)). With the limit at 50 the first two

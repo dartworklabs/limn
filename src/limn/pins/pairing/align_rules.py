@@ -10,8 +10,10 @@ order alone. The order is:
 2. the blocks between two anchors, by the order-keeping pairs of the largest total score that clear the floor and
    the margin - a heading scored by its section, every other block by itself, all in one run, so that a heading whose
    section looks like another one gives way to the paragraphs that say otherwise;
-3. what lies between two pairs is one group;
-4. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair.
+3. an environment left over there whose score clears both with one left over in another place is a pair that leaves
+   the order;
+4. what lies between two pairs is one group;
+5. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair.
 
 The work is bounded: only the scores that can pair two blocks or stand in a pair's way are computed (overlap_rules),
 and once PAIR_CELLS of that work is spent, the regions that would need more are not aligned (a section).
@@ -32,6 +34,7 @@ from limn.pins.pairing.model import (
     Bundle,
     Count,
     Edge,
+    How,
     Level,
     Place,
     PlaceHow,
@@ -149,6 +152,11 @@ def _labels(blocks: Sequence[Block]) -> dict[Token, list[BlockIndex]]:
     return where
 
 
+def _names_another(own: Block, here: BlockIndex, where: Mapping[Token, Sequence[BlockIndex]]) -> bool:
+    """Whether a label of block own is written in a block of the other document (where: its labels) that is not here."""
+    return any(k != here for token in token_rules.labels_of(own) for k in where.get(token, ()))
+
+
 def _longest_chain(links: Sequence[Link]) -> list[Link]:
     """The longest run of links (sorted by source block) whose translation blocks also increase; among runs of one
     length, the one whose last link is found first."""
@@ -239,6 +247,43 @@ def _region(
             out.append(Bundle("group", "between", run_s, run_t))
         if a1 < len(seq_s):
             out.append(Bundle("block", "tokens", (seq_s[a1],), (seq_t[b1],)))
+    return out
+
+
+def _strayed(
+    sequence: Sequence[Bundle],
+    source: Sequence[Block],
+    translation: Sequence[Block],
+    scores: tuple[Scores, Scores],
+    torn: tuple[set[BlockIndex], set[BlockIndex]],
+) -> list[Link]:
+    """The environments left in groups that clear the floor and the margin with one left in another place: a figure TeX
+    or the translator put elsewhere, a formula of a section that moved. What an environment holds is mostly in no
+    language, so its score stands without the order; a paragraph's does not, and one that moved stays in its group. A
+    label of either that names another block speaks against the two."""
+    row, col = scores
+    where_s, where_t = _labels(source), _labels(translation)
+    left_s = {i for b in sequence if b.level == "group" for i in b.source} - torn[0]
+    left_t = {j for b in sequence if b.level == "group" for j in b.translation} - torn[1]
+    return [
+        (i, j)
+        for i in sorted(left_s)
+        if source[i].kind == "env"
+        for j, value in row.get(i, {}).items()
+        if j in left_t and _at_least(value, FLOOR) and _clear(i, j, value, row, col)
+        if not _names_another(source[i], j, where_t) and not _names_another(translation[j], i, where_s)
+    ]
+
+
+def _without(sequence: Sequence[Bundle], strayed: Sequence[Link]) -> list[Bundle]:
+    """sequence without the blocks of strayed, bundles left empty dropped."""
+    gone_s, gone_t = {i for i, _ in strayed}, {j for _, j in strayed}
+    out: list[Bundle] = []
+    for bundle in sequence:
+        side_s = tuple(i for i in bundle.source if i not in gone_s)
+        side_t = tuple(j for j in bundle.translation if j not in gone_t)
+        if side_s or side_t:
+            out.append(Bundle(bundle.level, bundle.how, side_s, side_t))
     return out
 
 
@@ -358,9 +403,11 @@ def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) 
             continue
         sequence.extend(_region(seq_s, seq_t, row, col, (torn_s, torn_t)))
 
-    bundles = _absorb(sequence, (held_s, held_t), weight)
-    bundles.extend(Bundle("block", "label", (i,), (j,)) for i, j in moved)
-    return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(moved)))
+    strayed = _strayed(sequence, blocks_s, blocks_t, (row, col), (torn_s, torn_t))
+    bundles = _absorb(_without(sequence, strayed), (held_s, held_t), weight)
+    how_of: dict[Link, How] = {**{link: "label" for link in moved}, **{link: "tokens" for link in strayed}}
+    bundles.extend(Bundle("block", how_of[(i, j)], (i,), (j,)) for i, j in sorted(how_of))
+    return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(how_of)))
 
 
 def _ranges(blocks: Sequence[Block], indices: Sequence[BlockIndex]) -> list[Span]:
