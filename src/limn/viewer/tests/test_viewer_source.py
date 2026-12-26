@@ -130,7 +130,7 @@ class Tokenizer(unittest.TestCase):
         next part's code mean something else."""
         for name, src in part_sources().items():
             depth = 0
-            for t in helpers_js.code(helpers_js.tokenize(src)):
+            for t in helpers_js.script_code(src):
                 opens = t.text in ("(", "[", "{") if t.kind == "punct" else t.text.endswith("${")
                 closes = t.text in (")", "]", "}") if t.kind == "punct" else t.text.startswith("}")
                 depth += (t.kind in ("punct", "template")) * (int(opens) - int(closes))
@@ -445,7 +445,7 @@ def unknown_members(sources: dict[str, str]) -> list[str]:
     tables = {n: v for n, v in VIEWER_CLOSED_SETS.items() if isinstance(v, dict)}
     out = []
     for part, src in sources.items():
-        toks = helpers_js.code(helpers_js.tokenize(src))
+        toks = helpers_js.script_code(src)
         for j in range(len(toks) - 2):
             t, dot, member = toks[j : j + 3]
             named = t.text in tables and dot.text == "." and (j == 0 or toks[j - 1].text not in (".", "?."))
@@ -461,7 +461,7 @@ def raw_state_reads(sources: dict[str, str]) -> list[str]:
     out = []
     for part, src in sources.items():
         own = next((f for f in helpers_js.top_level_functions(src) if f.name == "pinState"), None)
-        toks = helpers_js.code(helpers_js.tokenize(src))
+        toks = helpers_js.script_code(src)
         for j, t in enumerate(toks[1:], 1):
             inside = own is not None and own.start <= t.start < own.end
             flag = t.text in ("done", "review") and toks[j - 1].text in (".", "?.") and not inside
