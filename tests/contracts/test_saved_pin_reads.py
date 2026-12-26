@@ -286,15 +286,15 @@ class TestSavedPinReads(Base):
         startup = ps.APP.assembly.pins.startup
         startup.maintain()
         self.assertNotEqual(trash.read_text(), "")
-        later = time.time() + 31 * 86400
-        next_period = time.monotonic() + 61
-        stop = threading.Event()
-        with (
-            mock.patch.object(stop, "wait", side_effect=[False, True]),
-            mock.patch("limn.pins.maintenance.time.monotonic", return_value=next_period),
-            mock.patch("limn.pins.maintenance.time.time", return_value=later),
-        ):
-            startup.watch(stop)
+        # The first pass finds the entry past its days, the one a week later deletes it (limn.pins.retention.due_now).
+        for period, days in ((61, 31), (122, 39)):
+            stop = threading.Event()
+            with (
+                mock.patch.object(stop, "wait", side_effect=[False, True]),
+                mock.patch("limn.pins.maintenance.time.monotonic", return_value=time.monotonic() + period),
+                mock.patch("limn.pins.maintenance.time.time", return_value=time.time() + days * 86400),
+            ):
+                startup.watch(stop)
         self.assertEqual(trash.read_text(), "")
 
     def test_an_instance_without_pairs_answers_pin_records_byte_identical(self):

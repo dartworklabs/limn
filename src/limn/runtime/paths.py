@@ -35,6 +35,11 @@ class PinFiles:
         return self.state / "pins.dropped.jsonl"
 
     @property
+    def dropped_due(self) -> Path:
+        """When upkeep first found Trash entries past their days (epoch seconds as text); there while it holds some."""
+        return self.state / "pins.dropped.due"
+
+    @property
     def seq(self) -> Path:
         """The last pin id handed out."""
         return self.state / "pins.seq"

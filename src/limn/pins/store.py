@@ -5,6 +5,7 @@ Files (all in the state directory; names and bytes are the stored format, docs/h
     pins.jsonl          the live pins, one JSON record per line, rewritten whole on every change
     pins.md             the agents' work list, re-rendered from pins.jsonl after every write of it
     pins.dropped.jsonl  the Trash
+    pins.dropped.due    when upkeep first found Trash entries past their days, while it still holds them
     pins.seq            the last pin id handed out - ids are never reused
     pins_<ts>.jsonl.bak, *.corrupt-<ts>.bak   an archive made by clear, and the original bytes of a file
                         that had unreadable lines, kept before the first rewrite
@@ -46,7 +47,7 @@ from typing import Any, Generic, TypeAlias, TypeVar
 
 from limn.pins.model import Pin, TrashedPin
 from limn.pins.record import Broken
-from limn.pins.retention import unexpired, without_live_shadows
+from limn.pins.retention import TRASH_HOLD_S, due_now, expired, without_live_shadows
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import changed, require_writer
 from limn.platform.files import atomic_write, replace_files, settle_folder, staged_write
@@ -98,20 +99,23 @@ def dump_jsonl(rows: Iterable[Row]) -> str:
 
 
 @dataclass(frozen=True)
+class TrashHeld:
+    """An upkeep pass began to count (limn.pins.retention.due_now): `entries` Trash entries are past their days by the
+    clock, hidden, and deleted for good at epoch `until` or up to a week later unless the clock is put back."""
+
+    entries: int
+    until: float
+
+
+@dataclass(frozen=True)
 class TrashPruned:
-    """How many entries one upkeep pass (PinStore.maintain) took out of the Trash file: expired ones, deleted for good
-    because of their age, and shadows, stale copies of pins that are live and lose nothing."""
+    """What one upkeep pass (PinStore.maintain) took out of the Trash file: the number of expired entries, deleted for
+    good because of their age, and of shadows, stale copies of pins that are live and lose nothing; and what it began to
+    hold for that, None when it began nothing."""
 
     expired: int
     shadows: int
-
-
-def log_expired(expired: int, days: int) -> None:
-    """One stderr line for the `expired` Trash entries a write has just deleted because they were in the Trash for more
-    than `days` days - nothing else records that they are gone for good - and none for 0. Every writer of the Trash
-    calls it: an upkeep pass, drop, restore and purge."""
-    if expired:
-        print("trash: purged %d pin(s) deleted more than %d days ago" % (expired, days), file=sys.stderr, flush=True)
+    held: TrashHeld | None = None
 
 
 def line_text(line: bytes) -> tuple[str, bool]:
@@ -476,7 +480,7 @@ class PinStore(PinReader):
             return None
 
     def render_md(self, pins: Sequence[Pin]) -> None:
-        """Rewrites pins.md from pins alone (startup, clear). Callers hold the lock."""
+        """Rewrites pins.md from pins alone (startup). Callers hold the lock."""
         require_writer()
         atomic_write(self.files.pins_md, self.render(pins), settled=False)
 
@@ -578,9 +582,25 @@ class PinStore(PinReader):
         atomic_write(self.files.seq, str(nid), settled=False)
         return nid
 
+    def _noted_due(self) -> float | None:
+        """The note of the passes before (limn.pins.retention.due_now), None without one or with one that holds no
+        number."""
+        try:
+            return float(int(self.files.dropped_due.read_text()))
+        except (OSError, ValueError):
+            return None
+
+    def _note_due(self, noted: float | None) -> None:
+        """Leave noted as the note for the next pass; None removes it."""
+        if noted is None:
+            self.files.dropped_due.unlink(missing_ok=True)
+        else:
+            atomic_write(self.files.dropped_due, "%d\n" % noted)
+
     def maintain(self, days: int, now: float) -> TrashPruned:
         """Prepare current pins, Markdown and retained Trash before any replacement; leave unchanged bytes alone.
-        Returns what the pass took out of the Trash file.
+        Returns what the pass took out of the Trash file. An entry past its days goes only once a pass has found it so for
+        TRASH_HOLD_S (due_now), and the pass that begins to count says so in its answer.
 
         Original damaged bytes are included as backups in the same prepared replacement set, committed first; then
         pins.jsonl, pins.md and the Trash, so a crash between two replacements leaves nothing lost.
@@ -592,7 +612,9 @@ class PinStore(PinReader):
             synced = self.sync(pins)
             entries, trash_bad = self.read_dropped()
             visible = without_live_shadows(entries, pins)
-            keep = unexpired(visible, days, now)
+            noted = self._noted_due()
+            due = due_now(visible, days, float(int(now)), noted)
+            keep = due.keep
             md = self.render(pins)
             if self.files.pins_md.exists():
                 old = self.files.pins_md.read_text(encoding="utf-8", errors="replace")
@@ -618,4 +640,9 @@ class PinStore(PinReader):
                 if not path.exists() or path.read_bytes() != (text.encode("utf-8") if isinstance(text, str) else text)
             }
             replace_files(replacements)
-            return TrashPruned(len(visible) - len(keep), len(entries) - len(visible))
+            held = None
+            if due.noted != noted:
+                self._note_due(due.noted)
+                if due.noted is not None:
+                    held = TrashHeld(sum(expired(entry, days, now) for entry in keep), due.noted + TRASH_HOLD_S)
+            return TrashPruned(len(visible) - len(keep), len(entries) - len(visible), held)

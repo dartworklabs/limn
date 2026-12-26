@@ -403,16 +403,19 @@ class MaintainTest(StoreBase):
             '{"id": 2, "dropped_at": "2026-01-01 00:00:00", "dropped_by": {"login": "local", "name": "Agent"}}\n'
         )
         self.sync_result = True
-        self.store.maintain(30, time.time())
+        self.store.maintain(30, time.time() - 8 * 86400)
         self.assertEqual(self.store.files.pins_md.read_text(encoding="utf-8"), "#1\n")
         self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
+        self.store.maintain(30, time.time())
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
 
     def test_the_trash_gives_up_expired_entries_and_copies_of_live_pins_and_the_pass_counts_them_apart(self):
         """An entry past its days goes for good and a copy of a live pin goes as a shadow, whatever its age; a young
-        entry and one whose age cannot be read stay. A second pass finds nothing to take out."""
+        entry and one whose age cannot be read stay. The age counts once a pass has found it so for a week: a clock
+        may be wrong. A later pass finds nothing to take out."""
         self.put('{"id": 1}\n')
         now = 1790000000.0
+        week = 7 * 86400
 
         def entry(pid, days_ago):
             """A Trash line of pin pid dropped days_ago, or without a readable time."""
@@ -421,9 +424,13 @@ class MaintainTest(StoreBase):
 
         rows = [entry(1, 31), entry(2, 31), entry(3, 1), entry(4, None)]
         self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
-        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=1, shadows=1))
+        held = store.TrashHeld(1, now + week)
+        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=1, held=held))
+        self.assertEqual(records(self.store.read_dropped()[0]), rows[1:])
+        self.assertEqual(self.store.maintain(30, now + week - 1), store.TrashPruned(expired=0, shadows=0))
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=1, shadows=0))
         self.assertEqual(records(self.store.read_dropped()[0]), rows[2:])
-        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=0))
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=0, shadows=0))
 
     def test_a_crash_between_two_replacements_never_loses_the_bytes_of_a_damaged_line(self):
         """The pass may be cut off after any one of its file replacements, with no rollback. At each of them the
