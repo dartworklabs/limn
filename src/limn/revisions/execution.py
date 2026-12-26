@@ -79,10 +79,13 @@ INPUT_BEFORE_INPUT = re.compile(
 # is the new side's for both sides. Older versions (1.3.1) know \import but not its other name \inputfrom.
 IMPORT_ALIAS = re.compile(rb"\\(sub)?inputfrom(?=[ \t]*\{)")
 IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
-# An \import whose names hold a command or an argument, which only TeX can read. latexdiff finds no file for it, and
-# writes a comment behind the command, which takes the rest of the line; so it reads another name instead.
-IMPORT_BY_TEX = re.compile(rb"\\(?=(?:sub)?" + IMPORTS + rb"[ \t]*\{(?:[^{}\n]*\}\s*\{)?[^{}\n]*[\\#])")
-IMPORT_HIDDEN = re.compile(rb"\\Limn(?=(?:sub)?" + IMPORTS + rb"\b)")
+# An \import or \subfile whose names hold a command or an argument, which only TeX can read. latexdiff finds no file for
+# it. Behind an \import it then writes a comment, which takes the rest of the line, and for a \subfile it writes one
+# without a name, which TeX passes over; so it reads another command instead.
+PART_BY_TEX = re.compile(
+    rb"\\(?=(?:(?:sub)?" + IMPORTS + rb"[ \t]*\{(?:[^{}\n]*\}\s*\{)?|subfile[ \t]*\{)[^{}\n]*[\\#])"
+)
+PART_HIDDEN = re.compile(rb"\\Limn(?=(?:(?:sub)?" + IMPORTS + rb"|subfile)\b)")
 # The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
 # while latexdiff reads.
 LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
@@ -109,10 +112,9 @@ ADDED_EMPTY_LINE = re.compile(rb"(?m)^%DIF >[ \t]*$")
 # Where a byte that is no UTF-8 stands while latexdiff reads the file as UTF-8: letters of a private plane, from this one.
 STRAY_BYTE = 0x10F700
 STRAY_BYTES = re.compile(rb"\xf4\x8f[\x9e\x9f][\x80-\xbf]")
-# What latexdiff --flatten says of a file it does not find; the groups: the snapshot's side, the file under it,
-# whether an \include reads it.
+# What latexdiff --flatten says of a file it does not find; the groups: the snapshot's side, the file under it, the command.
 INPUT_LEFT = re.compile(
-    r"Could not find (?:included file|subfile) /work/(old|new)/(.*)\. I will continue but not expand \|(\\include\{)?"
+    r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\(input|include)\{"
 )
 TEX_LACKS_FILE = "LaTeX Error: File `"
 BUILD_SWITCHES = ("-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode")  # latexmk's, for every build here
@@ -582,7 +584,7 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
     data = spell_include_only(data)
     data = name_inner_pictures(FORMULA_START.sub(rb"\1 ", data))
-    data = IMPORT_BY_TEX.sub(rb"\\Limn", data)
+    data = PART_BY_TEX.sub(rb"\\Limn", data)
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
 
@@ -606,7 +608,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
     diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
-    diff = IMPORT_HIDDEN.sub(rb"\\", diff.replace(b"\\Limnincludeonly", b"\\includeonly"))
+    diff = PART_HIDDEN.sub(rb"\\", diff.replace(b"\\Limnincludeonly", b"\\includeonly"))
     return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
 
@@ -656,10 +658,10 @@ def tex_sources(work: Path) -> Iterator[bytes]:
 def files_left_out(log: str) -> list[str] | None:
     """The files of an \\include that latexdiff --flatten, which goes on without a file it does not find, found on neither or
     one side: TeX only warns of such a file, so the manuscript's own PDF is short of it too, and the comparison has to name
-    it. None when text may be left out that TeX will not miss and the manuscript has. Not for an \\input, \\import or
-    \\subfile of the new side: the comparison still has the command, and TeX either finds the file in its own tree
-    (glyphtounicode) or by a name a command gives, never runs the command (\\iffalse, verbatim) or stops the build. So for
-    one only the old side lacks, whose text would all be marked as new."""
+    it. None when text may be left out that TeX will not miss and the manuscript has. Not for an \\input of the new side:
+    the comparison still has the command, and TeX either finds the file in its own tree (glyphtounicode), never runs the
+    command (\\iffalse, verbatim) or stops the build. So for any other command and for an \\input only the old side lacks,
+    whose text would all be marked as new."""
     left: dict[str, set[str]] = {"old": set(), "new": set()}
     included: set[str] = set()
     for line in log.splitlines():
@@ -667,7 +669,7 @@ def files_left_out(log: str) -> list[str] | None:
             found = INPUT_LEFT.search(line)
             if found is None:
                 return None
-            if found[3]:
+            if found[3] == "include":
                 included.add(found[2])
             else:
                 left[found[1]].add(found[2])

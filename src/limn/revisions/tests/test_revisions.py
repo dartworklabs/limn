@@ -1114,7 +1114,7 @@ class ManuscriptRevisions(Base):
         name the part when its change has no mark."""
         main = (
             "\\documentclass{article}\n\\usepackage{subfiles}\n\\newcommand\\name{one}\n\\begin{document}\nThe %s.\n"
-            "\\subfile{chapters/\\name}\n\\end{document}\n"
+            "\\subfile{chapters/\\name.tex}\n\\end{document}\n"
         )
         part = "\\documentclass[../main]{subfiles}\n\\begin{document}\nPart %s.\n\\end{document}\n"
         self.commit_files({"main.tex": (main % "oldword").encode(), "chapters/one.tex": (part % "before").encode()})
@@ -1126,6 +1126,18 @@ class ManuscriptRevisions(Base):
         text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
         for word in ("oldword", "newword", "after"):
             self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_missing_subfile_ends_the_comparison(self):
+        """latexdiff writes \\subfile{} for a \\subfile{part.tex} it does not find, which TeX passes over: the comparison
+        would come without the part and without a word of it."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/one.tex}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (main % "oldword").encode()})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertEqual(built, revisions.StepFailed("diff_failed"))
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_line_goes_on_behind_an_import_that_tex_reads(self):
