@@ -23,10 +23,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, engine as build_engine
-from limn.builds.artifacts import BuildOk
+from limn.builds import build_history_store, document_store, latex_build, manuscript_copy_service, source_mtime_store
+from limn.builds.values import BuildOk
 from limn.platform import git as gitrun
-from limn.platform.process import end_group
+from limn.platform.process import end_group, run_logged
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
@@ -1085,8 +1085,8 @@ class Watch(unittest.TestCase):
         self.pdf = FakeDoc(root / "pdf", builds_from_source=False)
         self.docs = [self.ms, self.hl, self.pdf]
         self.started = []
-        self.last_failed = limn_build.last_build_failed
-        self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.last_failed = document_store.last_build_failed
+        self.built_head = lambda doc: document_store.read_head(doc) or ""
 
     def tearDown(self):
         """Remove the folder."""
@@ -1231,8 +1231,8 @@ class WatchFigureCommand(unittest.TestCase):
         self.plain = FakeDoc(root / "plain", builds_from_source=False, built="aaaaaaa")
         self.docs = [self.ms, self.fig, self.plain]
         self.started = []
-        self.last_failed = limn_build.last_build_failed
-        self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.last_failed = document_store.last_build_failed
+        self.built_head = lambda doc: document_store.read_head(doc) or ""
         self.due = {self.fig}  # the figure documents whose command is due
 
     def once(self, watch, outcome):
@@ -1367,7 +1367,7 @@ class GitPullBuildIntegration(Base):
         # the temporary manuscript from Base.setUp() isn't a git repo — verify not_git actually triggers.
         self.assertEqual(res.pull, {"state": "skipped", "reason": "not_git", "head_before": None, "head_after": None})
         self.assertEqual(res.head, ps.APP.C.state.joinpath("head.txt").read_text().strip())
-        snap = limn_build.state_snapshot(ps.APP.docs[0])
+        snap = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual(snap.get("pull"), res.pull)
         self.assertEqual(snap.get("head"), res.head)
 
@@ -1402,8 +1402,8 @@ class GitPullBuildIntegration(Base):
         m = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
         self.assertIs(m["stale_build"], False)
         self.assertAlmostEqual(
-            limn_build.read_built_src_mtime(ps.APP.docs[0]),
-            limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
+            document_store.read_built_src_mtime(ps.APP.docs[0]),
+            source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
             delta=1.0,
         )
 
@@ -1414,7 +1414,7 @@ class GitPullBuildIntegration(Base):
         # source after copy (while latex is compiling) means that edit wasn't part of this build, so the
         # "manuscript modified" badge must still show.
         set_config(git_pull=True)
-        original_run_logged = build_engine.run_logged
+        original_run_logged = run_logged
 
         def bump_then_run(cmd, cwd, timeout, **how):
             """Edit the source at the compile boundary, then run the real command."""
@@ -1430,7 +1430,7 @@ class GitPullBuildIntegration(Base):
 
         with (
             mock.patch.object(ps.APP.sync_service, "checkout", side_effect=fake_pull),
-            mock.patch.object(build_engine, "run_logged", side_effect=bump_then_run),
+            mock.patch.object(latex_build, "run_logged", side_effect=bump_then_run),
         ):
             res = ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertIsInstance(res, BuildOk)
@@ -1486,7 +1486,7 @@ class UpstreamCheckout(Base):
                 raise TimeoutError("test did not release compiler")
             return 1, "controlled compiler failure", False
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=compile_failure):
+        with mock.patch.object(latex_build, "run_logged", side_effect=compile_failure):
             try:
                 yield
             finally:
@@ -1515,10 +1515,10 @@ class AutomaticMainSync(UpstreamCheckout):
             self.assertEqual(out["state"], "updating")
             self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
             self.assertEqual(self.main.read_text(), (self.upstream / "main.tex").read_text())
-            self.assertEqual([limn_build.state_snapshot(d)["state"] for d in docs], ["running", "running", "idle"])
-        self.assertEqual([limn_build.load_builds(d)["seq"] for d in docs], [1, 1, 0])
+            self.assertEqual([document_store.state_snapshot(d)["state"] for d in docs], ["running", "running", "idle"])
+        self.assertEqual([build_history_store.load_builds(d)["seq"] for d in docs], [1, 1, 0])
         for doc in docs[:2]:
-            self.assertEqual(limn_build.load_builds(doc)["last"]["state"], "fail")
+            self.assertEqual(build_history_store.load_builds(doc)["last"]["state"], "fail")
             self.assertEqual((doc.dir / "build.log").read_text(), "controlled compiler failure")
         self.assertFalse((docs[2].dir / "builds.json").exists())
 
@@ -1530,10 +1530,10 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual(out["state"], "updating")
-            self.assertEqual(limn_build.state_snapshot(doc)["state"], "running")
+            self.assertEqual(document_store.state_snapshot(doc)["state"], "running")
             self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
-        self.assertEqual(limn_build.load_builds(doc)["seq"], 1)
-        self.assertEqual(limn_build.load_builds(doc)["last"]["state"], "fail")
+        self.assertEqual(build_history_store.load_builds(doc)["seq"], 1)
+        self.assertEqual(build_history_store.load_builds(doc)["last"]["state"], "fail")
 
     def test_dirty_checkout_is_visible_and_never_rebuilt(self):
         """A dirty checkout stays untouched, reports its refusal in meta, and creates no build history."""
@@ -1544,10 +1544,10 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual(out["state"], "blocked")
-            self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "idle")
+            self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "idle")
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
         self.assertEqual(self.main.read_text(), content)
-        self.assertEqual(limn_build.load_builds(ps.APP.docs[0])["seq"], 0)
+        self.assertEqual(build_history_store.load_builds(ps.APP.docs[0])["seq"], 0)
         self.assertFalse((ps.APP.docs[0].dir / "builds.json").exists())
         self.assertEqual(
             ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)["sync"]["reason"], "dirty"
@@ -1562,9 +1562,9 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual((out["state"], out["reason"]), ("blocked", "not_main"))
-            self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "idle")
+            self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "idle")
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
-        self.assertEqual(limn_build.load_builds(ps.APP.docs[0])["seq"], 0)
+        self.assertEqual(build_history_store.load_builds(ps.APP.docs[0])["seq"], 0)
 
     def test_updating_clears_when_pdf_reaches_synced_head(self):
         """An "updating" status turns "current" once the PDF was built from the pulled commit."""
@@ -1680,7 +1680,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         with ps.APP.sync_service.checkout() as record:
             self.assertEqual(record["state"], "up_to_date")
         head = self._advance_upstream()
-        with mock.patch.object(build_engine, "run_logged", return_value=(1, "controlled failure", False)):
+        with mock.patch.object(latex_build, "run_logged", return_value=(1, "controlled failure", False)):
             result = requests.rebuild(docs[0], post_authority(requests, dict(LOCAL_ACTOR), "rebuild", docs[0]))
         self.assertEqual((result.pull["state"], result.pull["head_after"]), ("ok", head))
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
@@ -1705,7 +1705,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         so the next watch round still finds A behind Y and rebuilds it."""
         built, _ = self._two_documents()
         before = self._git(self.src, "rev-parse", "--short", "HEAD")
-        original = build_engine.run_logged
+        original = run_logged
         pulled = []
 
         def pull_then_compile(cmd, cwd, timeout, **how):
@@ -1714,7 +1714,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
                 pulled.append(self._other_rebuild_pulls())
             return original(cmd, cwd, timeout, **how)
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=pull_then_compile):
+        with mock.patch.object(latex_build, "run_logged", side_effect=pull_then_compile):
             res = ps.APP.build_requests.build_all(built)
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(pulled[0]["state"], "ok")
@@ -1728,7 +1728,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         A's copy is made, so A compiles and names one commit."""
         built, _ = self._two_documents()
         before = self._git(self.src, "rev-parse", "--short", "HEAD")
-        original = build_engine.copy_manuscript
+        original = manuscript_copy_service.copy_manuscript
         pulls: list = []
         racer: list[threading.Thread] = []
 
@@ -1750,7 +1750,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
 
         lock = ps.APP.RT.pull_share.lock
         try:
-            with mock.patch.object(build_engine, "copy_manuscript", side_effect=copy_while_another_pulls):
+            with mock.patch.object(latex_build, "copy_manuscript", side_effect=copy_while_another_pulls):
                 res = ps.APP.build_requests.build_all(built)
             racer[0].join(10)
         finally:

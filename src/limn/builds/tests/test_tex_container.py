@@ -87,7 +87,8 @@ def test_a_command_hands_its_arguments_and_folder_to_the_container(private_env):
 
 
 def test_a_command_file_changes_with_the_image_only(private_env):
-    """The build recipe counts the file's stat (limn.builds.engine): a restart must keep it, a new image must not."""
+    """The build recipe counts the file's stat (limn.builds.cold_recipe): a restart must keep it, a new image must
+    not."""
     commands = tex.command_folder(private_env / "state")
 
     def written(image_id: str) -> os.stat_result:
@@ -436,8 +437,8 @@ def test_the_build_container_sees_the_build_copy_only(running):
 
 @needs_docker
 def test_a_build_that_runs_out_of_time_stops_in_the_container(running):
-    """engine.run_logged kills the client's group. The tool must not go on writing the copy the next build uses."""
-    from limn.builds.engine import run_logged
+    """run_logged kills the client's group. The tool must not go on writing the copy the next build uses."""
+    from limn.platform.process import run_logged
 
     _state, build = running
     (build / "main.tex").write_text("x")
@@ -517,8 +518,9 @@ def test_the_containers_end_with_the_server(docker_reached, private_env):
 def test_a_link_a_latexmkrc_leaves_in_the_copy_shows_no_file_of_the_account(running):
     """The container cannot read the account's files, and what it leaves in the copy must not make Limn read them for it:
     a latexmkrc that puts a link in the place of the folder it runs in ends in a failed build that shows nothing."""
-    from limn.builds.artifacts import BuildConfig, BuildFailed
-    from limn.builds.engine import compile_tex
+    from limn.builds.document_store import BuildConfig
+    from limn.builds.latex_build import compile_tex
+    from limn.builds.values import BuildFailed
     from limn.runtime.documents import Doc, RunPaths
 
     state, build = running

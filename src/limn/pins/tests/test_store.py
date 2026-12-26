@@ -27,7 +27,7 @@ from unittest import mock
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as limn_build
+from limn.builds import document_store
 from limn.pins import store
 from limn.pins.editing.rules import PinOutsideTree
 from limn.pins.lifecycle.rules import CloseRequest
@@ -991,7 +991,7 @@ class Store(Base):
     def test_add_pin_stamps_pdf_build(self):
         # design 1: pin the coordinate system frac points into by "which build it was" (pdf_build), not the wall clock.
         pid = self.add()
-        self.assertEqual(self.pin(pid)["pdf_build"], limn_build.cur_pages(ps.APP.docs[0]).name)
+        self.assertEqual(self.pin(pid)["pdf_build"], document_store.cur_pages(ps.APP.docs[0]).name)
 
     def test_add_pin_keeps_client_pdf_build(self):
         """A pin keeps the pdf_build the viewer sends; a bad name is refused as bad_pdf_build."""
@@ -1084,7 +1084,7 @@ class Store(Base):
 
     def test_meta_exposes_pages_build(self):
         d = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
-        self.assertEqual(d["pages_build"], limn_build.cur_pages(ps.APP.docs[0]).name)
+        self.assertEqual(d["pages_build"], document_store.cur_pages(ps.APP.docs[0]).name)
 
 
 class LegacyPinsNotRewritten(Base):

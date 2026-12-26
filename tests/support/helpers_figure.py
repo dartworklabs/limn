@@ -28,8 +28,9 @@ from typing import Any, TypeAlias
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import engine
-from limn.builds.artifacts import FIGMAP_NAME, BuildBusy, FinishedBuild, PagesNotRendered
+from limn.builds import page_publication_service
+from limn.builds.published_maps import FIGMAP_NAME
+from limn.builds.values import BuildBusy, FinishedBuild, PagesNotRendered
 from limn.pins.location import source as pick_source
 from limn.platform import files
 from limn.platform.git import run_git
@@ -51,7 +52,7 @@ SCRIPT = "figs/src/B2_calendar.py"  # the drawing script, relative to the manusc
 
 
 def png_header(w: int, h: int) -> bytes:
-    """The first bytes of a w x h PNG - all limn.builds.artifacts.page_list reads of a page image."""
+    """The first bytes of a w x h PNG - all limn.builds.page_folder_store.page_list reads of a page image."""
     return (
         b"\x89PNG\r\n\x1a\n"
         + b"\x00\x00\x00\rIHDR"
@@ -148,8 +149,8 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
     with the SHA-256 of D's PDF, so the pair agrees - is written as the map beside the PDF, and
     app.build_requests.build_all(D) reads and checks the pair, renders it and moves pages.cur to the new page directory.
     Only pdftoppm is stood in for: a render (renders True) makes directory `name` with one PAGE_PT page image, the PDF
-    copy and the map copy, as engine.render_pages leaves it; with renders False it fails (PagesNotRendered) and nothing
-    is committed. Returns the tracked build's outcome."""
+    copy and the map copy, as page_publication_service.render_pages leaves it; with renders False it fails
+    (PagesNotRendered) and nothing is committed. Returns the tracked build's outcome."""
     pdf = D.main.parent / fmap["pdf"]
     stamped = {**fmap, "pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest()}
     D.main.write_text(json.dumps(stamped, ensure_ascii=False), encoding="utf-8")
@@ -162,8 +163,8 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
         *,
         remember_geometry: Callable[[Path, bytes], None] | None = None,
     ) -> Path | PagesNotRendered:
-        """engine.render_pages without pdftoppm: the page directory `name`, or why there is none. It asks no tool about
-        the pages either, so it has no geometry to hand to remember_geometry."""
+        """page_publication_service.render_pages without pdftoppm: the page directory `name`, or why there is none. It
+        asks no tool about the pages either, so it has no geometry to hand to remember_geometry."""
         if not renders:
             return PagesNotRendered("render", "")
         newdir = doc.dir / name
@@ -174,7 +175,7 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
             shutil.copy2(f, newdir / f.name)
         return newdir
 
-    with mock.patch.object(engine, "render_pages", render_pages):
+    with mock.patch.object(page_publication_service, "render_pages", render_pages):
         return app.build_requests.build_all(D)
 
 
@@ -293,7 +294,7 @@ def write_figure_set_tree(src: Path, include: str = "") -> None:
     """Fill the manuscript folder src as one repository holds a paper and its figures: main.tex (FIGURE_SET_TEX with the
     line `include` in its body), refs.bib, reviewer.pdf and figs/ with figures.pdf, panel1.pdf, the map and a drawing
     script. The figure PDFs sit directly in figs/ - not in figs/out/ as figure_doc() puts them: a folder named out is
-    skipped by name when a manuscript is scanned (limn.builds.artifacts.BUILD_OUTDIRS), which hides every question
+    skipped by name when a manuscript is scanned (limn.builds.source_list_queries.BUILD_OUTDIRS), which hides every question
     about a figure set inside a LaTeX document."""
     (src / "main.tex").write_text(FIGURE_SET_TEX % include, encoding="utf-8")
     (src / "refs.bib").write_text("@book{a,author={A},title={T},year={2020},publisher={P}}\n", encoding="utf-8")

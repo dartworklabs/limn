@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
-from limn.builds import answer, artifacts as build, holds, input as build_input
+from limn.builds import answer, build_history_parse, document_store, hold_store, input as build_input
 from limn.builds.service import BuildRequests
 from limn.platform.values import is_finite_num
 from limn.runtime.documents import Doc
@@ -17,7 +17,7 @@ from limn.web.reply import FileBody
 
 def status(doc: Doc, query: Query) -> dict[str, Any]:
     """The current build state, with the existing agent log diet unless ?log=1."""
-    return answer.diet_log(build.state_snapshot(doc), parse_flag(query, "log"))
+    return answer.diet_log(document_store.state_snapshot(doc), parse_flag(query, "log"))
 
 
 def rebuild(requests: BuildRequests, doc: Doc, query: Query, authority: PostAuthority) -> tuple[answer.Body, int]:
@@ -32,33 +32,35 @@ def rebuild(requests: BuildRequests, doc: Doc, query: Query, authority: PostAuth
 def hold(
     requests: BuildRequests, doc: Doc, body: Json, authority: PostAuthority, text: Callable[[object], str]
 ) -> tuple[dict[str, object], int]:
-    """POST /api/hold {build, days?, holder?}: hold page build `build` of doc for `days` days (default holds.MAX_DAYS; a
-    longer ask is capped there; 0 releases) on behalf of `holder` (absent: the anonymous share), and answer
+    """POST /api/hold {build, days?, holder?}: hold page build `build` of doc for `days` days (default
+    hold_store.MAX_DAYS; a longer ask is capped there; 0 releases) on behalf of `holder` (absent: the anonymous share),
+    and answer
     {build, until} - until is when the build is held to over all its holders' shares, null once none is left. 400
     bad_pdf_build (the pick's refusal of the same check) for a name that is not a page directory name; 400 not_number
     for a length that is not a finite number, too_small below 0; 400 bad_holder for a holder that is not a string of
     16..64 characters of [A-Za-z0-9_-]; the pdf_build_gone 404 (with the build on screen) when that build's folder is
     gone - also for a release, and also when a commit removes it while the request is being answered
-    (holds.HoldBuildGone)."""
+    (hold_store.HoldBuildGone)."""
     name = body.get("build")
-    if not build.valid_build_name(name):
+    if not build_history_parse.valid_build_name(name):
         raise HTTPError(400, "build 는 쪽 폴더 이름(pages 또는 pages-<시각>)이어야 합니다.", reason="bad_pdf_build")
-    days = body.get("days", holds.MAX_DAYS)
+    days = body.get("days", hold_store.MAX_DAYS)
     if not is_finite_num(days):
         raise HTTPError(400, "days 는 유한한 숫자여야 합니다.", reason="not_number")
     if days < 0:
         raise HTTPError(400, "days 는 0 이상이어야 합니다.", reason="too_small")
-    holder = body.get("holder", holds.ANONYMOUS)
-    if "holder" in body and not holds.is_holder(holder):
+    holder = body.get("holder", hold_store.ANONYMOUS)
+    if "holder" in body and not hold_store.is_holder(holder):
         raise HTTPError(
             400,
-            "holder 는 %d~%d자의 영문자·숫자·_·- 로 된 문자열이어야 합니다." % (holds.HOLDER_MIN, holds.HOLDER_MAX),
+            "holder 는 %d~%d자의 영문자·숫자·_·- 로 된 문자열이어야 합니다."
+            % (hold_store.HOLDER_MIN, hold_store.HOLDER_MAX),
             reason="bad_holder",
         )
-    cur = build.cur_pages(doc).name
+    cur = document_store.cur_pages(doc).name
     try:
-        until = requests.hold(doc, authority, name, min(float(days), holds.MAX_DAYS), holder)
-    except holds.HoldBuildGone:
+        until = requests.hold(doc, authority, name, min(float(days), hold_store.MAX_DAYS), holder)
+    except hold_store.HoldBuildGone:
         build_gone(name, cur, text, "쪽 폴더")
     return {"build": name, "until": None if until is None else until.isoformat(timespec="seconds")}, 200
 
@@ -72,7 +74,8 @@ def _read(path: Path) -> bytes | None:
 
 
 # A URL that names a timestamped build always means the same bytes: a page folder is never written again once
-# published, and its name is never given to another build (engine.render_pages). The legacy folder `pages` is not one.
+# published, and its name is never given to another build (page_publication_service.render_pages). The legacy folder
+# `pages` is not one.
 IMMUTABLE_BUILD_RE = re.compile(r"pages-\d{14}(-\d+)?")
 YEAR_CACHE = "private, max-age=31536000, immutable"
 SHORT_CACHE = "private, max-age=600"
@@ -111,21 +114,21 @@ def page(doc: Doc, path: str, text: Callable[[object], str]) -> BuildFile | None
     if asked is None:
         return None
     if asked.build is None:
-        cur = build.cur_pages(doc)
+        cur = document_store.cur_pages(doc)
         return _answer(cur / asked.name, cur.name, False)
     folder = doc.dir / asked.build
     if not folder.is_dir():
-        build_gone(asked.build, build.cur_pages(doc).name, text, "쪽 이미지")
+        build_gone(asked.build, document_store.cur_pages(doc).name, text, "쪽 이미지")
     return _answer(folder / asked.name, asked.build, True)
 
 
 def pdf(doc: Doc, query: Query, text: Callable[[object], str]) -> BuildFile:
     """The PDF of the requested page build, or its contract 404 when absent or unreadable."""
     name = build_input.parse_build_name(query)
-    path = build.build_pdf(doc, name)
+    path = document_store.build_pdf(doc, name)
     found = None if path is None else _answer(path, path.parent.name, bool(name), in_file=True)
     if found is None:
-        pdf_gone(name, build.cur_pages(doc).name, text)
+        pdf_gone(name, document_store.cur_pages(doc).name, text)
     return found
 
 

@@ -12,7 +12,7 @@ src.file and impl.file are judged by their shape only (canonical relative paths)
 document's folder or not, readable or not - is decided by its reader when the pick opens it (read_source in
 limn.pins.location.figure), so a script that links out costs only its own elements. impl.file is data: a pin
 stores it and pins.md prints it, and nothing opens it, so its shape is all that is ever checked. The top-level pdf is
-placed by the import (limn.builds.artifacts.figure_pdf).
+placed by the import (limn.builds.published_maps.figure_pdf).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ MAP_FORMAT = "limn-figure-map/1"
 
 # The largest map read. A figure repository of about fifty figures and fourteen thousand elements writes about 4 MB,
 # so this leaves room for one that keeps every element of its candidates. The watch reads and hashes the map on every
-# tick (a few ms at this size) and parses it only when it changes; limn.builds.artifacts.BuildMapCache bounds what
+# tick (a few ms at this size) and parses it only when it changes; limn.builds.published_maps.BuildMapCache bounds what
 # the parses held by a run add up to.
 MAP_MAX_BYTES = 16 * 1024 * 1024
 MAP_MAX_ELEMENTS = 5000  # per page
@@ -180,7 +180,7 @@ def parse_map(raw: bytes) -> FigureMap | MapRejected:
     part, label - are at most MAP_MAX_TEXT characters (bad_shape), src and impl paths at most MAP_MAX_PATH characters
     and canonical, their lines at most MAP_MAX_LINE (_source), and an element at most MAP_MAX_DEPTH ids from its
     root (_tree_rejection). pdf is relative to the map's folder and may climb out of it with '..': where it lands is
-    the import's check (limn.builds.artifacts.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
+    the import's check (limn.builds.published_maps.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
     is kept whatever it would lead to (a link out of the folder, a dot-named folder, a file that does not exist):
     src.file's reader decides when it opens the script, and impl.file is never opened. The verdict depends on raw alone.
     Unknown keys are ignored everywhere. Never raises."""

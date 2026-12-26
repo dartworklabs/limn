@@ -12,13 +12,14 @@ import struct
 import zlib
 from dataclasses import dataclass
 
+from limn.builds.values import INCH_M
+
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # The header pdftoppm writes before the pixels: P6, width, height, maxval 255, each after whitespace, and exactly one
 # whitespace byte before the first pixel. No comments: pdftoppm writes none.
 _PPM_HEAD = re.compile(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s")
 PIECE_BYTES = 1 << 20  # about this many raw bytes per compress call, so a page is never copied whole a second time
 ZLIB_LEVEL = 1
-INCH_M = 0.0254
 
 
 @dataclass(frozen=True)

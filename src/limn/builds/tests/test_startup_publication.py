@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as build, engine, source_parse
+from limn.builds import cold_recipe, document_store, latexmk_service, source_parse
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildUnchanged
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
@@ -144,8 +144,8 @@ class StartupPublication(Base):
         doc = ps.APP.docs[0]
         path = doc.dir / name / "recipe.json"
         recipe = json.loads(path.read_text())
-        with patch.object(engine, "LATEXMK_SWITCHES", ("-synctex=1", "-interaction=nonstopmode")):
-            recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
+        with patch.object(latexmk_service, "LATEXMK_SWITCHES", ("-synctex=1", "-interaction=nonstopmode")):
+            recipe["cold"] = getattr(cold_recipe.cold_digests(doc, recipe["styles"], None), form)
         path.write_text(json.dumps(recipe))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
@@ -247,7 +247,7 @@ class StartupPublication(Base):
         for form, no_build in itertools.product(("pathless", "mixed"), (False, True)):
             with self.subTest(form=form, no_build=no_build):
                 before = self.shown()
-                self.rewrite_cold(build.published_pages(ps.APP.docs[0]).name, form)
+                self.rewrite_cold(document_store.published_pages(ps.APP.docs[0]).name, form)
                 with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
                     self.assertIsInstance(self.start("First", no_build=no_build), BuildBusy)
                 self.assertEqual(self.shown(), before)
@@ -305,14 +305,14 @@ class StartupPublication(Base):
                 self.assertEqual(prepare(no_build), (None, "fail", original))
                 self.assertIn(warning, self.warned)
                 self.assertIn("latexmk", self.warned.partition(warning)[2])
-        recipe = build.published_pages(ps.APP.docs[0]) / "recipe.json"
+        recipe = document_store.published_pages(ps.APP.docs[0]) / "recipe.json"
         recipe.write_text(json.dumps(json.loads(recipe.read_text()) | {"cold": "0" * 32}))
         refusal, state, shown = prepare(True)
         self.assertIsInstance(refusal, StartupRefused)
         self.assertEqual((state, shown), ("fail", None))
         self.assertNotIn(warning, self.warned)
         # Pages in the unversioned folder name no manuscript, so they may be another one's: they carry no start.
-        published = build.published_pages(ps.APP.docs[0])
+        published = document_store.published_pages(ps.APP.docs[0])
         state_dir = ps.APP.docs[0].dir
         published.rename(state_dir / "pages")
         for name in ("pages.cur", "builds.json"):

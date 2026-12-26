@@ -5,7 +5,7 @@ The page is a blank one and the drag's answer is given, so no drawing tool is ne
 Run: uv run pytest -q src/limn/viewer/tests/test_paragraph_documents_browser.py
 """
 
-from limn.builds.artifacts import cur_pages
+from limn.builds.document_store import cur_pages
 from limn.runtime.documents import Doc
 
 from helpers import blank_png, ps

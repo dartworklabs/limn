@@ -1,4 +1,4 @@
-# Limn's system latexmkrc for the build of a manuscript that holds its own latexmkrc (limn.builds.engine.latexmk_env
+# Limn's system latexmkrc for the build of a manuscript that holds its own latexmkrc (limn.builds.latexmk_service.latexmk_env
 # points LATEXMKRCSYS here; docs/handbook/build-sync.md). latexmk reads this file where it reads the machine's system rc,
 # before any other rc file and before its command line. It reads the rc files as latexmk itself would - the machine's
 # system rc ($LIMN_LATEXMKRCSYS when the server had LATEXMKRCSYS set), the user's, then the project's in the folder

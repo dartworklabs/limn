@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import document_build_queries, engine as build_engine
+from limn.builds import document_build_queries, page_publication_service
 from limn.documents import reads as limn_meta
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
@@ -943,7 +943,7 @@ class ManuscriptRevisions(Base):
             return subprocess.CompletedProcess(cmd, 0, out, b"")
 
         with mock.patch.object(subprocess, "run", side_effect=render):
-            pages = build_engine.render_pages(ps.APP.docs[0], pdf, [aux], ps.APP.C.dpi)
+            pages = page_publication_service.render_pages(ps.APP.docs[0], pdf, [aux], ps.APP.C.dpi)
         self.assertIsInstance(pages, Path, pages)
         (ps.APP.C.state / "pages.cur").write_text(pages.name)
         aux.write_text("changed by a failed next build")

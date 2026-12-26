@@ -4,7 +4,8 @@ the pages on screen (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경 없
 
 The byproducts latexmk leaves next to the main file (.aux, .bbl, .fdb_latexmk, .fls, ...) let the next latexmk run only
 the steps whose inputs changed. They are a disposable cache: a forced rebuild and every build that does not end ok
-clear them, and the next build is cold. Pure: names and decisions only; limn.builds.engine does the file work.
+clear them, and the next build is cold. Pure: names and decisions only; limn.builds.latex_build and what it calls do the
+file work.
 """
 
 import hashlib
@@ -51,7 +52,7 @@ OUTPUT_SUFFIXES = (".pdf", ".synctex.gz")  # the build's own output; the copy al
 TOOL_VARS = ("pdflatex", "bibtex", "biber", "makeindex")
 # The tools of the other ways to a PDF a manuscript's own latexmkrc may choose with $pdf_mode: $lualatex (4), $xelatex
 # and $xdvipdfmx (5), $latex with $dvipdf (3) or with $dvips and $ps2pdf (2). Only a build with a project rc counts them
-# (engine._cold_digest), so an update of a converter no pdfLaTeX build runs never sends such a build cold.
+# (cold_recipe.cold_digest), so an update of a converter no pdfLaTeX build runs never sends such a build cold.
 ENGINE_TOOL_VARS = ("lualatex", "xelatex", "xdvipdfmx", "latex", "dvipdf", "dvips", "ps2pdf")
 _ILG_STYLE = "Scanning style file "  # makeindex: "Scanning style file ./style.ist.done (...)" - one dot per few lines
 _BLG_STYLE = "The style file: "  # bibtex: "The style file: plain.bst"
@@ -418,7 +419,7 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
 
 def keeps_pages(history: Mapping[str, object], current: str, fingerprint: str | None) -> bool:
     """May a rebuild keep page directory `current` (the one on screen) as far as the history says? Only when the last
-    finished build (history["last"], limn.builds.artifacts.load_builds) was ok and made `current`, and `current`'s
+    finished build (history["last"], limn.builds.build_history_store.load_builds) was ok and made `current`, and `current`'s
     history entry has this fingerprint (not None). A last build that failed or had LaTeX errors never matches, so such a
     manuscript is always rebuilt. The caller also needs the build's recipe to match (recipe_matches)."""
     by = history.get("by")

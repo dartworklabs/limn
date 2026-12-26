@@ -17,8 +17,8 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from limn.builds import artifacts as build
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store, page_folder_store
+from limn.builds.values import BuildOk
 from limn.viewer.assemble import script_key
 
 from helpers import needs_tex, ps
@@ -515,7 +515,7 @@ class Landing(LiveBase):
         self.assertIsInstance(ps.APP.build_requests.build_all(self.doc), BuildOk)
         tab = self.open_live()
         held = tab.keep()
-        self.assertEqual(held, build.cur_pages(self.doc).name)
+        self.assertEqual(held, document_store.cur_pages(self.doc).name)
         self.assertIn(held, self.holds())
         tab.cut_off()
         tab.reopen()
@@ -575,7 +575,7 @@ class Landing(LiveBase):
         self.edit_and_rebuild("\\begin{document}\n", "\\begin{document}\nAdded while away.\n\nAnd more.\nAnd more.\n\n")
         self.edit_and_rebuild("\\documentclass{article}\n", "\\documentclass{article}\n% a comment by the agent\n")
         self.assertNotEqual(self.server("GET", "/api/meta")["pages_build"], held)
-        self.assertTrue(build.is_slimmed(self.doc.dir / held), "the held build is kept, slimmed")
+        self.assertTrue(page_folder_store.is_slimmed(self.doc.dir / held), "the held build is kept, slimmed")
         tab.reconnect()
         tab.wait_for("OFF.n===0")
         mine = [p for p in self.pins() if p.get("note") == CAUGHT_UP]

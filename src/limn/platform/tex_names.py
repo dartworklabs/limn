@@ -2,7 +2,7 @@
 
 A recorder file lists what a build read, never what it looked for in vain. So a file that was not there - the local.cfg
 of an \\IfFileExists, a figure.pdf beside the figure.png that was printed - is known only from the names in the text.
-Names in, paths out: no file is asked here (limn.builds.engine does).
+Names in, paths out: no file is asked here (limn.builds.run_reads does).
 """
 
 import posixpath

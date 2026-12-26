@@ -488,14 +488,14 @@ class PlaceHttpTest(Base):
     def test_a_point_traced_on_a_stale_build_without_a_line_record_is_no_source_here(self):
         """Spec §4: a build that kept no record of the lines it read uses SyncTeX's lines only while the manuscript is
         not newer than the build. Here it is newer: no_source_here, not today's line 3 read as the build's."""
-        from limn.builds import artifacts
+        from limn.builds import freshness_queries
         from limn.pins.location import source
 
         self.stub(locate=REAL)
         kr = self.src / KR_FILE
         kr.write_text(HEAD + "새 문단.\n\n" + KR[len(HEAD) :], encoding="utf-8")
         with (
-            mock.patch.object(artifacts, "source_newer", return_value=60),
+            mock.patch.object(freshness_queries, "source_newer", return_value=60),
             mock.patch.object(source, "by_synctex", return_value=(str(kr), 3, 3)),
             mock.patch.object(source, "region_text", return_value=""),
         ):

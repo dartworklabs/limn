@@ -13,8 +13,8 @@ import sys
 import time
 from pathlib import Path
 
-from limn.builds import engine, run
-from limn.builds.artifacts import BuildConfig
+from limn.builds import pdf_document_service, run
+from limn.builds.document_store import BuildConfig
 from limn.runtime.documents import Doc, RunPaths
 
 
@@ -62,7 +62,9 @@ def render() -> int:
     source, state = map(Path, sys.argv[1:])
     doc = Doc("rv", "Review", "pdf", source.parent, source, paths=RunPaths(source.parent, source, state))
     cfg = BuildConfig(state=state, dpi=72, timeout=10)
-    result = run.run_tracked(doc, state, lambda: engine.render_pdf_doc(doc, cfg), "2026-10-11T00:00:00Z", repr)
+    result = run.run_tracked(
+        doc, state, lambda: pdf_document_service.render_pdf_doc(doc, cfg), "2026-10-11T00:00:00Z", repr
+    )
     print(json.dumps({"type": type(result).__name__, "result": dataclasses.asdict(result)}), flush=True)
     return 0
 

@@ -38,7 +38,7 @@ from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
 _load_json: Callable[[bytes], object] = json.loads
-# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: an entry of a
+# The suffixes of the manuscript's source list (source_list_queries.SRC_TEX_EXTS) a pick answers lines in: an entry of a
 # .bib is found by its key and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
 # Never kept, even when a build's own line numbers name the file: a pick on a bibliography finds its entry by key in the

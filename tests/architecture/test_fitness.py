@@ -83,7 +83,7 @@ def test_the_name_and_place_give_the_role(path, role):
     assert fitness.role_of(path) == role
 
 
-@pytest.mark.parametrize("path", ["pins/helpers.py", "builds/engine.py", "security/access.py", "pins/server.py"])
+@pytest.mark.parametrize("path", ["pins/helpers.py", "builds/figure.py", "security/access.py", "pins/server.py"])
 def test_a_name_that_says_no_role_is_rejected(path):
     """A basename outside ROLE_WORDS, outside a boundary package, has no role; an entry-point name below root neither."""
     assert fitness.role_of(path) is None

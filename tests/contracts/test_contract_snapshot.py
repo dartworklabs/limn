@@ -26,7 +26,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents
-from limn.builds import built_source, engine as build_engine
+from limn.builds import built_source, page_publication_service
 from limn.documents.verdicts import verdicts_path
 from limn.pins.listing import markdown as listing_markdown
 from limn.pins.location import source as pick_source
@@ -96,7 +96,7 @@ class SnapshotBase(AccessBase):
             mock.patch("time.strftime", frozen_strftime),
             mock.patch.object(ps, "datetime", FrozenDateTime),
             mock.patch.object(listing_markdown, "datetime", FrozenDateTime),
-            mock.patch.object(build_engine, "datetime", FrozenDateTime),
+            mock.patch.object(page_publication_service, "datetime", FrozenDateTime),
             mock.patch.object(limn_people, "datetime", FrozenDateTime),
         ):
             patcher.start()

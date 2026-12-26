@@ -1,13 +1,14 @@
 """Is the PDF on screen older than its manuscript (docs/handbook/build-sync.md §원고 변화 감지)?
 
-The build on screen keeps what it read. engine.outdated makes that record again over the manuscript and compares; the
-summaries (limn.builds.queries) say it as stale_build. The `tex` cases build one manuscript that reads a file in every
-way with the real latexmk; the others use a latexmk stand-in that writes the recorder file it is told to. Typst, HWP and
-Word documents keep no such record: the process that built them remembers what their pages were made from.
+The build on screen keeps what it read. page_validity.outdated makes that record again over the manuscript and compares;
+the summaries (limn.builds.queries) say it as stale_build. The `tex` cases build one manuscript that reads a file in
+every way with the real latexmk; the others use a latexmk stand-in that writes the recorder file it is told to. Typst,
+HWP and Word documents keep no such record: the process that built them remembers what their pages were made from.
 
 Run: uv run pytest -q src/limn/builds/tests/test_outdated.py
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -16,15 +17,30 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from limn.builds import artifacts as build, assemble_builds, engine, run as build_run
+from limn.builds import (
+    assemble_builds,
+    cold_recipe,
+    document_store,
+    file_identity_queries,
+    freshness_queries,
+    latex_build,
+    latexmk_service,
+    manuscript_copy_service,
+    page_validity,
+    run as build_run,
+    run_reads,
+    source_mtime_store,
+    warm,
+)
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildUnchanged
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildFailed, BuildOk, BuildUnchanged
+from limn.platform import tex_names
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import needs_tex, opened
@@ -43,6 +59,18 @@ exit 0
 PDFTOPPM = "#!/bin/sh\nprintf 'P6\\n2 1\\n255\\n\\377\\377\\377\\0\\0\\0'\n"
 PDFINFO = "#!/bin/sh\necho 'Pages:          1'\n"
 HOUR = 3600
+READERS = (cold_recipe, latexmk_service, page_validity, run_reads)  # the modules that read a file's text or its digest
+
+
+@contextlib.contextmanager
+def read_everywhere(name: str, stand_in: Callable[..., object]) -> Iterator[None]:
+    """stand_in in place of file_identity_queries.<name> in every module that reads by it."""
+    readers = [module for module in READERS if hasattr(module, name)]
+    assert readers, name
+    with contextlib.ExitStack() as patches:
+        for module in readers:
+            patches.enter_context(mock.patch.object(module, name, stand_in))
+        yield
 
 
 class Built(unittest.TestCase):
@@ -57,7 +85,7 @@ class Built(unittest.TestCase):
         self.ms.mkdir()
         self.write("main.tex", "\\documentclass{article}\\begin{document}A\\end{document}\n")
         self.doc = self.document("ms", "main.tex")
-        self.cfg = build.BuildConfig(state=self.state, dpi=36, timeout=120)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=36, timeout=120)
 
     def document(self, key: str, main: str) -> Doc:
         """A LaTeX document of the folder."""
@@ -77,13 +105,13 @@ class Built(unittest.TestCase):
         """One tracked build, as a rebuild request makes it."""
         doc = doc or self.doc
         return build_run.run_tracked(
-            doc, self.state, lambda: engine.compile_tex(doc, self.cfg, None), "t0", build_failure_log
+            doc, self.state, lambda: latex_build.compile_tex(doc, self.cfg, None), "t0", build_failure_log
         )
 
     def outdated(self, doc: Doc | None = None) -> bool | None:
-        """engine.outdated for the pages on screen."""
+        """page_validity.outdated for the pages on screen."""
         doc = doc or self.doc
-        return engine.outdated(doc, build.cur_pages(doc))
+        return page_validity.outdated(doc, document_store.cur_pages(doc))
 
 
 class StandIn(Built):
@@ -207,16 +235,16 @@ class StandIn(Built):
 
         with (
             mock.patch.dict(os.environ, {"LIMN_TEST_DURING": making, "LIMN_TEST_READS": reads}),
-            mock.patch.object(engine, "file_digest", noted(engine.file_digest)),
-            mock.patch.object(engine, "_head_text", noted(engine._head_text)),
+            read_everywhere("file_digest", noted(file_identity_queries.file_digest)),
+            read_everywhere("head_text", noted(file_identity_queries.head_text)),
         ):
             self.rebuild()
-            styles = engine._cold_digest(self.doc, [str(self.doc.build / "made.txt")], None)
+            styles = cold_recipe.cold_digest(self.doc, [str(self.doc.build / "made.txt")], None)
         self.assertTrue(opened_files.isdisjoint({str(far), str(away)}))
         self.assertIn(str(near), opened_files)
         self.assertEqual(len(styles), 32)
-        recipe = engine.stored_recipe(build.cur_pages(self.doc))
-        reads_now = engine.warm.stored_reads(recipe)
+        recipe = page_validity.stored_recipe(document_store.cur_pages(self.doc))
+        reads_now = warm.stored_reads(recipe)
         assert reads_now is not None
         self.assertEqual(reads_now.inside, {"main.tex", "data.csv", "chapter.tex", "linked.tex"})
         self.assertIn(str(far), reads_now.outside)
@@ -259,7 +287,7 @@ class StandIn(Built):
         self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
         self.rebuild()
         self.write("local.cfg", "x\n")
-        engine.copy_manuscript(self.ms, self.doc.build, self.state)
+        manuscript_copy_service.copy_manuscript(self.ms, self.doc.build, self.state)
         self.assertIs(self.outdated(), True)
         self.assertIsInstance(self.rebuild(), BuildOk)
         self.assertIs(self.outdated(), False)
@@ -273,7 +301,7 @@ class StandIn(Built):
         during = "grep -q endless extra.tex && echo right > '%s' && exec sleep 30" % (self.ms / "extra.tex")
         with (
             mock.patch.dict(os.environ, {"LIMN_TEST_DURING": during, "LIMN_TEST_READS": "extra.tex"}),
-            mock.patch.object(engine, "STILL_S", 0.3),
+            mock.patch.object(latex_build, "STILL_S", 0.3),
         ):
             self.assertIsInstance(self.rebuild(), BuildOk)
         self.assertIs(self.outdated(), False)
@@ -286,9 +314,13 @@ class StandIn(Built):
         self.write("local.cfg", "x\n")
         self.doc.freshness.forget()
         with self.doc.lock:
-            build.watch_outdated(self.doc, engine.outdated)
-        mtime = build.shown_src_mtime(self.doc, self.state)
-        self.assertTrue(build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated))
+            freshness_queries.watch_outdated(self.doc, page_validity.outdated)
+        mtime = source_mtime_store.shown_src_mtime(self.doc, self.state)
+        self.assertTrue(
+            freshness_queries.shown_outdated(
+                self.doc, document_store.cur_pages(self.doc), mtime, page_validity.outdated
+            )
+        )
 
     def test_a_link_to_an_old_file_is_a_new_file(self):
         """After a failed build too: when the file behind the link was written says nothing of when the link came."""
@@ -332,7 +364,7 @@ class StandIn(Built):
         self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\write18{python plot.py}\n")
         self.write("plot.py", "1\n")
         self.rebuild()
-        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe = document_store.cur_pages(self.doc) / "recipe.json"
         stored = json.loads(recipe.read_text())
         self.assertEqual(list(stored.pop("unread")), ["plot.py"])
         recipe.write_text(json.dumps(stored))
@@ -356,21 +388,21 @@ class StandIn(Built):
     def test_a_build_that_kept_no_record_is_judged_by_times(self):
         """Without a recorder file or a recipe there is nothing to compare."""
         self.rebuild()
-        pages = build.cur_pages(self.doc)
+        pages = document_store.cur_pages(self.doc)
         (pages / "main.fls").unlink()
-        self.assertIsNone(engine.outdated(self.doc, pages))
+        self.assertIsNone(page_validity.outdated(self.doc, pages))
 
     def test_an_unchanged_file_is_read_once(self):
         """The digest of a file is kept while its stamp stands, so asking again opens the build's own record alone. A
         file changed a moment ago is read again: a second save could leave the same stamp."""
         self.write("a.tex", "AAA\n")
         self.rebuild()
-        with mock.patch.object(engine, "SETTLED_S", -1.0):
+        with mock.patch.object(page_validity, "SETTLED_S", -1.0):
             self.outdated()
-        with mock.patch.object(engine, "file_digest", side_effect=AssertionError("read again")):
+        with read_everywhere("file_digest", mock.Mock(side_effect=AssertionError("read again"))):
             self.assertIs(self.outdated(), False)
         self.doc.freshness = type(self.doc.freshness)()
-        with mock.patch.object(engine, "SETTLED_S", 60.0):
+        with mock.patch.object(page_validity, "SETTLED_S", 60.0):
             self.outdated()
         self.assertIsNone(self.doc.freshness.file(str(self.ms / "a.tex")))
 
@@ -381,9 +413,9 @@ class StandIn(Built):
             self.write(name, name)
         with mock.patch.dict(os.environ, {"LIMN_TEST_READS": " ".join(names)}):
             self.rebuild()
-        with mock.patch.object(engine, "SETTLED_S", -1.0):
+        with mock.patch.object(page_validity, "SETTLED_S", -1.0):
             self.assertIs(self.outdated(), False)
-        with mock.patch.object(engine, "file_digest", side_effect=AssertionError("read again")):
+        with read_everywhere("file_digest", mock.Mock(side_effect=AssertionError("read again"))):
             self.assertIs(self.outdated(), False)
         self.write("main.tex", "shorter\n", ago=0)
         self.rebuild()
@@ -396,8 +428,8 @@ class StandIn(Built):
         self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
         self.rebuild()
         with (
-            mock.patch.object(engine, "SETTLED_S", -1.0),
-            mock.patch.object(engine.tex_names, "sought", side_effect=engine.tex_names.sought) as listed,
+            mock.patch.object(page_validity, "SETTLED_S", -1.0),
+            mock.patch.object(tex_names, "sought", side_effect=tex_names.sought) as listed,
         ):
             self.assertIs(self.outdated(), False)
             self.write("local.cfg", "x\n")
@@ -408,7 +440,7 @@ class StandIn(Built):
         """When the files that may have come are too many to look for, nothing says that the PDF is current: times
         decide what is shown, and a rebuild runs latexmk. An edit of what was read counts as ever."""
         self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
-        with mock.patch.object(engine.tex_names, "SOUGHT_MAX", 1):
+        with mock.patch.object(tex_names, "SOUGHT_MAX", 1):
             self.rebuild()
             self.assertIsNone(self.outdated())
             self.assertIsInstance(self.rebuild(), BuildOk)
@@ -418,7 +450,7 @@ class StandIn(Built):
     def test_a_long_recipe_is_read(self):
         """The record of a build that read many files is longer than a megabyte, and counts."""
         self.rebuild()
-        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe = document_store.cur_pages(self.doc) / "recipe.json"
         recipe.write_text(recipe.read_text() + " " * (2 << 20))
         self.assertIs(self.outdated(), False)
 
@@ -450,8 +482,10 @@ class StandIn(Built):
 
         def said() -> bool:
             """What a summary says now."""
-            mtime = build.shown_src_mtime(self.doc, self.state)
-            return build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated)
+            mtime = source_mtime_store.shown_src_mtime(self.doc, self.state)
+            return freshness_queries.shown_outdated(
+                self.doc, document_store.cur_pages(self.doc), mtime, page_validity.outdated
+            )
 
         self.assertFalse(said())
         requests.watch_sources_round(threading.Event())
@@ -533,14 +567,14 @@ class WatchedKinds(Built):
         back as it was is built too."""
         self.write("main.typ", "broken\n", ago=0)
         self.assertEqual(self.round_builds(), 1)
-        self.assertTrue(build.last_build_failed(self.typst))
+        self.assertTrue(document_store.last_build_failed(self.typst))
         self.write("main.typ", "= One\n", ago=0)
         self.assertEqual(self.round_builds(), 1)
-        self.assertFalse(build.last_build_failed(self.typst))
+        self.assertFalse(document_store.last_build_failed(self.typst))
 
     def test_pages_of_another_process_are_judged_by_times(self):
         """What the pages were made from is remembered by the process that made them, and for those pages alone."""
-        self.assertIsNone(engine.outdated(self.typst, self.typst.dir / "pages-20200101000000"))
+        self.assertIsNone(page_validity.outdated(self.typst, self.typst.dir / "pages-20200101000000"))
 
     def test_a_word_document_counts_its_file_and_its_fonts(self):
         """A Word document is made from its file and the fonts beside it: an edit, a changed font and a font that came
@@ -551,17 +585,17 @@ class WatchedKinds(Built):
         folder.mkdir()
         doc = Doc("wo", "Word", "word", self.ms, main, paths=RunPaths(self.ms, main, folder))
         pages = folder / "pages-20260101000000"
-        files = {name: engine.file_digest(self.ms / name) or b"" for name in ("a.docx", "fonts/f.ttf")}
+        files = {name: file_identity_queries.file_digest(self.ms / name) or b"" for name in ("a.docx", "fonts/f.ttf")}
         doc.freshness.keep_made_from(pages.name, files)
         self.write("notes.txt", "x", ago=0)
         self.write("a.docx", "AAA", ago=0)
-        self.assertIs(engine.outdated(doc, pages), False)
+        self.assertIs(page_validity.outdated(doc, pages), False)
         came = self.write("fonts/g.ttf", "other", ago=9 * HOUR)
-        self.assertIs(engine.outdated(doc, pages), True)
+        self.assertIs(page_validity.outdated(doc, pages), True)
         came.unlink()
-        self.assertIs(engine.outdated(doc, pages), False)
+        self.assertIs(page_validity.outdated(doc, pages), False)
         font.write_text("FONT")
-        self.assertIs(engine.outdated(doc, pages), True)
+        self.assertIs(page_validity.outdated(doc, pages), True)
 
 
 MAIN = r"""\documentclass{house}

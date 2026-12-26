@@ -1,4 +1,4 @@
-"""What a compiler that writes a line map left (limn.builds.engine.compile_mapped)."""
+"""What a compiler that writes a line map left (limn.builds.mapped_build.compile_mapped)."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass

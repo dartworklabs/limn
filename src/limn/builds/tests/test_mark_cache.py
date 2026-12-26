@@ -1,4 +1,4 @@
-"""limn.builds.artifacts.RangeBoxCache and the per-document asker behind it (limn.builds.queries.BuildQueries.boxes).
+"""limn.builds.mark_store.RangeBoxCache and the per-document asker behind it (limn.builds.queries.BuildQueries.boxes).
 
 GET /api/pins answers every open pin of every document at once, and a slow answer there delays every other GET in the
 process: one miss reads that build's source record - up to RECORD_MAX_BYTES of JSON - and runs `synctex view` once per
@@ -18,7 +18,8 @@ from pathlib import Path
 from unittest import mock
 
 from limn.builds import built_source
-from limn.builds.artifacts import MARK_CACHE_MAX, BuildMapCache, RangeBoxCache
+from limn.builds.mark_store import MARK_CACHE_MAX, RangeBoxCache
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries
 from limn.pins import range_boxes
 from limn.pins.location import source as pick_source

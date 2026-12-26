@@ -11,7 +11,8 @@ from dataclasses import replace
 from unittest import mock
 
 from limn.administration import serve_documents
-from limn.builds.artifacts import BuildOk, BuildOkWithErrors, cur_pages
+from limn.builds.document_store import cur_pages
+from limn.builds.values import BuildOk, BuildOkWithErrors
 from limn.pins.location import resolve, source as pick_source
 from limn.pins.location.entry_service import entry_marks
 from limn.pins.location.source import PageGeometryCache, PageWordsCache
@@ -166,7 +167,7 @@ class EntryLife(Base):
         self.assertEqual(rungs, {"ms": ["raw"], "refs": ["raw", "para"]})
 
     def test_entries_measured_at_once_all_wait_for_the_whole_text(self):
-        """Two marks are measured beside each other (builds.artifacts.MarkBacklog) and share one reading of the PDF's
+        """Two marks are measured beside each other (builds.mark_store.MarkBacklog) and share one reading of the PDF's
         words. The second is asked for while the first page alone is read; its entry is on the second page."""
         paper = "\\bibitem{Kim2024}\nAda Kim. Thermal storage.\n\\bibitem{Lee2024}\nBora Lee. Optimal control.\n"
         references = mock.Mock(text=paper, files=(), bbl=None)

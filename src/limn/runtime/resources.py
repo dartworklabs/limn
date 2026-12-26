@@ -42,7 +42,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     """Mutable resources owned by one server process, grouped by lifecycle. The feature resources (viewer ...
     counted_copies) are typed by the composition root, which makes them; this module imports no feature. pin_lines is
     what the run's read-only pin readers keep of the pin files' lines (limn.pins.store.PinLines), page_folders
-    what its build queries keep of the page folders on screen (limn.builds.artifacts.PageFolderCache), and pin_copies
+    what its build queries keep of the page folders on screen (limn.builds.page_folder_store.PageFolderCache), and pin_copies
     the lines each manuscript file had at its last pin re-sync (limn.pins.location.copies_store.SyncedCopies), and
     counted_copies the versions of each manuscript file whose line numbers the run answered (the same class): each
     is memory only, bounded where it is defined, gone with the run and never shared between two runs."""

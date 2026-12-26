@@ -12,7 +12,8 @@ from unittest import mock
 import pytest
 
 from limn.builds import built_source, warm
-from limn.builds.artifacts import BuildOk, BuildOkWithErrors, cur_pages
+from limn.builds.document_store import cur_pages
+from limn.builds.values import BuildOk, BuildOkWithErrors
 from limn.pins.location import (
     http as location_http,
     input as location_input,

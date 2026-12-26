@@ -12,9 +12,9 @@ import time
 import unittest
 from pathlib import Path
 
-from limn.builds import artifacts as limn_build
-from limn.builds.artifacts import BuildOk, BuildUnchanged
+from limn.builds import document_store, published_maps, source_list_queries, source_mtime_store, source_scan_queries
 from limn.builds.queries import BuildQueries, document_build_queries
+from limn.builds.values import BuildOk, BuildUnchanged
 from limn.documents import reads as meta
 from limn.security.access import LOCAL_ACTOR
 
@@ -65,7 +65,7 @@ class Fixture(Base):
         pages = write_build(self.ms, BUILD1, None)
         if fls is not None:
             (pages / "main.fls").write_text(fls, encoding="utf-8")
-        limn_build.write_built_src_mtime(self.ms, self.state)
+        source_mtime_store.write_built_src_mtime(self.ms, self.state)
         return pages
 
     def facts(self) -> dict:
@@ -74,16 +74,16 @@ class Fixture(Base):
         self.ms.mcache[2] = 0.0
         brief = next(b for b in meta.docs_payload(ps.APP.docs, {}, 0, self.state, BUILDS)["docs"] if b["key"] == "ms")
         light = ps.APP.document_views.meta(self.ms, dict(LOCAL_ACTOR), light=True)
-        pub = BuildQueries(lambda: limn_build.BuildMapCache()).publication(
-            self.ms, limn_build.cur_pages(self.ms).name, self.state
+        pub = BuildQueries(lambda: published_maps.BuildMapCache()).publication(
+            self.ms, document_store.cur_pages(self.ms).name, self.state
         )
         return {
             "stale_docs": brief["stale_build"],
             "stale_meta": light["stale_build"],
             "src_mtime": brief["src_mtime"],
             "pick_stale": pub.stale,
-            "fingerprint": limn_build.doc_fingerprint(self.ms, self.state),
-            "sources": [rel for rel, _ in limn_build.iter_sources(self.ms, self.ms.src, self.state)],
+            "fingerprint": source_scan_queries.doc_fingerprint(self.ms, self.state),
+            "sources": [rel for rel, _ in source_list_queries.iter_sources(self.ms, self.ms.src, self.state)],
         }
 
     def stale(self) -> tuple[bool, bool, bool]:
@@ -153,7 +153,7 @@ class FigureSetInsideManuscript(Fixture):
         for name in ("appendix.pdf", "main.tex", "refs.bib"):
             with self.subTest(name=name):
                 age_tree(self.src)
-                limn_build.write_built_src_mtime(self.ms, self.state)
+                source_mtime_store.write_built_src_mtime(self.ms, self.state)
                 rewrite_ahead(self.src / name)
                 self.assertTrue(self.facts()["stale_docs"])
 
@@ -279,7 +279,7 @@ class FigureSetFileTheBuildRead(Fixture):
         older = write_build(self.ms, "pages-20260926090000", None)
         (older / "main.fls").write_text(fls_reading("./figs/panel1.pdf"), encoding="utf-8")
         write_build(self.ms, BUILD1, None)  # on screen, with no recorder file
-        limn_build.write_built_src_mtime(self.ms, self.state)
+        source_mtime_store.write_built_src_mtime(self.ms, self.state)
         (self.ms.dir / "builds.json").write_text(
             json.dumps(
                 {"seq": 2, "last": None, "builds": [{"build": "pages-20260926090000", "src_mtime": time.time() - 50}]}
@@ -287,7 +287,7 @@ class FigureSetFileTheBuildRead(Fixture):
             encoding="utf-8",
         )
         rewrite_ahead(self.src / "figs" / "panel1.pdf")
-        queries = BuildQueries(lambda: limn_build.BuildMapCache())
+        queries = BuildQueries(lambda: published_maps.BuildMapCache())
         self.ms.mcache[2] = 0.0
         self.assertTrue(queries.publication(self.ms, "pages-20260926090000", self.state).stale)
         self.ms.mcache[2] = 0.0

@@ -12,7 +12,7 @@ Box: TypeAlias = tuple[int, float, float, float, float]
 # Reads one range of a file as it is today back into the lines a build read: (lo, hi) -> that build's line range, or
 # None when the range no longer stands there whole (built_range). A caller bound to one file holds one of these
 # (built_ranges), because it is what a mark's answer is a function of and so what a listing keys that answer by
-# (limn.builds.artifacts.RangeBoxCache).
+# (limn.builds.mark_store.RangeBoxCache).
 BuiltRange: TypeAlias = Callable[[int, int], tuple[int, int] | None]
 # The most boxes a pin's mark is drawn with. A range that merges into more pieces than this is scattered over the
 # document (a float's lines and its text far apart); one mark of many bits says less than none.

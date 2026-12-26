@@ -928,7 +928,7 @@ class UpdateFlows(BrowserBase):
         """L3 changes, and before that is seen L11 changes too: the message says both places and both lines are tinted
         (the lines are compared with those before the first change, not with those just drawn). Once dismissed, the next
         change is compared with what was seen: only its own place."""
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         def change(text):
             self.md.write_text(text, encoding="utf-8")
@@ -958,7 +958,7 @@ class UpdateFlows(BrowserBase):
         the document list's new mtime says '노트가 바뀌었습니다' with [열기] - the lines drawn before are not what it shows.
         Back to it with that message standing, the redraw joins it, tinting and counting the place ([바뀐 곳]). Off
         screen again, a second change said there and dismissed: back to it, nothing is said again and nothing is tinted."""
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         def change(text):
             self.md.write_text(text, encoding="utf-8")
@@ -1012,7 +1012,7 @@ class UpdateFlows(BrowserBase):
         the change - that read is held. The source changes again (C) and tab B says C, whose [x] records C as seen (the
         tabs share limnSeen). A's answer comes then: C, newer than B, has been seen, so A says nothing and tints nothing,
         not B's change again; and drawing C later says nothing either."""
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         def change(text, at):
             self.md.write_text(text, encoding="utf-8")
@@ -1150,7 +1150,7 @@ class UpdateFlows(BrowserBase):
         until(page, "!!seenDoc('nt')&&LIGHT_INFLIGHT===null")
         page.evaluate("clearInterval(LIGHT_TIMER); digestEnd()")
         self.md.write_text(SOURCE.replace("첫 문단이다.", "추가된 문단이다.\n\n첫 문단이다."), encoding="utf-8")
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         expire_src_mtime(self.nt)
         page.evaluate("pollLightOnce()")
@@ -1234,7 +1234,7 @@ class UpdateFlows(BrowserBase):
         (self.ms.dir / "built_src_mtime.txt").write_text(str(mt))
         self.main.write_text(self.main.read_text() + "\n% New uncommitted edit\n")
         os.utime(self.main, (mt + 10, mt + 10))
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         expire_src_mtime(self.ms)
         page = self.view()
@@ -1290,7 +1290,7 @@ class UpdateFlows(BrowserBase):
         git("commit", "-q", "-am", "Fix the axis (#13)")
         c = git("rev-parse", "HEAD").strip()
         os.utime(self.main, (mt + 10, mt + 10))
-        from limn.builds.artifacts import expire_src_mtime
+        from limn.builds.source_mtime_store import expire_src_mtime
 
         expire_src_mtime(self.ms)
         page = self.view()

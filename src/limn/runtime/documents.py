@@ -175,7 +175,7 @@ INPUT_CACHE_MAX = (
 
 
 class MemoClock:
-    """The two clocks a document's manuscript-mtime memo is read against (limn.builds.artifacts owns the rules): the
+    """The two clocks a document's manuscript-mtime memo is read against (limn.builds.source_mtime_store owns the rules): the
     wall clock, which dates a measurement for the 2 second memo, and a clock that never goes back, on which the times
     a summary asked and the manuscript watch measured are kept - a wall clock set back must not make a kept value look
     fresh for longer. Each document has its own (Doc.mcache_clock); a test gives a document a clock it controls instead
@@ -193,7 +193,7 @@ class MemoClock:
 @dataclass
 class InputSetCache:
     """One document's memo of parsed latexmk recorder files (.fls), so a poll or a pick does not read and parse a build's
-    .fls again (limn.builds.artifacts.build_inputs). It belongs to the Doc, next to the src_mtime memo and its lock, so
+    .fls again (limn.builds.build_inputs_queries.build_inputs). It belongs to the Doc, next to the src_mtime memo and its lock, so
     two documents - or two servers in one process - never share it. An entry is keyed by the caller (the file's path, its
     (mtime_ns, size) and the folders its paths were resolved against), so a file written again misses; what an entry
     holds is a function of that key's bytes alone, a frozen set, so a warm memo answers what a cold one does. At most
@@ -254,8 +254,9 @@ class GivenVerdict:
 
 @dataclass
 class FreshnessMemo:
-    """One document's memo of whether its PDF is outdated and of the files read to tell (limn.builds.engine.outdated has
-    the rules). A file's entry is a function of its bytes under one stamp. All of it is under the lock."""
+    """One document's memo of whether its PDF is outdated and of the files read to tell
+    (limn.builds.page_validity.outdated has the rules). A file's entry is a function of its bytes under one stamp. All
+    of it is under the lock."""
 
     epoch: int = 0
     _files: dict[str, KeptFile] = field(default_factory=dict)
@@ -347,7 +348,7 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
       nested in it - sets nothing apart: its folder is its own, and what the two share is not this rule's to say.
     - Anything outside src sets nothing apart.
     - A document the browser draws (a Markdown file) sets nothing apart: the source list keeps only LaTeX and figure-set
-      suffixes (limn.builds.artifacts.SRC_MTIME_EXTS), so its file is never one of this document's sources.
+      suffixes (limn.builds.source_list_queries.SRC_MTIME_EXTS), so its file is never one of this document's sources.
     Symlinks are resolved on both sides, as limn.platform.files.state_in_source does."""
     try:
         root = src.resolve()
@@ -432,7 +433,7 @@ class Doc:
     estimation) continuous. A Doc carries its own build lock, build state and its lock, history lock, src_mtime memo
     with its lock and its epoch (a count of the times the memo was expired, so an answer measured across an expiry is
     never stored), the memo of the recorder files parsed for it (input_sets), and the paths its source list leaves out
-    (apart) (limn.builds.artifacts.BuildDoc).
+    (apart) (limn.builds.document_store.BuildDoc).
 
     Its src and main, and the manuscript root, are also kept as they were registered (registered_src, registered_main,
     registered_manuscript): resolved once, when the composition root makes the document at startup. The revision services name the document's files to Git from these
@@ -479,7 +480,7 @@ class Doc:
         self.mcache = list(mcache) if mcache is not None else [None, 0.0, 0.0]
         self.mcache_lock = threading.Lock()
         self.mcache_epoch = 0
-        # What limn.builds.artifacts keeps beside the memo (it owns the rules; this is only where they live): when a
+        # What limn.builds.source_mtime_store keeps beside the memo (it owns the rules; this is only where they live): when a
         # summary last asked for the manuscript mtime and when the manuscript watch last finished measuring it, both on
         # the clock that never goes back and both read and written under mcache_lock; and the lock one measurement of
         # this document holds while it walks the tree. Minus infinity is "never", whatever the clock reads at startup.

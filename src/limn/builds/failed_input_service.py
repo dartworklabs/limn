@@ -26,7 +26,7 @@ LOOK_EVERY_S = 60.0  # how often the manuscript watch, which comes every second,
 
 @dataclass
 class Attempt:
-    """What one build took as its input, told by the build as it goes on (limn.builds.engine.compile_tex)."""
+    """What one build took as its input, told by the build as it goes on (limn.builds.latex_build.compile_tex)."""
 
     taken: bytes = b""  # the commit and the files, as they were before the build read them
     outside: frozenset[str] = frozenset()  # the files outside the manuscript that a failed LaTeX run had read

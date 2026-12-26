@@ -7,7 +7,8 @@ import pytest
 from hypothesis import example, given, strategies as st
 
 from limn.builds import completion, values as build_values
-from limn.builds.completion import project_completion, render_progress
+from limn.builds.completion import project_completion
+from limn.builds.document_store import render_progress
 from limn.builds.values import (
     BUILD_STATES,
     BuildAborted,

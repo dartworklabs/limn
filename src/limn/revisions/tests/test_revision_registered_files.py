@@ -20,7 +20,7 @@ from unittest import mock
 from hypothesis import given, settings, strategies as st
 
 from limn.administration.serve_documents import make_docs
-from limn.builds import artifacts as build
+from limn.builds import document_store
 from limn.pins.location import lookup
 from limn.pins.location.lookup import recorded_folders, recorded_place, recorded_root
 from limn.revisions import comparison, comparison_spec, execution, pathspec_service, refusal_values
@@ -485,7 +485,7 @@ class RecordThroughAnotherPath(ScopedRepo):
         """Restart the run over its settings and state: a fresh application through the startup steps
         (limn.server.prepare, --no-build over cached pages), then served in place of the old one."""
         doc = ps.APP.docs[0]
-        pages = build.cur_pages(doc)
+        pages = document_store.cur_pages(doc)
         pages.mkdir(parents=True, exist_ok=True)
         (pages / doc.pdf_name).write_bytes(minimal_pdf())
         (pages / "page-1.png").write_bytes(blank_png(10, 10))

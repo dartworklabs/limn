@@ -603,7 +603,7 @@ def boxes_for_range(
     line - and are the evidence of what is the range's own: a bare \\item line answers only the item above it. Only
     the boxes a mark draws (line_boxes) are weighed, so a box of no height in the page's margin is no such evidence. The
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
-    range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
+    range in those lines - what builds.mark_store.RangeBoxCache keys it by - and it costs one call more.
 
     A line that answers a page which had left before TeX read it does not print there, and that page's boxes are taken out
     of its answer (_pages_left). TeX tags what it makes as a page leaves - the sheet, the head and the foot, in LuaTeX a

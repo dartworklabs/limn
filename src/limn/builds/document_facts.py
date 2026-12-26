@@ -3,16 +3,16 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from limn.builds import artifacts
+from limn.builds import build_history_parse, document_store, page_folder_store, published_maps
 from limn.builds.figure_map import FigureMap, MapRejected
 from limn.platform.files import ManuscriptFile, tex_lines
 from limn.runtime.documents import Doc
 
 
 def _read_sizes(_doc: Doc, pdir: Path, dpi: int) -> list[tuple[float, float]]:
-    """The page sizes of pdir read from the disk now (limn.builds.artifacts.page_sizes): a DocumentFacts given no memory
+    """The page sizes of pdir read from the disk now (limn.builds.page_folder_store.page_sizes): a DocumentFacts given no memory
     of them."""
-    return [(page["pt_w"], page["pt_h"]) for page in artifacts.page_sizes(pdir, dpi)]
+    return [(page["pt_w"], page["pt_h"]) for page in page_folder_store.page_sizes(pdir, dpi)]
 
 
 class DocumentFacts:
@@ -27,7 +27,7 @@ class DocumentFacts:
         root: Path,
         state: Path,
         dpi: int,
-        figure_map: Callable[[Doc, str], FigureMap | MapRejected | None] = artifacts.load_build_map,
+        figure_map: Callable[[Doc, str], FigureMap | MapRejected | None] = published_maps.load_build_map,
         page_sizes: Callable[[Doc, Path, int], list[tuple[float, float]]] = _read_sizes,
     ) -> None:
         """Bind the document, the manuscript root, the state folder and the dpi the page images were rendered at.
@@ -69,11 +69,13 @@ class DocumentFacts:
     @property
     def pdf(self) -> Path:
         """The PDF a region pin on D records: a view-only document's own PDF (its main file); for a document with an
-        element map, the PDF named by the map of the build on screen (limn.builds.artifacts.build_figure_pdf, the map
+        element map, the PDF named by the map of the build on screen (limn.builds.published_maps.build_figure_pdf, the map
         read through the lookup this was made with), or the map file itself before an import has published a loadable
         map."""
         if self._doc.has_element_map:
-            named = artifacts.build_figure_pdf(self._doc, artifacts.cur_pages(self._doc).name, self._figure_map)
+            named = published_maps.build_figure_pdf(
+                self._doc, document_store.cur_pages(self._doc).name, self._figure_map
+            )
             if named is not None:
                 return named
         return self._doc.main
@@ -98,23 +100,25 @@ class DocumentFacts:
         return path.snapshot()
 
     def page_count(self, build: str | None) -> int:
-        """Pages of build `build` of D, or of the one on screen when it is None or gone (limn.builds.artifacts.pages_dir_for).
-        A slimmed held build counts the pages it recorded (limn.builds.artifacts.page_sizes)."""
-        return len(self._page_sizes(self._doc, artifacts.pages_dir_for(self._doc, build), self._dpi))
+        """Pages of build `build` of D, or of the one on screen when it is None or gone (limn.builds.document_store.pages_dir_for).
+        A slimmed held build counts the pages it recorded (limn.builds.page_folder_store.page_sizes)."""
+        return len(self._page_sizes(self._doc, document_store.pages_dir_for(self._doc, build), self._dpi))
 
     def current_build(self) -> str:
         """The name of D's page directory on screen."""
-        return artifacts.cur_pages(self._doc).name
+        return document_store.cur_pages(self._doc).name
 
     def valid_build_name(self, value: object) -> bool:
         """Return whether ``value`` names a page directory."""
-        return artifacts.valid_build_name(value)
+        return build_history_parse.valid_build_name(value)
 
     def pick_pages(self, build: str | None) -> tuple[Path, list[tuple[float, float]]] | None:
         """(page directory, [(width, height) in points]) of build `build` of D - or the one on screen for None - or None
         when it is a page directory of D that is gone. A slimmed held build answers the sizes it recorded
-        (limn.builds.artifacts.page_sizes): its PDF and SyncTeX are still there."""
+        (limn.builds.page_folder_store.page_sizes): its PDF and SyncTeX are still there."""
         if build is not None and not (self._doc.dir / build).is_dir():
             return None
-        pdir = artifacts.pages_dir_for(self._doc, build) if build is not None else artifacts.cur_pages(self._doc)
+        pdir = (
+            document_store.pages_dir_for(self._doc, build) if build is not None else document_store.cur_pages(self._doc)
+        )
         return pdir, self._page_sizes(self._doc, pdir, self._dpi)

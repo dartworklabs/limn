@@ -203,7 +203,7 @@ def test_built_ranges_answers_built_range_for_every_range_of_one_file():
     """The bound form reads the line diff once and must answer range for range what the plain one does. A pin listing
     asks one range per pin of the file, and the diff does not depend on the range, so reading it per pin walks the
     whole file once per pin - and what a listing keys a kept answer by is this answer
-    (limn.builds.artifacts.RangeBoxCache)."""
+    (limn.builds.mark_store.RangeBoxCache)."""
     built = ["a", "b", "c", "d", "e"]
     now = ["x", "a", "b", "C", "d", "e"]  # one line added at the top and one edited inside
     ask = built_ranges(built, now)

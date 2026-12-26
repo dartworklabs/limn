@@ -9,7 +9,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_whole_paper_pages.py
 import subprocess
 from pathlib import Path
 
-from limn.builds import artifacts as build
+from limn.builds import document_store, page_folder_store
 from limn.builds.values import BuildOk, BuildSkipped, BuildUnchanged
 from limn.runtime.documents import Doc
 
@@ -76,12 +76,12 @@ class WholePaperPages(Base):
 
     def size(self, doc: Doc) -> tuple[int, int]:
         """The page on screen in whole points."""
-        page = build.page_list(build.cur_pages(doc), ps.APP.C.dpi)[0]
+        page = page_folder_store.page_list(document_store.cur_pages(doc), ps.APP.C.dpi)[0]
         return round(page["pt_w"]), round(page["pt_h"])
 
     def draw_as_before(self, doc: Doc, whole: tuple[int, int] = (300, 200)) -> None:
         """Put the image Limn drew up to 0.5.2 in the page folder: the whole paper, that large."""
-        folder = build.cur_pages(doc)
+        folder = document_store.cur_pages(doc)
         command = ["pdftoppm", "-r", str(ps.APP.C.dpi), "-png", "-singlefile", str(folder / doc.pdf_name)]
         subprocess.run([*command, str(folder / "page-1")], check=True, timeout=60)
         self.assertEqual(self.size(doc), whole)
@@ -97,16 +97,16 @@ class WholePaperPages(Base):
                 with self.subTest(name, no_build=no_build):
                     self.assertEqual(self.size(doc), (200, 100))
                     self.draw_as_before(doc)
-                    before = build.cur_pages(doc)
+                    before = document_store.cur_pages(doc)
                     pdf = (before / doc.pdf_name).read_bytes()
                     self.assertIsInstance(self.start(doc, no_build), BuildOk)
-                    after = build.cur_pages(doc)
+                    after = document_store.cur_pages(doc)
                     self.assertNotEqual(after, before)
                     self.assertEqual(self.size(doc), (200, 100))
                     self.assertEqual((after / doc.pdf_name).read_bytes(), pdf)
                     for again in (True, False):
                         self.assertIsInstance(self.start(doc, again), BuildSkipped | BuildUnchanged)
-                    self.assertEqual(build.cur_pages(doc), after)
+                    self.assertEqual(document_store.cur_pages(doc), after)
 
     @needs_tex("latexmk", "pdflatex", "pdftoppm", "pdfinfo")
     def test_a_start_at_another_dpi_keeps_the_size_of_a_page(self):
@@ -119,7 +119,7 @@ class WholePaperPages(Base):
                     self.start(doc, no_build)
                     self.assertEqual(self.size(doc), (300, 200))
                     kept = name == "tex" and no_build
-                    drawn, _ = build.png_size(build.cur_pages(doc) / "page-1.png")
+                    drawn, _ = page_folder_store.png_size(document_store.cur_pages(doc) / "page-1.png")
                     self.assertEqual(drawn, 417 if kept else width)
 
     @needs_tex("latexmk", "pdflatex", "pdftoppm", "pdfinfo")
@@ -147,14 +147,14 @@ class WholePaperPages(Base):
         for name, doc in self.documents(attributes).items():
             with self.subTest(name):
                 self.start(doc, no_build=False)
-                before = build.cur_pages(doc)
+                before = document_store.cur_pages(doc)
                 recorded = [f for f in (before / "recipe.json", doc.dir / "pdf_sig.txt") if f.exists()]
                 kept = [f.read_bytes() for f in recorded]
                 self.assertTrue(recorded)
                 self.assertIsInstance(self.start(doc, no_build=True), BuildSkipped)
                 self.assertEqual([f.read_bytes() for f in recorded], kept)
                 self.assertIsInstance(self.start(doc, no_build=False), BuildSkipped | BuildUnchanged)
-                self.assertEqual(build.cur_pages(doc), before)
+                self.assertEqual(document_store.cur_pages(doc), before)
                 self.assertEqual(self.size(doc), (300, 200))
 
     @needs_tex("latexmk", "pdflatex", "pdftoppm", "pdfinfo")

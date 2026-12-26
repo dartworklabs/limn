@@ -39,9 +39,10 @@ TRY_IMAGE = "Docker를 켜고 터미널에서 `%s`을 한 번 실행하면 Limn�
 
 def draw_office(kind: OfficeKind, name: str, home: Path, out: Path, root: Path, seconds: int) -> CompilerRun:
     """Draw the document `name` of the snapshot in root with the tools the machine has now, and map its paragraphs
-    (limn.builds.engine.MapCompiler): document.pdf is left in out. home is the document's state folder, which keeps the
-    drawn pages for the next time. What the tools on PATH cannot draw, or draw so that its paragraphs are not found, is
-    drawn again with Limn's image when it is there, within the same time limit: LibreOffice's versions differ."""
+    (limn.builds.mapped_build.MapCompiler): document.pdf is left in out. home is the document's state folder, which
+    keeps the drawn pages for the next time. What the tools on PATH cannot draw, or draw so that its paragraphs are not
+    found, is drawn again with Limn's image when it is there, within the same time limit: LibreOffice's versions
+    differ."""
     until = time.monotonic() + seconds
     try:
         raw = (root / name).read_bytes()

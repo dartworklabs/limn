@@ -1,4 +1,4 @@
-"""limn.builds.artifacts - the manuscript build, driven by the document and settings it is given (coding rule R5).
+"""The manuscript build of limn.builds, driven by the document and settings it is given (coding rule R5).
 
 The server-level build behaviour is pinned through server.py: the tracked build and the legacy page folder at the end
 of this file (AsyncBuild, Legacy), build history in test_locate.py (Estimate), the "manuscript modified" badge in
@@ -32,13 +32,33 @@ from unittest import mock
 from hypothesis import example, given, strategies as st
 
 from limn.builds import (
-    artifacts as build,
-    artifacts as limn_build,
     assemble_builds,
-    engine as build_engine,
+    build_history_parse,
+    build_history_store,
+    build_inputs_queries,
+    cold_recipe,
+    document_store,
     figure as build_figure,
     figure_map as figmap,
+    file_identity_queries,
+    freshness_queries,
+    latex_build,
+    latex_errors_queries,
+    latexmk_service,
+    manuscript_copy_service,
+    mapped_build,
+    mark_store,
+    page_drawing_service,
+    page_folder_store,
+    page_publication_service,
+    page_validity,
+    pdf_document_service,
+    published_maps,
     run as build_run,
+    run_reads,
+    source_list_queries,
+    source_mtime_store,
+    source_scan_queries,
 )
 from limn.builds.answer import (
     BUILD_FAILURES,
@@ -47,13 +67,14 @@ from limn.builds.answer import (
     rebuild_answer,
     rebuild_started_answer,
 )
-from limn.builds.artifacts import (
-    FIGMAP_NAME,
-    MAP_CACHE_MAX,
+from limn.builds.contracts import PinBuildQueries
+from limn.builds.figure_map import FigureMap, MapRejected
+from limn.builds.published_maps import FIGMAP_NAME, MAP_CACHE_MAX, BuildMapCache
+from limn.builds.queries import BuildQueries, document_build_queries, history_pdf
+from limn.builds.values import (
     BuildAborted,
     BuildBusy,
     BuildFailed,
-    BuildMapCache,
     BuildOk,
     BuildOkWithErrors,
     BuildSkipped,
@@ -62,11 +83,9 @@ from limn.builds.artifacts import (
     PagesNotRendered,
     ViewOnlyNoRebuild,
 )
-from limn.builds.contracts import PinBuildQueries
-from limn.builds.figure_map import FigureMap, MapRejected
-from limn.builds.queries import BuildQueries, document_build_queries, history_pdf
 from limn.documents import reads as limn_meta
 from limn.platform import files
+from limn.platform.process import run_logged
 from limn.runtime.documents import NO_APART, ApartPaths, Doc, FreshnessMemo, InputSetCache, MemoClock, RunPaths
 from limn.web.errors import HTTPError
 
@@ -75,9 +94,35 @@ from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
 from helpers_process import process_gone
 
-BUILD_PY = Path(build.__file__)
-RUN_PY = Path(build_run.__file__)
-ENGINE_PY = Path(build_engine.__file__)
+BUILD_PYS = tuple(
+    Path(module.__file__)
+    for module in (
+        build_history_parse,
+        build_history_store,
+        build_inputs_queries,
+        document_store,
+        freshness_queries,
+        mark_store,
+        page_folder_store,
+        published_maps,
+        source_list_queries,
+        source_mtime_store,
+        source_scan_queries,
+        cold_recipe,
+        file_identity_queries,
+        latex_build,
+        latex_errors_queries,
+        latexmk_service,
+        manuscript_copy_service,
+        mapped_build,
+        page_drawing_service,
+        page_publication_service,
+        page_validity,
+        pdf_document_service,
+        run_reads,
+        build_run,
+    )
+)
 FILES_PY = Path(files.__file__)
 SERVER_GLOBALS = {"C", "cur_doc", "using_doc", "DOCS", "LEGACY_DOC", "BUILD_STATE", "BUILD_LOCK"}
 
@@ -179,18 +224,18 @@ class PlainDoc:
 
 
 class NoServerState(unittest.TestCase):
-    """The build module must not reach the server's run arguments or a "current document" (coding rule R5)."""
+    """The build modules must not reach the server's run arguments or a "current document" (coding rule R5)."""
 
     def test_reads_no_server_global(self):
         """No name the server keeps as hidden state (C, cur_doc(), the document list, the legacy lock/state) appears."""
-        for path in (BUILD_PY, RUN_PY, ENGINE_PY, FILES_PY):
+        for path in (*BUILD_PYS, FILES_PY):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
             self.assertEqual(names & SERVER_GLOBALS, set(), path.name)
 
     def test_never_imports_the_server(self):
         """The server is the composition root; the build depends on nothing above it."""
-        for path in (BUILD_PY, RUN_PY, ENGINE_PY, FILES_PY):
+        for path in (*BUILD_PYS, FILES_PY):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
             modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
@@ -198,7 +243,7 @@ class NoServerState(unittest.TestCase):
 
     def test_source_has_no_config_or_current_document_reference(self):
         """The plain-text proof of rule R5 (docs/handbook/code-style-roadmap.md §R5): no `C.` and no `cur_doc(`."""
-        for path in (BUILD_PY, RUN_PY, ENGINE_PY):
+        for path in BUILD_PYS:
             source = path.read_text(encoding="utf-8")
             self.assertNotIn("C.", source, path.name)
             self.assertNotIn("cur_doc(", source, path.name)
@@ -242,25 +287,25 @@ class LatexErrors(unittest.TestCase):
         """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            build_engine.latex_errors(log.splitlines()),
+            latex_errors_queries.latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(build_engine.latex_errors(["! e"] * 9)), 5)
+        self.assertEqual(len(latex_errors_queries.latex_errors(["! e"] * 9)), 5)
 
     def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
         """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
         log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
-        self.assertEqual(build_engine.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
         self.assertEqual(next(log), "not even asked for")
 
     def test_the_line_number_belongs_to_the_error_right_before_it(self):
         """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
         for between, line in ((38, 5), (39, None)):
             log = ["! e", *[""] * between, "l.5 x"]
-            self.assertEqual(build_engine.latex_errors(log), [{"line": line, "msg": "e"}])
+            self.assertEqual(latex_errors_queries.latex_errors(log), [{"line": line, "msg": "e"}])
 
     def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
         """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
@@ -268,7 +313,7 @@ class LatexErrors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "main.log"
             log.write_text("printed\n" * 5000 + "! e\nl.5 x\n" + "printed\n" * 5000, encoding="utf-8")
-            self.assertEqual(list(build_engine.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
+            self.assertEqual(list(latex_errors_queries.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
 
     @given(
         st.lists(st.sampled_from([["! e"], ["l.7 x"], [""] * 25, [" ! no"], ["x! no"], ["é"], ["z" * 1024 + "! no"]])),
@@ -279,10 +324,13 @@ class LatexErrors(unittest.TestCase):
     def test_no_error_of_a_log_is_passed_over(self, parts, block, ended):
         """The errors found in a log's file are those of all its lines, wherever a block of the search ends."""
         lines = [line for part in parts for line in part]
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_engine, "LOG_BLOCK", block):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(latex_errors_queries, "LOG_BLOCK", block):
             log = Path(tmp) / "main.log"
             log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
-            self.assertEqual(build_engine.latex_errors(build_engine.error_lines(log)), build_engine.latex_errors(lines))
+            self.assertEqual(
+                latex_errors_queries.latex_errors(latex_errors_queries.error_lines(log)),
+                latex_errors_queries.latex_errors(lines),
+            )
 
 
 class CompileTimeout(unittest.TestCase):
@@ -306,7 +354,7 @@ class CompileTimeout(unittest.TestCase):
             )
             started = time.monotonic()
             try:
-                rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
+                rc, out, timed_out = run_logged([sys.executable, "-c", code], Path(folder), 1)
             finally:
                 self.stop(pidfile)  # while the folder, and the pid in it, still exist
             self.assertLess(time.monotonic() - started, 15)
@@ -320,7 +368,7 @@ class CompileTimeout(unittest.TestCase):
             "import time\nprint('started', flush=True)\ntry:\n    time.sleep(60)\n"
             "except KeyboardInterrupt:\n    print('stood at line 11')\n"
         )
-        rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
         self.assertEqual((rc, timed_out), (None, True))
         self.assertEqual(out.splitlines()[:2], ["started", "stood at line 11"])
         self.assertIn("시간 초과 1초", out.splitlines()[-1])
@@ -329,7 +377,7 @@ class CompileTimeout(unittest.TestCase):
         """The interrupt is a courtesy: whatever ignores it ends soon after its time all the same."""
         code = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)\n"
         started = time.monotonic()
-        rc, _out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        rc, _out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((rc, timed_out), (None, True))
 
@@ -355,7 +403,7 @@ class RunawayOutput(unittest.TestCase):
 
     def run_code(self, code: str, timeout: int) -> tuple[tuple[int | None, str, bool], float]:
         """run_logged's answer for a Python program, and the memory it took."""
-        return peak_mb(lambda: build_engine.run_logged([sys.executable, "-c", code], self.folder, timeout))
+        return peak_mb(lambda: run_logged([sys.executable, "-c", code], self.folder, timeout))
 
     def test_the_two_ends_of_a_long_output_are_kept(self):
         """Of 64 MB the first lines (the first errors) and the last lines (latexmk's own words) are kept, a line between
@@ -404,10 +452,10 @@ class RunawayOutput(unittest.TestCase):
         fake.write_text("#!/bin/sh\n" + script + "\nexit 12\n", encoding="utf-8")
         fake.chmod(0o755)
         D = PlainDoc(src=main.parent, main=main, dir=self.folder / "state" / "docs" / "a")
-        cfg = build.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
+        cfg = document_store.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
         path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, {"PATH": path}):
-            return peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+            return peak_mb(lambda: latex_build.compile_tex(D, cfg, None))
 
     def test_the_first_errors_of_a_runaway_log_are_reported(self):
         """TeX's log of such a run is as long: the build reports the errors at its start without holding all of it."""
@@ -496,7 +544,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
     def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
         """A build someone asked for runs in a thread that ends with the program, wherever it is."""
         server, tool = self.tool_of(
-            "import sys, threading\nfrom pathlib import Path\nfrom limn.builds.engine import run_logged\n"
+            "import sys, threading\nfrom pathlib import Path\nfrom limn.platform.process import run_logged\n"
             "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
             "build.start(); sys.stdin.read()",
             str(self.folder),
@@ -523,7 +571,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
         """So can the end of the program, which does not wait for the thread that starts the tool."""
         server, tool = self.tool_of(
             self.SLOW_START + "import sys, threading\nfrom pathlib import Path\n"
-            "from limn.builds.engine import run_logged\n"
+            "from limn.platform.process import run_logged\n"
             "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
             "build.start(); sys.stdin.read()",
             str(self.folder),
@@ -540,7 +588,7 @@ class ToolsEndWithTheServer(unittest.TestCase):
                 "-c",
                 "import atexit, sys, threading, time\nfrom pathlib import Path\nending = threading.Event()\n"
                 "atexit.register(lambda: (ending.set(), time.sleep(1)))\n"  # runs after what limn registers below
-                "from limn.builds.engine import run_logged\n"
+                "from limn.platform.process import run_logged\n"
                 "def build():\n    ending.wait(); run_logged(['latexmk'], Path(sys.argv[1]), 60)\n"
                 "threading.Thread(target=build, daemon=True).start()",
                 str(self.folder),
@@ -589,13 +637,13 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def start(self, D: PlainDoc, cfg: build.BuildConfig) -> BuildStarted | BuildBusy:
+    def start(self, D: PlainDoc, cfg: document_store.BuildConfig) -> BuildStarted | BuildBusy:
         """Start D's tracked LaTeX build on a background thread, the way POST /api/rebuild?async=1 does."""
 
         def tracked():
             """The tracked build of exactly D - no thread-local document involved."""
             return build_run.run_tracked(
-                D, cfg.state, lambda: build_engine.compile_tex(D, cfg, None), "2026-09-26 10:00:00", build_failure_log
+                D, cfg.state, lambda: latex_build.compile_tex(D, cfg, None), "2026-09-26 10:00:00", build_failure_log
             )
 
         return build_run.build_in_background(D, tracked, "2026-09-26 10:00:00", build_failure_log)
@@ -603,7 +651,7 @@ class TwoDocumentsAtOnce(unittest.TestCase):
     def test_failed_thread_start_releases_lock_and_finishes_build(self):
         """A thread that cannot start leaves a failed build and releases the document for another attempt."""
         D = self.docs["a"]
-        cfg = build.BuildConfig(state=self.state, dpi=150, timeout=30)
+        cfg = document_store.BuildConfig(state=self.state, dpi=150, timeout=30)
         D.dir.mkdir(parents=True)
         with (
             mock.patch.object(build_run.threading.Thread, "start", side_effect=RuntimeError("can't start")),
@@ -611,14 +659,14 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         ):
             self.start(D, cfg)
         self.assertFalse(D.lock.locked())
-        state = build.state_snapshot(D)
+        state = document_store.state_snapshot(D)
         self.assertEqual((state["state"], state["seq"]), ("fail", 1))
-        self.assertEqual(build.load_builds(D)["last"]["state"], "fail")
+        self.assertEqual(build_history_store.load_builds(D)["last"]["state"], "fail")
 
     def test_failed_running_state_update_releases_lock(self):
         """A partial running-state update cannot leave the document busy or apparently building."""
         D = self.docs["a"]
-        cfg = build.BuildConfig(state=self.state, dpi=150, timeout=30)
+        cfg = document_store.BuildConfig(state=self.state, dpi=150, timeout=30)
 
         def fail_after_update(doc, **kw):
             """Simulate a state update that writes running before its caller sees failure."""
@@ -627,17 +675,17 @@ class TwoDocumentsAtOnce(unittest.TestCase):
             raise OSError("state update failed")
 
         with (
-            mock.patch.object(build, "state_update", side_effect=fail_after_update),
+            mock.patch.object(document_store, "state_update", side_effect=fail_after_update),
             self.assertRaisesRegex(OSError, "state update failed"),
         ):
             self.start(D, cfg)
         self.assertFalse(D.lock.locked())
-        self.assertEqual(build.state_snapshot(D)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(D)["state"], "fail")
 
     def test_failed_start_recording_releases_lock_and_marks_failure(self):
         """A failed history write during thread-start recovery still clears running and releases the lock."""
         D = self.docs["a"]
-        cfg = build.BuildConfig(state=self.state, dpi=150, timeout=30)
+        cfg = document_store.BuildConfig(state=self.state, dpi=150, timeout=30)
         with (
             mock.patch.object(build_run.threading.Thread, "start", side_effect=RuntimeError("can't start")),
             mock.patch.object(build_run, "finish_build", side_effect=OSError("history failed")),
@@ -645,7 +693,7 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         ):
             self.start(D, cfg)
         self.assertFalse(D.lock.locked())
-        self.assertEqual(build.state_snapshot(D)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(D)["state"], "fail")
 
     def test_failed_worker_recording_clears_running_and_releases_lock(self):
         """A worker error followed by failed history recording still ends its build and reports the recording error."""
@@ -670,11 +718,11 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         self.assertIsInstance(errors[0], OSError)
         self.assertEqual(str(errors[0]), "history failed")
         self.assertFalse(D.lock.locked())
-        self.assertEqual(build.state_snapshot(D)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(D)["state"], "fail")
 
     def test_both_build_at_once_into_their_own_folders(self):
         """Both compiles overlap (the fakes wait for each other), both succeed, and each result stays with its document."""
-        cfg = build.BuildConfig(state=self.state, dpi=150, timeout=30)
+        cfg = document_store.BuildConfig(state=self.state, dpi=150, timeout=30)
         a, b = self.docs["a"], self.docs["b"]
         self.assertEqual(self.start(a, cfg), BuildStarted())
         self.assertEqual(self.start(b, cfg), BuildStarted())
@@ -685,19 +733,23 @@ class TwoDocumentsAtOnce(unittest.TestCase):
         self.assertFalse(a.lock.locked() or b.lock.locked(), "builds did not finish")
         for key, D in self.docs.items():
             with self.subTest(doc=key):
-                snap = build.state_snapshot(D)
+                snap = document_store.state_snapshot(D)
                 self.assertEqual(snap["state"], "ok", snap.get("log_tail"))
                 self.assertEqual(snap["seq"], 1)
-                pages = build.cur_pages(D)
+                pages = document_store.cur_pages(D)
                 self.assertEqual(pages.parent, D.dir)
-                self.assertEqual(build.cur_pdf(D).read_bytes(), D.main.read_bytes())  # its own PDF, not the other's
-                history = build.load_builds(D)
+                self.assertEqual(
+                    document_store.cur_pdf(D).read_bytes(), D.main.read_bytes()
+                )  # its own PDF, not the other's
+                history = build_history_store.load_builds(D)
                 self.assertEqual(list(history["by"]), [pages.name])
-                self.assertEqual(history["by"][pages.name]["src_hash"], build.doc_fingerprint(D, self.state))
+                self.assertEqual(
+                    history["by"][pages.name]["src_hash"], source_scan_queries.doc_fingerprint(D, self.state)
+                )
                 self.assertEqual(sorted(p.name for p in D.build.iterdir() if p.suffix == ".tex"), [key + ".tex"])
         self.assertNotEqual(
-            build.load_builds(a)["by"][build.cur_pages(a).name]["src_hash"],
-            build.load_builds(b)["by"][build.cur_pages(b).name]["src_hash"],
+            build_history_store.load_builds(a)["by"][document_store.cur_pages(a).name]["src_hash"],
+            build_history_store.load_builds(b)["by"][document_store.cur_pages(b).name]["src_hash"],
         )
 
     def test_source_mtime_cache_lock_is_owned_by_each_document(self):
@@ -707,7 +759,7 @@ class TwoDocumentsAtOnce(unittest.TestCase):
 
         def read_other_document() -> None:
             """Measure b's source while a's memo is unavailable to the caller."""
-            build.src_mtime(b, self.state, force=True)
+            source_mtime_store.src_mtime(b, self.state, force=True)
             completed.set()
 
         with a.mcache_lock:
@@ -792,7 +844,7 @@ class Outcomes(unittest.TestCase):
         self.P = PlainDoc(
             src=src, main=pdf, dir=self.state / "docs" / "rv", builds_from_source=False, watches_files=True
         )
-        self.cfg = build.BuildConfig(state=self.state, dpi=72, timeout=GENEROUS_TIMEOUT)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=72, timeout=GENEROUS_TIMEOUT)
         bin_dir = root / "bin"
         bin_dir.mkdir()
         for name, text in (("latexmk", MODAL_LATEXMK), ("pdftoppm", MODAL_PDFTOPPM), ("pdfinfo", FAKE_PDFINFO)):
@@ -806,15 +858,15 @@ class Outcomes(unittest.TestCase):
         cfg = self.cfg if timeout is None else replace(self.cfg, timeout=timeout)
         env = dict(self.env, LIMN_TEST_LATEXMK=latexmk, LIMN_TEST_PDFTOPPM=pdftoppm)
         with mock.patch.dict(os.environ, env):
-            return build_engine.compile_tex(self.D, cfg, pull)
+            return latex_build.compile_tex(self.D, cfg, pull)
 
     def test_ok_when_a_fresh_pdf_and_synctex_come_out(self):
         """A clean build is BuildOk naming its new page directory, which pages.cur now points at."""
         res = self.compile()
         self.assertIsInstance(res, BuildOk)
-        self.assertEqual(res.build, build.cur_pages(self.D).name)
+        self.assertEqual(res.build, document_store.cur_pages(self.D).name)
         self.assertEqual((res.pages, res.pull, res.head), (1, None, "-"))
-        self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+        self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
         self.assertIn("latexmk ran main", res.log)
 
     def test_ok_with_errors_carries_the_latex_errors(self):
@@ -875,7 +927,7 @@ class Outcomes(unittest.TestCase):
         try:
             with (
                 mock.patch.dict(os.environ, dict(env, LIMN_TEST_RUNS=str(runs))),
-                mock.patch.object(build_engine, "STILL_S", still_s),
+                mock.patch.object(latex_build, "STILL_S", still_s),
             ):
                 res = self.compile(latexmk)
         finally:
@@ -894,8 +946,8 @@ class Outcomes(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, GENEROUS_TIMEOUT / 2)
                 self.assertIsInstance(res, BuildOk)
                 self.assertEqual(runs, 2)
-                self.assertEqual((build.cur_pages(self.D) / "main.pdf").read_text(), "corrected")
-                self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+                self.assertEqual((document_store.cur_pages(self.D) / "main.pdf").read_text(), "corrected")
+                self.assertEqual(res.src_hash, source_scan_queries.doc_fingerprint(self.D, self.state))
                 (Path(self.tmp.name) / "runs").unlink()
 
     def test_a_stuck_compile_of_the_manuscript_as_it_is_runs_to_its_time_limit(self):
@@ -911,7 +963,7 @@ class Outcomes(unittest.TestCase):
         res, runs = self.compile_while_edited("slow", ["edited"], 1.5, LIMN_TEST_SLOW="40", LIMN_TEST_SAYS="1")
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(runs, 1)
-        self.assertNotEqual((build.cur_pages(self.D) / "main.pdf").read_text(), "edited")
+        self.assertNotEqual((document_store.cur_pages(self.D) / "main.pdf").read_text(), "edited")
 
     def test_a_slow_silent_compile_ends_although_the_manuscript_is_edited_all_the_time(self):
         """One figure can take TeX longer than STILL_S without a word. Each time a compile makes way, the next may stand
@@ -930,17 +982,17 @@ class Outcomes(unittest.TestCase):
     def test_a_rebuild_within_the_same_second_gets_a_page_directory_of_its_own(self):
         """Page directories are named by the second (pages-<YYYYmmddHHMMSS>); a rebuild within the same second takes the
         next free -<n> suffix, so every build has its own name and no test has to wait for the clock to tick over."""
-        with mock.patch.object(build.time, "strftime", return_value="20260927120000"):
+        with mock.patch.object(time, "strftime", return_value="20260927120000"):
             names = [self.compile().build for _ in range(3)]
         self.assertEqual(names, ["pages-20260927120000", "pages-20260927120000-1", "pages-20260927120000-2"])
-        self.assertEqual(build.cur_pages(self.D).name, names[-1])
+        self.assertEqual(document_store.cur_pages(self.D).name, names[-1])
 
     def test_pages_not_rendered_when_a_companion_cannot_be_copied(self):
         """render_pages answers pdf_copy with the OSError when a file to store next to the pages is missing."""
         pdf = self.D.src / "main.pdf"
         pdf.write_bytes(b"%PDF")
         with mock.patch.dict(os.environ, self.env):
-            out = build_engine.render_pages(self.D, pdf, [self.D.src / "gone.synctex.gz"], 72)
+            out = page_publication_service.render_pages(self.D, pdf, [self.D.src / "gone.synctex.gz"], 72)
         self.assertIsInstance(out, PagesNotRendered)
         self.assertEqual(out.kind, "pdf_copy")
         self.assertIn("gone.synctex.gz", out.detail)
@@ -950,44 +1002,46 @@ class Outcomes(unittest.TestCase):
         """A view-only render is BuildOk without log, pull or src_mtime; a failed one BuildFailed with no latexmk
         output; a missing PDF BuildAborted naming it."""
         with mock.patch.dict(os.environ, dict(self.env, LIMN_TEST_PDFTOPPM="ok")):
-            ok = build_engine.render_pdf_doc(self.P, self.cfg)
+            ok = pdf_document_service.render_pdf_doc(self.P, self.cfg)
         self.assertIsInstance(ok, BuildOk)
         self.assertEqual((ok.log, ok.pull, ok.src_mtime), ("", None, None))
         with mock.patch.dict(os.environ, dict(self.env, LIMN_TEST_PDFTOPPM="fail")):
-            failed = build_engine.render_pdf_doc(self.P, self.cfg)
+            failed = pdf_document_service.render_pdf_doc(self.P, self.cfg)
         self.assertIsInstance(failed, BuildFailed)
         self.assertEqual((failed.kind, failed.output, failed.src_mtime), ("render", None, None))
         self.assertEqual(failed.detail, "page 1: pdftoppm exit 1: Syntax Error: stand-in")
         self.assertEqual(build_failure_log(failed), BUILD_FAILURES["render"].format(detail=failed.detail))
         self.P.main.unlink()
-        self.assertEqual(build_engine.render_pdf_doc(self.P, self.cfg), BuildAborted("pdf_missing", str(self.P.main)))
+        self.assertEqual(
+            pdf_document_service.render_pdf_doc(self.P, self.cfg), BuildAborted("pdf_missing", str(self.P.main))
+        )
 
     def test_tracked_failure_records_its_log_text(self):
         """run_tracked hands a failure to describe: the build state's log_tail and builds.json's last.log_tail hold
         that text, and the watch's last_build_failed turns true."""
-        self.assertFalse(build.last_build_failed(self.D))
+        self.assertFalse(document_store.last_build_failed(self.D))
         env = dict(self.env, LIMN_TEST_LATEXMK="nopdf")
         with mock.patch.dict(os.environ, env):
             res = build_run.run_tracked(
-                self.D, self.state, lambda: build_engine.compile_tex(self.D, self.cfg, None), "t0", build_failure_log
+                self.D, self.state, lambda: latex_build.compile_tex(self.D, self.cfg, None), "t0", build_failure_log
             )
         text = build_failure_log(res)
         self.assertTrue(text.startswith("새 PDF 가 나오지 않았습니다.\n"), text)
-        self.assertEqual(build.state_snapshot(self.D)["log_tail"], text)
-        self.assertEqual(build.load_builds(self.D)["last"]["log_tail"], text)
-        self.assertTrue(build.last_build_failed(self.D))
+        self.assertEqual(document_store.state_snapshot(self.D)["log_tail"], text)
+        self.assertEqual(build_history_store.load_builds(self.D)["last"]["log_tail"], text)
+        self.assertTrue(document_store.last_build_failed(self.D))
 
     def test_a_crash_becomes_a_failed_build(self):
         """An exception in the compile step is BuildAborted crashed with its repr; the state is fail, not running."""
         res = build_run.run_tracked(self.D, self.state, mock.Mock(side_effect=OSError("boom")), "t0", build_failure_log)
         self.assertEqual(res, BuildAborted("crashed", repr(OSError("boom"))))
-        self.assertEqual(build.state_snapshot(self.D)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.D)["state"], "fail")
         self.assertEqual(build_failure_log(res), "빌드 중 예상 밖 예외가 났습니다: OSError('boom')")
 
     def test_source_mtime_failure_finishes_tracked_build(self):
         """A failed source scan after entering running becomes a recorded failure, leaving the document reusable."""
         self.D.dir.mkdir(parents=True)
-        with mock.patch.object(build, "src_mtime", side_effect=OSError("scan failed")):
+        with mock.patch.object(source_mtime_store, "src_mtime", side_effect=OSError("scan failed")):
             res = build_run.build_now(
                 self.D,
                 lambda: build_run.run_tracked(
@@ -996,8 +1050,8 @@ class Outcomes(unittest.TestCase):
             )
         self.assertEqual(res, BuildAborted("crashed", repr(OSError("scan failed"))))
         self.assertFalse(self.D.lock.locked())
-        self.assertEqual(build.state_snapshot(self.D)["state"], "fail")
-        self.assertEqual(build.load_builds(self.D)["last"]["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.D)["state"], "fail")
+        self.assertEqual(build_history_store.load_builds(self.D)["last"]["state"], "fail")
 
     def test_finalization_error_clears_running_without_hiding_error(self):
         """If result recording unexpectedly fails, the synchronous build is reusable and the error reaches its caller."""
@@ -1012,7 +1066,7 @@ class Outcomes(unittest.TestCase):
                 ),
             )
         self.assertFalse(self.D.lock.locked())
-        state = build.state_snapshot(self.D)
+        state = document_store.state_snapshot(self.D)
         self.assertEqual((state["state"], state["phase"], self.D.bstate["start_ts"]), ("fail", None, None))
 
     def test_baseline_write_error_keeps_published_pages_and_clears_running(self):
@@ -1027,16 +1081,16 @@ class Outcomes(unittest.TestCase):
             return result
 
         with (
-            mock.patch.object(build, "write_built_src_mtime", side_effect=RuntimeError("baseline failed")),
+            mock.patch.object(source_mtime_store, "write_built_src_mtime", side_effect=RuntimeError("baseline failed")),
             self.assertRaisesRegex(RuntimeError, "baseline failed"),
         ):
             build_run.build_now(
                 self.D,
                 lambda: build_run.run_tracked(self.D, self.state, compile_and_remember, "t0", build_failure_log),
             )
-        self.assertEqual(build.cur_pages(self.D).name, published[0])
+        self.assertEqual(document_store.cur_pages(self.D).name, published[0])
         self.assertFalse(self.D.lock.locked())
-        self.assertEqual(build.state_snapshot(self.D)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.D)["state"], "fail")
 
 
 class RebuildAnswer(unittest.TestCase):
@@ -1130,7 +1184,7 @@ class HistoryRestore(unittest.TestCase):
         main.write_text("text", encoding="utf-8")
         doc = PlainDoc(root, main, state)
         for name in ("pages-20260101000000", "pages-20260101000001"):
-            build.record_build(doc, {"state": "ok"}, {"build": name, "src_mtime": 1.0, "src_hash": "h"})
+            build_history_store.record_build(doc, {"state": "ok"}, {"build": name, "src_mtime": 1.0, "src_hash": "h"})
         return doc, state / "builds.json"
 
     def test_a_broken_history_is_kept_aside_before_a_build_writes_a_new_one(self):
@@ -1141,11 +1195,13 @@ class HistoryRestore(unittest.TestCase):
             broken = history.read_bytes()[:-20]
             history.write_bytes(broken)
             with mock.patch("sys.stderr"):
-                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+                build_history_store.record_build(
+                    doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0}
+                )
             kept = sorted(history.parent.glob("builds.json.corrupt-*.bak"))
             self.assertEqual(len(kept), 1)
             self.assertEqual(kept[0].read_bytes(), broken)
-            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000002"])
+            self.assertEqual(list(build_history_store.load_builds(doc)["by"]), ["pages-20260101000002"])
 
     def test_a_history_that_cannot_be_read_is_not_written_over(self):
         """A read that fails (an I/O error, no permission) may be passing: the build records nothing this time, keeps
@@ -1163,8 +1219,10 @@ class HistoryRestore(unittest.TestCase):
 
             doc.bstate["seq"] = 2  # what the running server counted, as seed_builds and each build leave it
             with mock.patch.object(Path, "read_bytes", unreadable), mock.patch("sys.stderr"):
-                seq = build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
-                build.confirm_build(doc, "pages-20260101000001", 2.0)
+                seq = build_history_store.record_build(
+                    doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0}
+                )
+                build_history_store.confirm_build(doc, "pages-20260101000001", 2.0)
             self.assertEqual(history.read_bytes(), before)
             self.assertEqual(seq, 3)
             self.assertEqual(list(history.parent.glob("builds.json.corrupt-*.bak")), [])
@@ -1176,10 +1234,14 @@ class HistoryRestore(unittest.TestCase):
             doc, history = self.history_of(Path(tmp))
             history.write_bytes(b"{not json")
             with (
-                mock.patch.object(build, "_keep_aside", side_effect=OSError(28, "No space left on device")),
+                mock.patch.object(
+                    build_history_store, "_keep_aside", side_effect=OSError(28, "No space left on device")
+                ),
                 mock.patch("sys.stderr"),
             ):
-                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+                build_history_store.record_build(
+                    doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0}
+                )
             self.assertEqual(history.read_bytes(), b"{not json")
 
     def test_a_startup_over_a_broken_history_keeps_it_aside_only_when_it_writes(self):
@@ -1196,7 +1258,7 @@ class HistoryRestore(unittest.TestCase):
             history.write_bytes(b"[]")
 
             with mock.patch("sys.stderr"):
-                build.seed_builds(doc, state)
+                build_history_store.seed_builds(doc, state)
             self.assertEqual(history.read_bytes(), b"[]")
             self.assertEqual(list(state.glob("builds.json.corrupt-*.bak")), [])
 
@@ -1205,9 +1267,9 @@ class HistoryRestore(unittest.TestCase):
             (pages / "page-1.png").write_bytes(b"png")
             (state / "pages.cur").write_text(pages.name, encoding="utf-8")
             with mock.patch("sys.stderr"):
-                build.seed_builds(doc, state)
+                build_history_store.seed_builds(doc, state)
             self.assertEqual([p.read_bytes() for p in state.glob("builds.json.corrupt-*.bak")], [b"[]"])
-            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000000"])
+            self.assertEqual(list(build_history_store.load_builds(doc)["by"]), ["pages-20260101000000"])
 
     def test_a_startup_whose_first_read_fails_for_a_moment_does_not_seed_a_build_twice(self):
         """seed_builds decides from the guarded read, not the plain one: when the plain read fails once (an I/O error
@@ -1223,7 +1285,9 @@ class HistoryRestore(unittest.TestCase):
             pages.mkdir()
             (pages / "page-1.png").write_bytes(b"png")
             (state / "pages.cur").write_text(pages.name, encoding="utf-8")
-            build.record_build(doc, {"state": "ok"}, {"build": pages.name, "src_mtime": 1.0, "src_hash": "h"})
+            build_history_store.record_build(
+                doc, {"state": "ok"}, {"build": pages.name, "src_mtime": 1.0, "src_hash": "h"}
+            )
             history = state / "builds.json"
             before = history.read_bytes()
             real, failed = Path.read_bytes, []
@@ -1236,7 +1300,7 @@ class HistoryRestore(unittest.TestCase):
                 return real(path)
 
             with mock.patch.object(Path, "read_bytes", fails_once), mock.patch("sys.stderr"):
-                build.seed_builds(doc, state)
+                build_history_store.seed_builds(doc, state)
             self.assertEqual(failed, [history])
             self.assertEqual(history.read_bytes(), before)
 
@@ -1255,9 +1319,9 @@ class HistoryRestore(unittest.TestCase):
             build_run.finish_build(doc, result, 1.0, build_failure_log)
             doc.bstate = {"state": "idle", "seq": 0}
 
-            build.seed_builds(doc, state)
+            build_history_store.seed_builds(doc, state)
 
-            status = build.state_snapshot(doc)
+            status = document_store.state_snapshot(doc)
             self.assertEqual(status["errors"], errors)
             self.assertEqual((status["elapsed_s"], status["last_s"]), (1.25, 1.25))
             self.assertEqual(status["pull"], pull)
@@ -1280,9 +1344,9 @@ class HistoryRestore(unittest.TestCase):
                 history = {"seq": 3, "builds": [{"build": shown.name, "seq": 3}], "last": {"state": state_name}}
                 (state / "builds.json").write_text(json.dumps(history), encoding="utf-8")
 
-                build.seed_builds(doc, state)
+                build_history_store.seed_builds(doc, state)
 
-                status = build.state_snapshot(doc)
+                status = document_store.state_snapshot(doc)
                 self.assertEqual((status["state"], status["seq"], status.get("pages", 0)), (state_name, 3, pages))
 
     def test_malformed_last_fields_restore_as_safe_values(self):
@@ -1314,9 +1378,9 @@ class HistoryRestore(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            build.seed_builds(doc, state)
+            build_history_store.seed_builds(doc, state)
 
-            status = build.state_snapshot(doc)
+            status = document_store.state_snapshot(doc)
             self.assertEqual((status["state"], status["seq"]), ("fail", 4))
             self.assertEqual(status["errors"], [])
             self.assertEqual(status["log_tail"], "")
@@ -1340,8 +1404,8 @@ class HistoryRestore(unittest.TestCase):
                         encoding="utf-8",
                     )
                     doc.bstate = {"state": "idle", "seq": 0}
-                    build.seed_builds(doc, state)
-                    status = build.state_snapshot(doc)
+                    build_history_store.seed_builds(doc, state)
+                    status = document_store.state_snapshot(doc)
                     self.assertIsNone(status["last_s"])
                     self.assertEqual(status["elapsed_s"], 0.0)
                     json.dumps(status, allow_nan=False)
@@ -1386,7 +1450,7 @@ class RebuildRules(unittest.TestCase):
         pdf_pages = self.pdf.dir / "pages"
         pdf_pages.mkdir()
         (pdf_pages / "page-1.png").write_bytes(blank_png(10, 10))
-        files.atomic_write(self.pdf.dir / "pdf_sig.txt", build_engine.pdf_signature(self.pdf))
+        files.atomic_write(self.pdf.dir / "pdf_sig.txt", pdf_document_service.pdf_signature(self.pdf))
         self.assertFalse(build_run.needs_build(self.pdf, False, 72))
         self.pdf.main.write_bytes(b"%PDF-1.4 changed, longer")
         self.assertTrue(build_run.needs_build(self.pdf, True, 72))
@@ -1430,14 +1494,14 @@ class ReadsBeforeAndBetweenBuilds(unittest.TestCase):
     def test_a_document_built_from_source_reads_latexmk_output_and_any_other_its_own_file(self):
         """No page copy yet: a LaTeX document's PDF is where latexmk writes it in the build copy, even before it
         exists; a view-only document's PDF is its main file."""
-        self.assertEqual(build.cur_pdf(self.tex), self.tex.out / "main.pdf")
-        self.assertEqual(build.cur_pdf(self.pdf), self.pdf.main)
+        self.assertEqual(document_store.cur_pdf(self.tex), self.tex.out / "main.pdf")
+        self.assertEqual(document_store.cur_pdf(self.pdf), self.pdf.main)
 
     def test_src_mtime_scans_the_tree_only_for_a_document_built_from_source(self):
         """A LaTeX document's manuscript time is its newest source file (other.tex); a view-only document's is its PDF
         alone, however new the .tex files beside it."""
-        self.assertAlmostEqual(build.src_mtime(self.tex, self.state, force=True), self.t + 200, places=3)
-        self.assertAlmostEqual(build.src_mtime(self.pdf, self.state, force=True), self.t + 100, places=3)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.tex, self.state, force=True), self.t + 200, places=3)
+        self.assertAlmostEqual(source_mtime_store.src_mtime(self.pdf, self.state, force=True), self.t + 100, places=3)
 
     def test_build_queries_exposes_published_artifacts_freshness_state_and_stamps(self):
         """Each consumer receives its purpose-specific, completed build facts."""
@@ -1477,7 +1541,7 @@ class ReadsBeforeAndBetweenBuilds(unittest.TestCase):
             (view.heading(document).built_at, view.heading(document).head), ("2026-09-30 12:00:00", "abc1234")
         )
         self.assertEqual(view.position(document).cur, current.name)
-        self.assertTrue(build.last_build_failed(self.tex))
+        self.assertTrue(document_store.last_build_failed(self.tex))
 
 
 class FigureBuildFacts(unittest.TestCase):
@@ -1507,7 +1571,7 @@ class FigureBuildFacts(unittest.TestCase):
         """Page directory `name` of the figure document holding a map copy with bytes raw."""
         pdir = self.doc.dir / name
         pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / build.FIGMAP_NAME).write_bytes(raw)
+        (pdir / published_maps.FIGMAP_NAME).write_bytes(raw)
         return pdir
 
     def test_a_map_names_its_files_in_either_spelling(self):
@@ -1517,7 +1581,7 @@ class FigureBuildFacts(unittest.TestCase):
         (self.figs / "out" / (listed + ".pdf")).write_bytes(b"%PDF-1.4")
         (self.figs / "src" / (listed + ".py")).write_text("plot()\n", encoding="utf-8")
         self.assertEqual(
-            build.figure_pdf(self.doc, self.map_naming(typed + ".pdf")), self.figs / "out" / (listed + ".pdf")
+            published_maps.figure_pdf(self.doc, self.map_naming(typed + ".pdf")), self.figs / "out" / (listed + ".pdf")
         )
         src = figmap.SourceRef("src/%s.py" % typed, 1, 1)
         element = figmap.MapElement("e1", None, (0.0, 0.0, 1.0, 1.0), src, None, None, None)
@@ -1530,9 +1594,12 @@ class FigureBuildFacts(unittest.TestCase):
         with no dot-named part: the folder itself, a path that climbs out, an absolute one, an empty, backslashed,
         NUL-holding or over-long one, and one through a symlink that leads out are all None. This is the one folder
         judgement a map still gets when it is imported: src and impl are judged when their script is read."""
-        self.assertEqual(build.figure_pdf(self.doc, self.map_naming("figures.pdf")), self.figs / "out" / "figures.pdf")
         self.assertEqual(
-            build.figure_pdf(self.doc, self.map_naming("../render/figures.pdf")), self.figs / "render" / "figures.pdf"
+            published_maps.figure_pdf(self.doc, self.map_naming("figures.pdf")), self.figs / "out" / "figures.pdf"
+        )
+        self.assertEqual(
+            published_maps.figure_pdf(self.doc, self.map_naming("../render/figures.pdf")),
+            self.figs / "render" / "figures.pdf",
         )
         for pdf in (
             "../../outside.pdf",
@@ -1548,7 +1615,7 @@ class FigureBuildFacts(unittest.TestCase):
             "src/a\x00.pdf",
             "a" * 5000,
         ):
-            self.assertIsNone(build.figure_pdf(self.doc, self.map_naming(pdf)), repr(pdf[:40]))
+            self.assertIsNone(published_maps.figure_pdf(self.doc, self.map_naming(pdf)), repr(pdf[:40]))
 
     def test_a_pdf_in_the_state_folder_is_none_a_map_may_name(self):
         """With --state-dir inside the figure folder, the map names no file of it: not by its name, not through a link,
@@ -1559,10 +1626,12 @@ class FigureBuildFacts(unittest.TestCase):
         (self.figs / "src" / "in-link").symlink_to(state)
         self.doc.paths = RunPaths(self.doc.paths.src, self.doc.paths.main, state)
         for pdf in ("../limn-state/figures.pdf", "../src/in-link/figures.pdf", "../limn-state/docs/gone.pdf"):
-            self.assertIsNone(build.figure_pdf(self.doc, self.map_naming(pdf)), pdf)
+            self.assertIsNone(published_maps.figure_pdf(self.doc, self.map_naming(pdf)), pdf)
         with another_name(state, "LIMN-STATE") as other:
-            self.assertIsNone(build.figure_pdf(self.doc, self.map_naming("../%s/figures.pdf" % other.name)))
-        self.assertEqual(build.figure_pdf(self.doc, self.map_naming("figures.pdf")), self.figs / "out" / "figures.pdf")
+            self.assertIsNone(published_maps.figure_pdf(self.doc, self.map_naming("../%s/figures.pdf" % other.name)))
+        self.assertEqual(
+            published_maps.figure_pdf(self.doc, self.map_naming("figures.pdf")), self.figs / "out" / "figures.pdf"
+        )
 
     def test_the_pdf_whose_history_is_read_is_refused_for_the_same_dot_names(self):
         """The path asked of Git is judged by its spelling alone, and by the dot rule of the tree: also .cache behind a
@@ -1576,13 +1645,13 @@ class FigureBuildFacts(unittest.TestCase):
         that is no page directory give None."""
         pdir = self.doc.dir / "pages-20260101000000"
         pdir.mkdir(parents=True)
-        self.assertIsNone(build.load_build_map(self.doc, pdir.name))
+        self.assertIsNone(published_maps.load_build_map(self.doc, pdir.name))
         self.publish(pdir.name, map_bytes(figure_map(MINI_PDF)))
-        self.assertIsInstance(build.load_build_map(self.doc, pdir.name), figmap.FigureMap)
-        self.assertEqual(build.build_figure_pdf(self.doc, pdir.name), self.figs / "out" / "figures.pdf")
+        self.assertIsInstance(published_maps.load_build_map(self.doc, pdir.name), figmap.FigureMap)
+        self.assertEqual(published_maps.build_figure_pdf(self.doc, pdir.name), self.figs / "out" / "figures.pdf")
         for name in ("../pages-20260101000000", "pages-x", "", "figure-import", "pages-20260102000000"):
-            self.assertIsNone(build.load_build_map(self.doc, name), name)
-            self.assertIsNone(build.build_figure_pdf(self.doc, name), name)
+            self.assertIsNone(published_maps.load_build_map(self.doc, name), name)
+            self.assertIsNone(published_maps.build_figure_pdf(self.doc, name), name)
 
     def test_build_queries_keeps_current_and_historical_figure_pdf_facts(self):
         """The read contract resolves each build's published figure map, including the current pointer."""
@@ -1609,24 +1678,26 @@ class FigureBuildFacts(unittest.TestCase):
         linked = figure_map(MINI_PDF)
         linked["pages"][0]["elements"][0]["src"]["file"] = "src/out-link/x.py"
         self.publish("pages-20260101000000", map_bytes(linked))
-        first = build.load_build_map(self.doc, "pages-20260101000000")
+        first = published_maps.load_build_map(self.doc, "pages-20260101000000")
         self.assertIsInstance(first, figmap.FigureMap)
-        self.assertEqual(build.build_figure_pdf(self.doc, "pages-20260101000000"), self.figs / "out" / "figures.pdf")
+        self.assertEqual(
+            published_maps.build_figure_pdf(self.doc, "pages-20260101000000"), self.figs / "out" / "figures.pdf"
+        )
         (self.figs / "src" / "out-link").unlink()
         (self.figs / "src" / "out-link").mkdir()
-        self.assertEqual(build.load_build_map(self.doc, "pages-20260101000000"), first)
+        self.assertEqual(published_maps.load_build_map(self.doc, "pages-20260101000000"), first)
         climbing = figure_map(MINI_PDF)
         climbing["pages"][0]["elements"][0]["src"]["file"] = "../../main.tex"
         self.publish("pages-20260102000000", map_bytes(climbing))
-        self.assertEqual(build.load_build_map(self.doc, "pages-20260102000000").reason, "path_outside")
-        self.assertIsNone(build.build_figure_pdf(self.doc, "pages-20260102000000"))
+        self.assertEqual(published_maps.load_build_map(self.doc, "pages-20260102000000").reason, "path_outside")
+        self.assertIsNone(published_maps.build_figure_pdf(self.doc, "pages-20260102000000"))
         self.publish("pages-20260103000000", b" " * (figmap.MAP_MAX_BYTES + 10))
-        self.assertEqual(build.load_build_map(self.doc, "pages-20260103000000").reason, "too_large")
-        self.assertIsNone(build.build_figure_pdf(self.doc, "pages-20260103000000"))
+        self.assertEqual(published_maps.load_build_map(self.doc, "pages-20260103000000").reason, "too_large")
+        self.assertIsNone(published_maps.build_figure_pdf(self.doc, "pages-20260103000000"))
 
 
 class BuildMapCacheReads(unittest.TestCase):
-    """limn.builds.artifacts.BuildMapCache, the per-run cache of parsed figure maps: a build's map copy is parsed once
+    """limn.builds.published_maps.BuildMapCache, the per-run cache of parsed figure maps: a build's map copy is parsed once
     and served again while the copy is unchanged; a rewritten copy, a missing one and a name that is not a build miss.
     One figure document with build BUILD1 on screen and a fresh cache."""
 
@@ -1735,19 +1806,19 @@ class BuildMapCacheReads(unittest.TestCase):
     def test_the_pdf_of_a_build_read_through_the_cache_parses_its_copy_once(self):
         """build_figure_pdf given the cache's get names the PDF the uncached call names, and asking twice parses
         once."""
-        want = build.build_figure_pdf(self.fig, BUILD1)
+        want = published_maps.build_figure_pdf(self.fig, BUILD1)
         self.assertEqual(want, (self.fig.main.parent / "figures.pdf").resolve())
-        with mock.patch.object(build, "parse_map", wraps=figmap.parse_map) as parsed:
-            first = build.build_figure_pdf(self.fig, BUILD1, self.cache.get)
-            second = build.build_figure_pdf(self.fig, BUILD1, self.cache.get)
+        with mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed:
+            first = published_maps.build_figure_pdf(self.fig, BUILD1, self.cache.get)
+            second = published_maps.build_figure_pdf(self.fig, BUILD1, self.cache.get)
         self.assertEqual((first, second), (want, want))
         self.assertEqual(parsed.call_count, 1)
 
     def test_the_pdf_of_a_build_read_without_a_cache_parses_its_copy_each_time(self):
         """Without a lookup build_figure_pdf reads the copy itself (load_build_map): two calls are two parses."""
-        with mock.patch.object(build, "parse_map", wraps=figmap.parse_map) as parsed:
-            build.build_figure_pdf(self.fig, BUILD1)
-            build.build_figure_pdf(self.fig, BUILD1)
+        with mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed:
+            published_maps.build_figure_pdf(self.fig, BUILD1)
+            published_maps.build_figure_pdf(self.fig, BUILD1)
         self.assertEqual(parsed.call_count, 2)
 
     def test_a_refused_copy_or_a_missing_one_names_no_pdf_through_the_cache(self):
@@ -1755,11 +1826,11 @@ class BuildMapCacheReads(unittest.TestCase):
         no more than they do uncached."""
         (self.fig.dir / BUILD1 / FIGMAP_NAME).write_text("not json", encoding="utf-8")
         for name in (BUILD1, "pages-20990101000000", "../state"):
-            self.assertIsNone(build.build_figure_pdf(self.fig, name, self.cache.get), name)
+            self.assertIsNone(published_maps.build_figure_pdf(self.fig, name, self.cache.get), name)
 
 
 class BuildMapCacheThreads(unittest.TestCase):
-    """limn.builds.artifacts.BuildMapCache under request threads. The run's one cache is shared by the pick and GET
+    """limn.builds.published_maps.BuildMapCache under request threads. The run's one cache is shared by the pick and GET
     /api/pins, so reads that miss, hit and evict at the same moment must each get the map of the build they asked for,
     raise nothing and leave the cache at its cap. The interpreter is set to switch threads every microsecond, so an
     unguarded eviction shows. Twice the cap of builds, each with a July box of its own."""
@@ -1861,14 +1932,14 @@ class Legacy(Base):
         ps.APP.C.build.mkdir()
         (ps.APP.C.build / "main.pdf").write_bytes(b"%PDF-old")
         (ps.APP.C.build / "main.synctex.gz").write_bytes(b"syn-old")
-        limn_build.migrate_pages(ps.APP.docs[0])
-        self.assertEqual(limn_build.cur_pdf(ps.APP.docs[0]), ps.APP.C.state / "pages" / "main.pdf")
+        page_folder_store.migrate_pages(ps.APP.docs[0])
+        self.assertEqual(document_store.cur_pdf(ps.APP.docs[0]), ps.APP.C.state / "pages" / "main.pdf")
         (ps.APP.C.build / "main.pdf").write_bytes(b"%PDF-new")  # even though the rebuild overwrites build/
         # pick reads the PDF paired with the screen
-        self.assertEqual(limn_build.cur_pdf(ps.APP.docs[0]).read_bytes(), b"%PDF-old")
+        self.assertEqual(document_store.cur_pdf(ps.APP.docs[0]).read_bytes(), b"%PDF-old")
         self.assertEqual((ps.APP.C.state / "pages" / "main.synctex.gz").read_bytes(), b"syn-old")
-        limn_build.migrate_pages(ps.APP.docs[0])  # calling it twice doesn't overwrite either
-        self.assertEqual(limn_build.cur_pdf(ps.APP.docs[0]).read_bytes(), b"%PDF-old")
+        page_folder_store.migrate_pages(ps.APP.docs[0])  # calling it twice doesn't overwrite either
+        self.assertEqual(document_store.cur_pdf(ps.APP.docs[0]).read_bytes(), b"%PDF-old")
 
 
 class MarkdownStartup(Base):
@@ -1887,7 +1958,7 @@ class MarkdownStartup(Base):
         for no_build in (False, True):
             for wait in (True, False):
                 self.assertEqual(ps.APP.build_requests.init_doc(doc, no_build, wait), BuildSkipped())
-        self.assertEqual(limn_build.state_snapshot(doc)["state"], "idle")
+        self.assertEqual(document_store.state_snapshot(doc)["state"], "idle")
         self.assertFalse((doc.dir / "builds.json").exists())
 
 
@@ -1921,7 +1992,7 @@ class AsyncBuild(Base):
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build):
             r1 = ps.APP.build_requests.build_async(ps.APP.docs[0])
             self.assertEqual(r1, BuildStarted())
-            self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "running")
+            self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "running")
             r2 = ps.APP.build_requests.build_async(ps.APP.docs[0])
             self.assertEqual(r2, BuildBusy())
             ev.set()
@@ -1930,7 +2001,7 @@ class AsyncBuild(Base):
                     break
                 time.sleep(0.02)
         self.assertFalse(ps.APP.docs[0].lock.locked())
-        self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "ok")
+        self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "ok")
 
     def test_phase_copy_observed_before_build_runs(self):
         """The tracked build publishes its copy phase before invoking the compiler and clears it afterward."""
@@ -1938,13 +2009,15 @@ class AsyncBuild(Base):
 
         def fake_build(D=None, force=False):
             """Record the state visible inside the build step, then return a successful result."""
-            seen.append(limn_build.state_snapshot(ps.APP.docs[0])["phase"])
+            seen.append(document_store.state_snapshot(ps.APP.docs[0])["phase"])
             return ok_build()
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertEqual(seen, ["copy"])
-        self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["phase"], None)  # phase is cleared when it finishes
+        self.assertEqual(
+            document_store.state_snapshot(ps.APP.docs[0])["phase"], None
+        )  # phase is cleared when it finishes
 
     def test_ok_errors_state_surfaces_in_build_state(self):
         """A build with LaTeX errors publishes ok_errors and keeps the error's source line."""
@@ -1957,7 +2030,7 @@ class AsyncBuild(Base):
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
-        st = limn_build.state_snapshot(ps.APP.docs[0])
+        st = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual(st["state"], "ok_errors")
         self.assertEqual(st["errors"][0]["line"], 412)
 
@@ -1970,14 +2043,14 @@ class AsyncBuild(Base):
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
-        self.assertIsNotNone(limn_build.read_built_src_mtime(ps.APP.docs[0]))
+        self.assertIsNotNone(document_store.read_built_src_mtime(ps.APP.docs[0]))
 
     def test_failed_build_does_not_commit_built_src_mtime(self):
         """A failed build preserves the last successful mtime baseline so the stale badge remains accurate."""
         # bug: built_src_mtime used to be written at build "start" and stayed even on failure — the screen
         # still showed the old PDF but the "manuscript modified" badge turned off. It should only be
         # committed on ok|ok_errors.
-        self.assertIsNone(limn_build.read_built_src_mtime(ps.APP.docs[0]))
+        self.assertIsNone(document_store.read_built_src_mtime(ps.APP.docs[0]))
 
         def fake_build_fail(D=None, force=False):
             """Fail before publishing pages or a manuscript mtime baseline."""
@@ -1985,8 +2058,8 @@ class AsyncBuild(Base):
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build_fail):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
-        self.assertIsNone(limn_build.read_built_src_mtime(ps.APP.docs[0]))  # still None because it failed
-        self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "fail")
+        self.assertIsNone(document_store.read_built_src_mtime(ps.APP.docs[0]))  # still None because it failed
+        self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "fail")
 
         def fake_build_ok(D=None, force=False):
             """Publish a successful build to establish a baseline for the later failure."""
@@ -1994,13 +2067,13 @@ class AsyncBuild(Base):
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build_ok):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
-        first_ok = limn_build.read_built_src_mtime(ps.APP.docs[0])
+        first_ok = document_store.read_built_src_mtime(ps.APP.docs[0])
         self.assertIsNotNone(first_ok)  # only committed once it succeeds
 
         with mock.patch.object(ps.APP.build_requests, "compile", side_effect=fake_build_fail):
             ps.APP.build_requests.build_all(ps.APP.docs[0])
         # a subsequent failure doesn't touch the committed value
-        self.assertEqual(limn_build.read_built_src_mtime(ps.APP.docs[0]), first_ok)
+        self.assertEqual(document_store.read_built_src_mtime(ps.APP.docs[0]), first_ok)
 
     def test_async_worker_exception_ends_in_fail_not_stuck_running(self):
         """An uncaught worker exception records failure and frees the lock instead of leaving running forever."""
@@ -2013,7 +2086,7 @@ class AsyncBuild(Base):
                     break
                 time.sleep(0.02)
         self.assertFalse(ps.APP.docs[0].lock.locked())
-        st = limn_build.state_snapshot(ps.APP.docs[0])
+        st = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual(st["state"], "fail")
         self.assertIn("boom", st.get("log_tail") or "")
 
@@ -2038,13 +2111,13 @@ class AsyncBuild(Base):
                 raise TimeoutError("test did not release compiler")
             return 1, "controlled compiler failure", False
 
-        with mock.patch.object(build_engine, "run_logged", side_effect=controlled_compile):
+        with mock.patch.object(latex_build, "run_logged", side_effect=controlled_compile):
             try:
                 out = self.talk(req("POST", "/api/rebuild?async=1"))
                 self.assertIn(b" 202 ", out.split(b"\r\n", 1)[0])
                 self.assertEqual(json.loads(out.split(b"\r\n\r\n", 1)[1]), {"state": "running"})
                 self.assertTrue(entered.wait(10), "scheduled build did not reach compilation")
-                self.assertEqual(limn_build.state_snapshot(doc)["state"], "running")
+                self.assertEqual(document_store.state_snapshot(doc)["state"], "running")
                 self.assertTrue(doc.lock.locked())
             finally:
                 release.set()
@@ -2052,8 +2125,8 @@ class AsyncBuild(Base):
                 if acquired:
                     doc.lock.release()
                 self.assertTrue(acquired, "build worker did not release its document")
-        self.assertEqual(limn_build.state_snapshot(doc)["state"], "fail")
-        self.assertEqual(limn_build.load_builds(doc)["seq"], 1)
+        self.assertEqual(document_store.state_snapshot(doc)["state"], "fail")
+        self.assertEqual(build_history_store.load_builds(doc)["seq"], 1)
         self.assertEqual((doc.dir / "build.log").read_text(), "controlled compiler failure")
 
     def test_get_api_build_reports_known_state(self):
@@ -2163,8 +2236,8 @@ class AsyncBuild(Base):
             res = ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertIsInstance(res, BuildOk)
         self.assertLess(seen.index("latex"), seen.index("render"))
-        self.assertTrue(limn_build.cur_pdf(ps.APP.docs[0]).exists())
-        aux = limn_build.cur_pages(ps.APP.docs[0]) / "main.aux"
+        self.assertTrue(document_store.cur_pdf(ps.APP.docs[0]).exists())
+        aux = document_store.cur_pages(ps.APP.docs[0]) / "main.aux"
         self.assertTrue(aux.is_file(), "successful build must publish its matching .aux with PDF pages")
         labels = limn_meta.outline_labels(ps.APP.docs[0], document_build_queries())
         self.assertEqual(labels["build"], res.build)

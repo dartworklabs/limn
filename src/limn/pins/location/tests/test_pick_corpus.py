@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from limn.administration.serve_documents import RunDocuments, pick_documents
-from limn.builds import artifacts
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store
+from limn.builds.values import BuildOk
 from limn.pins.location.http import PICK_WARNINGS
 from limn.pins.location.pick_values import WEAK_SCORE
 
@@ -109,7 +109,7 @@ def check_build(root, checks, previous=None, *, latexmk=None):
         assert latexmk["reports"] in log.splitlines(), ("latexmk setting not applied", latexmk, log)
         assert (doc.out / latexmk["file"]).is_file(), latexmk
         assert not (doc.out / latexmk["redirected"]).exists(), latexmk
-    pdf_dir = artifacts.cur_pages(doc)
+    pdf_dir = document_store.cur_pages(doc)
     assert pdf_dir.name == built.build
     pages = pdf_pages(pdf_dir / doc.pdf_name)
     for spec in checks:

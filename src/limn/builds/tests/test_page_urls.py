@@ -10,7 +10,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_page_urls.py
 
 import json
 
-from limn.builds import artifacts as build, input as build_input
+from limn.builds import build_history_parse, input as build_input
 from limn.platform import files
 
 from helpers import Base, blank_png, ps, req, split_resp
@@ -131,4 +131,4 @@ class PagePath(Base):
         self.assertEqual(build_input.page_path("/pages/pages/page-1.png"), ("pages", "page-1.png"))
         self.assertEqual(build_input.page_path("/pages/a/b/page-1.png"), (None, "page-1.png"))
         self.assertEqual(build_input.page_path("/pages/%s/x.png" % NEW), None)
-        self.assertTrue(build.valid_build_name(NEW))
+        self.assertTrue(build_history_parse.valid_build_name(NEW))
