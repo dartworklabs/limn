@@ -2183,5 +2183,9 @@
  "찾기 지우기": "Clear find",
  "핀 패널": "Pin panel",
  "비교 PDF": "Comparison PDF",
+ "핀 패널을 열었습니다": "Pin panel opened",
+ "핀 패널을 접었습니다": "Pin panel collapsed",
+ "PDF 배율 {pct}": "PDF zoom {pct}",
+ "{name} 문서를 열었습니다": "{name} opened",
  "찾은 핀: 열린 핀 {open} · 검토 대기 {review} · 완료 {done}": "Pins found: Open {open}, Review {review}, Done {done}"
 }

@@ -38,14 +38,16 @@ import {
   setEditRequestKind,
   findAnyPin,
 } from './app/state.ts';
-import { switchLang, takeLanguageMenu, i18nStart, translate } from './platform/i18n.ts';
+import { switchLang, takeLanguageMenu, i18nStart, translate, translateTemplate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
 import { setTheme, applyTheme, savePrefs, prefs } from './platform/prefs.ts';
 import { copyText, setRequestFallback, api, isApiError } from './platform/api.ts';
 import {
+  announce,
   bannerNote,
   noticeAct,
   noticeClose,
+  quietNote,
   setNoticeComposer,
   setNoticeFocus,
   setNoticePanel,
@@ -646,13 +648,17 @@ $('#help').addEventListener('close', () => {
 // ------------------------------------------------ Event delegation (no inline handlers)
 /** Route shared zoom controls to the visible PDF, leaving source views unchanged. */
 // [100%] is the manuscript's print size: the comparison PDF's zoom is against its fitted width, so the changes view
-// hides the control (responsive.css) and leaves it nothing to do.
+// hides the control (responsive.css) and leaves it nothing to do. The manuscript's new zoom is said: the figure on screen
+// is no live region, but for [더보기]'s, which says it itself.
 function zoomVisiblePdf(action: 'in' | 'out' | 'fit' | 'actual') {
   if (document.body.classList.contains('revision-open')) {
     if (action !== 'actual') revisionZoom(action);
-  } else if (action === 'fit') fitToWidth();
+    return;
+  }
+  if (action === 'fit') fitToWidth();
   else if (action === 'actual') actualSize();
   else zoom(action === 'in' ? 1 : -1);
+  if (!$('#more').open) announce(translateTemplate('PDF 배율 {pct}', { pct: $('#view-zoom').textContent || '' }));
 }
 // compact: a click on a collapsed card that hit nothing of its own opens the card, as its preview line and chevron do
 // (the card's 44px links and chips keep their own action). wide cards are always open.
@@ -1421,7 +1427,12 @@ document.addEventListener('keydown', (event) => {
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    if (!event.repeat) toggleSide(); // held down it is one press
+    if (!event.repeat) {
+      toggleSide(); // held down it is one press
+      // A control that says it is open or closed has the focus when it was pressed, or when the panel took the focus away.
+      if (!document.activeElement?.hasAttribute('aria-expanded'))
+        quietNote(SIDE_OPEN ? '핀 패널을 열었습니다' : '핀 패널을 접었습니다');
+    }
     return;
   }
   // A save key held down is one press: while the place is still being found the next press takes the queued save back

@@ -9449,6 +9449,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  announce(translateTemplate('{name} 문서를 열었습니다', { name: docInfo(doc)?.name || doc }));
   const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   documentWork().openDraft();
@@ -48596,9 +48597,12 @@ $('#help').addEventListener('close', () => {
 function zoomVisiblePdf(action) {
   if (document.body.classList.contains('revision-open')) {
     if (action !== 'actual') revisionZoom(action);
-  } else if (action === 'fit') fitToWidth();
+    return;
+  }
+  if (action === 'fit') fitToWidth();
   else if (action === 'actual') actualSize();
   else zoom(action === 'in' ? 1 : -1);
+  if (!$('#more').open) announce(translateTemplate('PDF 배율 {pct}', { pct: $('#view-zoom').textContent || '' }));
 }
 function openTappedCard(target) {
   const card = target.closest('.pin.card:not(.open):not(.editing)');
@@ -49330,7 +49334,11 @@ document.addEventListener('keydown', (event) => {
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    if (!event.repeat) toggleSide();
+    if (!event.repeat) {
+      toggleSide();
+      if (!document.activeElement?.hasAttribute('aria-expanded'))
+        quietNote(SIDE_OPEN ? '핀 패널을 열었습니다' : '핀 패널을 접었습니다');
+    }
     return;
   }
   if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {

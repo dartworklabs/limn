@@ -28,6 +28,7 @@ import {
   hasChangesView,
 } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
+import { announce } from '../platform/notices.ts';
 import { savePrefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
@@ -569,6 +570,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  announce(translateTemplate('{name} 문서를 열었습니다', { name: docInfo(doc)?.name || doc }));
   const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.

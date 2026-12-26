@@ -7,7 +7,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_screen_reader.py
 import json
 import unittest
 
-from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import FiveDocsBase, SearchBase, build_dir, put_build, search_pdf
 
 from helpers import add_pin
 from helpers_access import ALICE_ACTOR
@@ -226,6 +226,30 @@ class PageOutline(SearchBase):
             sorted(names),
             ["핀 #%d 카드로 이동 · 열림 · L5-L7" % first, "핀 #%d 카드로 이동 · 열림 · 질문 · L9" % second],
         )
+
+
+class SaidWhenAKeyDoesIt(FiveDocsBase):
+    """Shortcuts whose effect is only seen: the focus stays where it was, so the change is said, once."""
+
+    def heard(self, page, *keys):
+        """What the polite region says after `keys`."""
+        page.evaluate("document.querySelector('#sr-news').textContent=''")
+        for key in keys:
+            page.keyboard.press(key)
+        until(page, "() => !!document.querySelector('#sr-news').textContent")
+        return page.text_content("#sr-news")
+
+    def test_a_document_opened_by_a_key_is_named(self):
+        """Alt+2 opens the second document and leaves the focus on the page: its name is said."""
+        page = self.view()
+        self.assertEqual(self.heard(page, "Alt+2"), "%s 문서를 열었습니다" % self.docs[1].name)
+
+    def test_the_panel_and_the_zoom_say_what_became_of_them(self):
+        """Ctrl+backslash closes and opens the pin panel, and Ctrl with minus, plus and 0 change the PDF's zoom."""
+        page = self.view(lang="en")
+        self.assertEqual(self.heard(page, "Control+Backslash"), "Pin panel collapsed")
+        self.assertEqual(self.heard(page, "Control+Backslash"), "Pin panel opened")
+        self.assertRegex(self.heard(page, "Control+Minus"), r"^PDF zoom \d+%$")
 
 
 if __name__ == "__main__":
