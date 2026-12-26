@@ -608,7 +608,7 @@ class RealRepository(unittest.TestCase):
                 refresh_now=lambda doc, wait: None,
                 git=hurried,
                 git_until=patient,
-                writing=contextlib.nullcontext(),
+                writing=contextlib.nullcontext,
                 refresh_budget=5.0,
             )
         )

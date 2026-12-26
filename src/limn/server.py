@@ -369,7 +369,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             refresh_now=builds.commands.refresh_now,
             git=_git,
             git_until=git_until,
-            writing=resources().checkout_lock,
+            writing=resources().writing_checkout,
             build_timeout=settings().timeout,
         )
     )

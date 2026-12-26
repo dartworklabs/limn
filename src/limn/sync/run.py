@@ -26,7 +26,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
 
-from limn.platform.process import signals_later
 from limn.sync.rules import (
     MAIN_TRACKING,
     Building,
@@ -151,8 +150,10 @@ def local_stamp() -> str:
 GIT_WORDS_MAX = 500
 
 
+# What a pull holds while it writes the checkout.
+Writing: TypeAlias = Callable[[], AbstractContextManager[object]]
 # For a pull that nothing waits for when the process ends.
-_UNWATCHED: AbstractContextManager[object] = contextlib.nullcontext()
+_UNWATCHED: Writing = contextlib.nullcontext
 
 
 def git_words(err: str) -> GitWords:
@@ -162,9 +163,7 @@ def git_words(err: str) -> GitWords:
     return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
 
 
-def pull(
-    manuscript: Path, main_only: bool, git: Git, writing: AbstractContextManager[object] = _UNWATCHED
-) -> PullOutcome:
+def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATCHED) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
@@ -180,9 +179,8 @@ def pull(
     A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. writing is held from before the merge
-    until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.finish_merge); in the
-    main thread the signal itself waits (signals_later). git runs with list arguments (no shell); nothing from a request
-    reaches them."""
+    until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.writing_checkout). git
+    runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
@@ -216,7 +214,7 @@ def pull(
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
     merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
-    with signals_later(insist=True), writing:
+    with writing():
         before = before_merge(git, root, head)
         rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
         if rc != 0:

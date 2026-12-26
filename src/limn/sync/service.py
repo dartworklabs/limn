@@ -44,7 +44,7 @@ class SyncContext:
     refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
     git_until: run.GitUntil
-    writing: contextlib.AbstractContextManager[object]
+    writing: run.Writing
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic

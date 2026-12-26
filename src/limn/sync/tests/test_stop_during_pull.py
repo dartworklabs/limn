@@ -27,20 +27,20 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def behind_its_upstream(tmp_path: Path) -> tuple[Path, Path]:
-    """A manuscript whose upstream has one commit more, and the file that appears once git writes that commit's b.md:
-    a filter, as Git LFS has one, takes half a minute the first time, when a.md is already the new one."""
+def behind_its_upstream(tmp_path: Path, suffix: str = ".md") -> tuple[Path, Path]:
+    """A manuscript of the files a and b whose upstream has one commit more, and the file that appears once git writes that
+    commit's b: a filter, as Git LFS has one, takes half a minute the first time, when a is already the new one."""
     paper, other, writing = tmp_path / "paper", tmp_path / "other", tmp_path / "writing"
     paper.mkdir()
     git(paper, "init", "-q", "-b", "main")
-    (paper / ".gitattributes").write_text("b.md filter=slow\n", encoding="utf-8")
-    for name in ("a.md", "b.md"):
+    (paper / ".gitattributes").write_text("b%s filter=slow\n" % suffix, encoding="utf-8")
+    for name in ("a" + suffix, "b" + suffix):
         (paper / name).write_text("old\n", encoding="utf-8")
     git(paper, "add", "-A")
     git(paper, "commit", "-qm", "first")
     git(tmp_path, "clone", "-q", "--bare", "paper", "up.git")
     git(tmp_path, "clone", "-q", "up.git", "other")
-    for name in ("a.md", "b.md"):
+    for name in ("a" + suffix, "b" + suffix):
         (other / name).write_text("new\n", encoding="utf-8")
     git(other, "commit", "-qam", "second")
     git(other, "push", "-q", "origin", "main")
@@ -67,15 +67,6 @@ def process_groups_of(folder: Path) -> set[int]:
 # A server at work, and one that is still starting: its summary, the last step before it listens, takes long.
 SERVING = "from limn.server import main; main()"
 STARTING = "import time; from limn import server; server.report = lambda *_: time.sleep(30); server.main()"
-# A run with one LaTeX document pulls in the main thread, where Python answers signals, before it builds.
-PULLING = """
-import signal, sys
-from pathlib import Path
-from limn.platform.git import git
-from limn.sync.run import pull
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))
-pull(Path(sys.argv[1]), main_only=False, git=git)
-"""
 
 
 @contextlib.contextmanager
@@ -107,11 +98,11 @@ def stopped_while_writing(paper: Path, writing: Path, command: list[str], told: 
     yield
 
 
-def the_old_commit_is_whole(paper: Path, before: str) -> None:
+def the_old_commit_is_whole(paper: Path, before: str, suffix: str = ".md") -> None:
     """The files are those of the commit before the pull, and nothing keeps the next pull from it."""
     assert git(paper, "status", "--porcelain") == ""
     assert git(paper, "rev-parse", "HEAD") == before
-    assert [(paper / name).read_text(encoding="utf-8") for name in ("a.md", "b.md")] == ["old\n", "old\n"]
+    assert [(paper / (name + suffix)).read_text(encoding="utf-8") for name in "ab"] == ["old\n", "old\n"]
     assert not (paper / ".git" / "index.lock").exists()
 
 
@@ -132,9 +123,10 @@ def test_a_stop_while_a_pull_writes_leaves_the_files_of_one_commit(tmp_path, pro
 @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
 @pytest.mark.parametrize("told", [signal.SIGTERM, signal.SIGINT], ids=["stop", "ctrl-c"])
 def test_a_signal_waits_for_a_merge_in_the_main_thread(tmp_path, told):
-    """A run with one document pulls before it builds, in the thread that answers signals: a stop or Ctrl+C then must not
-    leave the merge between two commits."""
-    paper, writing = behind_its_upstream(tmp_path)
+    """A run with one LaTeX document pulls before its first build, in the thread that answers signals: a stop or Ctrl+C
+    then must not leave the merge between two commits."""
+    paper, writing = behind_its_upstream(tmp_path, ".tex")
     before = git(paper, "rev-parse", "HEAD")
-    with stopped_while_writing(paper, writing, [PULLING, str(paper)], told):
-        the_old_commit_is_whole(paper, before)
+    options = ["--manuscript", str(paper), "--main", "a.tex", "--git-pull", "--state-dir", str(tmp_path / "state")]
+    with stopped_while_writing(paper, writing, [SERVING, *options, "--auth", "local", "--tex", "host"], told):
+        the_old_commit_is_whole(paper, before, ".tex")
