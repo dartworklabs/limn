@@ -184,20 +184,27 @@ class NoteTags(NamedTuple):
 
 
 def tag_note(
-    note: str, old_note: str, people: Mapping[str, Row], hints: Sequence[str] | None, me: str | None
+    note: str,
+    old_note: str,
+    people: Mapping[str, Row],
+    hints: Sequence[str] | None,
+    me: str | None,
+    standing: Sequence[str] = (),
 ) -> NoteTags:
     """The saved note's @-tags and the people this save newly tags, before the cooldown.
 
-    mentions is the note's resolved tags (first-seen order, without `me`); notify is everyone whose '@name' occurs more
+    mentions is the note's resolved tags in first-seen order. standing names whom the note called before this save
+    (none for a new pin): such a tag stays as long as its words do, whoever edits the rest - also `me`, who was called
+    by somebody else, and the one of two people of the same first name who was picked then. A tag of `me` that did not
+    stand is left out. notify is everyone whose '@name' occurs more
     often in the new note than in old_note (the note before this edit; empty for a new pin). A typo fix next to an
     existing '@Bob' tags nobody new, while an edit or note_append that writes '@Bob' again does, even though the note
     already tagged him. The caller narrows notify with note_mention_targets() - reading the recent events only when
     notify is not empty."""
-    hits = mention_hits(note or "", people, hints, exclude=me)
+    called = mention_hits(note or "", people, (*(hints or ()), *standing), exclude=None if me in standing else me)
+    counts = Counter(mention_hits(note or "", people, hints, exclude=me))
     before = Counter(mention_hits(old_note or "", people, hints, exclude=me))
-    new = list(dict.fromkeys(hits))
-    counts = Counter(hits)
-    return NoteTags(tuple(new), [lg for lg in new if counts[lg] > before[lg]])
+    return NoteTags(tuple(dict.fromkeys(called)), [lg for lg in counts if counts[lg] > before[lg]])
 
 
 def note_tags(
@@ -211,9 +218,10 @@ def note_tags(
     recent_events: Callable[[], Iterable[Row]],
     now: Callable[[], float],
 ) -> NoteTags:
-    """Resolve a saved note and apply the pin-owned notification cooldown."""
+    """Resolve a saved note beside the tags that stand on the pin and apply the pin-owned notification cooldown."""
     me = actor.get("login")
-    tags = tag_note(note, old_note, known_people([item.record for item in pins]), hints, me)
+    standing = next((item.core.mentions for item in pins if item.core.id == pin), None) or ()
+    tags = tag_note(note, old_note, known_people([item.record for item in pins]), hints, me, standing)
     if not tags.notify:
         return tags
     return tags._replace(notify=note_mention_targets(tags.notify, recent_events(), me, pin, now()))
