@@ -288,9 +288,14 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
 # ---------------------------------------------------------------- state folder (§Multiple documents)
 
 
+NAME_BYTES_MAX = 255  # of one name in a folder, on every file system Limn is likely to meet
+
+
 def state_slug(src: Path) -> str:
-    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins."""
-    return "%s-%s" % (src.name, hashlib.sha1(str(src).encode()).hexdigest()[:8])
+    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins. A folder whose name
+    leaves no room for the mark after it (NAME_BYTES_MAX) gives the beginning of its name."""
+    mark = "-" + hashlib.sha1(str(src).encode()).hexdigest()[:8]
+    return src.name.encode()[: NAME_BYTES_MAX - len(mark)].decode(errors="ignore") + mark
 
 
 def data_home(environment: Mapping[str, str]) -> Path:

@@ -57,6 +57,7 @@ from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
 from helpers_folder_names import another_name
+from helpers_odd_names import is_text, odd_names
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -459,6 +460,18 @@ class Documents(unittest.TestCase):
             startup.state_dir(None, self.ms, Path("/d")), Path("/d") / "limn" / "serve" / startup.state_slug(self.ms)
         )
         self.assertTrue(startup.state_slug(self.ms).startswith("ms-"))
+
+    def test_the_state_folder_of_any_manuscript_can_be_made(self):
+        """A folder with a name of 255 bytes, the longest there is, left no room for the mark after it, and the run ended in
+        a traceback. A name that leaves room is whole, as every folder made before has it."""
+        for name in (*filter(is_text, odd_names()), "a" * 255, "가" * 85, "a" + "가" * 84):
+            with self.subTest(name=name):
+                slug = startup.state_slug(Path("/m") / name)
+                self.assertLessEqual(len(slug.encode()), 255)
+                self.assertRegex(slug, "-[0-9a-f]{8}\\Z")
+                kept = slug[:-9]
+                self.assertTrue(kept == name or name.startswith(kept) and len(name.encode()) > 246, slug)
+                (self.ms / slug).mkdir()
 
     def test_tighten_only_group_or_world_writable_people_json(self):
         """0666 becomes 0600; 0644 and a missing file are left alone."""
