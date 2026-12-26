@@ -255,8 +255,12 @@ def calling_lines(lines: Sequence[str], synctex: tuple[int, int], middle: Sequen
 
     middle gives the line SyncTeX names for each point sampled across the middle of the drag (source.middle_lines). The
     drag is on the text that at least half of them are in, or on the blank line that ends it: a box drawn a few points
-    too large reaches the texts above and below at its edges, not at its middle."""
+    too large reaches the texts above and below at its edges, not at its middle.
+
+    None for a range past the end of the file, which was cut short since a build that kept no record of its lines."""
     lo, hi = max(1, synctex[0]), min(synctex[1], len(lines))
+    if lo > hi:
+        return {}
     spans = [(a, b) for a, b, name in env_spans(lines) if a <= hi and lo <= b and DISPLAY_ENV_RE.fullmatch(name)]
     spans += formula_spans(lines, lo, hi)
 
