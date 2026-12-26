@@ -10,16 +10,25 @@ from collections.abc import Collection
 
 TABLE_HEAD = "| # |"  # how the header of each table of pins begins (limn.pins.listing.render)
 ROW_RE = re.compile(r"\| ([0-9]{1,18})[ ·|]")
+FENCE_RE = re.compile(
+    r"`{3,}"
+)  # the fence around a suggested edit's text, longer than any run in it (render.code_fence)
 SHOWN = 10  # pin numbers a sentence names
 
 
 def listed_ids(text: str) -> frozenset[int]:
     """The numbers of the pins in the tables of a pins.md, whatever version drew it: the rows below a header, up to the
-    first line that is none. A suggested edit's own text may hold rows as well, but not below such a header."""
+    first line that is none. A suggested edit's own text, which stands between two equal fences, is not read: it may be a
+    table of the manuscript, with such a header too."""
     found: set[int] = set()
     in_table = False
+    fence = ""
     for line in text.split("\n"):
-        if line.startswith(TABLE_HEAD):
+        if fence:
+            fence = "" if line == fence else fence
+        elif FENCE_RE.fullmatch(line):
+            fence, in_table = line, False
+        elif line.startswith(TABLE_HEAD):
             in_table = True
         elif not line.startswith("|"):
             in_table = False
