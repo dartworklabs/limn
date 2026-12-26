@@ -151,11 +151,18 @@ def _turned(box: Node, ends: Mapping[int, float]) -> Turned | None:
     return None
 
 
+def _lies_in(held: Node, box: Node) -> bool:
+    """Whether held is recorded where box is, wholly in it, as what an ordinary box holds."""
+    across = box.h - EXACT <= held.h and held.h + held.w <= box.h + box.w + EXACT
+    return across and box.v - box.up - EXACT <= held.v - held.up and held.v + held.down <= box.v + box.down + EXACT
+
+
 def _set_down(box: Node) -> Turned | None:
     """The change of a column that is set from the top of the page down, the next one to the left of it, None for any other
     box: what it holds is recorded as rows of a text as wide as the page is high. LuaTeX puts such a text in a box of the
     other two sizes at one place, and records that place as high above the page as the box is wide; pTeX records it as it
-    turned the page, as far from its zero down as it is from there to the left."""
+    turned the page, as far from its zero down as it is from there to the left. What lies in its box by the record was
+    not turned."""
     if box.kind != "[" or box.w <= SIZE_MIN:
         return None
     for held in box.kids:
@@ -164,7 +171,7 @@ def _set_down(box: Node) -> Turned | None:
         alone = len(box.kids) == 1 and abs(held.w - box.up - box.down) <= EXACT and abs(held.h - box.h) <= EXACT
         if alone and abs(held.v - box.v + box.w) <= EXACT:
             begin = box.h + box.w, box.v
-        elif abs(held.v - INCH - (INCH - box.h)) <= EXACT:
+        elif abs(held.v - INCH - (INCH - box.h)) <= EXACT and not _lies_in(held, box):
             begin = box.h, held.h
         else:
             continue

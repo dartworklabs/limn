@@ -207,3 +207,13 @@ def test_a_column_in_a_box_as_wide_is_not_set_down():
     outer = page.box(page.sheet, LEFT, BASE, 200.0, 200.0, 0.0, kind="[")
     page.box(outer, LEFT, BASE, 200.0, 200.0, 0.0, kind="[")
     assert page.turned() == {}
+
+
+def test_a_box_in_another_is_not_set_down_for_standing_an_inch_from_both_edges():
+    """An ordinary box of a column whose sizes and place answer pTeX's record of a text set down the page: it lies in the
+    box around it, where that record stands beside its own."""
+    page = Page()
+    outer = page.box(page.sheet, 72.0, 72.0, 40.0, 0.0, 60.0, kind="[")
+    page.box(outer, 72.0, 72.0, 40.0, 0.0, 40.0, kind="[")
+    page.box(outer, 72.0, 130.0, 40.0, 10.0, 0.0)
+    assert page.turned() == {}

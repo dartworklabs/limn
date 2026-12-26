@@ -77,7 +77,7 @@ def without_mirror(row: Box, from_right: Sequence[tuple[float, float, float]]) -
     as it came."""
     page, x, y, w, h = row
     for low, right, wide in from_right:
-        if abs(y + h - low) <= _SAME_EDGE and abs(x + w - right - wide) <= _SAME_EDGE and x < right:
+        if abs(y + h - low) <= _SAME_EDGE and abs(x + w - right - wide) <= _SAME_EDGE and right - x > _SAME_EDGE:
             return page, x, y, right - x, h
     return row
 
