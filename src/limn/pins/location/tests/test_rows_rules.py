@@ -9,8 +9,9 @@ from dataclasses import dataclass
 
 from hypothesis import given, settings, strategies as st
 
+from limn.pins.location.cells_rules import frame_of
 from limn.pins.location.position import line_diff
-from limn.pins.location.rows_rules import cells_of, frame_of, same_rows
+from limn.pins.location.rows_rules import same_rows
 from limn.pins.location.words_rules import LineText
 from limn.platform.text import SourceLine
 
@@ -35,10 +36,11 @@ WORDS = [
     "Delhi",
 ]
 KINDS = ["steel", "brick", "glass", "timber"]
+LABELS = ["Load", "Area", "Cost", "Mass"]
 # How a manuscript writes a row, and what stands around the rows without being one.
 SYNTAX = {
     "latex": ("  {} \\\\", " & ", ["\\begin{tabular}{lrr}", "\\toprule"], ["\\bottomrule", "\\end{tabular}"]),
-    "markdown": ("| {} |", " | ", ["| Site | Load | Area |", "|---|---|---|"], []),
+    "markdown": ("| {} |", " | ", [], []),
     "typst": ("  [{}],", "], [", ["#table(", "  columns: 3,"], [")"]),
 }
 # The values of a column, each made from a number that is drawn anew whenever the table is computed again.
@@ -73,27 +75,45 @@ class Saved:
     rows: dict[int, int | None]
 
 
-def saved(rng, syntax, how, columns, first, gone, brought, drawn):
+def saved(rng, syntax, how, columns, first, gone, brought, drawn, *, counted=False, moved=0):
     """A table of 3 to 9 rows named as how says (names_of), first columns before the name and the rest behind it, whose
     every value is drawn anew while its rows change places at will, gone of them leave and brought ones come. drawn makes
-    the number behind a value, 0 for the table before and 1 for the one now."""
+    the number behind a value, 0 for the table before and 1 for the one now. counted numbers the rows in front, before and
+    now, and moved takes a column of values away (-1) or brings one (1)."""
     count = rng.randint(3, 9)
     names = names_of(rng, how, count + brought)
     row, between, above, below = SYNTAX[syntax]
+    place = rng.randrange(len(columns))
+    drawn_now = [*columns[:place], *(["integer"] if moved > 0 else []), *columns[place + (moved < 0) :]]
+    labels = [LABELS[c] for c in range(len(columns))]
+    labels_now = [*labels[:place], *(["Year"] if moved > 0 else []), *labels[place + (moved < 0) :]]
+    named_at = first, first + moved if place < first else first
 
-    def written(name, run):
-        """The row of that name with values drawn now."""
-        cells = [VALUES[column](drawn(rng, run)) for column in columns]
-        return row.format(between.join([*cells[:first], *name, *cells[first:]]))
+    def line(number, cells, name, run):
+        """A row of the table before or of the one now."""
+        at = named_at[run]
+        return row.format(between.join([*[number] * counted, *cells[:at], *name, *cells[at:]]))
+
+    def table(rows, run):
+        """The lines of the rows of these names with values drawn now, and the head above them."""
+        head = line("No.", (labels, labels_now)[run], ("Site", "Room")[: len(names[0])], run)
+        rule = ["|" + "---|" * (head.count("|") - 1)] if syntax == "markdown" else []
+        cells = ([VALUES[column](drawn(rng, run)) for column in (columns, drawn_now)[run]] for _ in rows)
+        return [head, *rule][: None if has_head else 0], [
+            line(str(at + 1), drawn_cells, name, run)
+            for at, (name, drawn_cells) in enumerate(zip(rows, cells, strict=True))
+        ]
 
     old = names[:count]
     new = rng.sample(old, count - min(gone, count - 1)) + names[count:]
     rng.shuffle(new)
-    head = ["The table lists the sites of the study.", *rng.choice([[""], []]), *above]
-    tail = [*below, *rng.choice([[""], []]), "The sites were chosen by hand."]
-    before, now = ([*head, *(written(name, run) for name in rows), *tail] for run, rows in enumerate((old, new)))
-    places = {len(head) + i: len(head) + new.index(name) if name in new else None for i, name in enumerate(old)}
-    return Saved(before, now, places)
+    has_head = syntax == "markdown" or rng.random() < 0.5
+    start = ["The table lists the sites of the study.", *rng.choice([[""], []]), *above]
+    end = [*below, *rng.choice([[""], []]), "The sites were chosen by hand."]
+    (head, rows), (head_now, rows_now) = table(old, 0), table(new, 1)
+    top = len(start) + len(head)
+    places = {top + i: top + new.index(name) if name in new else None for i, name in enumerate(old)}
+    return Saved([*start, *head, *rows, *end], [*start, *head_now, *rows_now, *end], places)
 
 
 def any_number(rng, run):
@@ -114,7 +134,7 @@ def told(before, now):
 
 
 SEEDS = st.integers(0, 2**32)
-TABLES = st.sampled_from(sorted(SYNTAX)), st.sampled_from(["word", "number", "pair"])
+TABLES = st.sampled_from(sorted(SYNTAX)), st.sampled_from(["word", "number", "pair"]), st.booleans()
 
 
 class Tables(unittest.TestCase):
@@ -122,28 +142,31 @@ class Tables(unittest.TestCase):
 
     @settings(max_examples=400, deadline=None)
     @given(SEEDS, *TABLES, st.lists(st.sampled_from(sorted(VALUES)), min_size=1, max_size=4), st.data())
-    def test_no_row_is_taken_for_another(self, seed, syntax, how, columns, data):
-        """Whatever the other columns hold, wherever the name stands among them, and however many rows leave and come in
-        that save: a row that is told is itself, one told gone is not there, and what is only heard of a row that starts
-        with its name is true too. A name of two cells starts its row."""
+    def test_no_row_is_taken_for_another(self, seed, syntax, how, counted, columns, data):
+        """Whatever the other columns hold, wherever the name stands among them, whether the rows are counted, a column
+        comes or goes, and however many rows leave and come in that save: a row that is told is itself, one told gone is
+        not there, and what is only heard of a row that starts with its name is true too. A name of two cells starts its
+        row, or stands behind its count."""
         first = 0 if how == "pair" else data.draw(st.integers(0, len(columns)))
         gone, brought = data.draw(st.integers(0, 6)), data.draw(st.integers(0, 5))
-        save = saved(random.Random(seed), syntax, how, columns, first, gone, brought, any_number)
+        others = {"counted": counted, "moved": data.draw(st.integers(-1 if len(columns) > 1 else 0, 1))}
+        save = saved(random.Random(seed), syntax, how, columns, first, gone, brought, any_number, **others)
         found = told(save.before, save.now)
-        heard = {**found.lines, **dict.fromkeys(found.gone), **(found.perhaps if first == 0 else {})}
+        heard = {**found.lines, **dict.fromkeys(found.gone), **(found.perhaps if first == 0 and not counted else {})}
         for i, j in heard.items():
             if i in save.rows:
                 self.assertEqual(j, save.rows[i], (save.before[i], save.now))
 
     @settings(max_examples=400, deadline=None)
     @given(SEEDS, *TABLES, st.lists(st.sampled_from(sorted({*VALUES} - {"kind"})), min_size=1, max_size=4), st.data())
-    def test_every_row_is_told_when_rows_only_left_or_only_came(self, seed, syntax, how, columns, data):
+    def test_every_row_is_told_when_rows_only_left_or_only_came(self, seed, syntax, how, counted, columns, data):
         """All values new, the rows in any order: each row that is still there is told and each other is told gone, when
         the save took rows away or brought some and did not do both. No column but the name says what it said before, as
         words drawn from a few may do; such a column can look like the name."""
         first = 0 if how == "pair" else data.draw(st.integers(0, len(columns)))
         gone, brought = data.draw(st.sampled_from([(0, 0), (1, 0), (4, 0), (0, 1), (0, 5)]))
-        save = saved(random.Random(seed), syntax, how, columns, first, gone, brought, another_number)
+        others = {"counted": counted, "moved": data.draw(st.integers(-1 if len(columns) > 1 else 0, 1))}
+        save = saved(random.Random(seed), syntax, how, columns, first, gone, brought, another_number, **others)
         found = told(save.before, save.now)
         for i, j in save.rows.items():
             self.assertEqual(found.lines.get(i), j, (save.before[i], save.now))
@@ -224,28 +247,167 @@ class Rows(unittest.TestCase):
         self.assert_told(same, ["The load was 6 kW."], {})
 
 
-class Texts(unittest.TestCase):
-    """Cells and frames, as the three languages write them."""
+class Shapes(unittest.TestCase):
+    """The shapes a table of a manuscript has, one case each: the rows are told by their names in it."""
 
-    def test_cells(self):
-        """A row is parted where its language parts it; a sentence and an escaped mark part nothing."""
-        rows = {
-            "  Seoul & 3.4 \\\\ \\hline": ["Seoul ", " 3.4 "],
-            "| Seoul | 3.4 |": [" Seoul ", " 3.4 "],
-            "  [Seoul], [3.4],": ["Seoul", "3.4"],
-            "Seoul \\& Busan had 3.4 kW.": [],
-            "The load was 3.4 kW.": [],
-        }
-        for line, cells in rows.items():
-            with self.subTest(line=line):
-                self.assertEqual(list(cells_of(LineText(line))), cells)
+    assert_told = Rows.assert_told
 
-    def test_a_number_in_a_name_is_no_value(self):
-        """What a new computation leaves alone stays in the frame: numbers of a name, a date, a label, a version."""
-        for name in ("ResNet-50", "fig1", "2024-05-01", "tab:3", "v1.2", "3rd"):
-            with self.subTest(name=name):
-                self.assertEqual(frame_of(LineText(name)).values, ())
-        self.assertEqual(frame_of(LineText("$-3.4 \\pm 0.2$ and 1,200")).values, ("-3.4", "0.2", "1,200"))
+    def test_a_column_that_left_or_came(self):
+        """The names stand in another place among the cells now, and are looked for in the column that has them."""
+        before = ["Seoul & 1.1 & 2 \\\\", "Busan & 3.1 & 4 \\\\", "Daegu & 5.1 & 6 \\\\"]
+        now = ["9 & Busan & 7.1 & 8 \\\\", "7 & Daegu & 9.1 & 5 \\\\", "8 & Seoul & 2.1 & 3 \\\\"]
+        self.assert_told(before, now, {0: 2, 1: 0, 2: 1})
+
+    def test_a_word_of_two_columns_tells_nothing_when_a_column_left(self):
+        """Models and the ones they were made from. The column of the models goes and so does the last row: the words left
+        are those of the other column, and would tell the wrong rows as models."""
+        before = ["ConvNeXt & GPT & 7.7 \\\\", "GPT & ViT & 6.5 \\\\", "ViT & ViT & 5.5 \\\\"]
+        self.assert_told(before, ["GPT & 3.4 \\\\", "ViT & 1.8 \\\\"], {})
+
+    def test_a_table_with_blank_lines_in_it_is_one(self):
+        """Blank lines part the groups of a LaTeX table, and its rows go from one group to another."""
+        table = "\\begin{tabular}{ll}", "\\end{tabular}"
+        before = [table[0], "Seoul & 1.5 \\\\", "Busan & 2.5 \\\\", "", "Daegu & 3.5 \\\\", table[1]]
+        now = [table[0], "Daegu & 4.5 \\\\", "Seoul & 5.5 \\\\", "", "Busan & 6.5 \\\\", table[1]]
+        self.assert_told(before, now, {1: 2, 2: 4, 4: 1})
+
+    def test_a_rank_tells_no_row(self):
+        """The rows are numbered in their order and sorted anew: 1 is the best of them, whichever that is. Where only the
+        number tells the rows apart it does."""
+        before = ["1 & Seoul & 9.1 \\\\", "2 & Busan & 8.2 \\\\", "3 & Daegu & 7.3 \\\\"]
+        now = ["1 & Daegu & 9.9 \\\\", "2 & Seoul & 8.8 \\\\", "3 & Busan & 7.7 \\\\"]
+        self.assert_told(before, now, {0: 1, 1: 2, 2: 0})
+        self.assert_told(
+            ["%d & heat pump & %d.5 \\\\" % (n, n) for n in (1, 2, 3)],
+            ["%d & heat pump & 7.1 \\\\" % n for n in (1, 2, 3)],
+            {0: 0, 1: 1, 2: 2},
+        )
+
+    def test_a_name_that_is_a_number_may_be_a_value(self):
+        """One row of two starts with the word and the number that the other one had: too few to be sure that the number is
+        a part of the names, so nothing is told."""
+        before = ["steel & 4 & 1.5 \\\\", "steel & 9 & 2.5 \\\\"]
+        self.assert_told(before, ["steel & 9 & 7.5 \\\\", "steel & 3 & 8.5 \\\\"], {})
+
+    def test_the_same_word_written_in_two_ways_names_no_row(self):
+        """x and $x$ are one name for two rows, so neither row is told by it, and the others are."""
+        before = ["x & 1.5 \\\\", "$x$ & 2.5 \\\\", "y & 3.5 \\\\", "z & 4.5 \\\\"]
+        now = ["$x$ & 5.5 \\\\", "x & 6.5 \\\\", "z & 7.5 \\\\", "y & 8.5 \\\\"]
+        self.assert_told(before, now, {2: 3, 3: 2})
+
+    def test_names_in_greek_letters_and_ordinals(self):
+        """A command that writes a letter is a name as a word is, and so is one that starts with an ordinal."""
+        self.assert_told(
+            ["$\\alpha$ & 1.5 \\\\", "$\\beta$ & 2.5 \\\\"],
+            ["$\\beta$ & 3.5 \\\\", "$\\alpha$ & 4.5 \\\\"],
+            {0: 1, 1: 0},
+        )
+        self.assert_told(
+            ["2nd floor & 1.5 \\\\", "3rd floor & 2.5 \\\\"],
+            ["3rd floor & 3.5 \\\\", "2nd floor & 4.5 \\\\"],
+            {0: 1, 1: 0},
+        )
+
+    def test_two_tables_with_the_same_names(self):
+        """One paragraph holds two tables of the same rows. Each row is told in its own table, and none is told to have
+        gone to the other."""
+        rows = ["Seoul", "Busan", "Daegu"]
+
+        def table(names, base):
+            """A table of these rows, their values counted up from a base."""
+            return [
+                "\\begin{tabular}{ll}",
+                *("%s & %d.5 \\\\" % (name, base + n) for n, name in enumerate(names)),
+                "\\end{tabular}",
+            ]
+
+        before = [*table(rows, 10), "\\caption{Winter}", *table(rows, 20), "\\caption{Summer}"]
+        now = [
+            *table(["Busan", "Seoul", "Daegu"], 30),
+            "\\caption{Winter}",
+            *table(["Daegu", "Busan"], 40),
+            "\\caption{Summer}",
+        ]
+        self.assert_told(before, now, {1: 2, 2: 1, 3: 3, 8: 8, 9: 7})
+
+    def test_a_row_written_on_several_lines(self):
+        """The lines with the values of a row go with the line of its name. The names of two rows are still in order, so
+        the diff has these lines itself."""
+
+        def row(name, *values):
+            """A row with its name on the first line and a value on each below it."""
+            return [name, *("  & %s" % value for value in values[:-1]), "  & %s \\\\" % values[-1]]
+
+        before = [*row("Seoul", 1.5, 2.5), *row("Busan", 3.5, 4.5), *row("Daegu", 5.5, 6.5)]
+        now = [*row("Daegu", 7.5, 8.5), *row("Seoul", 9.5, 1.25), *row("Busan", 3.25, 4.25)]
+        self.assert_told(before, now, {1: 4, 2: 5, 4: 7, 5: 8, 6: 0, 7: 1, 8: 2})
+
+    def test_a_row_with_a_rule_a_colour_or_a_span_before_its_name(self):
+        """What stands before the first cell belongs to the table and stays with the place, not with the row."""
+        before = ["\\midrule Seoul & 1.5 \\\\", "\\rowcolor{gray!20} Busan & 2.5 \\\\", "Daegu & 3.5 \\\\"]
+        now = ["\\midrule Daegu & 4.5 \\\\", "\\rowcolor{gray!20} Seoul & 5.5 \\\\", "Busan & 6.5 \\\\"]
+        self.assert_told(before, now, {0: 1, 1: 2, 2: 0})
+        span = "\\multirow{%d}{*}{%s} & day & %d.5 \\\\"
+        before = [span % (2, "Seoul", 1), " & night & 2.5 \\\\", span % (2, "Busan", 3), " & night & 4.5 \\\\"]
+        now = [
+            span % (2, "Busan", 5),
+            " & night & 6.5 \\\\",
+            span % (3, "Seoul", 7),
+            " & noon & 8.5 \\\\",
+            " & night & 9.5 \\\\",
+        ]
+        self.assert_told(before, now, {0: 2, 1: 4, 2: 0, 3: 1})
+
+    def test_two_rows_in_one_line_and_an_equation_are_no_rows(self):
+        """A line with two rows is neither of them, and what stands before the relation of an equation is no name."""
+        self.assert_told(
+            ["A & 1.5 \\\\ B & 2.5 \\\\", "C & 3.5 \\\\"], ["B & 4.5 \\\\ C & 5.5 \\\\", "A & 6.5 \\\\"], {}
+        )
+        self.assert_told(["f(x) &= 2 a \\\\", "g(x) &= 3 b \\\\"], ["g(x) &= 4 a \\\\", "f(x) &= 5 b \\\\"], {})
+
+    def test_a_markdown_table_drawn_wider(self):
+        """A longer name makes every line of a Markdown table wider, its rule too."""
+        before = ["| Site  | Load |", "|-------|------|", "| Seoul | 1.5  |", "| Busan | 2.5  |"]
+        now = [
+            "| Site        | Load |",
+            "|-------------|------|",
+            "| Gyeongju-si | 9.5  |",
+            "| Busan       | 3.5  |",
+            "| Seoul       | 4.5  |",
+        ]
+        self.assert_told(before, now, {2: 4, 3: 3})
+
+    def test_a_numbered_line_of_text_is_the_one_with_its_number(self):
+        """Case 1 and Case 2 of a list say the same but for their number, and the number is their name."""
+        before = ["\\item Case 1: the load was 4.5 kW.", "\\item Case 2: the load was 5.5 kW."]
+        self.assert_told(before, ["\\item Case 2: the load was 6.5 kW."], {1: 0})
+        self.assert_told(before[:1], ["\\item Case 3: the load was 6.5 kW."], {})
+
+
+class Renamed(unittest.TestCase):
+    """A row whose name is at no line now, while others of its table kept theirs."""
+
+    def renamed(self, before, now):
+        """SameRows.renamed of the two tables, each between two lines that stay, by the place of the row in them."""
+        texts = (["The sites are these.", *rows, "They were chosen by hand."] for rows in (before, now))
+        return {i - 1: {j - 1 for j in at} for i, at in told(*texts).renamed.items()}
+
+    def test_it_may_be_the_row_that_alone_has_something_it_had(self):
+        """The name of a row is corrected and its values are drawn anew: the row with its kind, or with a name that reads
+        almost the same, may be it, and no other row."""
+        before = ["Seoul & steel & 1.5 \\\\", "Busan & brick & 2.5 \\\\", "Daegu & glass & 3.5 \\\\"]
+        now = ["Seoul & steel & 4.5 \\\\", "Pusan & brick & 5.5 \\\\", "Daegu & glass & 6.5 \\\\"]
+        self.assertEqual(self.renamed(before, now), {1: {1}})
+        self.assertEqual(
+            self.renamed(["Seoul & 1.5 \\\\", "Gyeongju & 2.5 \\\\"], ["Gyeong-ju & 3.5 \\\\", "Seoul & 4.5 \\\\"]),
+            {1: {0}},
+        )
+
+    def test_another_number_behind_the_same_word_is_another_name(self):
+        """Every row is a Case, so that Case 9 stands there now does not make it the row that was Case 2."""
+        rows = ["Case %d & %d.5 \\\\" % (n, n) for n in (1, 2, 3, 4)]
+        now = ["Case %d & %d.25 \\\\" % (n, n) for n in (1, 9, 3, 4)]
+        self.assertEqual(self.renamed(rows, now), {1: set()})
 
 
 class Cost(unittest.TestCase):
@@ -259,6 +421,18 @@ class Cost(unittest.TestCase):
         texts = [LineText(line) for line in before], [LineText(line) for line in now]
         started = time.process_time()
         self.assertEqual(len(same_rows(*texts, sure).lines), 0)
+        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+
+    def test_one_wide_row_among_many_short_ones_costs_what_its_cells_do(self):
+        """Ten thousand rows of two cells and one of five thousand: what is read grows with the cells there are, not with
+        the widest row times the rows."""
+        rows = ["Site %d & %d \\\\" % (n, n) for n in range(10000)]
+        before = ["Start.", " & ".join("c%d" % n for n in range(5000)) + " \\\\", *rows, "End."]
+        now = ["Start.", " & ".join("c%d" % (n + 1) for n in range(5000)) + " \\\\", *rows, "End."]
+        sure = {SourceLine(n): SourceLine(n) for n in range(len(before)) if n != 1}
+        texts = [LineText(line) for line in before], [LineText(line) for line in now]
+        started = time.process_time()
+        same_rows(*texts, sure)
         self.assertLess(time.process_time() - started, cpu_budget(1.0))
 
 

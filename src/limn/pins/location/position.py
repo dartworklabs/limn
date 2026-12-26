@@ -421,6 +421,11 @@ class LineDiff:
         return left | gone
 
     @cached_property
+    def renamed(self) -> Mapping[int, Set[int]]:
+        """The rows whose name is at no line now, each with the lines it may be under another name (SameRows.renamed)."""
+        return {i: alike for i, alike in self._same_rows.renamed.items()}
+
+    @cached_property
     def named_from(self) -> Mapping[int, int]:
         """The same the other way: the previous line that a line of now is certain to have been."""
         return {j: i for i, j in self.named.items()}
@@ -759,10 +764,14 @@ def _is_beside_new(diff: LineDiff, place: tuple[int, int]) -> bool:
 def _says_otherwise(diff: LineDiff, first: int, last: int, place: tuple[int, int]) -> bool:
     """Whether a name, also one that is not sure (LineDiff.heard), tells that the 1-based range place is not where the
     previous lines first..last (0-based) are: it ends on a line that was another one outside the range. Where the diff did
-    not keep both ends itself, also when any line in it was, or when one of the range's own stands outside it."""
+    not keep both ends itself, also when any line in it was, or when one of the range's own stands outside it, or when
+    the name of every row in the range is gone and nothing that only these rows had is there (LineDiff.renamed)."""
     top, bottom = place[0] - 1, place[1] - 1
     if (top, bottom) == (diff.pairs[first], diff.pairs[last]) and diff.once[first] and diff.once[last]:
         return False
+    rows = [i for i in range(first, last + 1) if diff.prev[i].strip()]
+    if rows and all(i in diff.renamed and not any(top <= j <= bottom for j in diff.renamed[i]) for i in rows):
+        return True
     if diff.pairs[first] is not None and diff.pairs[last] is not None:
         ends, own = [top, bottom], range(0)
     else:

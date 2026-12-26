@@ -990,9 +990,32 @@ class DiffFollow(unittest.TestCase):
         """The rows of a table are run again and the first of two pinned ones now says what the second said: the new line
         is nearest to a line of the range, though not to the first one, so the range stays."""
         before = [("steel", "glass", 4), ("timber", "clay", 2), ("steel", "timber", 8)]
-        again = [("timber", "clay", 7), ("steel", "brick", 9), ("brick", "steel", 1)]
+        again = [("timber", "slate", 7), ("steel", "brick", 9), ("brick", "steel", 1)]
         prev, now = self.nameless(before), self.nameless(again)
         self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (3, 4))
+
+    def test_a_row_under_a_new_name_is_followed_by_what_only_it_had(self):
+        """A table is run again and one of its names is at no row now. Where another stands in its place, the pin stays
+        when the row has the kind that only its own had, or a name that reads almost the same, and is lost when nothing
+        says that it is the row: it left, and another one came."""
+        rows = [("Seoul", "steel"), ("Busan", "brick"), ("Daegu", "steel"), ("Sydney", "steel")]
+
+        def table(second, start):
+            """The rows with another second one, their values counted up from a start."""
+            named = [rows[0], second, *rows[2:]]
+            return [
+                FILLER[0],
+                *("%s & %s & air source & %d kW \\\\" % (*row, start + n) for n, row in enumerate(named)),
+                FILLER[1],
+            ]
+
+        for before, after, place in [
+            (("Busan", "brick"), ("Ulsan", "brick"), (3, 3)),
+            (("Gyeongju", "steel"), ("Gyeong-ju", "steel"), (3, 3)),
+            (("Busan", "steel"), ("Cairo", "steel"), None),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(position.follow_by_diff(table(before, 11), table(after, 31), 3, 3), place)
 
     def test_a_row_named_between_its_values_takes_its_pin_along(self):
         """Two rows named by a word and a number that stand between values change places and are measured again: the

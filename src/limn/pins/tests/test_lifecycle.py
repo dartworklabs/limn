@@ -39,6 +39,7 @@ PURE_IMPORTS = {
     "limn.pins.location.position",
     "limn.pins.location.rows_rules",  # which row of a table a row became; pure, and itself checked below
     "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
+    "limn.pins.location.cells_rules",  # what a line of a table says apart from its values; pure, and itself checked below
     "operator",
     "itertools",
     "limn.pins.editing.values",
@@ -52,6 +53,7 @@ PURE_IMPORTS = {
     "limn.pins.pairing.place_answer",  # a pair place's JSON shape projection.py gives; pure, and itself checked below
     "posixpath",  # record.py's isabs: string work only (os.path is posixpath on POSIX)
     "bisect",  # position.py finds the ranges that start before another ends
+    "difflib",  # rows_rules.py compares two names in memory; it opens nothing
     "unicodedata",  # mentions.py composes the letters of a text; a table in memory
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
     "limn.security.guidance",
@@ -106,6 +108,7 @@ class Purity(unittest.TestCase):
                     "mentions.py",
                     "location/position.py",
                     "location/rows_rules.py",
+                    "location/cells_rules.py",
                     "location/words_rules.py",
                     "listing/render.py",
                     "listing/projection.py",
