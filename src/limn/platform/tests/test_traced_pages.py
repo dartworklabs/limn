@@ -17,11 +17,14 @@ HEAT = Word(10.0, 12.0, 30.0, 22.0, "heat", frozenset({3}))
 
 
 def write_record(folder: Path, line: int) -> None:
-    """The SyncTeX file of a build of one page, whose one row was made as TeX read line."""
+    """The SyncTeX file of a build of one page, whose one row was made as TeX read line. It takes the place of the one
+    before, as a build's does: one written over it within a tick of the disk's clock would look like the same file."""
     height, at = int(8 * SP), f"{int(10 * SP)},{int(20 * SP)}"
     page = f"[1,99:0,0:39468956,52625274,0\n(1,{line}:{at}:{int(100 * SP)},{height},0\ng1,{line}:{at}\n)\n]\n"
     head = "SyncTeX Version:1\nInput:1:/copy/main.tex\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n"
-    (folder / "main.synctex.gz").write_bytes(gzip.compress(f"{head}{{1\n{page}}}1\nPostamble:\n".encode()))
+    written = folder / "new.synctex.gz"
+    written.write_bytes(gzip.compress(f"{head}{{1\n{page}}}1\nPostamble:\n".encode()))
+    written.replace(folder / "main.synctex.gz")
 
 
 def answered(pages: TracedPages, folder: Path, source: Sequence[str]) -> TracedPage | None:
