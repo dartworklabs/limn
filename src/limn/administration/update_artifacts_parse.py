@@ -5,8 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-
-from limn.platform.json_parse import is_object
+from typing import TypeGuard
 
 from .update_journal_parse import version_key
 
@@ -28,6 +27,12 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _invalid_constant(_text: str) -> object:
     """NaN and infinity are not JSON numbers."""
     raise ValueError("invalid JSON number")
+
+
+def is_object(value: object) -> TypeGuard[dict[str, object]]:
+    """Whether a decoded JSON value is an object. Its own copy of limn.platform.json_parse's: the runner that rolls
+    an update back holds this file and runs where Limn is not installed."""
+    return isinstance(value, dict)
 
 
 def metadata_object(raw: bytes) -> dict[str, object]:

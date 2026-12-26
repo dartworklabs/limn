@@ -47,13 +47,13 @@ from helpers import MINI_PDF, figure_map, map_bytes
 FIGMAP_PY = Path(figmap.__file__)
 MAP_GUIDE = Path(__file__).resolve().parents[4] / "skills" / "limn" / "references" / "figure-map.md"
 PURE_IMPORTS = {
-    "# string work only: which path a map may give",
     "__future__",
     "collections.abc",
     "dataclasses",
     "functools",
     "json",
     "limn.builds.source_parse",
+    "limn.platform.json_parse",
     "limn.platform.text",
     "limn.platform.values",
     "typing",
