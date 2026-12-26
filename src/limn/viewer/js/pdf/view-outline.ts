@@ -1,6 +1,7 @@
 // ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
 import { BAND, DOC, META, REDUCED_MOTION_QUERY, imeKey, isFigureKind, scrollMotion } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
+import { searchFold } from '../platform/text-fold.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
@@ -13,7 +14,8 @@ import { viewportPoint } from './rules-geometry.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
 import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
-// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
+// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top);
+// anchor the name of the place a PDF's item leads to, when it has one.
 type OutlineEntry = {
   title: string;
   page: number;
@@ -21,6 +23,7 @@ type OutlineEntry = {
   up: number;
   frac: number;
   x?: number | null;
+  anchor?: string;
   number?: string;
   pageLabel?: string;
 };
@@ -88,39 +91,63 @@ function outlineUnread() {
   box.className = 'outline-empty';
   box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
 }
-// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
-// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
-// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
+// A title as the outline compares titles: NFKC, one space for each run of them, lower case.
+function outlineTitleKey(text: string) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+// Whether the title of an entry says the number of its label itself, at its start ('2. Methods') or in what stands
+// before the heading's own words ('Appendix A. Proofs'): the row does not say it a second time.
+function outlineTitleNumbered(title: string, label: OutlineLabel) {
+  const own = outlineTitleKey(label.title),
+    bare = (word: string) => word.replace(/[.:)]+$/, ''),
+    number = bare(outlineTitleKey(label.number));
+  if (!number || title === own) return false;
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
+  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+}
+// The entries with their LaTeX numbers and printed page labels (/api/outline-labels). An entry that names its place
+// (anchor, hyperref's name of the heading) takes the label LaTeX wrote with that anchor: of several, the first unused
+// one with its title, else the first unused one. The printed page is not compared: a book's page 3 is not the PDF's
+// third. Any other entry takes the first label, after the last one matched, with the same normalised title - on the
+// entry's page where the label names a numeric page, and, once a top-level section's title matches, of the sectioning
+// level the entry's depth is. A number the title says already is left out (outlineTitleNumbered).
 function mergeOutlineLabels(entries: OutlineEntry[], labels: OutlineLabel[]) {
-  const normalize = (text: string) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
+  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
+  const keys = labels.map((label) => outlineTitleKey(label.title));
+  const depthGuard = labels.some((label, i) => label.level === 'section' && top.has(keys[i]));
+  const anchored = new Map<string, number[]>();
+  labels.forEach((label, i) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(i));
+  });
   let cursor = 0;
   return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched: OutlineLabel | null = null;
-    if (title)
+    const title = outlineTitleKey(entry.title),
+      there = (entry.anchor && anchored.get(entry.anchor)) || [];
+    let found = there.find((i) => keys[i] === title) ?? there[0] ?? -1;
+    if (found >= 0) {
+      there.splice(there.indexOf(found), 1);
+      cursor = Math.max(cursor, found + 1);
+    } else if (title)
       for (let i = cursor; i < labels.length; i++) {
         const label = labels[i];
-        if (normalize(label.title) !== title) continue;
+        if (keys[i] !== title) continue;
         if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
         if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
+        found = i;
         cursor = i + 1;
         break;
       }
+    const matched = found >= 0 ? labels[found] : null,
+      page = matched ? String(matched.page || '') : '';
     return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
+      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
+      // The label of a title the server could not read has its page as LaTeX wrote it.
+      pageLabel: /[\\{}]/.test(page) ? '' : page,
     });
   });
 }
@@ -136,6 +163,23 @@ function renderOutline() {
   outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
   $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
 }
+// The indices of the entries whose number and title have the query in them (all for ''), both as the finds compare text
+// (searchFold): a title is found however its letters are composed, and whichever quotes, dashes, widths and spaces it or
+// the query has. query is folded and trimmed. The folded titles are remembered for the entries they came from.
+let OUTLINE_FOLDED: { for: object[] | null; texts: string[] } = { for: null, texts: [] };
+function outlineFound(entries: OutlineEntry[], query: string) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows: number[] = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
 /** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
  * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
  * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
@@ -146,9 +190,7 @@ function renderOutline() {
  * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
  */
 function outlineList(box: HTMLElement, filterText: string) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
+  const query = searchFold(filterText || '').t.trim();
   if (!OUTLINE_ENTRIES.length) {
     // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
     box.className = 'outline-empty';
@@ -160,10 +202,7 @@ function outlineList(box: HTMLElement, filterText: string) {
         : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
     return;
   }
-  const rows: number[] = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
   const note = outlineCutNote(!!query);
   if (!rows.length) {
     box.className = 'outline-empty';
@@ -200,17 +239,11 @@ function outlineGroupName(entry: OutlineEntry) {
 let OUTLINE_GROUPED: { for: object[] | null; set: Set<number> } = { for: null, set: new Set() };
 function outlineGrouped(entries: OutlineEntry[]) {
   if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text: string) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase(); // as mergeOutlineLabels reads a title
   const under = new Map<string, number>(),
     several = new Set<string>(),
     set: Set<number> = new Set();
   entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
+    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
       up = typeof entry.up === 'number' ? entry.up : -1;
     if (!under.has(key)) under.set(key, up);
     else if (under.get(key) !== up) several.add(key);
@@ -219,7 +252,7 @@ function outlineGrouped(entries: OutlineEntry[]) {
     if (
       typeof entry.up === 'number' &&
       entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
+      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
     )
       set.add(index);
   });

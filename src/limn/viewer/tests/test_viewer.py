@@ -2696,6 +2696,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_only_attach_to_matching_pdf_entries(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[
@@ -2716,6 +2718,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_require_matching_section_depth_when_supported(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[{title:'Overview',page:1,depth:0},{title:'Overview',page:1,depth:1}];

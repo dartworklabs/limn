@@ -9623,6 +9623,40 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
+function searchFold(text) {
+  const plain = {
+      '\u2018': "'",
+      '\u2019': "'",
+      '\u201A': "'",
+      '\u201C': '"',
+      '\u201D': '"',
+      '\u201E': '"',
+    },
+    folded = [],
+    at = [];
+  text = String(text);
+  const cluster =
+    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
+  for (const match of text.matchAll(cluster)) {
+    const clusterText = /^\s+$/.test(match[0])
+      ? ' '
+      : match[0]
+          .normalize('NFKC')
+          .toLowerCase()
+          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .replace(/\s+/g, ' ');
+    for (let k = 0; k < clusterText.length; k++) {
+      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
+      folded.push(clusterText[k]);
+      at.push(match.index);
+    }
+  }
+  at.push(text.length);
+  return { t: folded.join(''), at };
+}
+
 function isFrac(box) {
   return (
     Array.isArray(box) &&
@@ -9789,36 +9823,53 @@ function outlineUnread() {
   box.className = 'outline-empty';
   box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
 }
+function outlineTitleKey(text) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+function outlineTitleNumbered(title, label) {
+  const own = outlineTitleKey(label.title),
+    bare = (word) => word.replace(/[.:)]+$/, ''),
+    number = bare(outlineTitleKey(label.number));
+  if (!number || title === own) return false;
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
+  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+}
 function mergeOutlineLabels(entries, labels) {
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
+  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
+  const keys = labels.map((label) => outlineTitleKey(label.title));
+  const depthGuard = labels.some((label, i) => label.level === 'section' && top.has(keys[i]));
+  const anchored = new Map();
+  labels.forEach((label, i) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(i));
+  });
   let cursor = 0;
   return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched = null;
-    if (title)
+    const title = outlineTitleKey(entry.title),
+      there = (entry.anchor && anchored.get(entry.anchor)) || [];
+    let found = there.find((i) => keys[i] === title) ?? there[0] ?? -1;
+    if (found >= 0) {
+      there.splice(there.indexOf(found), 1);
+      cursor = Math.max(cursor, found + 1);
+    } else if (title)
       for (let i = cursor; i < labels.length; i++) {
         const label = labels[i];
-        if (normalize(label.title) !== title) continue;
+        if (keys[i] !== title) continue;
         if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
         if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
+        found = i;
         cursor = i + 1;
         break;
       }
+    const matched = found >= 0 ? labels[found] : null,
+      page = matched ? String(matched.page || '') : '';
     return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
+      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
+      pageLabel: /[\\{}]/.test(page) ? '' : page,
     });
   });
 }
@@ -9831,10 +9882,22 @@ function renderOutline() {
   outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
   $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
 }
+let OUTLINE_FOLDED = { for: null, texts: [] };
+function outlineFound(entries, query) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
 function outlineList(box, filterText) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
+  const query = searchFold(filterText || '').t.trim();
   if (!OUTLINE_ENTRIES.length) {
     box.className = 'outline-empty';
     const note = outlineCutNote(false);
@@ -9845,10 +9908,7 @@ function outlineList(box, filterText) {
         : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
     return;
   }
-  const rows = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
   const note = outlineCutNote(!!query);
   if (!rows.length) {
     box.className = 'outline-empty';
@@ -9879,17 +9939,11 @@ function outlineGroupName(entry) {
 let OUTLINE_GROUPED = { for: null, set: new Set() };
 function outlineGrouped(entries) {
   if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
   const under = new Map(),
     several = new Set(),
     set = new Set();
   entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
+    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
       up = typeof entry.up === 'number' ? entry.up : -1;
     if (!under.has(key)) under.set(key, up);
     else if (under.get(key) !== up) several.add(key);
@@ -9898,7 +9952,7 @@ function outlineGrouped(entries) {
     if (
       typeof entry.up === 'number' &&
       entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
+      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
     )
       set.add(index);
   });
@@ -10397,40 +10451,6 @@ function setOutlineSelected(value) {
   return value;
 }
 
-function searchFold(text) {
-  const plain = {
-      '\u2018': "'",
-      '\u2019': "'",
-      '\u201A': "'",
-      '\u201C': '"',
-      '\u201D': '"',
-      '\u201E': '"',
-    },
-    folded = [],
-    at = [];
-  text = String(text);
-  const cluster =
-    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
-  for (const match of text.matchAll(cluster)) {
-    const clusterText = /^\s+$/.test(match[0])
-      ? ' '
-      : match[0]
-          .normalize('NFKC')
-          .toLowerCase()
-          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
-          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
-          .replace(/[\u2010-\u2015\u2212]/g, '-')
-          .replace(/\s+/g, ' ');
-    for (let k = 0; k < clusterText.length; k++) {
-      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
-      folded.push(clusterText[k]);
-      at.push(match.index);
-    }
-  }
-  at.push(text.length);
-  return { t: folded.join(''), at };
-}
-
 
 function searchLines(items) {
   const rows = [];
@@ -10461,9 +10481,17 @@ function searchLines(items) {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines = [];
-  rows.forEach((rowItems) => {
+  rows.forEach((written) => {
+    const rowItems = searchReading(written);
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
+    const inkBefore = (place, index) =>
+      rowItems
+        .slice(index)
+        .reduce(
+          (nearest, { it, x, w }) => (it.str.trim() && x + w <= place ? Math.max(nearest, x + w) : nearest),
+          rowItems[index].x + rowItems[index].w,
+        );
     let raw = '',
       parts = [],
       pieceBox = null;
@@ -10487,7 +10515,7 @@ function searchLines(items) {
       parts = [];
       pieceBox = null;
     };
-    rowItems.forEach((rowItem) => {
+    rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
         if (
           numbers.has(rowItem) ||
@@ -10496,7 +10524,8 @@ function searchLines(items) {
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
             (rowItem.x - pieceBox.x1 > pieceBox.size ||
-              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
+              pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
+                (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -10523,14 +10552,47 @@ function searchLines(items) {
       }
     });
     end(rowItems.some((rowItem) => numbers.has(rowItem)));
-    if (mine.filter((linePiece) => !linePiece.margin).length > 1)
+    const text = mine.filter((linePiece) => !linePiece.margin);
+    if (text.length > 1)
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
+    if (text.length === 2 && SEARCH_MARK.test(text[0].t.trim())) text[1].hang = true;
     lines.push(...mine);
   });
   return lines;
 }
+function searchReading(row) {
+  const isRight = (rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
+    inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    right = inked.filter(isRight),
+    letters = (of) => of.reduce((sum, rowItem) => sum + rowItem.it.str.trim().length, 0);
+  if (right.length < 2 || !row.every((rowItem) => rowItem.ok && rowItem.ang === row[0].ang)) return row;
+  if (letters(right) * 2 <= letters(inked)) return row;
+  const onwards = right.filter((rowItem, index) => index > 0 && rowItem.x > right[index - 1].x).length;
+  if (onwards * 2 <= right.length - 1) return row;
+  const read = [];
+  let run = [];
+  for (const rowItem of row.filter((one) => one.it.str).sort((one, other) => other.x - one.x)) {
+    if (rowItem.it.str.trim() && !isRight(rowItem)) {
+      run.push(rowItem);
+      continue;
+    }
+    if (!isRight(rowItem) && run.length) {
+      run.push(rowItem);
+      continue;
+    }
+    read.push(...searchTurned(run), rowItem);
+    run = [];
+  }
+  return [...read, ...searchTurned(run)];
+}
+function searchTurned(run) {
+  let end = run.length;
+  while (end > 0 && !run[end - 1].it.str.trim()) end--;
+  return [...run.slice(0, end).reverse(), ...run.slice(end)];
+}
+const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.:]?)$/u;
 const SLANT_MAX = 0.5;
 function searchHeight(matrix) {
   const runScale = Math.hypot(matrix[0], matrix[1]);
@@ -10752,12 +10814,53 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+function searchRagged(lines, index) {
+  const line = lines[index - 1],
+    next = lines[index],
+    { box } = line,
+    nextBox = next.box;
+  if (!box || !nextBox || box.x1 - box.x0 <= SEARCH_RAGGED.WIDTH * box.size) return false;
+  const pitch = (box.y - nextBox.y) / box.size,
+    turn = SEARCH_RAGGED.TURN * box.size,
+    text = next.t.trim();
+  if (pitch < 0.99 || pitch > SEARCH_PITCH.MOST || Math.abs(nextBox.x0 - box.x0) > turn) return false;
+  if (/[.:;!?\u3002\u2026]['")\]]*$/.test(line.t.trimEnd())) return false;
+  if (/^(?:[^\p{L}\p{N}\s('"[{<]|\(?[\p{L}\p{N}]{1,3}[.)]\s|\d+[-.)]?\s|\[\d)/u.test(text)) return false;
+  const alike = (other) =>
+      other.plain && !!other.box && other.box.ang === box.ang && Math.abs(other.box.size - box.size) <= 0.1,
+    peers = lines.flatMap((other) =>
+      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn ? [other.box] : [],
+    ),
+    edge = peers.reduce((most, other) => Math.max(most, other.x1), -Infinity),
+    word = Math.min(
+      ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
+      SEARCH_RAGGED.WIDTH * box.size,
+    );
+  if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
+  if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
+  let pairs = 0,
+    right = -Infinity;
+  for (let k = 1; k < lines.length; k++) {
+    const above = lines[k - 1].box,
+      below = lines[k].box;
+    if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
+    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
+      continue;
+    pairs++;
+    right = Math.max(right, above.x1, below.x1);
+  }
+  if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
+  return pairs >= SEARCH_RAGGED.PAIRS;
+}
 function searchJoin(
   line,
   next,
   lineEdges,
   nextEdges,
   wide = [],
+  ragged = () => false,
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -10766,8 +10869,9 @@ function searchJoin(
     !nextBox ||
     !lineEdges ||
     !nextEdges ||
-    !line.plain ||
+    !(line.plain || line.hang) ||
     !next.plain ||
+    (line.hang && Math.abs(lineBox.x0 - nextBox.x0) > SEARCH_EDGE_POINTS) ||
     lineBox.ang !== nextBox.ang ||
     Math.abs(lineBox.size - nextBox.size) > 0.1
   )
@@ -10781,6 +10885,7 @@ function searchJoin(
     starts = (x, edges, size) =>
       x - edges.l <= SEARCH_EDGE_POINTS ||
       (x - edges.l >= 0.9 * size - rounding && x - edges.l <= 2.5 * size + rounding);
+  let joins;
   if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
     const reaches = wide.some(
       (column) =>
@@ -10788,19 +10893,27 @@ function searchJoin(
         Math.abs(column.right - lineBox.x1) <= SEARCH_EDGE_POINTS &&
         nextBox.x1 - column.right <= SEARCH_EDGE_POINTS,
     );
-    if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
-  } else if (
-    pitch < lineBox.size - rounding ||
-    lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
-    !starts(lineBox.x0, lineEdges, lineBox.size) ||
-    !starts(nextBox.x0, nextEdges, nextBox.size)
-  )
-    return SEARCH_BREAK.HARD;
+    joins = reaches && Math.abs(nextBox.x0 - lineBox.x0) <= 2.5 * lineBox.size + rounding;
+  } else
+    joins =
+      pitch >= lineBox.size - rounding &&
+      lineEdges.r - lineBox.x1 <= SEARCH_EDGE_POINTS &&
+      (line.hang || (starts(lineBox.x0, lineEdges, lineBox.size) && starts(nextBox.x0, nextEdges, nextBox.size)));
+  if (!joins && !ragged()) return SEARCH_BREAK.HARD;
   if (/[-\u2010\u00AD]/.test(line.end)) return SEARCH_BREAK.HYPH;
   const lastCharacter = line.t.trimEnd().slice(-1),
     firstCharacter = next.t.trimStart().charAt(0);
   if (lastCharacter === '-') return SEARCH_BREAK.DASH;
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
+}
+function searchSpaced(text) {
+  const letters = text.split(' ');
+  if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
+    return letters.join(SEARCH_BREAK.CJK);
+  return text.replace(
+    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
+    (_run, head, word) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
+  );
 }
 function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
@@ -10813,16 +10926,39 @@ function searchFlow(lines) {
   let flow = '';
   order.forEach((index, place) => {
     const line = lines[index],
-      body = line.t.trim();
+      body = searchSpaced(line.t.trim());
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide)
+          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
   });
   return { t: flow, rows, order };
+}
+const SEARCH_ACCENTS = new Map([
+  ['\u0300', '`'],
+  ['\u0301', ' ?\u0301'],
+  ['\u0302', '[\\^\u02C6]'],
+  ['\u0303', '(?: ?\u0303|~)'],
+  ['\u0304', ' ?\u0304'],
+  ['\u0306', ' ?\u0306'],
+  ['\u0307', ' ?\u0307'],
+  ['\u0308', ' ?\u0308'],
+  ['\u030A', ' ?\u030A'],
+  ['\u030B', ' ?\u030B'],
+  ['\u030C', '\u02C7'],
+  ['\u0327', ' ?\u0327'],
+  ['\u0328', ' ?\u0328'],
+]);
+function searchCharacter(character) {
+  if (/[\\^$.*+?()[\]{}|]/.test(character)) return '\\' + character;
+  const [letter, mark, more] = character.normalize('NFD'),
+    accent = SEARCH_ACCENTS.get(mark);
+  if (!accent || more) return character;
+  if (/[\u0327\u0328]/.test(mark)) return `(?:${character}|${letter}${accent})`;
+  return `(?:${character}|${accent}${letter === 'i' ? '[i\u0131]' : letter === 'j' ? '[j\u0237]' : letter})`;
 }
 function searchPattern(query) {
   const characters = [...query];
@@ -10833,7 +10969,7 @@ function searchPattern(query) {
       source += '[ \\n\\u0002]';
       return;
     }
-    source += /[\\^$.*+?()[\]{}|]/.test(character) ? '\\' + character : character;
+    source += searchCharacter(character);
     if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
   });
   return new RegExp(source, 'gu');
@@ -16395,6 +16531,7 @@ async function loadOutline(doc, gen) {
           up: -1,
           frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
+          anchor: typeof item.dest === 'string' ? item.dest : '',
         };
       } catch (error) {
         return null;
