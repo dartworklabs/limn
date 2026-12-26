@@ -390,8 +390,8 @@ STUB
     out=$(PATH="$T/busybox:$PATH" ends_in 20 "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
     rc=$?
     chk "add works with a flock that knows no -w" "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && ! grep -q 'lock' <<< \"\${out//lock-t/}\""
-    (flock 8; sleep 1; : > "$T/lock-freed") 8> "$T/config/.lock" &
-    sleep 0.3
+    (flock 8; : > "$T/lock-held"; sleep 1; : > "$T/lock-freed") 8> "$T/config/.lock" &
+    for _ in {1..200}; do [[ -e "$T/lock-held" ]] && break; sleep 0.1; done
     PATH="$T/busybox:$PATH" ends_in 20 "$PV" remove lock-t > /dev/null 2>&1
     rc=$?
     chk "...and waits there for the command that holds the lock" "[[ $rc -eq 0 && -e '$T/lock-freed' && ! -e '$T/src/lock-t.env' ]]"

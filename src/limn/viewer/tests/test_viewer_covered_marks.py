@@ -23,7 +23,7 @@ brought in where the sideways scroll puts it, clear of what covers those columns
 
 from helpers import add_pin
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle, touch_line
+from helpers_browser import BrowserBase, settle, touch_line, until
 
 TABLET = {"viewport": {"width": 768, "height": 1024}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -73,6 +73,7 @@ REACHABLE = """() => {const L = document.querySelector('#left'), v = L.getBoundi
     const lo = Math.max(r.bottom + L.scrollTop - floor, 0), hi = Math.min(r.top + L.scrollTop - top, max);
     return lo <= hi + 0.5;});}"""
 # Whether the description box is showing.
+TIP_SEEN = "async () => (await (%s)())?.tip" % SEEN
 TIP_UP = "!document.querySelector('#tip').hidden"
 PHONE_390 = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 3}
 
@@ -179,9 +180,9 @@ class CoveredMarks(BrowserBase):
 
     def test_the_pass_stays_cheap_with_three_hundred_badges(self):
         """300 badges on two pages, about half of them on screen around the open tablet sheet: a pass, run as a scroll
-        runs it, takes at most 4 ms in the median of 40 (a hit test per badge took 15 ms in Chromium, the box comparison
-        0.2). The badges are copies of one real pin's mark spread over the pages - the pass reads only their boxes - so
-        the fixture does not save 300 pins."""
+        runs it, takes at most a fifth of the time that a hit test for each badge takes after the same scroll, on this
+        machine at this moment, in the medians of 40 of each run in turn. The badges are copies of one real pin's mark
+        spread over the pages - the pass reads only their boxes - so the fixture does not save 300 pins."""
         self.pins((0.5,))
         page = self.open(1, **TABLET)
         page.tap("#btn-side")
@@ -192,16 +193,19 @@ class CoveredMarks(BrowserBase):
               for (let i = 0; i < 299; i++) {const c = m.cloneNode(true); c.style.left = (5 + rnd() * 75) + '%';
                 c.style.top = (2 + rnd() * 93) + '%'; c.querySelector('button').dataset.id = String(1000 + i);
                 pages[i % 2].append(c);}
-              const L = document.querySelector('#left'), runs = [];
-              for (let k = 0; k < 40; k++) {L.scrollTop += k % 2 ? -7 : 7; const t = performance.now(); markCoverSkip();
-                runs.push(performance.now() - t);}
+              const L = document.querySelector('#left'), runs = [], hits = [];
+              const hitEach = () => {for (const b of document.querySelectorAll('.mark button.mark-jump')) {
+                const r = b.getBoundingClientRect(); document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);}};
+              for (let k = 0; k < 80; k++) {L.scrollTop += k % 4 > 1 ? -7 : 7; const t = performance.now();
+                k % 2 ? hitEach() : markCoverSkip(); (k % 2 ? hits : runs).push(performance.now() - t);}
+              const median = list => list.sort((a, b) => a - b)[20];
               const on = [...document.querySelectorAll('.mark button.mark-jump')].filter(b => {const r = b.getBoundingClientRect();
                 return r.top >= 0 && r.bottom <= innerHeight;}).length;
-              return {n: document.querySelectorAll('.mark button.mark-jump').length, on, median: runs.sort((a, b) => a - b)[20]};}"""
+              return {n: document.querySelectorAll('.mark button.mark-jump').length, on, median: median(runs), hits: median(hits)};}"""
         )
         self.assertEqual(took["n"], 300)
         self.assertGreaterEqual(took["on"], 100, took)
-        self.assertLessEqual(took["median"], 4.0, took)
+        self.assertLessEqual(took["median"], took["hits"] / 5, took)
 
 
 class SixtyBadges(BrowserBase):
@@ -384,7 +388,7 @@ class CoveredMarksSeen(SixtyBadges):
                 below = self.walk_to(
                     page, lambda m: m["id"] > self.ids[29]
                 )  # page 2's first: out of view below the sheet
-                page.wait_for_timeout(450)  # the description's 300 ms
+                until(page, TIP_SEEN)  # after its 300 ms
                 s = page.evaluate(SEEN)
                 self.assertEqual(s["id"], below["id"])
                 self.assertTrue(s["seen"] and s["tip"], s)
@@ -518,8 +522,7 @@ class CoveredMarksSeen(SixtyBadges):
         settle(page)
         self.from_start(page)
         s = self.walk_to(page, lambda m: m["id"] > self.ids[29])  # page 2's first, the pages scrolled down to it
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(SEEN)["tip"])
+        until(page, TIP_SEEN)
         sheet = page.evaluate("document.querySelector('#right').getBoundingClientRect().top")
         page.evaluate("d => {document.querySelector('#left').scrollTop -= d}", sheet + 60 - s["y"])
         settle(page)
@@ -574,8 +577,7 @@ class CoveredMarksSeen(SixtyBadges):
         settle(page)
         self.from_start(page)
         s = self.walk_to(page, lambda m: m["y"] > 200)
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(SEEN)["tip"])
+        until(page, TIP_SEEN)
         page.evaluate("setSheetFraction(1)")
         settle(page)
         page.wait_for_timeout(450)
@@ -592,8 +594,7 @@ class CoveredMarksSeen(SixtyBadges):
         bid = self.ids[5]  # page 1, the right column
         box = page.locator('.mark button.mark-jump[data-id="%d"]' % bid).bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(TIP_UP))
+        page.wait_for_function(TIP_UP)
         page.evaluate("setSide(true)")
         settle(page)
         self.assertEqual(

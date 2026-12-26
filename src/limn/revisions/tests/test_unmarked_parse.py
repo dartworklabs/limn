@@ -129,4 +129,4 @@ class UnmarkedText(unittest.TestCase):
             with self.subTest(piece=piece):
                 start = time.process_time()
                 unmarked_text(("\\DIFaddbegin " + piece * 60000 + " \\DIFaddend").encode(), [b"code"])
-                self.assertLess(time.process_time() - start, 10)
+                self.assertLess(time.process_time() - start, cpu_budget(10))

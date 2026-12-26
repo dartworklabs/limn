@@ -64,9 +64,14 @@ def process_groups_of(folder: Path) -> set[int]:
     return groups - {os.getpgid(0)}
 
 
-# A server at work, and one that is still starting: its summary, the last step before it listens, takes long.
+# A server at work, and one that is still starting: its summary, the last step before it listens, takes long. It does so in
+# short steps, as a server at work looks up twice a second: a signal to a process that stands still may wake any of its
+# threads, and Python answers it only once the main thread has ended the call it is in.
 SERVING = "from limn.server import main; main()"
-STARTING = "import time; from limn import server; server.report = lambda *_: time.sleep(30); server.main()"
+STARTING = (
+    "import time; from limn import server; "
+    "server.report = lambda *_: [time.sleep(0.05) for _ in range(600)]; server.main()"
+)
 
 
 @contextlib.contextmanager

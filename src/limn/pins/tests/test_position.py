@@ -667,7 +667,7 @@ class DiffFollow(unittest.TestCase):
         prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
         started = time.process_time()
         self.assertEqual(followed_lines.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
-        self.assertLess(time.process_time() - started, 2.0)
+        self.assertLess(time.process_time() - started, cpu_budget(2.0))
 
     def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
         """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
@@ -1536,7 +1536,7 @@ class DiffFollow(unittest.TestCase):
         diff = line_diff.line_diff(prev, now)
         started = time.process_time()
         self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, n, diff))
-        self.assertLess(time.process_time() - started, 0.2)
+        self.assertLess(time.process_time() - started, cpu_budget(0.2))
 
     def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
         """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
@@ -1549,7 +1549,7 @@ class DiffFollow(unittest.TestCase):
         diff = line_diff.line_diff(prev, now)
         started = time.process_time()
         self.assertIsNone(followed_lines.follow_by_diff(prev, now, n + 1, 2 * n, diff))
-        self.assertLess(time.process_time() - started, 0.5)
+        self.assertLess(time.process_time() - started, cpu_budget(0.5))
 
 
 def weigh(text, lines):
@@ -2113,7 +2113,7 @@ class SuggestionApplied(unittest.TestCase):
         started = time.process_time()
         new = self.after(now, "x\n" * 7_000 + "x x")
         self.assertEqual(new[2], "lost")
-        self.assertLess(time.process_time() - started, 5)
+        self.assertLess(time.process_time() - started, cpu_budget(5))
 
     def test_a_text_of_one_word_is_followed_too(self):
         """A suggested line of one word that no line of the version before was is the pin's, however little it says."""

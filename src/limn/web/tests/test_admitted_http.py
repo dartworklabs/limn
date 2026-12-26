@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from limn.pins.location.service import PinLocationService
 from limn.runtime.activity import RequestActivity
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.startup import StartupRefused
-from limn.web import handler as web_handler
+from limn.web import handler as web_handler, pace
 from limn.web.app import RouteRegistry
 from limn.web.handler import Server
 from limn.web.reply import FileBody, Reply, json_reply
@@ -511,6 +512,28 @@ def patient_for(monkeypatch, seconds, rate):
     monkeypatch.setattr(composition, "Handler", Patience)
 
 
+def held_clock(monkeypatch):
+    """Let the server's time limits run on a clock that only the test moves: a call moves it on by so many seconds."""
+    now, looks, seen = [1000.0], [], [0]
+
+    def monotonic():
+        """The test's time; the server looks at it before each time it waits for the client."""
+        looks.append(now[0])
+        return now[0]
+
+    monkeypatch.setattr(pace, "time", SimpleNamespace(monotonic=monotonic))
+
+    def pass_seconds(seconds):
+        """So many seconds go by while the server, which has taken what was sent before, waits for more."""
+        until = time.monotonic() + 10
+        while len(looks) == seen[0] and time.monotonic() < until:
+            time.sleep(0.002)
+        seen[0] = len(looks)
+        now[0] += seconds
+
+    return pass_seconds
+
+
 @pytest.mark.parametrize("part", ["request line", "headers", "body"])
 def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
     """A client that sends a byte before each wait of the socket runs out does not keep its connection for as long as
@@ -536,23 +559,27 @@ def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
 def test_the_wait_for_the_next_request_does_not_count_against_it(http_app, monkeypatch):
     """A kept connection may be idle for the socket's time limit; the request that then begins has a limit of its own,
     although both together last longer than one."""
-    patient_for(monkeypatch, 5, 1 << 16)
+    patient_for(monkeypatch, 300, 1 << 16)
+    pass_seconds = held_clock(monkeypatch)
     asked = req("GET", "/api/version", headers=ALICE)
     listener = composition.listen(http_app.web)
     assert not isinstance(listener, StartupRefused)
     address = listener.server_address[:2]
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         assert response(client, asked)[0] == 200
-        time.sleep(2.8)
+        pass_seconds(200)
         client.sendall(asked[:20])
-        time.sleep(2.8)
-        assert response(client, asked[20:])[0] == 200
+        pass_seconds(200)
+        client.sendall(asked[20:30])
+        pass_seconds(0)
+        assert response(client, asked[30:])[0] == 200
     assert not run.errors
 
 
 def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
     """A body has the time the slowest rate served gives its size, beyond the socket's time limit."""
-    patient_for(monkeypatch, 2, 20)
+    patient_for(monkeypatch, 60, 1)
+    pass_seconds = held_clock(monkeypatch)
     whole = req("GET", "/api/version", b" " * 80, ALICE)
     listener = composition.listen(http_app.web)
     assert not isinstance(listener, StartupRefused)
@@ -560,7 +587,7 @@ def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         client.sendall(whole[:-80])
         for i in range(0, 80, 8):
-            time.sleep(0.3)
+            pass_seconds(10)
             client.sendall(whole[-80:][i : i + 8])
         assert response(client, b"")[0] == 200
     assert not run.errors

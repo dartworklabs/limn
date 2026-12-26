@@ -106,6 +106,7 @@ from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
 from helpers_odd_names import odd_names
 from helpers_process import process_gone
+from helpers_time import longer_limits
 
 BUILD_PYS = tuple(
     Path(module.__file__)
@@ -385,13 +386,18 @@ class CompileTimeout(unittest.TestCase):
         """TeX names the line it is at, and writes the errors it still held, when it is interrupted and not when it is
         killed: the interrupt comes first, and what the command says to it is in the output, above the limit's line."""
         code = (
-            "import time\nprint('started', flush=True)\ntry:\n    time.sleep(60)\n"
+            "import time\ntry:\n    print('started', flush=True)\n    time.sleep(600)\n"
             "except KeyboardInterrupt:\n    print('stood at line 11')\n"
         )
-        rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), 1)
-        self.assertEqual((rc, timed_out), (None, True))
+        for limit in longer_limits(1):
+            # Its answer is waited for as long as a machine that stands still needs; the answer ends the wait.
+            with mock.patch("limn.platform.process.INTERRUPT_S", 30):
+                rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), limit)
+            self.assertEqual((rc, timed_out), (None, True))
+            if out.startswith("started\n"):
+                break
         self.assertEqual(out.splitlines()[:2], ["started", "stood at line 11"])
-        self.assertIn("시간 초과 1초", out.splitlines()[-1])
+        self.assertIn("시간 초과 %d초" % limit, out.splitlines()[-1])
 
     def test_a_command_that_does_not_heed_the_interrupt_is_killed(self):
         """The interrupt is a courtesy: whatever ignores it ends soon after its time all the same."""

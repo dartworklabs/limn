@@ -33,6 +33,7 @@ from limn.pins.location import (
 from limn.pins.location.tex_blocks import find_level
 
 from helpers import TEX, Base, ps
+from helpers_cpu import cpu_budget
 
 PURE_MODULES = (
     tex_lines,
@@ -1027,7 +1028,7 @@ class Ladder(Base):
         long = "\\verb" * 20_000 + "\\end{document}"
         started = time.process_time()
         tex_blocks.end_document_at(long)
-        self.assertLess(time.process_time() - started, 1.0)
+        self.assertLess(time.process_time() - started, cpu_budget(1.0))
 
     def test_an_item_is_the_default_and_its_list_one_rung_up(self):
         """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate

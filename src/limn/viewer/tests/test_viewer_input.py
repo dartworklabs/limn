@@ -5657,9 +5657,9 @@ class BarAndSheets(ViewerBase):
         self.assertEqual(self.rebuilds, ["async=1&doc=main", "async=1&force=1&doc=main"])
         self.fake_build = {"state": "ok", "seq": page.evaluate("BUILD.lastSeq"), "unchanged": True}
         page.tap("#status .st-more")
+        shown = time.monotonic()  # before it is shown: a test held up after that would see less than the page gave
         page.tap("#status-list [data-act=rebuild]")
         page.wait_for_function(message + "==='변경 없음'")
-        shown = time.monotonic()
         page.wait_for_function(message + "==='원고가 PDF보다 새롭습니다'", timeout=10000)
         self.assertGreaterEqual(time.monotonic() - shown, 5.5)
 

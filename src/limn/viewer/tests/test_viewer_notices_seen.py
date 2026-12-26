@@ -442,8 +442,8 @@ class SeenFlows(BrowserBase):
         self.assertTrue(self.line_has(hover, "선택 취소됨"))
         self.assertTrue(self.line_has(listed, "선택 취소됨"))
         gone = "!LINE.some(n=>n.title==='선택 취소됨')"
+        t0 = time.monotonic()  # before the release: a test held up after it would see less than the page gave
         hover.mouse.move(700, 500)
-        t0 = time.monotonic()
         listed.keyboard.press("Escape")
         t1 = time.monotonic()
         self.gone_within(hover, gone, t0, 9.0)
