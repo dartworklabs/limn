@@ -219,6 +219,12 @@ class BuildQueries:
 
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
     compute_entry_marks: EntryMarkComputation = no_entry_marks
+    # What a list of pins did not wait for, measured over the same cache of marks.
+    backlog: artifacts.MarkBacklog = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Give the run's cache of marks its one backlog."""
+        object.__setattr__(self, "backlog", artifacts.MarkBacklog(self.marks))
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -386,7 +392,7 @@ class BuildQueries:
         found = fmap.page(page) if isinstance(fmap, FigureMap) else None
         return found is not None and found.root().id == element
 
-    def boxes(self, doc: Doc, dpi: int) -> MarkBoxes | None:
+    def boxes(self, doc: Doc, dpi: int, by: float | None = None) -> MarkBoxes | None:
         """Where a line range of document doc prints on the build it has on screen, or None when nothing could print.
 
         None for a document whose pages no LaTeX build printed from the lines its pins point at - a figure document
@@ -406,6 +412,9 @@ class BuildQueries:
         lines its numbers belong to, and half a range's boxes passed off as the range's would cover text the pin does
         not hold. A pick falls back to the build's numbers there; a stored pin does not, and such a build is replaced
         by the next rebuild (docs/adr/0049-pin-marks-follow-the-range.md).
+
+        by is the time.monotonic() after which a range the cache does not hold is left to the backlog and answered
+        without pieces (artifacts.MarkBacklog.answer); None waits for every range.
         """
         if not doc.builds_from_source:
             return None
@@ -414,11 +423,11 @@ class BuildQueries:
         if not sizes:
             return None
         pdf = artifacts.cur_pdf(doc, pages)
-        cache, compute = self.marks(), self.compute_marks
+        known, compute = self.backlog, self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
-        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi)
+        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi, by)
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
             """The file as it is today and the computation bound to that file's two line lists, read once for this
@@ -466,17 +475,17 @@ class BuildQueries:
             if found is None:
                 return ()
             key = (str(doc.dir), pages.name, file, dpi, found[0], found[1])
-            return cache.answer(key, lambda: pieces(lo, hi))
+            return known.answer(key, lambda: pieces(lo, hi), by)
 
         return answer
 
     def _entry_boxes(
-        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int
+        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int, by: float | None
     ) -> MarkBoxes:
         """boxes for the entries of a .bib: where the entry that starts on line lo prints on the build of page folder
         pages. The bibliography is read on the first range asked for, a .bib once, and an answer is kept under the
         entry's key: the build is what it is computed from, and the file as it is today only says which key."""
-        cache, compute = self.marks(), self.compute_entry_marks
+        known, compute = self.backlog, self.compute_entry_marks
         askers: list[EntryMarks | None] = []
         read: dict[str, Sequence[str] | None] = {}
 
@@ -496,7 +505,7 @@ class BuildQueries:
             if found is None:
                 return ()
             entry, pieces = found
-            return cache.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces)
+            return known.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces, by)
 
         return answer
 

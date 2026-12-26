@@ -330,6 +330,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         verdict_keys=lambda doc: documents_subsystem.verdict_keys(doc),
         refresh_watched=lambda key: sync.service.refresh_watched(key),
         document_boxes=builds.boxes,
+        mark_rounds=builds.mark_rounds,
     )
     collaboration = assemble_collaboration(
         state=lambda: settings().state,

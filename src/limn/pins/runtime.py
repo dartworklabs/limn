@@ -255,7 +255,7 @@ class PinCommands:
     # Where a line range of one document prints on the build it has on screen (limn.pins.needs.DocumentBoxes), the
     # build owner's answer the composition root wires behind its own cache; by default no document answers any, so a
     # run assembled without it lists the pins it always listed.
-    document_boxes: DocumentBoxes = lambda doc: None
+    document_boxes: DocumentBoxes = lambda doc, by: None
     # The existing LaTeX line parser bound for the translation pair reader (limn.pins.application.latex_parser), which
     # reads a document's files in reading order (limn.pins.pairing.reading_service).
     latex_parser: LatexParser = field(kw_only=True)
@@ -352,11 +352,12 @@ class PinCommands:
         doc = self.doc_by_key(key)
         return None if doc is None else self.build_view.elements(doc)
 
-    def line_boxes(self, key: str) -> BoxesFor | None:
+    def line_boxes(self, key: str, by: float | None = None) -> BoxesFor | None:
         """Query where a document's line ranges print without exposing a PDF or a page folder to pin services; None
-        for a document this instance no longer serves, as for one nothing could print a mark for."""
+        for a document this instance no longer serves, as for one nothing could print a mark for. by is the
+        time.monotonic() after which nothing more is measured for this answer (limn.pins.needs.DocumentBoxes)."""
         doc = self.doc_by_key(key)
-        return None if doc is None else self.document_boxes(doc)
+        return None if doc is None else self.document_boxes(doc, by)
 
     def refresh_pins_md(self) -> None:
         """Refresh derived markdown after publication without resynchronizing pins. The pins are read as a writer

@@ -624,10 +624,103 @@ class RangeBoxCache:
                 del self._running[key]
             done.set()
 
+    def known(self, key: MarkKey) -> MarkPieces | None:
+        """The pieces kept for key, () for a range that prints nowhere, or None when it was not measured yet. Never
+        waits for a computation."""
+        with self._lock:
+            return self._entries.get(key)
+
     def held(self) -> int:
         """How many answers the cache holds now: at most MARK_CACHE_MAX."""
         with self._lock:
             return len(self._entries)
+
+
+# Ranges measured at the same time beside the requests. Each runs up to four processes for its lines, and the whole
+# server never runs more than eight (limn.pins.location.source.SYNCTEX_PROCESSES), so a drag still finds a free place.
+BACKLOG_WORKERS = 3
+
+
+@dataclass
+class MarkBacklog:
+    """The marks a list of pins did not wait for: measured beside the requests, and announced when they are all there.
+
+    Where the lines of one pin print costs a `synctex view` process per line, and after a build or a start the run
+    knows none of them. In a book with a thousand pins that is more than any browser waits for one answer. So a list
+    gives the measuring a deadline: what is not known by then is left out of that answer and measured here, and when
+    nothing is left to measure the round counts up. The count is part of the token the viewers poll
+    (limn.pins.application.change_token), so each of them reads the list once more and finds every mark in the cache.
+
+    Request threads share it. What waits is under the lock; the measuring runs outside it, on at most BACKLOG_WORKERS
+    daemon threads that end when nothing waits. A document's ranges on a build that is no longer the one asked about
+    are dropped: nobody will ask for them again."""
+
+    cache: Callable[[], RangeBoxCache]
+    _waiting: dict[MarkKey, Callable[[], MarkPieces]] = field(default_factory=dict)
+    _builds: dict[str, str] = field(default_factory=dict)
+    _workers: int = 0
+    _news: bool = False
+    _rounds: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def answer(self, key: MarkKey, compute: Callable[[], MarkPieces], by: float | None) -> MarkPieces:
+        """The pieces of the range key names, or none when they are not known and there is no time to measure them.
+
+        by is the time.monotonic() after which nothing more is measured for this answer; None measures whatever it
+        takes, as an answer about one range does. A range left out here is measured by the backlog. While the backlog
+        is at work a list measures nothing itself: it would only take the processes from the ones ahead of it."""
+        if by is None:
+            return self.cache().answer(key, compute)
+        known = self.cache().known(key)
+        if known is not None:
+            return known
+        if not self._workers and time.monotonic() < by:
+            return self.cache().answer(key, compute)
+        self._leave(key, compute)
+        return ()
+
+    def rounds(self) -> int:
+        """How many times the backlog ran empty after it had measured something: 0 while every list was answered
+        whole, and one more each time the marks a list went without are all known."""
+        with self._lock:
+            return self._rounds
+
+    def _leave(self, key: MarkKey, compute: Callable[[], MarkPieces]) -> None:
+        """Put one range at the end of what waits, unless it waits already, and see that there are threads for it."""
+        folder, build = key[0], key[1]
+        with self._lock:
+            if self._builds.get(folder) != build:
+                self._builds[folder] = build
+                old = [other for other in self._waiting if other[0] == folder and other[1] != build]
+                for other in old:
+                    del self._waiting[other]
+                self._news = self._news or bool(old)
+            self._waiting.setdefault(key, compute)
+            if self._workers >= min(BACKLOG_WORKERS, len(self._waiting)):
+                return
+            self._workers += 1
+        threading.Thread(target=self._work, name="limn-marks", daemon=True).start()
+
+    def _work(self) -> None:
+        """Measure what waits, the first asked first, until nothing does. A range whose measuring raises is reported
+        and left unknown, and does not count as news: were it, every reader would ask for it again at once, for ever."""
+        while True:
+            with self._lock:
+                key = next(iter(self._waiting), None)
+                if key is None:
+                    self._workers -= 1
+                    if not self._workers and self._news:
+                        self._news = False
+                        self._rounds += 1
+                    return
+                compute = self._waiting.pop(key)
+            try:
+                self.cache().answer(key, compute)
+            except Exception as error:
+                print("warning: a pin's place on the page could not be measured: %s" % error, file=sys.stderr)
+            else:
+                with self._lock:
+                    self._news = True
 
 
 def _png_head(path: Path) -> tuple[int, int, int | None]:

@@ -32,3 +32,14 @@ def test_change_token_sees_a_replace_in_the_same_timestamp_tick(tmp_path):
     after = path.stat()
     assert (after.st_mtime_ns, after.st_size) == (first.st_mtime_ns, first.st_size), "the case must be the same tick"
     assert application.change_token(path) != before
+
+
+def test_change_token_tells_of_boxes_a_list_went_without(tmp_path):
+    """The token is the file's alone until a list was answered without some boxes and they were measured since; from
+    then on each such round changes it once, and no pins at all stays "0"."""
+    path = tmp_path / "pins.jsonl"
+    assert application.change_token(path, 3) == "0"
+    path.write_text('{"id":1}\n')
+    plain = application.change_token(path)
+    assert application.change_token(path, 0) == plain
+    assert len({plain, application.change_token(path, 1), application.change_token(path, 2)}) == 3
