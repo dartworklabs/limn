@@ -24,13 +24,13 @@ Pure.
 
 import math
 import re
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import TypeAlias, TypeGuard
 
 from limn.pins.element import element_of
-from limn.pins.model import LineSpan, OpenPin, Pin, is_region_pin
-from limn.platform.values import is_finite_num, is_int
+from limn.pins.model import LineSpan, OpenPin, Pin, Record, is_frac, is_list, is_object, is_region_pin
+from limn.platform.values import is_finite_num, is_int, is_num
 
 # A verdict key: 1-16 Unicode letters, digits, '-' or '_' (Python's [\w-]), as limn.documents.verdicts.KEY_RE reads a
 # word file's keys; tests/contracts/test_verdict_keys.py holds the two in agreement. It never holds '|' or a line break,
@@ -41,19 +41,19 @@ PAGE_EPSILON = 1e-6
 WHOLE_PAGE = (0.0, 0.0, 1.0, 1.0)
 
 
-def is_verdict_key(v: object) -> bool:
+def is_verdict_key(v: object) -> TypeGuard[str]:
     """Is v a string a verdict key may be (VERDICT_KEY_RE)?"""
     return isinstance(v, str) and VERDICT_KEY_RE.fullmatch(v) is not None
 
 
-def verdict_of(record: Mapping[str, Any]) -> str | None:
+def verdict_of(record: Record) -> str | None:
     """The verdict a stored pin carries, or None when it has none: no field, or a value that is not a key-shaped
     string (is_verdict_key) - such a value stays in the record as stored and is not a verdict. Total."""
     v = record.get("verdict")
     return v if is_verdict_key(v) else None
 
 
-def whole_figure(record: Mapping[str, Any]) -> str | None:
+def whole_figure(record: Record) -> str | None:
     """The figure id a pin names when its element is the whole figure of its page (a well-formed el whose path is
     [el.id]), else None. Only a figure document's pins carry an el."""
     el = element_of(record.get("el"))
@@ -62,12 +62,12 @@ def whole_figure(record: Mapping[str, Any]) -> str | None:
 
 def is_whole_page_frac(frac: object) -> bool:
     """Is frac a list of four finite JSON numbers, each within PAGE_EPSILON of [0, 0, 1, 1]?"""
-    if not (isinstance(frac, list) and len(frac) == 4 and all(is_finite_num(x) for x in frac)):
+    if not (is_frac(frac) and all(is_finite_num(x) for x in frac)):
         return False
     return all(abs(float(x) - want) <= PAGE_EPSILON for x, want in zip(frac, WHOLE_PAGE, strict=True))
 
 
-def whole_page_target(record: Mapping[str, Any], figure_document: bool, view_only_document: bool) -> bool:
+def whole_page_target(record: Record, figure_document: bool, view_only_document: bool) -> bool:
     """Is the pin about a whole page's target, as pins.md's '(쪽 전체)' says: on a figure document (figure_document,
     Doc.has_element_map), a pin whose element is the page's figure (whole_figure); on a view-only PDF
     (view_only_document, Doc.view_only), a region pin over the whole page (is_whole_page_frac) - the page and
@@ -138,7 +138,7 @@ class OrderTarget:
         return (("open",) if self.open else ()) + (() if self.anchor is None else (("anchor", self.anchor),))
 
 
-def figure_root(record: Mapping[str, Any]) -> str | None:
+def figure_root(record: Record) -> str | None:
     """The figure a figure document's pin is about: the first id of its element's path (el.path[0]), whatever element
     of the figure the pin names (ADR-0022 D1); None without a well-formed el, or with an empty path or root id."""
     el = element_of(record.get("el"))
@@ -166,30 +166,32 @@ def _json_key(v: object) -> Hashable:
     keys, which tells the same values apart."""
     if isinstance(v, bool):
         return ("bool", v)
-    if isinstance(v, (int, float)):
-        v = _json_number(v)
-        if v is not None:
-            return ("number", v)
+    if is_num(v):
+        number = _json_number(v)
+        return ("null",) if number is None else ("number", number)
     if v is None:
         return ("null",)
     if isinstance(v, str):
         return ("string", v)
-    if isinstance(v, (list, tuple)):
+    if is_list(v):
         return ("array", tuple(_json_key(x) for x in v))
-    if isinstance(v, Mapping):
+    if is_object(v):
         return ("object", frozenset((k, _json_key(x)) for k, x in v.items()))
     return ("other", type(v).__name__, repr(v))  # nothing a JSON record holds
 
 
-def anchor_key(record: Mapping[str, Any]) -> tuple[Hashable, ...] | None:
+def anchor_key(record: Record) -> tuple[Hashable, ...] | None:
     """A line pin's anchor - the text of its first and last lines when it was saved or last re-matched, with their
     distances from lo and hi - as one comparable, hashable value, or None when it has no anchor with a head and a tail
     text. Two anchors are one when their texts are and their offsets are the same JSON value (_json_key); a missing
     offset is null, as in the viewer's."""
     a = record.get("anchor")
-    if not (isinstance(a, Mapping) and isinstance(a.get("head"), str) and isinstance(a.get("tail"), str)):
+    if not is_object(a):
         return None
-    return (a["head"], a["tail"], _json_key(a.get("head_off")), _json_key(a.get("tail_off")))
+    head, tail = a.get("head"), a.get("tail")
+    if not (isinstance(head, str) and isinstance(tail, str)):
+        return None
+    return (head, tail, _json_key(a.get("head_off")), _json_key(a.get("tail_off")))
 
 
 def order_target(pin: Pin, placed: Placement) -> OrderTarget | None:

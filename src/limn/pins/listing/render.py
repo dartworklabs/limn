@@ -18,7 +18,7 @@ from limn.pins.element import (
     EL_LINE_MAX as MAP_MAX_LINE,
     element_of,
 )
-from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
+from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_frac, is_object, is_region_pin, state_of
 from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPlace, Place
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
@@ -155,12 +155,19 @@ def ceil5(minutes: float) -> int:
     return max(5, int(math.ceil(minutes / 5.0 - 1e-9)) * 5)
 
 
+def _text_in(stored: object, key: str) -> str:
+    """The text a stored object holds under key - the name of a recorded actor, a pin's note; "" when it holds none, and for
+    no object."""
+    value = stored.get(key) if is_object(stored) else None
+    return value if isinstance(value, str) else ""
+
+
 def claim_md(r: Record, now: float) -> str:
     """The in-progress marker for pins.md's number column - "처리 중(이름, 약 15분)". The remaining estimate is rounded up to 5-minute
     steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name, and so does one whose stored
     estimate is no finite time (a hand-edited Infinity, which the store keeps): one pin never fails the sheet. The lock auto-expiry
     time is never used (it was misread as the estimated completion time). now is epoch seconds."""
-    name = md_cell((r.get("claimed_by") or {}).get("name") or "?")
+    name = md_cell(_text_in(r.get("claimed_by"), "name") or "?")
     eta = r.get("eta_ts")
     if not is_finite_num(eta):
         return "처리 중(%s)" % name
@@ -185,10 +192,9 @@ def region_text_of(r: Record) -> str:
     """A view-only pin's location text: "쪽 3, 영역 가로 12-55% 세로 30-48%". A frac that is not four finite numbers (a
     hand-edited NaN or Infinity is one the store keeps) reads as the zero box, so one such pin never fails the sheet."""
     frac = r.get("frac")
-    fr = frac if isinstance(frac, list) and len(frac) == 4 else [0, 0, 0, 0]
     try:
-        x, y, w, h = [float(v) * 100 for v in fr]
-    except (TypeError, ValueError, OverflowError):
+        x, y, w, h = [float(v) * 100 for v in frac] if is_frac(frac) else [0.0] * 4
+    except OverflowError:
         x = y = w = h = 0.0
     if not all(math.isfinite(v) for v in (x, y, w, h, x + w, y + h)):
         x = y = w = h = 0.0
@@ -829,7 +835,7 @@ def review_md(rows: Sequence[tuple[Record, PinFacts]], sectioned: bool) -> list[
         loc = location_col(r, f)
         if sectioned:
             loc = "`%s` · %s" % (md_cell(f.doc_key), loc)
-        who_ = (r.get("author") or {}).get("name") or (r.get("author") or {}).get("login") or "작성자 기록 없음"
+        who_ = _text_in(r.get("author"), "name") or _text_in(r.get("author"), "login") or "작성자 기록 없음"
         ans = flat(r.get("close_reply"), THREAD_MD_CHARS) or "(설명 없이 닫힘)"
         if r.get("close_ref"):
             ans += " (%s)" % flat(r["close_ref"], 80)
@@ -881,11 +887,7 @@ def pins_md_text(page: PinsMdInput) -> str:
 
     # The author's name is prefixed to the note only when there are 2+ authors (by login; legacy pins with no author
     # count as one group) - docs/handbook/api.md §메모 칸의 덧붙임.
-    author_groups = set()
-    for r, _ in openn:
-        a = r.get("author")
-        author_groups.add(a.get("login") if a and a.get("login") else None)
-    multi_author = len(author_groups) > 1
+    multi_author = len({_text_in(r.get("author"), "login") for r, _ in openn}) > 1
 
     rows_by_doc: dict[str, list[str]] = {}
     any_symbol = False
@@ -940,7 +942,7 @@ def pins_md_text(page: PinsMdInput) -> str:
             any_symbol = True
         idcol = md_cell(" · ".join(["%s" % r.get("id")] + syms))
         note = md_cell(r.get("note") or "", newline=" ⏎ ")
-        if (suggested or verdict) and not (r.get("note") or "").strip():
+        if (suggested or verdict) and not _text_in(r, "note").strip():
             note = VERDICT_ONLY_NOTE if verdict else SUGGEST_ONLY_NOTE
         part = shared_part_md(r, f)
         if part:
@@ -949,7 +951,7 @@ def pins_md_text(page: PinsMdInput) -> str:
         if th:
             note = (note + " ⏎ " if note else "") + md_cell(th)
         if multi_author:
-            an = (r.get("author") or {}).get("name")
+            an = _text_in(r.get("author"), "name")
             if an:  # '[name]' rather than '@name' - so it's never misread as an @-tag (observed)
                 note = "[%s] " % md_cell(an) + note
         eq = element_quote(r)

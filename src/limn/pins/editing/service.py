@@ -44,6 +44,7 @@ from limn.pins.store import pin_index
 from limn.pins.suggestion import Suggestion
 from limn.pins.verdict import verdict_of, whole_figure
 from limn.platform.files import tex_lines
+from limn.platform.values import is_int
 from limn.runtime.documents import Doc, doc_by_key, document_authority_target
 from limn.security.access import PostAuthority, require_authority
 
@@ -127,11 +128,14 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
     require_authority(actor, ctx.authority_scope, "add", document_authority_target(D))
     place = request.place
     # Manuscript text is read before taking the pin lock, as it was for line pins before this shared transaction.
-    location = ctx.locate({"file": place.file}) if isinstance(place, LinePlace) else None
-    lines, mtime = location.source.snapshot_checked() if location is not None else ([], 0.0)
-    line_place = None
+    location, line_place = None, None
+    lines: Sequence[str] = []
+    mtime = 0.0
     match place:
         case LinePlace():
+            location = ctx.locate({"file": place.file})
+            if location is not None:
+                lines, mtime = location.source.snapshot_checked()
             match _on_lines_now(ctx, place, location, lines, mtime):
                 case SourceChanged() as refusal:
                     return _held_or(ctx, request.idem, refusal)
@@ -174,7 +178,6 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         tags = ctx.note_tags(request.note, "", pins, request.hints, actor, pid)
         match place:
             case LinePlace():
-                assert lines is not None  # read before the lock for every LinePlace
                 anchoring = Anchoring(anchor_of(lines, place.lo, place.hi, comment_marker(place.file)), mtime)
                 pin = new_line_pin(
                     place,
@@ -265,12 +268,14 @@ def _read_verdict(
     figure = whole_figure(fields) if D.has_element_map else None
     if figure is None:
         return _VerdictReads(asked, VerdictFacts(author, keys), None)
-    sent = fields.get("pdf_build")
-    if sent:
-        holds = ctx.builds.page_root(D, sent, fields["page"], figure)
+    sent, page = fields.get("pdf_build"), fields.get("page")
+    if not is_int(page):
+        raise AssertionError("a place on a figure document has its page")
+    if isinstance(sent, str) and sent:
+        holds = ctx.builds.page_root(D, sent, page, figure)
         return _VerdictReads(asked, VerdictFacts(author, keys, holds), None)
     on_screen = ctx.builds.heading(D).build
-    holds = ctx.builds.page_root(D, on_screen, fields["page"], figure)
+    holds = ctx.builds.page_root(D, on_screen, page, figure)
     return _VerdictReads(asked, VerdictFacts(author, keys, holds), on_screen)
 
 
@@ -367,9 +372,9 @@ def edit_pin(
         pins[i] = edited
         rec = edited.record
         if tags is not None:
-            evs.append(ctx.make_event("mention", rec, actor, tags.notify, text=rec.get("note")))
+            evs.append(ctx.make_event("mention", rec, actor, tags.notify, text=edited.core.note))
         if assigns:
-            evs.append(ctx.make_event("assigned", rec, actor, [request.assignee], text=rec.get("note")))
+            evs.append(ctx.make_event("assigned", rec, actor, [request.assignee], text=edited.core.note))
         if counted is None:
             return edited, True
         return _saved(edited, counted.place, counted.mtime), True

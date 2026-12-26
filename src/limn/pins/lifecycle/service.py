@@ -2,12 +2,12 @@
 
 import sys
 import traceback
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
-from limn.pins.context import Event, LocalPublication, PinContext, Row, load_pin, typed_actor
+from limn.pins.context import Event, LocalPublication, PinContext, load_pin, typed_actor
 from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
 from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
@@ -33,7 +33,7 @@ from limn.pins.lifecycle.rules import (
     reopens_on_reply,
 )
 from limn.pins.mentions import pin_mentions_all, resolve_mentions
-from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin
+from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, Record, ReviewPin
 from limn.pins.pages import keep_pages
 from limn.security.access import PostAuthority, require_authority
 
@@ -116,13 +116,9 @@ class PinLifecycle:
                 raise AssertionError("decide_close accepted a pin that was already closed")
             closed = evolve_close(keep_pages(pin, ctx.has_pages(pin.record)), event)
             pins[i] = closed
-            r = closed.record
             if isinstance(closed, ReviewPin):
-                evs.append(
-                    ctx.make_event(
-                        "review_requested", r, actor, [(r.get("author") or {}).get("login")], msg=r["thread"][-1]
-                    )
-                )
+                to, msg = [closed.core.author_login], _last_entry(closed)
+                evs.append(ctx.make_event("review_requested", closed.record, actor, to, msg=msg))
             return FreshClose(closed, publication), True
 
         with ctx.store.lock:
@@ -165,7 +161,7 @@ class PinLifecycle:
                     opened = _reopened(ctx, event)
                     pins[i] = opened
                     msg = _last_entry(opened)
-                    _reopen_notices(ctx, opened.record, actor, ment, msg, evs)
+                    _reopen_notices(ctx, opened, actor, ment, msg, evs)
                     return opened, True
 
         with ctx.store.lock:
@@ -248,7 +244,7 @@ class PinLifecycle:
                 reopens_on_reply(pin, human, persons, reopen),
                 ctx.thread_max,
             )
-            author = (pin.core.author or {}).get("login")
+            author = pin.core.author_login
             before = pin_mentions_all(pin)
             pages = ctx.has_pages(pin.record)
             replied: OpenPin | ReviewPin | DonePin
@@ -260,7 +256,7 @@ class PinLifecycle:
                     pins[i] = replied
                     r = replied.record
                     msg = _last_entry(replied)
-                    _reopen_notices(ctx, r, actor, ment, msg, evs)
+                    _reopen_notices(ctx, replied, actor, ment, msg, evs)
                     # Everyone else tagged on the pin earlier would have heard of a plain reply (replied) - reopening must
                     # not silence them.
                     evs.append(
@@ -293,7 +289,7 @@ class PinLifecycle:
         return out
 
 
-def _last_entry(pin: Pin) -> Row:
+def _last_entry(pin: Pin) -> Record:
     """The entry just added to a pin's thread, which its notices name."""
     return list(pin.core.thread or [])[-1].record
 
@@ -305,15 +301,12 @@ def _reopened(ctx: PinContext, event: PinReopened) -> OpenPin:
 
 
 def _reopen_notices(
-    ctx: PinContext, r: Row, actor: Mapping[str, Any], ment: list[str], msg: Mapping[str, Any], evs: list[Event | None]
+    ctx: PinContext, pin: OpenPin, actor: Record, ment: list[str], msg: Record, evs: list[Event | None]
 ) -> None:
     """Queue the notices of a reopen: a mention for everyone the reason @-tags, reopened for the author otherwise."""
+    r, author = pin.record, pin.core.author_login
     evs.append(ctx.make_event("mention", r, actor, ment, msg=msg))  # same rule as a reply: every @-tag here
-    evs.append(
-        ctx.make_event(
-            "reopened", r, actor, [lg for lg in [(r.get("author") or {}).get("login")] if lg not in ment], msg=msg
-        )
-    )
+    evs.append(ctx.make_event("reopened", r, actor, [] if author in ment else [author], msg=msg))
 
 
 def _with_reply(pin: Pin, event: Replied, pages: bool) -> Pin:

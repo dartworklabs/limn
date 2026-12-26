@@ -24,7 +24,7 @@
   "pins/editing/fields.py": {
     "role-unknown": 1,
     "web-import": 1,
-    "isinstance": 8
+    "isinstance": 7
   },
   "pins/editing/http.py": {
     "role-imports": 1
@@ -49,11 +49,11 @@
   },
   "pins/element.py": {
     "role-unknown": 1,
-    "isinstance": 8
+    "isinstance": 4
   },
   "pins/idem.py": {
     "role-unknown": 1,
-    "isinstance": 2
+    "isinstance": 1
   },
   "pins/lifecycle/http.py": {
     "role-imports": 1
@@ -186,7 +186,7 @@
     "role-unknown": 1
   },
   "pins/model.py": {
-    "isinstance": 17,
+    "isinstance": 8,
     "primitive": 75
   },
   "pins/needs.py": {
@@ -203,14 +203,14 @@
   },
   "pins/record.py": {
     "role-unknown": 1,
-    "isinstance": 21
+    "isinstance": 12
   },
   "pins/retention.py": {
     "role-unknown": 1
   },
   "pins/revision.py": {
     "role-unknown": 1,
-    "isinstance": 7
+    "isinstance": 4
   },
   "pins/runtime.py": {
     "role-unknown": 1,
@@ -223,7 +223,7 @@
   },
   "pins/suggestion.py": {
     "role-unknown": 1,
-    "isinstance": 5
+    "isinstance": 4
   },
   "pins/thread.py": {
     "role-unknown": 1,
@@ -242,6 +242,6 @@
   },
   "pins/verdict.py": {
     "role-unknown": 1,
-    "isinstance": 12
+    "isinstance": 7
   }
 }

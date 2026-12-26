@@ -13,8 +13,9 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias, TypeGuard
+from typing import Literal, TypeAlias
 
+from limn.pins.model import is_object
 from limn.platform.text import without_mark
 
 # What a stored suggestion's lines say now (GET /api/pins `suggest_state`): replace them (ready), leave them because
@@ -99,18 +100,19 @@ def lines_text(lines: Sequence[str], lo: int, hi: int) -> str | None:
     return without_cr("\n".join(lines[lo - 1 : hi]))
 
 
-def is_suggest_record(v: object) -> TypeGuard[dict[str, Any]]:
-    """Is v a stored `suggest` the store may trust? An object whose base and text are strings. Keys it does not know
-    pass, as an el's do, so a later version may add one without an older one breaking the line."""
-    return isinstance(v, dict) and isinstance(v.get("base"), str) and isinstance(v.get("text"), str)
+def is_suggest_record(v: object) -> bool:
+    """Is v a stored `suggest` the store may trust: one suggestion_of reads?"""
+    return suggestion_of(v) is not None
 
 
 def suggestion_of(v: object) -> Suggestion | None:
     """The suggestion a stored `suggest` holds, with any carriage return removed (only a hand-edited line can carry
-    one), or None when v is missing, null or not a shape is_suggest_record accepts. Total: never raises."""
-    if not is_suggest_record(v):
+    one), or None when v is no object whose base and text are strings. Keys it does not know pass, as an el's do, so a
+    later version may add one without an older one breaking the line. Total: never raises."""
+    if not is_object(v):
         return None
-    return Suggestion(without_cr(v["base"]), without_cr(v["text"]))
+    base, text = v.get("base"), v.get("text")
+    return Suggestion(without_cr(base), without_cr(text)) if isinstance(base, str) and isinstance(text, str) else None
 
 
 def reads_as(suggestion: Suggestion, current: str | None) -> bool:

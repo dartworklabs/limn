@@ -135,12 +135,12 @@ class PinMarkdown:
         places = self.deps.places()
         rel = places.overlaps_by_id(pins)
         superseded = places.superseded_by_id(pins)
-        by_id = {r["id"]: r for r in rows}
+        by_id = {pin.core.pid: r for pin, r in zip(pins, rows, strict=True)}
         sources: dict[Path, list[str]] = {}
         maps: dict[str, FollowElement | None] = {}
         facts: dict[int, PinFacts] = {}
         for row, pin in enumerate(pins):
-            r = pin.record
+            r, pid = pin.record, pin.core.pid
             if state_of(r) is DonePin:
                 continue
             location, line_len = self._location_and_line_len(pin, sources, places)
@@ -150,7 +150,7 @@ class PinMarkdown:
                 doc_key=doc_key,
                 location=location,
                 line_len=line_len,
-                badge=rel_badge(rel.get(r["id"], []), by_id, r),
+                badge=rel_badge(rel.get(pid, []), by_id, r),
                 reopened=pin_reopened_in_round(pin.core.thread),
                 addressed=tuple(addressed_to(pin)),
                 fyi=tuple(fyi_mentions_to(pin)),
@@ -158,7 +158,7 @@ class PinMarkdown:
                 el_sync=el_sync,
                 impl_scope=impl_scope,
                 suggest_state=self._suggest_state(pin, sources, places),
-                superseded_by=superseded.get(r["id"]),
+                superseded_by=superseded.get(pid),
             )
         docs = tuple(
             DocHeading(

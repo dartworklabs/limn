@@ -33,7 +33,6 @@ def parse_idem(v: object) -> str | None | InputRejected:
         return None
     if not is_idem(v):
         return InputRejected(IDEM_REFUSAL, "bad_idem")
-    assert isinstance(v, str)  # is_idem holds only for a string
     return v
 
 

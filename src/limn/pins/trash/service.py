@@ -71,8 +71,7 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
             return refused, False
         del pins[i]
         trashed = drop(pin, typed_actor(actor), ctx.now(), pages=ctx.has_pages(pin.record))
-        r = pin.record
-        evs.append(ctx.make_event("dropped", r, actor, [(pin.core.author or {}).get("login")], text=r.get("note")))
+        evs.append(ctx.make_event("dropped", pin.record, actor, [pin.core.author_login], text=pin.core.note))
         return trashed, True
 
     def write_trash(result: TrashedPin | PinNotFound | VerdictByAgent) -> None:
