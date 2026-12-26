@@ -29,7 +29,7 @@ from pathlib import Path
 
 from limn.builds import warm
 from limn.builds.contracts import References
-from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_object
 from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
@@ -165,6 +165,14 @@ def read_record(pages: Path) -> object:
     return record
 
 
+def record_files(record: object) -> dict[str, tuple[str, ...]]:
+    """The lines of every file a record holds, by its path below the build root; empty for no record of this format."""
+    files = record.get("files") if is_object(record) else None
+    return {
+        key: lines for key in (files if is_object(files) else ()) if (lines := record_lines(record, key)) is not None
+    }
+
+
 def record_lines(record: object, key: str) -> tuple[str, ...] | None:
     """The source lines for one key, independent of any optional field."""
     if not isinstance(record, dict) or record.get("format") != SOURCE_FORMAT:
@@ -240,6 +248,10 @@ class PublicationSources:
         if key is None:
             return None
         return record_lines(self.snapshot.record, self.snapshot.inputs.key(self.src, key))
+
+    def files(self) -> dict[str, tuple[str, ...]]:
+        """Read the lines of every file this publication kept, by its path below the build root."""
+        return record_files(self.snapshot.record)
 
     def names(self, file: Path) -> tuple[SyncTeXInputName, ...]:
         """Literal CLI inputs from this publication, empty for a legacy or absent record."""

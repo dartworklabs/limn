@@ -269,6 +269,12 @@ valid_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && (($1 >= 1024 && $1 <= 65535));
 # The format is a subset of a systemd EnvironmentFile: one `KEY=VALUE` line, values are bare or
 # wrapped in one layer of double quotes. Never sourced by the shell — a config-file line must never
 # become code. Writing rejects quotes/backslash/$/backtick/newline, so no two parsers can read it differently.
+# Refuses an instance whose manuscript folder is not there (renamed, moved, on a drive that is away), and says what to
+# change. Its pins are in its state folder, which does not move with the manuscript.
+need_manuscript() { # need_manuscript <name>, after load
+    [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] \
+        || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT' — if the folder was renamed or moved, put its new path after MANUSCRIPT in $C_FILE and run: limn start $1 (its pins are kept)"
+}
 conf_of() { printf '%s/%s.env' "$CONFIG_DIR" "$1"; }
 src_of() { printf '%s/%s.env' "$SOURCE_DIR" "$1"; }
 

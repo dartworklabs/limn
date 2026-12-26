@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from .demo_service import run_demo as run_demo
     from .doctor_application import cmd_doctor as cmd_doctor
     from .document_claims_service import startup_claims as startup_claims
+    from .earlier_state_service import earlier_lines as earlier_lines
     from .instance_config_store import CliError as CliError
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
@@ -43,6 +44,7 @@ __all__ = [
     "cmd_token",
     "cmd_wait",
     "docs_of",
+    "earlier_lines",
     "migrate_main",
     "pick_documents",
     "refresh_installed_skills",
@@ -72,6 +74,7 @@ _EXPORTS = {
     "refresh_installed_skills": ("skill_refresh_service", "refresh_installed_skills"),
     "cmd_skill": ("skill_service", "cmd_skill"),
     "cmd_wait": ("wait_command_service", "cmd_wait"),
+    "earlier_lines": ("earlier_state_service", "earlier_lines"),
     "docs_of": ("serve_documents", "docs_of"),
     "migrate_main": ("migrate", "main"),
     "pick_documents": ("serve_documents", "pick_documents"),

@@ -8,7 +8,7 @@ cmd_run() {
     need_name "$n"
     load "$n" || die "no config found: $(conf_of "$n")"
     [[ -f "$SERVER" ]] || die "limn server not found: $SERVER — reinstall limn"
-    [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
+    need_manuscript "$n"
     [[ -z "$C_DOCS" || -z "$C_MAIN" ]] || die "config error: MAIN and DOCS cannot be used together: $C_FILE"
     if [[ -n "$C_MAIN" ]]; then
         local main_file
@@ -358,6 +358,7 @@ cmd_start() {
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
     load "$n" || die "no config found — limn add $n ..."
+    need_manuscript "$n"
     need_service_manager
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         refuse_taken_port "$n" "$TS_QUERY_S"
@@ -440,6 +441,7 @@ cmd_remove() {
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
+    say "  its pins come back, under this name or another, with: limn add <name> --manuscript <dir> --state-dir $(printf '%q' "$state")"
     f=$(token_file_of "$n")
     [[ ! -e "$f" && ! -L "$f" ]] || say "token file was not deleted: $f (its token works again once an instance uses that state dir)"
 }

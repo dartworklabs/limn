@@ -27,6 +27,7 @@ from limn.administration.doctor_values import (
     StateFolder,
 )
 from limn.administration.document_claims_service import repository_root
+from limn.administration.earlier_state_service import EarlierState, earlier_states
 from limn.administration.instance_config_store import config_dir, xdg
 from limn.runtime.documents import DOC_KEY_RE, LATEX_SOURCE_SUFFIXES, name_suffix
 from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, PinFiles
@@ -85,6 +86,15 @@ def _pins_in(folder: Path) -> Pins:
     return dict(sorted(kept.items(), key=lambda one: one[0] != MAIN_KEY))
 
 
+def _moved_pins(earlier: EarlierState, manuscript: Path) -> Pins:
+    """The pins of a manuscript that was at another path, each on its file where the manuscript is now."""
+    kept: Pins = {}
+    for pin in earlier.pins:
+        if DOC_KEY_RE.fullmatch(pin.key):
+            kept.setdefault(pin.key, []).append(manuscript / pin.below)
+    return dict(sorted(kept.items(), key=lambda one: one[0] != MAIN_KEY))
+
+
 def _served_alone(file: Path) -> Kind | None:
     """What a file with a pin is when it is a document by itself, None for the packages and references of LaTeX."""
     kind = kind_of(file)
@@ -114,7 +124,9 @@ def state_for(document: Candidate, manuscript: Path, in_use: Collection[Path]) -
     server or instance has (`in_use`).
 
     `limn serve` names the folder after the manuscript folder, so two documents of one folder, served one at a time,
-    would show each other's pins as their own; and a server shows a document no pins but those under its key."""
+    would show each other's pins as their own; and a server shows a document no pins but those under its key. It names
+    it after the folder's path, so a manuscript that was renamed or moved has its pins under the old one: that folder
+    is looked into last (earlier_states)."""
     default = state_dir(None, manuscript, xdg("XDG_DATA_HOME", ".local/share"))
     free: list[Path] = []
     for number in itertools.count(1):
@@ -126,6 +138,9 @@ def state_for(document: Candidate, manuscript: Path, in_use: Collection[Path]) -
             break
     kept = {folder: pins for folder in free if (pins := _pins_in(folder))}
     empty = next(folder for folder in free if folder not in kept)
+    for earlier in earlier_states(manuscript, xdg("XDG_DATA_HOME", ".local/share")):
+        if earlier.folder not in kept and earlier.folder.resolve() not in in_use:
+            kept[earlier.folder] = _moved_pins(earlier, manuscript)
     ours = kept_for(_of_document(document, manuscript, kept)) if kept else None
     if ours is None:
         return MAIN_KEY, StateFolder(empty, default, holds_pins=False)

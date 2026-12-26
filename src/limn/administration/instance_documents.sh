@@ -724,7 +724,7 @@ cmd_doc_add() {
     done
     ((${#newdocs[@]} > 0)) || misuse "at least one --doc <key>=<display name>:<path> is required"
     load_to_change "$n"
-    [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
+    need_manuscript "$n"
     local specs=()
     if [[ -n "$C_DOCS" ]]; then
         IFS=';' read -ra specs <<< "$C_DOCS"
@@ -843,7 +843,7 @@ cmd_doc_build() {
         write_conf_docs "$n" "$C_DOCS"
         say "build command removed: $key"
     else
-        [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
+        need_manuscript "$n"
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$key" "$path"
         safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8)"
         C_DOC_BUILDS=$(join_semi ${rest:+"$rest"} "$key=$path")

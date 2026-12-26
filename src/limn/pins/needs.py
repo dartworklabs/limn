@@ -10,8 +10,8 @@ build history, marker file or word file crosses.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from pathlib import Path
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, runtime_checkable
 
 from limn.pins.element import ElementFrac
@@ -352,7 +352,7 @@ class VersionBuilt(Protocol):
 
 
 class BuildAnswers(Protocol):
-    """The eight questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
+    """The nine questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
     history entry or a marker path, and none writes."""
 
     @property
@@ -398,4 +398,10 @@ class BuildAnswers(Protocol):
     def built_versions(self) -> Callable[[Doc, Path], Sequence[VersionBuilt]]:
         """A document's manuscript file (its checkout path) as the builds whose pages are kept read it, the one on
         screen first; a build that kept no record of the file is left out."""
+        ...
+
+    @property
+    def built_documents(self) -> Callable[[Doc], Sequence[Mapping[PurePosixPath, Sequence[FreeText]]]]:
+        """A document's source files as the builds whose pages are kept read them, the one on screen first: the lines of
+        each by its path below the document's folder. A build that kept no record is left out."""
         ...
