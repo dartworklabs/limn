@@ -152,6 +152,7 @@ class Binding(Base):
             first, second = load_copy("limn_server_first"), load_copy("limn_server_second")
         for mod, label in ((first, "First"), (second, "Second")):
             config = run_config(self.src, self.main, self.src.parent / label, label=label)
+            config.state.mkdir()  # as a start does before anything reads it
             mod.APP = ApplicationFixture(config, mod.new_runtime(ServedViewer(f"<p>{label}</p>", "", {})), mod)
             mod.Handler.app = mod.APP.web
             mod.APP.set_docs([mod.Doc(label.lower(), label, legacy=True, paths=config.paths)])
@@ -180,6 +181,7 @@ class Binding(Base):
         self.assertIsNot(first.APP.RT.pin_lock, second.APP.RT.pin_lock)
 
         config = run_config(self.src, self.main, self.src.parent / "Restarted", label="Restarted")
+        config.state.mkdir()
         first.APP = ApplicationFixture(config, first.new_runtime(ServedViewer("<p>Restarted</p>", "", {})), first)
         first.Handler.app = first.APP.web
         first.APP.set_docs([first.Doc("restarted", "Restarted", legacy=True, paths=config.paths)])
