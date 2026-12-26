@@ -76,6 +76,7 @@ from limn.platform.git import git as _git, git_until
 from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
+from limn.platform.utf8_mode import enter_utf8_mode
 from limn.revisions import (
     RevisionJobs,
     RevisionSubsystem,
@@ -774,4 +775,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    enter_utf8_mode()
     main()

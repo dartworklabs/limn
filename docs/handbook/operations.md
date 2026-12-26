@@ -17,6 +17,8 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 
 서버는 Python 3.10 이상의 표준 라이브러리만 쓴다. 외부 패키지, CDN, 빌드 단계가 없다. 뷰어가 PDF를 벡터로 그릴 때 쓰는 PDF.js는 패키지 안 `src/limn/vendor/pdfjs/`에, 인터페이스 글꼴 Pretendard는 `src/limn/vendor/pretendard/`에 담겨 기본으로 제공된다. 그래서 가상환경 없이 시스템 Python 3.10으로도 돈다. 3.10은 하한이다. 3.9 이하는 `server.py`가 가져오는 `limn.*` 모듈(`match` 문, `typing.TypeAlias`)을 읽지 못해 시작하자마자 `ImportError`나 `SyntaxError`로 멈춘다. macOS의 `/usr/bin/python3`이 3.9다.
 
+로캘의 인코딩이 UTF-8이 아니면(`ko_KR.EUC-KR`, `en_US.ISO-8859-1`) `limn`과 서버는 시작할 때 자신을 Python의 UTF-8 모드로 다시 실행한다. 원고와 파일 이름, 로그가 UTF-8이라서, 그대로 두면 이름이 다른 글자로 읽히고 로캘에 없는 글자를 찍는 순간 서버가 끝난다. `PYTHONUTF8`을 직접 정했으면 그 값을 따른다. 실행 정본은 [`platform/utf8_mode.py`](../../src/limn/platform/utf8_mode.py)다.
+
 재빌드에는 외부 도구가 필요하다.
 
 - `latexmk`

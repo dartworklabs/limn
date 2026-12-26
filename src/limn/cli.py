@@ -13,6 +13,7 @@ from pathlib import Path
 from limn import __version__
 from limn.administration import command_help
 from limn.platform.text import one_reason
+from limn.platform.utf8_mode import enter_utf8_mode
 
 HERE = Path(__file__).resolve().parent
 
@@ -64,13 +65,16 @@ def limn_bin() -> str:
 def instances_env() -> dict[str, str]:
     """The environment instances.sh runs in: the caller's, plus where this install keeps its interpreter, server,
     unit template and limn executable (LIMN_PYTHON, LIMN_SERVER, LIMN_UNIT_TEMPLATE, LIMN_BIN; a value the caller
-    already set wins), and LIMN_VERSION, which is always this package's version."""
+    already set wins), and LIMN_VERSION, which is always this package's version. The Python programs it starts read and
+    write UTF-8 as this one does (enter_utf8_mode)."""
     env = dict(os.environ)
     env.setdefault("LIMN_PYTHON", sys.executable)
     env.setdefault("LIMN_SERVER", str(HERE / "server.py"))
     env.setdefault("LIMN_UNIT_TEMPLATE", str(HERE / "administration" / "systemd" / "limn@.service"))
     env.setdefault("LIMN_BIN", limn_bin())
     env["LIMN_VERSION"] = __version__
+    if sys.flags.utf8_mode:
+        env.setdefault("PYTHONUTF8", "1")
     return env
 
 
@@ -111,7 +115,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
     anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line is wrong. Ctrl+C
-    ends serve and wait with status 130."""
+    ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8 mode."""
+    if argv is None:
+        enter_utf8_mode()
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
