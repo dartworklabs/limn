@@ -7,8 +7,9 @@ compared is the letters alone (docs/adr/0107-lines-by-reading-order.md).
 """
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 from limn.platform.tex_reader import Atoms
 
@@ -110,3 +111,65 @@ def cuts(found: Iterable[Piece], atoms: Atoms) -> set[int]:
         for at, above in ending.items()
         if any(not above.isdisjoint(atoms.before(atom)) for atom in beginning.get(at, ()))
     }
+
+
+def reworded(
+    runs: Sequence[str], atoms: Atoms, among: range, *, least: int = WITHIN_MIN
+) -> list[tuple[str, tuple[int, ...]]]:
+    """The letters of runs, printed one after the other, as words of the source where the atoms `among` hold them: each
+    word with the numbers of the runs it has letters of. A clause that the page gives in parts is one word then, and a run
+    that the source writes in two is two. Runs of a script with spaces are what they were. least: of how many letters a
+    word is that begins or ends within a run."""
+    out: list[tuple[str, tuple[int, ...]]] = []
+    start = 0
+    for end in range(1, len(runs) + 1):
+        if end < len(runs) and may_adjoin(runs[end - 1], runs[end]):
+            continue
+        if any(map(is_unspaced, runs[start:end])):
+            out += _as_words(runs[start:end], start, atoms, among, least)
+        else:
+            out += ((run, (number,)) for number, run in enumerate(runs[start:end], start))
+        start = end
+    return out
+
+
+def _as_words(
+    runs: Sequence[str], first: int, atoms: Atoms, among: range, least: int
+) -> Iterator[tuple[str, tuple[int, ...]]]:
+    """The words of one text (reworded), of which the source holds as many letters as it can, in as few words. first: the
+    number of the first of its runs. least: as for reworded."""
+    text = "".join(runs)
+    pairs = {text[at : at + 2] for at in range(len(text) - 1)}
+    held = {atoms.texts[atom] for atom in atoms.holding(filter(is_unspaced, pairs), among)}
+    begins = [0]
+    for run in runs:
+        begins.append(begins[-1] + len(run))
+    ending: dict[int, list[int]] = {}  # by where a word of the source ends in the text, where it begins there
+    for written in held:
+        at = text.find(written)
+        while at >= 0:
+            if len(written) >= least or (at in begins and at + len(written) in begins):
+                ending.setdefault(at + len(written), []).append(at)
+            at = text.find(written, at + 1)
+    best = [(0, 0)]  # of the letters up to each: how many a word holds, and how few words, less than none
+    before: list[int] = [0]  # where the last word or the letter without one begins
+    for stop in range(1, len(text) + 1):
+        ways = [(best[stop - 1], stop - 1)]
+        ways += (((best[at][0] + stop - at, best[at][1] - 1), at) for at in ending.get(stop, ()))
+        most, at = max(ways)
+        best.append(most)
+        before.append(at)
+    edges, stop = {0, len(text)}, len(text)
+    words = set[int]()  # where one begins
+    while stop:
+        at = before[stop]
+        if best[stop] != best[at]:
+            words.add(at)
+            edges |= {at, stop}
+        stop = at
+    ends = sorted(edges)
+    for start, stop in pairwise(ends):
+        inner = [start, stop] if start in words else [start, *(at for at in begins if start < at < stop), stop]
+        for left, right in pairwise(inner):
+            of = (number for number, (one, other) in enumerate(pairwise(begins), first) if one < right and left < other)
+            yield text[left:right], tuple(of)

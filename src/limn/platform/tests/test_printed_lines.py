@@ -479,6 +479,38 @@ def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_
     ]
 
 
+@pytest.mark.parametrize(
+    "label", ["第3章", "第 3 章", "第三章", "3", "图 3"], ids=lambda label: label.replace(" ", "_")
+)
+def test_an_entry_in_japanese_or_chinese_is_told_its_heading_however_the_page_parts_it(label):
+    """The page sets a space beside Latin letters that the source has not, and gives a justified row letter by letter; a
+    heading that a command no table knows wrote is found so too. An entry that shares only its end with a heading is not of it."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{PDF文字列用の文字命令}",
+        "\\chapter{論}",
+        "\\mychapter{表面の温度とLaTeXの測定方法}",
+        "\\chapter{命令}",
+        "\\end{document}",
+    ]
+    rows = [
+        (2, 1, label + " PDF 文字列用の文 字命令 2"),
+        (2, 2, label + " 論 4"),
+        (2, 3, label + " 表 面 の 温 度 と LaTeX の測定方法 5"),
+        (2, 4, label + " 未知の命令 9"),
+    ]
+    assert _rows_told(rows, source) == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 5, 2), strict=True)
+    ]
+
+
+def test_a_late_page_in_japanese_is_told_its_lines_where_it_is_given_letter_by_letter():
+    """As one whose words the page gives whole: the manuscript holds the letters."""
+    source = ["\\begin{document}", "外壁の温度を冬に測定した。", "\\end{document}"]
+    assert _rows_told([(1, 3, "外 壁 の 温 度 を 冬 に 測 定 し た")], source, late=True) == [[("written", (2,))] * 12]
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]

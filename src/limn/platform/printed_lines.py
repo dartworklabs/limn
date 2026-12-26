@@ -23,10 +23,11 @@ from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
 from limn.platform.read_windows import TELLING, Bounds, Window, in_order
 from limn.platform.right_to_left import has_leftward, printed_rows, turned_stretches
 from limn.platform.tex_order import ReadingOrder
-from limn.platform.tex_reader import folded
+from limn.platform.tex_reader import Atoms, folded
 from limn.platform.tex_words import LISTS
+from limn.platform.unspaced_words import reworded
 from limn.platform.word_laying import LONE_WEIGHT_MAX, WHOLE_PAGE, Laying, PlacedWord, choices, claimed, is_number
-from limn.platform.word_matches import runs_in, weight_of, word_for_word
+from limn.platform.word_matches import APART_WEIGHT_MIN, Match, runs_in, weight_alone, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
 WORD_SPACE = 0.9  # the widest space between two words of one text, in heights of a word
@@ -222,23 +223,41 @@ def _read_back(
                     yield index, WordLines(((other.input, other.since),), "read", texts[index], (0, float(index)))
 
 
+@dataclass(frozen=True)
+class _Found:
+    """A text of a page beside the source (_found): its words, each with the numbers of the printed runs it has letters
+    of, and the stretches of them that stand in the source."""
+
+    wording: Sequence[tuple[str, tuple[int, ...]]]
+    matches: Sequence[Match]
+
+    def written(self) -> float:
+        """What the words weigh, but for the numbers."""
+        return sum(weight_alone(run) for run, _ in self.wording if not run.isdigit())
+
+    def share(self) -> float:
+        """How much the words weigh that the source holds, as a share of written; with nothing written, that is all."""
+        written = self.written()
+        return sum(match.weight for match in self.matches) / written if written else 1.0
+
+
 def _read_paragraphs(
     words: Sequence[OnPage], order: ReadingOrder, paragraphs: Iterable[_OfAnother]
 ) -> Iterator[tuple[int, WordLines]]:
     """The words of paragraphs that a file prints which holds no lines of the manuscript as they are (_read_back)."""
     for other in paragraphs:
-        runs = [(index, run) for index in other.words for run in runs_in(folded(words[index].text))]
-        pairs = [[(atom, weight_of(run)) for atom in order.atoms.where.get(run, ())] for _, run in runs]
+        printed = [(index, run) for index in other.words for run in runs_in(folded(words[index].text))]
+        found = _found([run for _, run in printed], order.atoms)
         laid: dict[int, set[int]] = {}
         held = 0.0
-        for match in word_for_word(pairs, order.atoms):
+        for match in found.matches:
             for path in match.places:
-                for (index, _), atom in zip(runs[match.start :], path, strict=False):
-                    laid.setdefault(index, set()).add(order.atoms.places[atom])
+                for (_, numbers), atom in zip(found.wording[match.start :], path, strict=False):
+                    for number in numbers:
+                        laid.setdefault(printed[number][0], set()).add(order.atoms.places[atom])
             held += match.weight if len(match.places) == 1 else 0.0
-        written = sum(weight_of(run) for _, run in runs if not run.isdigit())
         every = sorted({place for places in laid.values() for place in places})
-        copied = bool(every) and held >= COPIED_SHARE * written
+        copied = bool(every) and held >= COPIED_SHARE * found.written()
         for index in other.words:
             seat = (0, float(index))
             if copied:
@@ -249,8 +268,22 @@ def _read_paragraphs(
                 yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
-# A label in one: 제3장, 第3章, A1.
-_LABEL_RE = re.compile(r"[제第]?\d+[^\W\d_a-z]|[a-z]\d+")
+def _found(runs: Sequence[str], atoms: Atoms, least: float = APART_WEIGHT_MIN) -> _Found:
+    """The runs of a text and where they stand in the source word for word (word_for_word): as the page gives them, or as
+    words of the source (reworded) where more of the text is found so."""
+    ways: list[_Found] = []
+    for wording in (
+        [(run, (number,)) for number, run in enumerate(runs)],
+        reworded(runs, atoms, range(len(atoms.texts))),
+    ):
+        if not ways or wording != ways[0].wording:
+            pairs = [[(atom, weight_alone(run)) for atom in atoms.where.get(run, ())] for run, _ in wording]
+            ways.append(_Found(wording, list(word_for_word(pairs, atoms, least=least))))
+    return max(ways, key=_Found.share)
+
+
+# A label in one: 제3장, 第3章, 第三章, A1.
+_LABEL_RE = re.compile(r"[제第]?\d+[^\W\d_a-z]|第[〇零一二三四五六七八九十百]{1,5}[章节節回部编編篇讲講課课]|[a-z]\d+")
 # What counts a heading in Korean (장, 절, 부 ...) and the heading behind it, by where in an entry the two stand.
 _GLUED_RE = {0: re.compile(r"(제\d+[가-힣])([가-힣].*)"), 2: re.compile(r"([가-힣])([가-힣].*)")}
 
@@ -294,8 +327,10 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         entries = [sorted(lines[line]) for line in sorted(lines)]
         runs = [[run for index in entry for run in runs_in(folded(words[index].text))] for entry in entries]
         runs = [_parted(run, order.listed.where) for run in runs]
+        known = range(len(order.listed.texts))
+        runs = [[run for run, _ in reworded(entry, order.listed, known, least=1)] for entry in runs]
         pairs = [
-            [(atom, weight_of(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry
+            [(atom, weight_alone(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry
         ]
         placed, _ = choices(pairs, len(order.listed.texts), lambda _, atom: order.listed.before(atom))
         laid = iter(placed)
@@ -326,8 +361,8 @@ def _whole_text(runs: Sequence[str], order: ReadingOrder) -> list[int]:
     """The places where the source holds an entry word for word, but for its numbers: one that a command wrote to the list
     which no table here knows. None when it holds less than COPIED_SHARE of it."""
     atoms = order.atoms
-    pairs = [[(atom, weight_of(run)) for atom in atoms.where.get(run, ())] for run in runs]
-    matches = list(word_for_word(pairs, atoms, least=ENTRY_WEIGHT_MIN))
+    found = _found(runs, atoms, ENTRY_WEIGHT_MIN)
+    runs, matches = [run for run, _ in found.wording], found.matches
     held = sum(len(run) for match in matches for run in runs[match.start :][: match.size] if not run.isdigit())
     if not held or held < COPIED_SHARE * sum(len(run) for run in runs if not run.isdigit()):
         return []
@@ -407,10 +442,7 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
 
 def _is_held(words: Iterable[PlacedWord], order: ReadingOrder) -> bool:
     """Whether the manuscript holds words, a text of a page, word for word or nearly so."""
-    runs = [run for word in words for run in runs_in(word.text)]
-    pairs = [[(atom, weight_of(run)) for atom in order.atoms.where.get(run, ())] for run in runs]
-    held = sum(match.weight for match in word_for_word(pairs, order.atoms))
-    return held >= COPIED_SHARE * sum(weight_of(run) for run in runs if not run.isdigit())
+    return _found([run for word in words for run in runs_in(word.text)], order.atoms).share() >= COPIED_SHARE
 
 
 def _between_rows(

@@ -14,7 +14,7 @@ from hypothesis import given, settings, strategies as st
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import reading_order
 from limn.platform.tex_reader import folded
-from limn.platform.unspaced_words import may_adjoin, pieces
+from limn.platform.unspaced_words import may_adjoin, pieces, reworded
 from limn.platform.word_laying import Laying, PlacedWord, claimed
 
 LETTERS = "熱流壁厚温度測定結果表面材料係数実験装置方法概要比較考察"  # each once
@@ -105,3 +105,38 @@ def test_a_piece_is_letters_that_both_hold(text, lines):
         part = text[piece.start : piece.stop]
         assert part and part in atoms.texts[piece.atom]
         assert piece.whole == (part == atoms.texts[piece.atom])
+
+
+@pytest.mark.parametrize(
+    ("runs", "said"),
+    [
+        (["壁の", "熱流", "と", "温度"], [("壁の熱流", (0, 1)), ("と", (2,)), ("温度", (3,))]),
+        (["温度測定結果"], [("温度測定", (0,)), ("結果", (0,))]),
+        (["高温度"], [("高温度", (0,))]),
+        (["heat", "loss", "壁の熱流"], [("heat", (0,)), ("loss", (1,)), ("壁の熱流", (2,))]),
+    ],
+    ids=["parted by the page", "one of the page", "an end too short to say anything", "beside words with spaces"],
+)
+def test_printed_runs_become_the_words_of_the_source(runs, said):
+    """Each with the runs it has letters of."""
+    source = ("壁の熱流", "温度", "温度測定")
+    atoms = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": source}.get).atoms
+    assert reworded(runs, atoms, range(len(atoms.texts))) == said
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    st.lists(st.text("ab熱流壁", min_size=1, max_size=4), max_size=6),
+    st.lists(st.text("ab熱流壁", min_size=1, max_size=5), min_size=1, max_size=5),
+    st.integers(1, 4),
+)
+def test_words_of_the_source_have_every_letter_of_the_runs_once_and_name_the_runs_they_are_of(runs, lines, least):
+    """Nothing is lost, doubled or moved, whatever the source holds."""
+    atoms = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get).atoms
+    of = [number for number, run in enumerate(runs) for _ in run]
+    at = 0
+    for word, numbers in reworded(runs, atoms, range(len(atoms.texts)), least=least):
+        assert word == "".join(runs)[at : at + len(word)]
+        assert list(numbers) == sorted(set(of[at : at + len(word)]))
+        at += len(word)
+    assert at == len(of)

@@ -58,6 +58,12 @@ def test_a_head_that_no_title_names_is_told_by_the_text_that_holds_it():
     assert [how for _, how in head("Walls of old houses")] == ["called"] * 4
 
 
+def test_a_head_of_one_clause_is_told_by_the_text_that_holds_it():
+    """A Japanese or Chinese title of several words is one run of letters, in a text that goes on behind it."""
+    lines = ["\\begin{document}", "外壁の温度測定、壁の厚さ", "\\end{document}"]
+    assert [each.at for each in lines_of_head(order_of(lines), words("外壁の温度測定 3", 2))] == [((1, 2),), ()]
+
+
 def test_a_head_that_stands_on_many_lines_is_told_none():
     """Words that every other line has are no head's source."""
     lines = ["\\begin{document}", *["heat loss again", "and"] * 5]
