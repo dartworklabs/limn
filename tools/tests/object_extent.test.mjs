@@ -238,6 +238,22 @@ test('a caption whose first line a fraction breaks into pieces is whole', () => 
   near(page.extent('figure', '1').area, [150, 120, 470, 285]);
 });
 
+test('a caption smaller than the double-spaced text around it is whole', () => {
+  const page = new Page();
+  for (let base = 60; base < 170; base += 21)
+    page.text('Body text that is set wide apart in this column here,', 72, base, 528, 12);
+  page.text('Table 1. A caption that is long enough to run over the whole width of', 72, 200, 528, 10.9);
+  page.text('the column to a second line.', 72, 221.6, 250, 10.9).fill(200, 229, 400, 230);
+  page.text('case', 200, 246).text('error', 370, 246).fill(200, 252, 400, 253);
+  for (const [at, base] of [268, 290, 312].entries()) page.text('run ' + at, 200, base).text('1.' + at, 370, base);
+  page.fill(200, 320, 400, 321);
+  for (let base = 360; base < 700; base += 21)
+    page.text('Body text that is set wide apart in this column here,', 72, base, 528, 12);
+  const { area, marked } = page.extent('table', '1');
+  near(area, [72, 190, 528, 321]);
+  assert.equal(marked.length, 2);
+});
+
 test('the title of a table set flush under its label is the caption, and not the text that ends its room', () => {
   const page = new Page().body(60).text('Table 1', 150, 130);
   page.text('A title long enough to look like a line of the text around the table,', 150, 142, 470);

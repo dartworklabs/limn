@@ -14303,7 +14303,7 @@ function captionRows(rows, target, starts, pitch) {
         (row) =>
           row.turn === first.turn &&
           row.base - base > 0.6 * first.size &&
-          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          row.base - base <= Math.max(1.5, 1.2 * pitch) * first.size &&
           across(row, last) > 0,
       )
       .sort((one, other) => one.base - other.base);
