@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +15,7 @@ import pytest
 
 from limn.administration.private_token_store import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
 from limn.administration.wait_command_service import instance_target, parse_wait, url_target
-from limn.administration.wait_service import NobodyListens, NoToken, Token, TokenUnusable
+from limn.administration.wait_service import Gone, NobodyListens, NoToken, Token, TokenChoice, TokenUnusable
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -216,16 +216,31 @@ def test_the_token_goes_only_to_this_accounts_listener(instance, monkeypatch):
     """Ours: sent. Another account's: refused for good. Nobody's: a server that may be restarting. Ours
     a moment later: it came up between the two looks. No file: none."""
     monkeypatch.setenv("LIMN_CONFIG_DIR", str(instance.home / ".config" / "limn"))
-    assert instance_target("paper", lambda port: port == instance.port).token() == Token(instance.token())
-    assert instance_target("paper", lambda _port: False).token() == NobodyListens()
+    here = f"http://127.0.0.1:{instance.port}"
+    assert instance_target("paper", lambda port: port == instance.port).token(here) == Token(instance.token())
+    assert instance_target("paper", lambda _port: False).token(here) == NobodyListens()
     with socket.create_server(("127.0.0.1", instance.port)):
-        refused = instance_target("paper", lambda _port: False).token()
+        refused = instance_target("paper", lambda _port: False).token(here)
         answers = iter([False, True])
-        assert instance_target("paper", lambda _port: next(answers)).token() == Token(instance.token())
+        assert instance_target("paper", lambda _port: next(answers)).token(here) == Token(instance.token())
     assert isinstance(refused, TokenUnusable)
     assert instance.token() not in refused.why
     (instance.home / ".config" / "limn" / "paper.token").unlink()
-    assert instance_target("paper", lambda _port: False).token() == NoToken()
+    assert instance_target("paper", lambda _port: False).token(here) == NoToken()
+
+
+def test_an_instance_is_followed_to_another_port_and_missed_when_it_is_removed(instance, monkeypatch):
+    """The config is read before every request: the address it gives now, or that the instance is gone."""
+    monkeypatch.setenv("LIMN_CONFIG_DIR", str(instance.home / ".config" / "limn"))
+    config = instance.home / ".config" / "limn" / "paper.env"
+    target = instance_target("paper", lambda _port: True)
+    assert target.base() == f"http://127.0.0.1:{instance.port}"
+    config.write_text('PORT="18999"\n')
+    assert target.base() == "http://127.0.0.1:18999"
+    config.unlink()
+    gone = target.base()
+    assert isinstance(gone, Gone)
+    assert "limn list" in gone.why
 
 
 def test_a_missing_bash_is_named_and_not_taken_for_another_accounts_server(instance, tmp_path):
@@ -241,15 +256,20 @@ def test_a_missing_bash_is_named_and_not_taken_for_another_accounts_server(insta
 
 def test_an_address_token_stays_off_plain_http_and_off_foreign_local_ports():
     """https anywhere, plain http only on the loopback address of this account's own server."""
-    assert url_target("https://host.example.com", TOKEN, lambda _port: False).token() == Token(TOKEN)
-    assert url_target("http://localhost:8000", TOKEN, lambda port: port == 8000).token() == Token(TOKEN)
-    assert url_target("http://host.example.com", None, lambda _port: False).token() == NoToken()
+
+    def asked(address: str, value: str | None, own_listener: Callable[[int], bool]) -> TokenChoice:
+        """What `limn wait --url <address>` would send there."""
+        return url_target(address, value, own_listener).token(address)
+
+    assert asked("https://host.example.com", TOKEN, lambda _port: False) == Token(TOKEN)
+    assert asked("http://localhost:8000", TOKEN, lambda port: port == 8000) == Token(TOKEN)
+    assert asked("http://host.example.com", None, lambda _port: False) == NoToken()
     with pytest.raises(ValueError, match="plain http") as refused:
         url_target("http://host.example.com", TOKEN, lambda _port: True)
     assert TOKEN not in str(refused.value)
     with socket.create_server(("127.0.0.1", 0)) as foreign:
         address = "http://127.0.0.1:%d" % foreign.getsockname()[1]
-        assert isinstance(url_target(address, TOKEN, lambda _port: False).token(), TokenUnusable)
+        assert isinstance(asked(address, TOKEN, lambda _port: False), TokenUnusable)
 
 
 def test_a_token_file_is_used_only_when_it_is_private_and_regular(tmp_path):
