@@ -258,8 +258,7 @@ def superseded_by(pins: Sequence[Pin], placement_of: Callable[[Pin], Placement |
         newest_of_class: dict[Hashable, int] = {}
         for pid, target in group:
             for c in target.same_text:
-                if newest_of_class.get(c, 0) < pid:
-                    newest_of_class[c] = pid
+                newest_of_class[c] = max(pid, newest_of_class.get(c, pid))  # a stored id may be 0 or below
         for pid, target in group:
             current = max((newest_of_class[c] for c in target.same_text), default=pid) if target.on_lines else newest
             if current > pid:
