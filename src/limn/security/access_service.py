@@ -4,9 +4,9 @@ target state (docs/superpowers/specs/2026-11-22-viewer-access-management-design.
 The transition (apply_managed) is the action the whole design's safety rests on: it must never widen who can get in
 without the owner having seen it, and never lock the owner out. So it takes a target list - the people the owner
 checked on the screen - and writes exactly that, under the one people lock: people.json first, then access.json, and the
-rows that go last (limn.security.people_store.SecondFile). If the flag cannot be put in place the instance keeps the added
-and changed rows, no row is gone, and the flag stays as it was (FlagNotWritten). That half is
-safe to leave but is not nothing: wherever people.json already decides entry - under --members-only, or on an instance
+rows that go last, but for those of people the instance turns away anyway (limn.security.people_store.SecondFile). If the
+flag cannot be put in place the instance keeps the added and changed rows, nobody who gets in has lost a row, and the flag
+stays as it was (FlagNotWritten). That half is safe to leave but is not nothing: wherever people.json already decides entry - under --members-only, or on an instance
 the flag already governed - a row this press wrote admits that person at once. The failure says which of the two writes
 stands, and the operation writes a target state, so pressing again finishes it.
 
@@ -456,6 +456,17 @@ def apply_managed(
     requester = _requester(by)
     state = Path(state)
 
+    def admitted_now(members: Collection[str]) -> frozenset[str] | None:
+        """The logins admission lets in before the press, with these people.json logins: _admitted under the flag as it
+        is, and nobody while access.json cannot be used."""
+        flag = read_access(state / ACCESS_FILE).managed
+        return frozenset() if flag == "unusable" else _admitted(flag == "managed", allow, members_only, members)
+
+    def refused(members: Collection[str]) -> frozenset[str]:
+        """Those of these people.json logins whom admission turns away before the press."""
+        admitted = admitted_now(members)
+        return frozenset() if admitted is None else frozenset(members) - admitted
+
     def step(rows: list[Row]) -> tuple[ManagedResult, list[MemberChange]]:
         """Edits rows to the target -> the result, and the audit changes."""
         wanted = judged if judged is not None else _rows_as_target(rows, managed, allow, members_only)
@@ -468,12 +479,7 @@ def apply_managed(
             allow=allow,
             members_only=members_only,
         )
-        flag_before = read_access(state / ACCESS_FILE).managed
-        before = (
-            frozenset[str]()
-            if flag_before == "unusable"
-            else _admitted(flag_before == "managed", allow, members_only, _member_logins(rows))
-        )
+        before = admitted_now(_member_logins(rows))
         added: list[str] = []
         removed: list[str] = []
         changed: list[str] = []
@@ -518,7 +524,7 @@ def apply_managed(
             yield put_or_say
 
     change = MemberChange(FLAG_AUDIT_ACTION, {"managed": managed, "by": requester})
-    return people_transaction(state, step, audit, SecondFile(flag, change))
+    return people_transaction(state, step, audit, SecondFile(flag, change, refused))
 
 
 def add_one(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> Row:

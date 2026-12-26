@@ -1,5 +1,6 @@
 """The people store's member edits (pure) and its one write transaction."""
 
+import contextlib
 import fcntl
 import json
 import stat
@@ -281,15 +282,16 @@ class Transaction(unittest.TestCase):
         )
         self.assertTrue((self.state / "people.json").exists())
 
-    def second(self, put=lambda: None, staged=lambda: None):
-        """A second file whose stages run the two functions: `staged` before people.json changes, `put` after."""
+    def second(self, put=lambda: None, staged=lambda: None, refused=()):
+        """A second file whose stages run the two functions: `staged` before people.json changes, `put` after. The
+        instance turns away `refused`."""
 
         @contextmanager
         def stage():
             staged()
             yield put
 
-        return SecondFile(stage, MemberChange("second", {}))
+        return SecondFile(stage, MemberChange("second", {}), lambda logins: set(refused) & set(logins))
 
     def logins(self):
         """The logins people.json lists now."""
@@ -321,6 +323,30 @@ class Transaction(unittest.TestCase):
         self.assertEqual(seen, [(both[:2], 0, True), (both, 0, True)])
         self.assertEqual(self.logins(), ["a@example.com", "c@example.com"])
         self.assertEqual([action for action, _ in self.audited], ["member_removed", "member_added", "second"])
+
+    def test_a_row_of_someone_turned_away_goes_before_the_second_file_changes(self):
+        """The second file may let in whoever has a row. Someone who does not get in now has none by then, and the
+        audit line of that stands whether or not the second file follows."""
+        for lands in (True, False):
+            with self.subTest(lands=lands):
+                self.seed_two()
+                self.audited.clear()
+                seen = []
+
+                def put(seen=seen, lands=lands):
+                    """Note the rows of this moment, and fail unless the file is to land."""
+                    seen.append(self.logins())
+                    if not lands:
+                        raise OSError("input/output error")
+
+                with contextlib.nullcontext() if lands else self.assertRaises(OSError):
+                    people_transaction(
+                        self.state, self.swap, self.audit, self.second(put=put, refused=["b@example.com"])
+                    )
+                self.assertEqual(seen, [["a@example.com", "c@example.com"]])
+                self.assertEqual(self.logins(), ["a@example.com", "c@example.com"])
+                lines = ["member_removed", "member_added", *(["second"] if lands else [])]
+                self.assertEqual([action for action, _ in self.audited], lines)
 
     def test_nothing_changes_when_the_step_raises_or_the_second_file_cannot_be_written(self):
         """A refused step never begins the second file, and a second file without room leaves people.json as it was."""
