@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -55,8 +56,11 @@ CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
 DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
 WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
-# The letters and marks at the places 16 to 31 of TeX's T1 fonts, but for a part of a sign and a mark without ink.
+# The letters and marks that pdftotext answers otherwise: those at the places 16 to 31 of TeX's T1 fonts, but for a part
+# of a sign and a mark without ink.
 _PLACED = {
+    # the forms of stops and brackets in text that is set down a column, for the signs a keyboard gives
+    **{sign: unicodedata.normalize("NFKC", chr(sign)) for sign in (*range(0xFE10, 0xFE1A), *range(0xFE30, 0xFE45))},
     0x10: "\u201c",
     0x11: "\u201d",
     0x12: "\u201e",
@@ -780,16 +784,36 @@ class PageWord:
     text: str
 
 
+CJK_FIRST = "\u2e80"  # the first of the Chinese, Japanese and Korean letters and signs
+
+
 def printed_words(report: str) -> tuple[PageWord, ...]:
     """The words of `pdftotext -bbox`'s report, in its order. A TeX without the outlines of its T1 fonts makes fonts of
     bitmaps, whose PDF names a letter by its place in the font alone, and pdftotext answers that place: "first" as U+001C
     and "rst". No text on a page has such a character by right, so each is read as the letters that stand there. Words
-    read from right to left are answered as they are read, and in that order (right_to_left)."""
+    read from right to left are answered as they are read, and in that order (right_to_left). Letters set one under the
+    other, as Japanese is, are words of one letter to pdftotext: those up to a stop are answered as one."""
     words = tuple(
         PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]).translate(_PLACED))
         for m in WORD_BOX_RE.finditer(report)
     )
-    return _read_leftwards(words) if has_leftward(report) else words
+    return _read_leftwards(words) if has_leftward(report) else _read_down(words)
+
+
+def _read_down(words: tuple[PageWord, ...]) -> tuple[PageWord, ...]:
+    """The words of a page, with the Chinese, Japanese and Korean letters that follow each other down a column put together
+    up to the next sign. Letters of two rows do not reach over each other as those of a column do."""
+    out: list[PageWord] = []
+    before: PageWord | None = None  # the letter above, where the last of `out` goes on
+    for word in words:
+        single = len(word.text) == 1 and word.text >= CJK_FIRST
+        if single and before is not None and abs(word.left - before.left) < 1 and before.top < word.top < before.bottom:
+            above = out[-1]
+            out[-1] = PageWord(above.left, above.top, above.right, word.bottom, above.text + word.text)
+        else:
+            out.append(word)
+        before = word if single and word.text.isalnum() else None
+    return tuple(out)
 
 
 def _read_leftwards(words: Sequence[PageWord]) -> tuple[PageWord, ...]:
@@ -1043,6 +1067,10 @@ class PageWordsCache:
         return words
 
 
+# The end of a line that holds one Chinese, Japanese or Korean letter, before another such line: text set down a column.
+_SET_DOWN = re.compile(r"(?m)(?<=^[\u2e80-\uffff])\n+(?=[\u2e80-\uffff]$)")
+
+
 def region_text(
     pdf: Path,
     page: int,
@@ -1066,7 +1094,8 @@ def region_text(
     it lies in (#612).
 
     Where text is read from right to left the crop leaves out the space beside a Latin word and puts a full stop on the
-    other side of it, so the words the rectangle holds are answered as they are read (printed_words)."""
+    other side of it, so the words the rectangle holds are answered as they are read (printed_words). Text set down a
+    column comes with each letter on a line of its own and is put together."""
     if x1 > x0 or y1 > y0:
         left, top = (0, 0) if turned is None else turned.cut
         cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
@@ -1074,7 +1103,7 @@ def region_text(
             held = held_words(words.read(pdf, page, turned), x0, y0, x1, y1, turned)
             return " ".join(word.text for word in held) or plain(cropped)
         if cropped:
-            return cropped
+            return _SET_DOWN.sub("", cropped.translate(_PLACED))
     return touched_text(words.read(pdf, page, turned), x0, y0, x1, y1)
 
 
