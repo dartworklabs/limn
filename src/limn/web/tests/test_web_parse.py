@@ -308,6 +308,35 @@ class Fields(unittest.TestCase):
                 ),
             )
 
+    def test_close_changes_are_taken_up_to_each_limit_and_no_further(self):
+        """50 ranges, a path of 1,024 characters and line 1,000,000; an item past one or of another shape is named."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = "/".join(["d" * 63] * 16)  # 1,023 characters in names every disk takes
+            good = {"file": path + "x", "lo": 1, "hi": 1_000_000}
+            got = lifecycle_input.parse_close_changes([good] * 50, root, NO_STATE)
+            self.assertEqual(got, (lifecycle_input.CloseChange(str(root / good["file"]), 1, 1_000_000),) * 50)
+            whole = [{**good, "file": str(root / "a.tex")}]
+            self.assertEqual(
+                lifecycle_input.parse_close_changes(whole, root, NO_STATE),
+                (lifecycle_input.CloseChange(str(root / "a.tex"), 1, 1_000_000),),
+            )
+            shape = "changes[1] 는 file·lo·hi 세 필드만 가진 객체여야 합니다."
+            file = "changes[1].file 은 비어 있지 않은 경로 문자열이어야 합니다."
+            lines = "changes[1] 의 lo·hi 는 1 ≤ lo ≤ hi ≤ 1000000 인 정수여야 합니다."
+            for item, said in (
+                (["file", "lo", "hi"], shape),
+                ({**good, "file": path + "xx"}, file),
+                ({**good, "file": "a\x00b"}, file),
+                ({**good, "hi": 1_000_001}, lines),
+                ({**good, "hi": 2.5}, lines),
+            ):
+                with self.subTest(said=said, item=str(item)[-40:]):
+                    self.assertEqual(
+                        lifecycle_input.parse_close_changes([good, item], root, NO_STATE),
+                        InputRejected(said, "bad_changes"),
+                    )
+
     def test_close_changes_refuse_a_dot_named_path(self):
         """A recorded change under a dot-named part (.git, .env) is refused like one outside the folder: the paths a
         close records feed the comparison diff every viewer may read, so they follow the tree rule of file_in_tree."""
@@ -842,7 +871,9 @@ class ThreadText(unittest.TestCase):
     """parse_thread_text() strips control characters but keeps newlines and tabs."""
 
     def test_control_characters_are_stripped_but_newlines_kept(self):
+        """The 32 before the space and the 33 from 127 on; the characters right beside them stay."""
         self.assertEqual(lifecycle_input.parse_thread_text("a\x00b\x1b[31m\tc\nd"), "ab[31m\tc\nd")
+        self.assertEqual(lifecycle_input.parse_thread_text("a\x1f \x7e\x7f\x80\x9f\xa0b"), "a \x7e\xa0b")
 
 
 class MentionHints(unittest.TestCase):

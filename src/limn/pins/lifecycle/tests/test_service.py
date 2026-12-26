@@ -234,6 +234,32 @@ class RepliesThatReopen(ServiceBase):
         )
 
 
+class PinsWithoutAnAuthor(ServiceBase):
+    """A pin written before pins had an author can still be worked through."""
+
+    def test_every_transition_is_made_and_its_notice_reaches_nobody(self):
+        """An agent's close, a person's reply that opens it again, a second close and a reopen."""
+        pid = self.add()
+        pins = self.store.files.pins_jsonl
+        record = json.loads(pins.read_text(encoding="utf-8"))
+        del record["author"]
+        pins.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        service = PinLifecycle(lambda: self.ctx)
+        self.rec.emitted.clear()
+        for step in ("close", "reply", "close", "reopen"):
+            with self.subTest(step=step):
+                if step == "close":
+                    actor = post_authority(self.store, AGENT, "close", pid)
+                    self.assertIsInstance(service.close_pin(pid, actor, CloseRequest()), ReviewPin)
+                elif step == "reply":
+                    actor = post_authority(self.store, BOB_ACTOR, "reply", pid)
+                    self.assertIsInstance(service.reply_pin(pid, "again", actor), OpenPin)
+                else:
+                    actor = post_authority(self.store, BOB_ACTOR, "reopen", pid)
+                    self.assertIsInstance(service.reopen_pin(pid, actor), OpenPin)
+        self.assertEqual([event for sent in self.rec.emitted for event in sent if event is not None], [])
+
+
 class CloseReplyRef(Base):
     """§C: /close accepts optional {"reply","ref"} and stores them as close_reply/close_ref."""
 

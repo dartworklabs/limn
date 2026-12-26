@@ -189,9 +189,22 @@ class Close(unittest.TestCase):
 
     def test_close_request_rejects_malformed_changes(self):
         """An internal close cannot write a changes shape that the store quarantines on its next read."""
-        for changes in (({"file": "/ms/a.tex"},), ({"file": "/ms/a.tex", "lo": True, "hi": 3},)):
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
-                CloseRequest(changes=changes)
+        good = {"file": "/ms/a.tex", "lo": 1, "hi": 3}
+        for change in (
+            {"file": "/ms/a.tex"},
+            ["file", "lo", "hi"],
+            {**good, "file": 3},
+            {**good, "file": "a.tex"},
+            {**good, "lo": True},
+            {**good, "hi": 3.0},
+            {**good, "lo": 0},
+            {**good, "lo": 4},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                CloseRequest(changes=(good, change))
+        for fields in ({"changes": [good]}, {"reply": 1}, {"ref": 1}, {"review": "yes"}, {"base_rev": True}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                CloseRequest(**fields)
 
     def test_close_request_keeps_validated_changes_after_source_mutation(self):
         """Mutating the caller's range after validation cannot turn an accepted close into a broken stored pin."""
