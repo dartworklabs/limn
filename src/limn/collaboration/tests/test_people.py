@@ -149,7 +149,12 @@ class Known(unittest.TestCase):
                 "closed_by": {"login": "local", "name": "로컬"},
                 "done_by": {"login": "agent:bot", "name": "bot"},
                 "note": {"login": "n@example.com"},
-                "thread": [{"by": {"login": "a@example.com", "name": "Other", "pic": "q"}}, {"by": {"login": ""}}],
+                "thread": [
+                    {"by": {"login": "a@example.com", "name": "Other", "pic": "q"}},
+                    {"by": {"login": "b@example.com", "name": "B", "pic": "later"}},
+                    {"by": {"login": ""}},
+                    {"by": {"login": 7}},
+                ],
             }
         ]
         self.assertEqual(
@@ -229,6 +234,18 @@ class Write(unittest.TestCase):
                 "editor",
             )
         )
+
+    def test_a_new_name_or_a_new_picture_alone_is_written_at_once(self):
+        """Either one is enough: the people list and the '@' menu show both."""
+        for at, actor in enumerate(
+            (
+                {"login": "a@example.com", "name": "A", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "q"},
+            )
+        ):
+            self.assertTrue(record(self.book, actor, 100.0 + at, None, "editor"), actor)
+            self.assertEqual((self.rows()[0]["name"], self.rows()[0]["pic"]), (actor["name"], actor["pic"]))
 
     def test_a_member_role_set_meanwhile_is_kept(self):
         """The file is re-read under the lock, so a role `limn member` wrote survives the visit."""

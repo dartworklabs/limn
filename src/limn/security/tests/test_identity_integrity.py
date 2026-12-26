@@ -70,6 +70,8 @@ def test_malformed_identity_cannot_inherit_an_owner_role(provider, encoding, log
         (" =?utf-8?q?alice=40example=2Ecom?=", "alice@example.com"),
         ("\t=?utf-8?q?alice=40example=2Ecom?=", "alice@example.com"),
         ("=?utf-8?q?alice=40?=\n\t=?utf-8?q?example=2Ecom?=", "alice@example.com"),
+        ("=?utf-8?q?alice=40?=\x1f=?utf-8?q?example=2Ecom?=", "alice@example.com"),
+        ("=?utf-8?q?alice=40?= example.com", "alice@example.com"),
         ("=?unknown-8bit?q?alice=FF=40example=2Ecom?=", "alice\ufffd@example.com"),
     ],
 )
@@ -88,11 +90,15 @@ def test_lossy_header_decoding_cannot_select_an_owner(provider, raw_login, owner
 
 
 @pytest.mark.parametrize("provider", ["tailscale", "trusted-proxy"])
-def test_encoded_unicode_identity_preserves_the_verified_login(provider):
-    """RFC 2047 transport decoding preserves a complete Unicode login and its role."""
+@pytest.mark.parametrize(
+    "raw_login", [Header("가@example.com", "utf-8").encode(), "=?utf-8?b?6rCA?= =?utf-8?q?=40example=2Ecom?="]
+)
+def test_encoded_unicode_identity_preserves_the_verified_login(provider, raw_login):
+    """RFC 2047 transport decoding preserves a complete Unicode login and its role, also when it is written as two
+    encoded words: the blank between them is the encoding's and not the login's."""
     login = "가@example.com"
     headers = Message()
-    headers["Tailscale-User-Login" if provider == "tailscale" else "X-User"] = Header(login, "utf-8").encode()
+    headers["Tailscale-User-Login" if provider == "tailscale" else "X-User"] = raw_login
     principal = identify(
         headers,
         "127.0.0.1",
@@ -100,6 +106,26 @@ def test_encoded_unicode_identity_preserves_the_verified_login(provider):
         AccessLookups(lambda: [], lambda: {login: "viewer"}, lambda: None),
     )
     assert (principal.actor["login"], principal.role) == (login, "viewer")
+
+
+@pytest.mark.parametrize("provider", ["tailscale", "trusted-proxy"])
+def test_a_login_holds_200_characters_and_a_name_100(provider):
+    """A login of one letter or of 200 is somebody's and one of 201 nobody's. A name is cut after 100, and so is the one
+    a new member gets."""
+    login_header, name_header = (
+        ("Tailscale-User-Login", "Tailscale-User-Name") if provider == "tailscale" else ("X-User", "X-Name")
+    )
+    lookups = AccessLookups(lambda: [], lambda: {}, lambda: None)
+    for length, name in ((1, "n" * 100), (200, "n" * 101)):
+        headers = Message()
+        headers[login_header], headers[name_header] = "a" * length, name
+        actor = identify(headers, "127.0.0.1", identity_settings(provider), lookups).actor
+        assert (actor["login"], actor["name"]) == ("a" * length, "n" * 100)
+    headers = Message()
+    headers[login_header] = "a" * 201
+    with pytest.raises(HTTPError) as refused:
+        identify(headers, "127.0.0.1", identity_settings(provider), lookups)
+    assert (refused.value.code, refused.value.body["reason"]) == (401, "unauthenticated")
 
 
 @given(st.text(alphabet="abcXYZ012@._-\t\x7f", min_size=1, max_size=240))

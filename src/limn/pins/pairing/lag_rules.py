@@ -43,7 +43,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from limn.pins.pairing.align_rules import from_place, place_of
-from limn.pins.pairing.block_rules import may_bound_block
+from limn.pins.pairing.block_rules import holds_text, may_bound_block
 from limn.pins.pairing.model import (
     Alignment,
     Base,
@@ -146,16 +146,10 @@ def _age(base: Base, rank: Mapping[CommitId, Rank]) -> int:
             return rank.get(commit, len(rank))
 
 
-def _is_text(line: str) -> bool:
-    """Whether a block's line (as TeX reads it, a comment cut away) holds text."""
-    bare = line.strip()
-    return bool(bare) and not bare.startswith("%")
-
-
 def _block_base(block: Block, lines: Sequence[Base] | None, rank: Mapping[CommitId, Rank]) -> Base:
     """The newest base among the text lines of a translation block (all its lines when none holds text); a line blame
     did not give is not committed."""
-    numbers = [n for n in range(block.lo, block.hi + 1) if _is_text(block.lines[n - block.lo])]
+    numbers = [n for n in range(block.lo, block.hi + 1) if holds_text(block.lines[n - block.lo])]
     newest: Base | None = None
     for n in numbers or range(block.lo, block.hi + 1):
         base = lines[n - 1] if lines is not None and n - 1 < len(lines) else Worktree()

@@ -792,6 +792,35 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
         self.assertEqual(self._changes(d), "")
 
+    def test_a_figure_git_can_neither_read_nor_write_keeps_no_other_file_back(self):
+        """The upstream changes figures whose filter now fails both ways: git gives up a whole list of files at the first
+        of them, when it reads them and when it writes them. The texts beside them are put back all the same."""
+        d, other, works = self._clone("c23"), self._clone("figures"), self.root / "filter"
+        works.touch()
+        for at in (d, other):
+            for way in ("smudge", "clean"):
+                self._run(["git", "config", f"filter.far.{way}", "test -e ../filter && cat"], at)
+            self._run(["git", "config", "filter.far.required", "true"], at)
+        (other / ".gitattributes").write_text("*.dat filter=far\n", encoding="utf-8")
+        for name in ("a.txt", "b.dat", "c.dat", "gone.txt"):
+            (other / name).write_text("old\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        self._run(["git", "pull", "--quiet", "--ff-only"], d)
+        for path in d.glob("*.*"):
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        self._run(["git", "update-index", "--refresh"], d)  # so that git tells by the time that c.dat is as it was
+        for name in ("a.txt", "b.dat", "c.dat"):
+            (other / name).write_text("theirs\n", encoding="utf-8")
+        (other / "gone.txt").unlink()
+        self._run(["git", "commit", "--quiet", "-am", "new figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        works.unlink()
+        self.assertEqual(pull(d, True, gitrun.git).reason, "merge_failed")
+        self.assertEqual([(d / name).read_text(encoding="utf-8") for name in ("a.txt", "gone.txt")], ["old\n"] * 2)
+        self.assertEqual(self._changes(d), " D b.dat\n")
+
     def test_a_file_of_a_person_outlives_a_merge_that_breaks_off(self):
         """What the merge did not write is nobody's to put back: a file that lay in the way with the upstream's very
         text, and one saved over the merge's while it was at work."""

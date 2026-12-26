@@ -128,7 +128,7 @@ def is_dirty(porcelain: str) -> bool:
 def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
     """The outcome of a fast-forward that succeeded, from `git rev-parse HEAD` after it: Pulled when HEAD moved,
     UpToDate when it did not or can no longer be read."""
-    after = head_of(rc, out) or before
+    after = head_of(rc, out)
     if after is None or after == before:
         return UpToDate(before)
     return Pulled(before, after)

@@ -47,15 +47,13 @@ from limn.security.values import (
     CONFIRM_BY_HUMAN,
     DEFAULT_ROLE as DEFAULT_ROLE,
     LOCAL_LOGIN,
-    LOGIN_MAX as LOGIN_MAX,
     NAME_MAX as NAME_MAX,
-    PERSON_SOURCES as PERSON_SOURCES,
+    PIN_ACTION_PATH,
     ROLES as ROLES,
     AuthorityScope as AuthorityScope,
     IdentitySource as IdentitySource,
     ManagedAccess,
     Role as Role,
-    is_role as is_role,
     role_value as role_value,
     valid_login as valid_login,
 )
@@ -261,7 +259,7 @@ def actor_of(headers: Message) -> tuple[Json, bool]:
     login = _identity_login(raw_login)
     a: Json = {
         "login": login,
-        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:100],
+        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:NAME_MAX],
     }
     pic = hdr_text(headers.get("Tailscale-User-Profile-Pic"))
     if pic.startswith("https://") and len(pic) <= 1000:
@@ -822,7 +820,7 @@ def post_operation(path: str) -> tuple[str, int | None]:
         return UPDATE_OPERATIONS[path], None
     if path in MEMBER_OPERATIONS:
         return MEMBER_OPERATIONS[path], None
-    match = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
+    match = PIN_ACTION_PATH.fullmatch(path)
     if match and match[2] in PIN_OPERATIONS:
         return match[2], int(match[1])
     raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
@@ -907,8 +905,15 @@ class PostAuthority(Mapping[str, Any]):
 
 def require_authority(authority: PostAuthority, scope: object, operation: str, target: object) -> None:
     """Refuse forged attribution or reuse for another effect before touching resources."""
+    checked_authority(authority, scope, operation, target)
+
+
+def checked_authority(authority: object, scope: object, operation: str, target: object) -> PostAuthority:
+    """authority itself when it is a PostAuthority minted at the HTTP boundary for operation on target in scope; for
+    a slice that holds the authority only as an object (it may not import this module). Anything else is 403
+    invalid_authority."""
     if (
-        not isinstance(authority, PostAuthority)
+        type(authority) is not PostAuthority
         or not _same_scope(authority._scope, scope)
         or authority._operation != operation
         or (
@@ -918,15 +923,6 @@ def require_authority(authority: PostAuthority, scope: object, operation: str, t
         )
     ):
         raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
-
-
-def checked_authority(authority: object, scope: object, operation: str, target: object) -> PostAuthority:
-    """authority itself when it is a PostAuthority minted at the HTTP boundary for operation on target in scope; for
-    a slice that holds the authority only as an object (it may not import this module). Anything else is 403
-    invalid_authority, as require_authority answers."""
-    if type(authority) is not PostAuthority:
-        raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
-    require_authority(authority, scope, operation, target)
     return authority
 
 

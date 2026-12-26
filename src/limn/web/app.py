@@ -13,7 +13,6 @@ from limn.web.errors import Messages
 from limn.web.routes import PathPolicy, RouteBundle
 
 Json: TypeAlias = dict[str, Any]
-Query: TypeAlias = dict[str, list[str]]
 Document: TypeAlias = Doc
 Principal: TypeAlias = access.Principal
 

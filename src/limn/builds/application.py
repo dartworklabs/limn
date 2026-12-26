@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from limn.builds import document_store, run
 from limn.builds.answer import build_failure_log
@@ -34,20 +34,15 @@ from limn.builds.values import (
     BuildBusy,
     BuildSkipped,
     BuildStarted,
-    Describe,
     FailedBuild,
-    FinishedBuild,
-    ViewOnlyNoRebuild,
 )
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
-from limn.security.access import AuthorityScope, PostAuthority
+from limn.security.access import AuthorityScope
 
 if TYPE_CHECKING:
     from limn.web.routes import RouteBundle
-
-Json = dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -68,18 +63,6 @@ class BuildCommands:
     def authority_scope(self) -> AuthorityScope:
         """Return the authority scope bound by the underlying build service."""
         return self._requests.authority_scope
-
-    def rebuild(
-        self, doc: Doc, authority: PostAuthority, force: bool = False
-    ) -> FinishedBuild | BuildBusy | ViewOnlyNoRebuild:
-        """Run a synchronous authorized rebuild; force builds cold and never answers unchanged."""
-        return self._requests.rebuild(doc, authority, force)
-
-    def rebuild_async(
-        self, doc: Doc, authority: PostAuthority, force: bool = False
-    ) -> BuildStarted | BuildBusy | ViewOnlyNoRebuild:
-        """Start an asynchronous authorized rebuild; force as in rebuild."""
-        return self._requests.rebuild_async(doc, authority, force)
 
     def build_async(self, doc: Doc) -> BuildStarted | BuildBusy:
         """Start an internal asynchronous build."""
@@ -159,9 +142,6 @@ def assemble_builds(
     pull: Checkout,
     docs: Callable[[], Sequence[Doc]],
     now: Callable[[], str],
-    describe: Describe = build_failure_log,
-    header_text: Callable[[object], str] = str,
-    requests: BuildRequests | None = None,
     *,
     maps: BuildMapCache | Callable[[], BuildMapCache] | None = None,
     pages: PageFolderCache | Callable[[], PageFolderCache] | None = None,
@@ -181,25 +161,24 @@ def assemble_builds(
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
     the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests)."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
-    from limn.web.routes import PostDocRoute, RouteBundle
+    from limn.web.routes import PostDocRequest, PostDocRoute, RouteBundle
 
-    commands = BuildCommands(
-        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry, rebuild_asked)
+    requests = BuildRequests(
+        settings, pull, docs, now, build_failure_log, figure_shown, remember_geometry, rebuild_asked
     )
+    commands = BuildCommands(requests)
+
+    def rebuild(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """Answer POST /api/rebuild."""
+        return post(request.query, request.body, request.doc, requests, request.actor)
+
+    def hold(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """Answer POST /api/hold."""
+        return post_hold(request.query, request.body, request.doc, requests, request.actor)
+
     routes = RouteBundle(
-        get=(lambda request: get(request.path, request.query, request.doc, header_text),),
-        post_documents=(
-            PostDocRoute(
-                POST_PATH,
-                lambda request: post(request.query, request.body, request.doc, commands._requests, request.actor),
-            ),
-            PostDocRoute(
-                HOLD_PATH,
-                lambda request: post_hold(
-                    request.query, request.body, request.doc, commands._requests, request.actor, header_text
-                ),
-            ),
-        ),
+        get=(lambda request: get(request.path, request.query, request.doc),),
+        post_documents=(PostDocRoute(POST_PATH, rebuild), PostDocRoute(HOLD_PATH, hold)),
     )
     owned_maps = maps or BuildMapCache()
     owned_marks = RangeBoxCache()

@@ -84,7 +84,7 @@ def mention_hits(
             if not rest.startswith(tok):
                 continue
             nxt = rest[len(tok) : len(tok) + 1]
-            if nxt and tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
+            if tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
                 continue
             pick = logins if len(logins) == 1 else logins & hint_set
             for lg in sorted(pick):
@@ -152,18 +152,17 @@ def note_mention_targets(
     by: str | None,
     pin: object,
     now: float,
-    window: float = NOTE_MENTION_COOLDOWN_S,
 ) -> list[str]:
     """Which of `added` (people a note save newly tags, in order) get a mention event - the cooldown of issue #10 L3.
 
-    A person is left out when `by` already sent them a note mention about the same pin in the last `window` seconds
-    before `now`: toggling '@Bob' off and on through note edits would otherwise notify Bob on every edit. The key is
+    A person is left out when `by` already sent them a note mention about the same pin in the last
+    NOTE_MENTION_COOLDOWN_S seconds before `now`: toggling '@Bob' off and on through note edits would otherwise notify Bob on every edit. The key is
     (actor login, target login, pin id). Only note mentions count - `mention` records without `msg`; replies and reopen
     reasons carry their thread message id and keep notifying every time, since they leave a visible entry. A suppressed
-    mention is never written, so the window runs from the last one sent. A record counts when its `ts` lies less than
-    `window` from `now` on either side - events.jsonl rounds ts to milliseconds, so the last mention can read as a
+    mention is never written, so the cooldown runs from the last one sent. A record counts when its `ts` lies less than
+    the cooldown from `now` on either side - events.jsonl rounds ts to milliseconds, so the last mention can read as a
     moment ahead of the next save, and after the clock steps back a far-future record must not silence anyone for
-    longer than the window. Records without a numeric ts are ignored. Pure: `recent` (events.jsonl records) and `now`
+    longer than the cooldown. Records without a numeric ts are ignored. Pure: `recent` (events.jsonl records) and `now`
     (epoch seconds) come from the caller."""
     cooled: set[str] = set()
     for e in recent:
@@ -172,7 +171,7 @@ def note_mention_targets(
         if (e.get("by") or {}).get("login") != by:
             continue
         ts = e.get("ts")
-        if is_num(ts) and abs(now - ts) < window:
+        if is_num(ts) and abs(now - ts) < NOTE_MENTION_COOLDOWN_S:
             cooled.update(e.get("to") or [])
     return [lg for lg in added if lg not in cooled]
 

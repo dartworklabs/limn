@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import final
 
 from limn.pins.location.tex_words import TOKEN_RE
+from limn.pins.location.words_rules import CUT_LEAST, CUT_WORDS
 from limn.platform.tex_code import OPTION
 
 #
@@ -18,10 +19,6 @@ from limn.platform.tex_code import OPTION
 SIMILAR_WORDS = 0.5
 # An old line needs this many words before its likeness says anything.
 SIMILAR_MIN_WORDS = 3
-# A line cut short or written out at length is its old self too: the shorter of the two says this share of its words from
-# the longer, and is no less than CUT_LEAST of its size.
-CUT_WORDS = 0.75
-CUT_LEAST = 0.2
 # How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
 COMMENT_STARTS = ("%", "//", "#")
 # What a run of pieces that one replaced line holds says of that line; one that n lines hold says an nth of it (Likeness).

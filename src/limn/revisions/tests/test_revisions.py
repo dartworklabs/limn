@@ -28,7 +28,6 @@ from limn.documents import reads as limn_meta
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location.line_anchors import anchor_of
-from limn.pins.store import find_pin
 from limn.revisions import (
     close_ref_service,
     commit_scope,
@@ -56,6 +55,7 @@ from helpers import (
     TEX,
     Base,
     extract_js_fn,
+    find_pin,
     minimal_pdf,
     needs_tex,
     ps,

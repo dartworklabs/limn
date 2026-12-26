@@ -10,6 +10,10 @@ ASSIGNEE_AGENT = "agent"
 
 # A pin's note, in characters: the limit a new or replaced note must fit, and a note_append merged into it.
 NOTE_MAX = 4000
+# What one note_append may add, in characters.
+NOTE_APPEND_MAX = 2000
+# A line pin's `kind`, the name a pick gives the range (para, table, el:Panel, ...), in characters.
+KIND_MAX = 80
 # A suggested edit (limn.pins.suggestion, docs/adr/0020-suggested-edit-pins.md D1): its base and its text may each hold
 # this many characters - room for the longest range below, well under the 1 MiB request body ...
 SUGGEST_MAX = 16_000

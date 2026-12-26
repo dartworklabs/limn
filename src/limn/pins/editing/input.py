@@ -25,6 +25,7 @@ from limn.pins.editing.rules import (
     SuggestChange,
     UnreadLoc,
 )
+from limn.pins.editing.values import KIND_MAX, NOTE_APPEND_MAX
 from limn.pins.pages import PAGE_FIELDS
 from limn.pins.suggestion import Suggestion
 from limn.web.errors import InputRejected
@@ -125,7 +126,7 @@ class EditBody:
 def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
     """A POST /api/pins/{id}/edit body -> its checked fields, or the first one refused, in the contract's order.
 
-    note (null is the empty note), note_append (a non-blank string of at most 2000 characters), loc (an object),
+    note (null is the empty note), note_append (a non-blank string of at most NOTE_APPEND_MAX characters), loc (an object),
     lo/hi (integers), scope, kind, kind_req, mention hints, assignee (known: the logins from EditingRequests) and
     suggest - sent as {base, text} it sets or replaces the pin's suggestion (parse_suggest), sent as null it removes
     it, absent it leaves it. A `verdict` key, with any value, is recorded as sent: no edit sets a verdict, and the
@@ -147,8 +148,8 @@ def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
             return InputRejected("note_append 는 문자열이어야 합니다.", "bad_note_append")
         if not note_append.strip():
             return InputRejected("덧붙일 메모가 비어 있습니다.", "note_append_empty")
-        if len(note_append) > 2000:
-            return InputRejected("덧붙일 메모가 너무 깁니다(2000자 이하).", "note_append_too_long")
+        if len(note_append) > NOTE_APPEND_MAX:
+            return InputRejected("덧붙일 메모가 너무 깁니다(%d자 이하)." % NOTE_APPEND_MAX, "note_append_too_long")
     loc = d.get("loc")
     if loc is not None and not isinstance(loc, dict):
         return InputRejected("loc 는 객체여야 합니다.", "bad_loc")
@@ -162,7 +163,7 @@ def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
     if isinstance(scope, InputRejected):
         return scope
     kind = d.get("kind")
-    if kind is not None and (not isinstance(kind, str) or len(kind) > 80):
+    if kind is not None and (not isinstance(kind, str) or len(kind) > KIND_MAX):
         return InputRejected("kind 가 올바르지 않습니다.", "bad_kind")
     kind_req = parse_kind_req(d.get("kind_req"))  # a note-level value that can be changed even on a closed pin
     if isinstance(kind_req, InputRejected):

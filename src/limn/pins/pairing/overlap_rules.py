@@ -1,6 +1,6 @@
 """Which blocks of two documents share enough to pair, or to stand in a pair's way, found without scoring every two.
 
-The score of two blocks is the share of the weight they hold between them that both hold (token_rules.score). A pair needs
+The score of two blocks is the share of the weight they hold between them that both hold. A pair needs
 a score of a floor, and a rival only counts within a margin of it, so no score below floor - margin (least) decides
 anything. Two blocks that reach least share at least that share of each one's own weight. With every block's tokens in
 one order, the rarest first, such two blocks therefore have a token in common among their rare ones: the tokens before

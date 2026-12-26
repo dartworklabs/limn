@@ -284,12 +284,23 @@ class Fields(unittest.TestCase):
             InputRejected("review 는 true/false 입니다.", "bad_review"),
         )
         self.assertEqual(parse.parse_mention_hints(["a"] * parse.MENTION_MAX), ["a"] * parse.MENTION_MAX)
-        self.assertIsInstance(parse.parse_mention_hints(["a"] * (parse.MENTION_MAX + 1)), InputRejected)
+        for bad in (["a"] * (parse.MENTION_MAX + 1), ["a", 1], "ab", {"a": 1}):
+            with self.subTest(bad=bad):
+                self.assertEqual(parse.parse_mention_hints(bad).reason, "bad_mentions")
 
     def test_close_body_blank_is_none(self):
         """reply/ref blank or absent are None; a CloseBody unpacks like the old (reply, ref) pair."""
         reply, ref = lifecycle_input.parse_close_body({"reply": " ", "ref": "PR #1"})
         self.assertEqual((reply, ref), (None, "PR #1"))
+
+    def test_the_texts_of_a_close_are_taken_up_to_their_limits(self):
+        """A reply of 500 characters and a ref of 80 (docs/handbook/api.md), a done_at of 64; one more is refused."""
+        full = lifecycle_input.parse_close_body({"reply": "r" * 500, "ref": "f" * 80})
+        self.assertEqual(full, lifecycle_input.CloseBody("r" * 500, "f" * 80))
+        for body, reason in (({"reply": "r" * 501}, "reply_too_long"), ({"ref": "f" * 81}, "ref_too_long")):
+            self.assertEqual(lifecycle_input.parse_close_body(body).reason, reason)
+        self.assertEqual(lifecycle_input.parse_confirm({"done_at": "d" * 64}), "d" * 64)
+        self.assertEqual(lifecycle_input.parse_confirm({"done_at": "d" * 65}).reason, "bad_done_at")
 
     def test_close_changes_resolve_inside_the_root(self):
         """Paths are resolved against the root and must stay in it; the first bad item is named."""
@@ -307,6 +318,35 @@ class Fields(unittest.TestCase):
                     "changes[1].file 은 원고 폴더(--manuscript) 안의 파일이어야 합니다.", "change_outside_manuscript"
                 ),
             )
+
+    def test_close_changes_are_taken_up_to_each_limit_and_no_further(self):
+        """50 ranges, a path of 1,024 characters and line 1,000,000; an item past one or of another shape is named."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = "/".join(["d" * 63] * 16)  # 1,023 characters in names every disk takes
+            good = {"file": path + "x", "lo": 1, "hi": 1_000_000}
+            got = lifecycle_input.parse_close_changes([good] * 50, root, NO_STATE)
+            self.assertEqual(got, (lifecycle_input.CloseChange(str(root / good["file"]), 1, 1_000_000),) * 50)
+            whole = [{**good, "file": str(root / "a.tex")}]
+            self.assertEqual(
+                lifecycle_input.parse_close_changes(whole, root, NO_STATE),
+                (lifecycle_input.CloseChange(str(root / "a.tex"), 1, 1_000_000),),
+            )
+            shape = "changes[1] 는 file·lo·hi 세 필드만 가진 객체여야 합니다."
+            file = "changes[1].file 은 비어 있지 않은 경로 문자열이어야 합니다."
+            lines = "changes[1] 의 lo·hi 는 1 ≤ lo ≤ hi ≤ 1000000 인 정수여야 합니다."
+            for item, said in (
+                (["file", "lo", "hi"], shape),
+                ({**good, "file": path + "xx"}, file),
+                ({**good, "file": "a\x00b"}, file),
+                ({**good, "hi": 1_000_001}, lines),
+                ({**good, "hi": 2.5}, lines),
+            ):
+                with self.subTest(said=said, item=str(item)[-40:]):
+                    self.assertEqual(
+                        lifecycle_input.parse_close_changes([good, item], root, NO_STATE),
+                        InputRejected(said, "bad_changes"),
+                    )
 
     def test_close_changes_refuse_a_dot_named_path(self):
         """A recorded change under a dot-named part (.git, .env) is refused like one outside the folder: the paths a
@@ -448,7 +488,19 @@ class Fields(unittest.TestCase):
             revision_input.parse_revision_build({"pin": True}),
             InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin"),
         )
-        self.assertIsInstance(revision_input.parse_revision_build({"pin": 10**9}), InputRejected)
+        for pin in (10**9, "3", "", None):
+            with self.subTest(pin=pin):
+                self.assertEqual(revision_input.parse_revision_build({"commit": sha, "pin": pin}).reason, "bad_pin")
+        self.assertEqual(revision_input.parse_revision_build({"commit": sha, "pin": 10**9 - 1}), (sha, 10**9 - 1, None))
+
+    def test_a_revision_picture_is_asked_for_with_one_value_a_field(self):
+        """GET /api/revision-asset: a field given twice says nothing certain, and a commit that is no commit is refused
+        as in every revision request, before the side and the number are looked at."""
+        sha = "a" * 40
+        q = {"commit": [sha], "side": ["new"], "ref": ["2"]}
+        self.assertEqual(revision_input.parse_asset_query(q), (sha, None, "new", 2))
+        self.assertEqual(revision_input.parse_asset_query({**q, "side": ["new", "old"]}).reason, "unknown_fields")
+        self.assertEqual(revision_input.parse_asset_query({**q, "commit": ["x"], "side": ["x"]}).reason, "bad_commit")
 
     def test_event_cursor_and_doc_key(self):
         """?ev= is int() of the text; ?doc= and the body's doc must agree, and the body's must be a string."""
@@ -640,6 +692,28 @@ class Locations(Tree):
                 )
         plain = editing_location.parse_loc({"file": "main.tex", "lo": 1, "hi": 1}, self.facts)
         self.assertNotIn("fill", plain.to_record())
+
+    def test_each_field_of_a_line_location_is_refused_with_its_own_reason(self):
+        """A field of another type or past its limit is refused under its name, a kind up to its limit is stored, and a
+        quote of one letter more than a pin keeps is cut."""
+        place = {"file": "main.tex", "lo": 1, "hi": 1}
+        for sent, reason in (
+            ({"lo": "x"}, "not_integer"),
+            ({"hi": "x"}, "not_integer"),
+            ({"page": "x"}, "not_integer"),
+            ({"page": 0}, "bad_page"),
+            ({"raw_lo": "x"}, "not_integer"),
+            ({"raw_hi": "x"}, "not_integer"),
+            ({"kind": 3}, "bad_kind"),
+            ({"kind": "k" * 81}, "bad_kind"),
+            ({"score": "x"}, "not_number"),
+            ({"scope": "x"}, "bad_scope"),
+            ({"quote": 3}, "bad_quote"),
+        ):
+            with self.subTest(sent=sent):
+                self.assertEqual(editing_location.parse_loc({**place, **sent}, self.facts).reason, reason)
+        loc = editing_location.parse_loc({**place, "kind": "k" * 80, "quote": "q" * 161}, self.facts)
+        self.assertEqual((loc.kind, len(loc.quote)), ("k" * 80, 160))
 
     def test_region_location_is_typed_and_stored_in_the_old_key_order(self):
         """parse_region gives a RegionLoc; its record is pdf, name, kind region, page, frac, then quote and pdf_build
@@ -842,7 +916,9 @@ class ThreadText(unittest.TestCase):
     """parse_thread_text() strips control characters but keeps newlines and tabs."""
 
     def test_control_characters_are_stripped_but_newlines_kept(self):
+        """The 32 before the space and the 33 from 127 on; the characters right beside them stay."""
         self.assertEqual(lifecycle_input.parse_thread_text("a\x00b\x1b[31m\tc\nd"), "ab[31m\tc\nd")
+        self.assertEqual(lifecycle_input.parse_thread_text("a\x1f \x7e\x7f\x80\x9f\xa0b"), "a \x7e\xa0b")
 
 
 class MentionHints(unittest.TestCase):
@@ -896,6 +972,23 @@ class EditAddParsing(Base):
         self.assertTrue(unknown.message.startswith("담당(assignee) 'carol@example.com'"))
         # note_append alone needs no base_rev
         self.assertIsNone(editing_input.parse_edit({"note_append": "x"}, ()).request.base_rev)
+
+    def test_parse_edit_refuses_each_field_with_its_own_reason(self):
+        """A field of another type or past its limit is refused under its name, and one at its limit is taken."""
+        for sent, reason in (
+            ({"note_append": 3}, "bad_note_append"),
+            ({"note_append": "n" * 2001}, "note_append_too_long"),
+            ({"loc": []}, "bad_loc"),
+            ({"lo": "x"}, "not_integer"),
+            ({"hi": "x"}, "not_integer"),
+            ({"scope": "x"}, "bad_scope"),
+            ({"kind": 3}, "bad_kind"),
+            ({"kind": "k" * 81}, "bad_kind"),
+        ):
+            with self.subTest(sent=sent):
+                self.assertEqual(editing_input.parse_edit({"base_rev": 1, **sent}, ()).reason, reason)
+        request = editing_input.parse_edit({"base_rev": 1, "note_append": "n" * 2000, "kind": "k" * 80}, ()).request
+        self.assertEqual((request.note_append, request.kind), ("n" * 2000, "k" * 80))
 
     def test_parse_assignee_checks_known_people_only_for_a_person(self):
         """ "agent" needs no lookup; a person must be among the known logins; local is never an assignee."""

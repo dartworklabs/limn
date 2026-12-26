@@ -154,3 +154,10 @@ def one_reason(error: Exception) -> str:
             return "%s: %s" % (file, why)
         case Exception():
             return str(error)
+
+
+def is_canonical_path(path: str) -> bool:
+    """Whether path is a canonical relative POSIX path, the only form of a source or implementation path that a figure
+    map may give and a pin stores: no leading or trailing '/', no empty, '.' or '..' part, and no backslash or NUL.
+    It says nothing of where the path leads and grants no permission to read it."""
+    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))

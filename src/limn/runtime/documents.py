@@ -113,14 +113,6 @@ class PairDecl(NamedTuple):
         return "%s=%s" % (self.source, self.translation)
 
 
-def pair_of(pairs: Sequence[PairDecl], doc_key: str) -> PairDecl | None:
-    """The pair the document keyed doc_key is a side of, or None. A document is in one pair only."""
-    for pair in pairs:
-        if doc_key in (pair.source, pair.translation):
-            return pair
-    return None
-
-
 @dataclass(frozen=True)
 class RunPaths:
     """The instance's run paths a document reads (limn.runtime.config.RunConfig.paths), fixed when the run starts: the

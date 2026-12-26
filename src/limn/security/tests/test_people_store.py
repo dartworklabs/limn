@@ -15,6 +15,7 @@ from limn.security.people_store import (
     MemberChange,
     SecondFile,
     add_member,
+    current_owner,
     people_transaction,
     remove_member,
     set_member_role,
@@ -190,6 +191,27 @@ class LastOwnerRule(unittest.TestCase):
                 people_transaction(Path(tmp), lambda rows: remove_member(rows, "a@example.com"), lambda a, d: None)
 
 
+class CurrentOwner(unittest.TestCase):
+    """current_owner: may this login still act for the owner, as the file stands now?"""
+
+    def test_only_the_one_owner_row_of_that_login_counts(self):
+        """Another owner's row, a lower role, a second row of the login, no row, and a file that cannot be read all
+        say no."""
+        both = rows_of(("a@example.com", "owner"), ("b@example.com", "editor"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "people.json"
+            for rows, login, may in (
+                (both, "a@example.com", True),
+                (both, "b@example.com", False),
+                (both, "c@example.com", False),
+                (both + rows_of(("a@example.com", "owner")), "a@example.com", False),
+            ):
+                path.write_text(json.dumps({"version": 1, "people": rows}), encoding="utf-8")
+                self.assertIs(current_owner(path, login), may, (login, len(rows)))
+            path.write_text("{not json", encoding="utf-8")
+            self.assertFalse(current_owner(path, "a@example.com"))
+
+
 class Transaction(unittest.TestCase):
     """people_transaction: one lock, read, step, atomic write, audit lines in order - or nothing."""
 
@@ -323,6 +345,7 @@ class Transaction(unittest.TestCase):
         self.assertEqual(seen, [(both[:2], 0, True), (both, 0, True)])
         self.assertEqual(self.logins(), ["a@example.com", "c@example.com"])
         self.assertEqual([action for action, _ in self.audited], ["member_removed", "member_added", "second"])
+        self.assertEqual(stat.S_IMODE((self.state / "people.json").stat().st_mode), 0o600)
 
     def test_a_row_of_someone_turned_away_goes_before_the_second_file_changes(self):
         """The second file may let in whoever has a row. Someone who does not get in now has none by then, and the
@@ -382,6 +405,20 @@ class Transaction(unittest.TestCase):
             people_transaction(self.state, self.swap, self.audit, self.second(put=fail))
         self.assertEqual(self.logins(), ["a@example.com", "b@example.com", "c@example.com"])
         self.assertEqual([action for action, _ in self.audited], ["member_added"])
+
+    def test_a_row_that_cannot_be_taken_out_last_is_not_audited_as_gone(self):
+        """Both files stand with what they add; only the last write, which takes b out, fails."""
+        self.seed_two()
+        people = self.state / "people.json"
+
+        def put():
+            """Leave no place for the last write: a folder stands where people.json was."""
+            people.rename(self.state / "kept.json")
+            people.mkdir()
+
+        with self.assertRaises(OSError):
+            people_transaction(self.state, self.swap, self.audit, self.second(put=put))
+        self.assertEqual([action for action, _ in self.audited], ["member_added", "second"])
 
     def lock_is_held(self):
         """Is the people lock held by some other descriptor right now (a non-blocking flock is refused)?"""

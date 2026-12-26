@@ -21,11 +21,6 @@ EL_FILE_MAX = 1024
 EL_LINE_MAX = 1_000_000
 
 
-def canonical_impl_path(path: str) -> bool:
-    """Accept only canonical relative display paths; this grants no permission to read them."""
-    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))
-
-
 @dataclass(frozen=True)
 class ElementImpl:
     """Where an element's shared implementation is: a file relative to the document's folder, lines lo..hi."""

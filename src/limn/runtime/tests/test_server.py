@@ -555,7 +555,7 @@ class PdfRoute(Base):
             d = ps.APP.C.state / name
             d.mkdir()
             (d / "main.pdf").write_bytes(body)
-        files.atomic_write(ps.APP.C.pages_ptr, self.new)
+        files.atomic_write(ps.APP.C.state / "pages.cur", self.new)
         ps.APP.C.build.mkdir(parents=True, exist_ok=True)
         (ps.APP.C.build / "main.pdf").write_bytes(b"%PDF-build-dir")
 

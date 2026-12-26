@@ -749,7 +749,9 @@ class Render(FigureTree):
         self.assertEqual(self.record(), {"src/B2_calendar.py": ["draw()", "more()"]})
         script.write_text("edited()\n", encoding="utf-8")
         pages = document_store.cur_pages(self.doc)
-        self.assertEqual(built_source.built_lines(pages, "src/B2_calendar.py"), ("draw()", "more()"))
+        self.assertEqual(
+            built_source.record_lines(built_source.read_record(pages), "src/B2_calendar.py"), ("draw()", "more()")
+        )
         self.assertEqual(built_source.source_key(self.doc.src, script), "src/B2_calendar.py")
 
     def test_a_script_reached_through_a_link_inside_the_folder_is_kept_under_where_it_lies(self):

@@ -1,7 +1,6 @@
 """GET build status, PDF and page image answers after common request guards."""
 
 import re
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
@@ -29,9 +28,7 @@ def rebuild(requests: BuildRequests, doc: Doc, query: Query, authority: PostAuth
     return answer.rebuild_answer(requests.rebuild(doc, authority, switches.force), switches.full_log)
 
 
-def hold(
-    requests: BuildRequests, doc: Doc, body: Json, authority: PostAuthority, text: Callable[[object], str]
-) -> tuple[dict[str, object], int]:
+def hold(requests: BuildRequests, doc: Doc, body: Json, authority: PostAuthority) -> tuple[dict[str, object], int]:
     """POST /api/hold {build, days?, holder?}: hold page build `build` of doc for `days` days (default
     hold_store.MAX_DAYS; a longer ask is capped there; 0 releases) on behalf of `holder` (absent: the anonymous share),
     and answer
@@ -61,16 +58,8 @@ def hold(
     try:
         until = requests.hold(doc, authority, name, min(float(days), hold_store.MAX_DAYS), holder)
     except hold_store.HoldBuildGone:
-        build_gone(name, cur, text, "쪽 폴더")
+        build_gone(name, cur, "쪽 폴더")
     return {"build": name, "until": None if until is None else until.isoformat(timespec="seconds")}, 200
-
-
-def _read(path: Path) -> bytes | None:
-    """Read a build artifact, or return None if it has vanished since selection."""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
 
 
 # A URL that names a timestamped build always means the same bytes: a page folder is never written again once
@@ -106,7 +95,7 @@ def _answer(path: Path, build_name: str, named: bool, *, in_file: bool = False) 
     return BuildFile(data, cache, '"%s-%x-%x"' % (build_name, st.st_mtime_ns, st.st_size), file)
 
 
-def page(doc: Doc, path: str, text: Callable[[object], str]) -> BuildFile | None:
+def page(doc: Doc, path: str) -> BuildFile | None:
     """A page image: of the build the path names (/pages/<build>/<page>), else of the build on screen. None for a name
     that is not a page image or a page the build does not have, so the handler can fall through to its unknown-path
     answer; a named build whose folder is gone is the pdf_build_gone 404."""
@@ -118,36 +107,36 @@ def page(doc: Doc, path: str, text: Callable[[object], str]) -> BuildFile | None
         return _answer(cur / asked.name, cur.name, False)
     folder = doc.dir / asked.build
     if not folder.is_dir():
-        build_gone(asked.build, document_store.cur_pages(doc).name, text, "쪽 이미지")
+        build_gone(asked.build, document_store.cur_pages(doc).name, "쪽 이미지")
     return _answer(folder / asked.name, asked.build, True)
 
 
-def pdf(doc: Doc, query: Query, text: Callable[[object], str]) -> BuildFile:
+def pdf(doc: Doc, query: Query) -> BuildFile:
     """The PDF of the requested page build, or its contract 404 when absent or unreadable."""
     name = build_input.parse_build_name(query)
     path = document_store.build_pdf(doc, name)
     found = None if path is None else _answer(path, path.parent.name, bool(name), in_file=True)
     if found is None:
-        pdf_gone(name, document_store.cur_pages(doc).name, text)
+        pdf_gone(name, document_store.cur_pages(doc).name)
     return found
 
 
-def build_gone(name: str, pages_build: str, text: Callable[[object], str], what: str) -> NoReturn:
+def build_gone(name: str, pages_build: str, what: str) -> NoReturn:
     """404 pdf_build_gone for a page URL naming a build whose folder is gone, with the build on screen."""
     raise HTTPError(
         404,
-        "그 빌드의 %s가 없습니다: %s" % (what, text(name)[:60]),
+        "그 빌드의 %s가 없습니다: %s" % (what, name[:60]),
         pdf_build_gone=True,
         pages_build=pages_build,
         reason="pdf_build_gone",
     )
 
 
-def pdf_gone(name: str, pages_build: str, text: Callable[[object], str]) -> NoReturn:
+def pdf_gone(name: str, pages_build: str) -> NoReturn:
     """GET /pdf: 404 for a gone named build or for the missing PDF of the on-screen build."""
     raise HTTPError(
         404,
-        "그 빌드의 PDF 가 없습니다: %s" % text(name)[:60],
+        "그 빌드의 PDF 가 없습니다: %s" % name[:60],
         pdf_build_gone=bool(name),
         pages_build=pages_build,
         reason="pdf_build_gone" if name else "pdf_missing",

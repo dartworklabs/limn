@@ -14,10 +14,9 @@ from unittest import mock
 from urllib.parse import urlparse
 
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
-from limn.security.access_store import write_access
 
 from helpers import DEFAULT_ACCESS, ps, set_config
-from helpers_access import ALICE, BOB, CAROL
+from helpers_access import ALICE, BOB, CAROL, write_access
 from helpers_browser import BrowserBase, clock_still, settle, until
 
 OWNER = {"login": "alice@example.com", "name": "Alice Kim", "role": "owner"}

@@ -12,7 +12,6 @@ from limn.pins.pairing.align_rules import (
     RANGES_MAX,
     UNEVEN,
     align,
-    block_score,
     blocks_by_level,
 )
 from limn.pins.pairing.model import (
@@ -26,7 +25,7 @@ from limn.pins.pairing.model import (
     LineNo,
     SourceLine,
 )
-from limn.pins.pairing.tests.cases import align_texts, doc
+from limn.pins.pairing.tests.cases import align_texts, block_score, doc
 from limn.pins.pairing.token_rules import tokens_of, weights
 
 
@@ -114,14 +113,37 @@ def test_a_block_linked_by_labels_to_two_blocks_goes_to_a_group():
     ]
 
 
+def test_a_block_labels_join_to_two_blocks_pairs_with_no_third_one():
+    """The translation puts two labelled equations in one, which also holds what a third equation of the source does:
+    what it holds does not pair the two against the labels, from either side."""
+    apart = Doc().env("equation", "\\label{eq:a}", "\\cite{p,q,r}").env("equation", "\\label{eq:b}", "\\cite{x,y,z}")
+    apart.env("equation", numbers(1, 30))
+    joined = Doc().env("equation", "\\label{eq:a} \\\\ \\label{eq:b}", numbers(1, 30)).para("\\cite{p,q,r,x,y,z}")
+    assert shape(run(apart, joined)) == [("group", "between", (0, 1, 2), (0, 1))]
+    assert shape(run(joined, apart)) == [("group", "between", (0, 1), (0, 1, 2))]
+
+
+def test_a_label_without_a_name_is_no_evidence():
+    """An empty \\label{ } in each document says nothing of the two blocks that hold one."""
+    source, translation = Doc().env("equation", "\\label{} a"), Doc().env("equation", "\\label{ } b")
+    assert shape(run(source, translation)) == [("group", "between", (0,), (0,))]
+
+
 def test_a_float_label_pair_is_a_pair_but_no_anchor():
     figure = ("\\begin{figure}", "\\caption{가}\\label{fig:a}", "\\end{figure}")
     source = Doc().env("figure", *figure, floating=True).para("\\cite{p1}").para("\\cite{p2}")
     translation = Doc().para("\\cite{p1}").para("\\cite{p2}").env("figure", *figure, floating=True)
-    assert shape(run(source, translation)) == [
-        ("block", "tokens", (1,), (0,)),
-        ("block", "tokens", (2,), (1,)),
-        ("block", "label", (0,), (2,)),
+    kept = Doc().para("\\cite{p1}").para("\\cite{p2}").env("figure", *figure)
+    for other in (translation, kept):  # one that floats in one of the two documents alone is no anchor either
+        assert shape(run(source, other)) == [
+            ("block", "tokens", (1,), (0,)),
+            ("block", "tokens", (2,), (1,)),
+            ("block", "label", (0,), (2,)),
+        ]
+    assert shape(run(kept, source)) == [
+        ("block", "tokens", (0,), (1,)),
+        ("block", "tokens", (1,), (2,)),
+        ("block", "label", (2,), (0,)),
     ]
 
 
@@ -183,6 +205,7 @@ def test_a_token_pair_needs_the_margin_over_every_rival_in_the_document(side):
 def test_blocks_of_other_kinds_never_pair():
     cases = [
         (Doc().head("\\section{\\cite{k}}"), Doc().para("\\cite{k}")),
+        (Doc().para("\\cite{k}"), Doc().head("\\section{\\cite{k}}")),
         (Doc().para("\\cite{k}"), Doc().env("equation", "\\cite{k}")),
         (Doc().head("\\section{\\cite{k}}", 2), Doc().head("\\section{\\cite{k}}", 3)),
     ]
@@ -259,6 +282,9 @@ def test_a_lone_block_beside_a_pair_is_absorbed_when_the_pair_holds_more_than_ha
     source = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$ 3.14").para("\\cite{t}")
     rest = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$").para("then 3.14 it ends").para("\\cite{t}")
     assert bundle_with(run(source, rest), 1) == Bundle("group", "between", (1,), (1, 2))
+    start = Doc().para("\\cite{h}").para("first 3.14 comes").para("\\cite{a1,a2} $x+y$").para("\\cite{t}")
+    assert bundle_with(run(source, start), 1) == Bundle("group", "between", (1,), (1, 2))
+    assert bundle_with(run(start, source), 1) == Bundle("group", "between", (1, 2), (1,))
     nothing = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$").para("then it ends").para("\\cite{t}")
     assert bundle_with(run(source, nothing), 1) == Bundle("block", "tokens", (1,), (1,))
     half_source = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$ 3.14").para("\\cite{t}").env("equation", "7")

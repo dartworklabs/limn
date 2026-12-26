@@ -100,6 +100,52 @@ class Resolve(unittest.TestCase):
         """A self-tag never resolves to the author (exclude)."""
         self.assertEqual(resolve_mentions("@Alice Kim @Bob Park", PEOPLE, exclude=A), [B])
 
+    def test_a_name_counts_only_right_after_an_at_sign_that_begins_a_word(self):
+        """A name written without '@' beside a tag, and an '@' inside a word, as in an address, tag nobody."""
+        for text, tagged in (
+            ("@Alice Kim, Bob Park", [A]),
+            ("a@Bob Park", []),
+            ("x.@Bob Park", []),
+            ("(@Bob Park)", [B]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(mention_hits(text, PEOPLE), tagged)
+
+    def test_a_name_ends_where_no_letter_of_its_own_script_follows(self):
+        """A Latin letter, a digit or '_' after a Latin name makes another word. A Korean particle after it does not,
+        nor does a Latin letter after a Korean name or after a name that ends in a mark."""
+        people = {
+            **PEOPLE,
+            "rae@example.com": {"login": "rae@example.com", "name": "R.(Rae)"},
+            "mix@example.com": {"login": "mix@example.com", "name": "J서준"},
+        }
+        for text, tagged in (
+            ("@Bob Parker", []),
+            ("@Bob Park2", []),
+            ("@Bob Park_x", []),
+            ("@Bob Park은", [B]),
+            ("@Bob Park-x", [B]),
+            ("@김서준a", [S]),
+            ("@R.(Rae)a", ["rae@example.com"]),
+            ("@J서준a", ["mix@example.com"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(mention_hits(text, people), tagged)
+
+    def test_the_longest_name_of_all_ends_there_too(self):
+        """The letter after the longest name anybody has is read as after a shorter one."""
+        people = {"local": {"login": "local", "name": "Alexandra"}}
+        self.assertEqual(mention_hits("@Alexandra", people), ["local"])
+        self.assertEqual(mention_hits("@Alexandras", people), [])
+
+    def test_a_person_without_a_name_is_tagged_by_the_address(self):
+        """No name or an empty one leaves the address and its part before '@'."""
+        for name in (None, ""):
+            with self.subTest(name=name):
+                people = {"carol@example.com": {"login": "carol@example.com", "name": name}}
+                self.assertEqual(resolve_mentions("@carol and @carol@example.com", people), ["carol@example.com"])
+                self.assertEqual(resolve_mentions("@none", people), [])
+
     def test_hits_keep_repeats_and_resolve_deduplicates(self):
         """mention_hits counts every occurrence; resolve_mentions keeps first-seen order without repeats."""
         self.assertEqual(mention_hits("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A, B])
@@ -237,6 +283,8 @@ class NoteTagging(unittest.TestCase):
         self.assertEqual(note_mention_targets([B], recent, "someone-else", 3, 101.0), [B])
         self.assertEqual(note_mention_targets([B], [dict(recent[0], msg=1)], A, 3, 101.0), [B])  # a reply's mention
         self.assertEqual(note_mention_targets([B], [dict(recent[0], ts=True)], A, 3, 101.0), [B])  # not a number
+        self.assertEqual(note_mention_targets([B], [dict(recent[0], by=None)], A, 3, 101.0), [B])  # by nobody
+        self.assertEqual(note_mention_targets([B], [dict(recent[0], to=None)], A, 3, 101.0), [B])  # to nobody
 
 
 class MentionsOnPins(unittest.TestCase):

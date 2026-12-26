@@ -204,9 +204,11 @@ class TrustedProxyProvider(AccessBase):
         )
 
     def test_proxy_person_pins_and_is_recorded(self):
+        """A person the proxy names is a pin's author and is recorded, called by the name before '@' while the proxy
+        gives none."""
         h = {"X-Forwarded-User": "alice@example.com"}
         pid = self.pin_id(h, peer="10.0.0.1")
-        self.assertEqual(self.pin(pid)["author"]["login"], "alice@example.com")
+        self.assertEqual(self.pin(pid)["author"], {"login": "alice@example.com", "name": "alice"})
         self.assertEqual([p["login"] for p in self.people_file()], ["alice@example.com"])
 
     def test_members_only_applies_to_proxy_users(self):

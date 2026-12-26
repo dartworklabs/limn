@@ -31,6 +31,7 @@ from limn.platform.effects import Changes, observing_changes, reading
 from limn.platform.readiness import Readiness
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import APP_NAME, app_version
+from limn.security.values import PIN_ACTION_PATH
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
@@ -685,12 +686,12 @@ class Handler(BaseHTTPRequestHandler):
             D = self._request_doc(accepted(parse.parse_doc_choice(q, d, new_pin=registered.new_pin)))
             authority = self.app.guards.authorize_post(self.principal, path, D)
             return registered.action(PostDocRequest(q, d, D, authority, authority.principal))
-        return self._post_other(actor, path, d)
+        return self._post_other(path, d)
 
-    def _post_other(self, actor: Json, path: str, d: Json) -> tuple[object, int]:
+    def _post_other(self, path: str, d: Json) -> tuple[object, int]:
         """Dispatch guarded POSTs by pin action or exact path; anything else is 404."""
         authority = self.app.guards.authorize_post(self.principal, path)
-        m = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
+        m = PIN_ACTION_PATH.fullmatch(path)
         if m:
             action = self.app.routes.bundle.pin_actions.get(m.group(2))
             if action is not None:

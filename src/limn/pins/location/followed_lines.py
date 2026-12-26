@@ -209,13 +209,7 @@ def _says_otherwise(diff: LineDiff, first: int, last: int, place: tuple[int, int
     )
 
 
-def _by_lines(
-    prev: Sequence[str],
-    now: Sequence[str],
-    lo: int,
-    hi: int,
-    diff: LineDiff | None = None,
-) -> tuple[int, int] | None:
+def _by_lines(prev: Sequence[str], now: Sequence[str], lo: int, hi: int, diff: LineDiff) -> tuple[int, int] | None:
     """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or
     None when the line diff cannot vouch for an answer: the pin is lost.
 
@@ -235,11 +229,7 @@ def _by_lines(
     reaching at most RUN_REACH lines past the range, holding such a line, or (4) the diff's own answer, every line of
     the range between two such lines with nothing changed from one to the other (LineDiff.is_enclosed). A figure replaced
     in place pairs only its structure lines, which every figure holds, and is lost, unless its whole text stands at one
-    other place: two figures that changed places (_moved). The caller can share line_diff(prev, now) across a file's
-    pins."""
-    if not 1 <= lo <= hi <= len(prev):
-        return None
-    diff = line_diff(prev, now) if diff is None else diff
+    other place: two figures that changed places (_moved). diff is line_diff(prev, now)."""
     if diff.pairs[lo - 1] is None or diff.pairs[hi - 1] is None:
         block = [norm(line) for line in prev[lo - 1 : hi]]
         reflow = reflowed(block, diff.after)

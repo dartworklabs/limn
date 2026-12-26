@@ -23,6 +23,11 @@ class ClaimTransitions(unittest.TestCase):
             with self.subTest(eta=eta), self.assertRaises(ValueError):
                 ClaimRequest(30, eta)
 
+    def test_one_minute_is_the_shortest_claim(self):
+        """Both the lifetime and the estimate begin at one."""
+        request = ClaimRequest(1, 1)
+        self.assertEqual((request.ttl_min, request.eta_min), (1, 1))
+
     def test_closed_pin_cannot_be_claimed(self):
         """Claiming a review or done pin is refused with the pin."""
         pin = ReviewPin.from_record(review_record())

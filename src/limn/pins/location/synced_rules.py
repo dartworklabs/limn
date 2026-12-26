@@ -43,7 +43,7 @@ def version_matched(versions: Sequence[Text], pins: Sequence[Stood]) -> Text | N
     different text at a pin's lines, or when no pin's first or last line tells one place of the file: lines that every
     figure has would stand in many versions."""
     found = [text for text in versions if stands_on(pins, text)]
-    if not pins or not found:
+    if not found:
         return None
     first = found[0]
     if any(list(text[pin.lo - 1 : pin.hi]) != list(first[pin.lo - 1 : pin.hi]) for text in found[1:] for pin in pins):

@@ -330,8 +330,6 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         on_map = figure.pick_figure(
             D,
             page,
-            box,
-            (pw, ph),
             frac,
             pdir,
             ctx.builds.selection(D, pdir.name, page, figure.drag_frac(box, (pw, ph))),

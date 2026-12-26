@@ -35,7 +35,7 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import line_anchors
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
+from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl
 from limn.platform import files
 from limn.platform.high_water import HighWater
 from limn.security.access import LOCAL_ACTOR
@@ -268,26 +268,40 @@ class CorruptLineTest(StoreBase):
         self.put(self.CORRUPT)
         self.assertEqual(self.read(), ([{"id": 1}, {"id": 3}], [2, 3]))
 
+    def test_the_warning_counts_every_bad_line_and_names_the_first_ten(self):
+        """A file with twelve bad lines is told in one short sentence."""
+        self.put('{"id": 1}\n' + "junk\n" * 12)
+        said = io.StringIO()
+        with redirect_stderr(said):
+            self.read()
+        self.assertIn(
+            "failed to read 12 line(s) of pins.jsonl (line [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])", said.getvalue()
+        )
+
     def test_rewrite_backs_up_the_original_bytes(self):
         """The first write after a corrupt read copies the original file to pins.jsonl.corrupt-<time>.bak, byte for
-        byte, and then writes only the readable rows (plus the change)."""
+        byte and with its time, and then writes only the readable rows (plus the change)."""
         self.put(self.CORRUPT)
+        os.utime(self.store.files.pins_jsonl, (1_700_000_000, 1_700_000_000))
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
         bak = self.state / "pins.jsonl.corrupt-20260926-100000.bak"
         self.assertEqual(bak.read_text(encoding="utf-8"), self.CORRUPT)
+        self.assertEqual(bak.stat().st_mtime, 1_700_000_000)
         self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), '{"id": 1}\n{"id": 3}\n{"id": 4}\n')
 
     def test_second_backup_in_the_same_second_gets_a_new_name(self):
-        """Two corrupt rewrites in one second keep both originals (-1 suffix), never overwriting the first."""
+        """Three corrupt rewrites in one second keep every original (-1, -2), never overwriting an earlier one."""
         self.put(self.CORRUPT)
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
             self.put("junk\n")
             self.store.transact(self.add(5))
+            self.put("more junk\n")
+            self.store.transact(self.add(6))
         self.assertEqual(
             sorted(p.name for p in self.state.glob("*.bak")),
-            ["pins.jsonl.corrupt-20260926-100000-1.bak", "pins.jsonl.corrupt-20260926-100000.bak"],
+            ["pins.jsonl.corrupt-20260926-100000%s.bak" % n for n in ("-1", "-2", "")],
         )
         self.assertEqual((self.state / "pins.jsonl.corrupt-20260926-100000-1.bak").read_text(), "junk\n")
 
@@ -826,17 +840,11 @@ class WriteLinkTest(StoreBase):
 
 
 class HelperTest(unittest.TestCase):
-    """The two pure helpers: the stored line format and lookup by id."""
+    """The stored line format."""
 
     def test_dump_jsonl_keeps_non_ascii_and_ends_each_line(self):
         """Each record is one compact JSON line with non-ASCII kept as is."""
         self.assertEqual(dump_jsonl([{"id": 1, "note": "고쳐"}, {"id": 2}]), '{"id": 1, "note": "고쳐"}\n{"id": 2}\n')
-
-    def test_find_pin_returns_the_row_itself(self):
-        """find_pin returns the stored row (so a step can change it in place), or None for a missing id."""
-        rows = [{"id": 1}, {"id": 2}]
-        self.assertIs(find_pin(rows, 2), rows[1])
-        self.assertIsNone(find_pin(rows, 3))
 
 
 # ---------------------------------------------------------------- through server.py's wiring
@@ -1052,7 +1060,7 @@ class Store(Base):
         # the viewer sends back pdf_build from the pick response as-is (the build on screen at drag time) —
         # a drag made right after a rebuild, before the screen updates, must stay tagged with the old build.
         (ps.APP.C.state / "pages-20260101000000").mkdir()
-        ps.APP.C.pages_ptr.write_text("pages-20260101000000")
+        (ps.APP.C.state / "pages.cur").write_text("pages-20260101000000")
         pid = add_pin(
             {"file": str(self.main), "lo": 4, "hi": 5, "page": 1, "pdf_build": "pages"}, dict(LOCAL_ACTOR)
         ).record["id"]
@@ -1064,7 +1072,7 @@ class Store(Base):
 
     def _new_build(self, name="pages-20260101000000"):
         (ps.APP.C.state / name).mkdir(exist_ok=True)
-        ps.APP.C.pages_ptr.write_text(name)
+        (ps.APP.C.state / "pages.cur").write_text(name)
         return name
 
     def test_edit_loc_with_new_frac_restamps_pdf_build(self):

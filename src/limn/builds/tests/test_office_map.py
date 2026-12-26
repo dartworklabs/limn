@@ -196,6 +196,21 @@ def test_the_caption_of_a_table_in_a_cell_is_looked_for_in_that_cell():
     assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 0)
 
 
+def test_the_caption_of_a_table_in_the_body_is_told_from_the_same_words_beside_it():
+    """The caption hangs on the paragraph and the control its owner numbers name, so an equal body paragraph and an equal
+    caption of another paragraph do not count. Without those numbers the words alone decide, and they fit all four."""
+    places = [
+        Place(0, 0),
+        Place(0, 1),
+        Place(0, 1, (Inside(0, Caption(), 0),)),
+        Place(0, 2, (Inside(0, Caption(), 0),)),
+    ]
+    paragraphs = [Paragraph("표 제목", place) for place in places]
+    for owner, found in (({"paraIdx": 1, "controlIdx": 0}, [(1, 3)]), ({"paraIdx": "1", "controlIdx": 0}, [])):
+        result = map_hwp("a.hwp", paragraphs, [0], [page(line("표 제목", 0, captionOwner=owner))])
+        assert (placed(result), result.missed) == (found, 1 - len(found))
+
+
 def test_a_control_counted_differently_still_leads_to_the_one_cell_that_fits():
     """rhwp numbers some controls the reader does not count, so the control's number alone never decides."""
     first, second = Table([[["사과"]]]), Table([[["배"]]])

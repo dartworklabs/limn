@@ -18,7 +18,7 @@ from hypothesis import given, settings, strategies as st
 
 from limn.pins.listing.render import code_fence
 from limn.pins.model import TrashedPin
-from limn.pins.retention import TRASH_HOLD_S, due_now, expires_ts
+from limn.pins.retention import TRASH_HOLD_S, DueNow, due_now, expires_ts
 from limn.pins.work_list_parse import listed_ids
 
 from helpers import ps
@@ -79,10 +79,24 @@ def test_a_steady_clock_deletes_every_entry_within_two_weeks_of_its_day(ages, ev
             assert now <= max(over, NOW) + 2 * TRASH_HOLD_S + 3 * step
 
 
+def test_a_note_from_after_now_counts_for_nothing():
+    """The clock that made it has been put back since: the pass keeps every entry and begins to count from now."""
+    old = trashed(1, NOW - 31 * DAY)
+    assert due_now([old], 30, NOW, NOW + 1) == DueNow([old], NOW)
+
+
+def test_entries_past_their_days_since_the_note_get_a_note_of_their_own():
+    """The pass that deletes what the old note was about notes the others at once, so that they wait one hold, not one
+    hold from the pass after."""
+    old, later = trashed(1, NOW - 40 * DAY), trashed(2, NOW - 31 * DAY)
+    assert due_now([old, later], 30, NOW, NOW - TRASH_HOLD_S) == DueNow([later], NOW)
+
+
 def test_the_numbers_of_a_work_list_are_those_of_its_tables():
     """Rows count below a table's header alone: the text of a suggested edit may be a table of the manuscript."""
     text = "\n".join(
         [
+            "| 5 | a row above every header |",
             "# 수정 요청 핀",
             "| # | 쪽 | 위치 | 범위 | 메모 |",
             "|---|---|---|---|---|",
@@ -92,9 +106,12 @@ def test_the_numbers_of_a_work_list_are_those_of_its_tables():
             "```",
             "| 7 | a row of the manuscript |",
             "```",
+            "| 8 | a row behind the edit's text |",
             "| # | 위치 | 확인할 사람 | 닫을 때 남긴 답 |",
             "|---|---|---|---|",
             "| 21 | `a.tex` | A | done |",
+            "a line that is no row",
+            "| 9 | a row behind it |",
         ]
     )
     assert listed_ids(text) == {3, 14, 21}
@@ -168,8 +185,17 @@ class StateGoneBad(AccessBase):
         shutil.copytree(backup, state)
         said = self.upkeep()
         self.assertIn("pins.seq went back to #%d although #%d was given out" % (today - 1, today), said)
+        self.assertIn("the next pin is #%d." % (today + 1), said)
         self.assertEqual((state / "pins.seq").read_text(), str(today))
         self.assertEqual(self.new_pin("next"), today + 1)
+
+    def test_a_number_file_that_goes_missing_while_the_server_runs_is_written_again(self):
+        """The warning says that it holds nothing now, and which number comes next."""
+        last = self.new_pin("the last one")
+        seq = ps.APP.C.state / "pins.seq"
+        seq.unlink()
+        self.assertIn("pins.seq went back to nothing although #%d was given out" % last, self.upkeep())
+        self.assertEqual(seq.read_text(), str(last))
 
     def test_a_new_pin_right_after_the_backup_is_put_back_gets_a_new_number(self):
         """No upkeep pass has to come between."""

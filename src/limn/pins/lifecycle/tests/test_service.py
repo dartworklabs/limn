@@ -7,8 +7,16 @@ from unittest import mock
 
 from limn.pins import runtime as pin_runtime
 from limn.pins.claims.rules import ClaimClosedPin
+from limn.pins.guard_rules import StaleRevision
 from limn.pins.lifecycle import input as lifecycle_input
-from limn.pins.lifecycle.rules import AlreadyClosed, AlreadyDone, CloseRequest, ShownCloseChanged, ThreadFull
+from limn.pins.lifecycle.rules import (
+    AlreadyClosed,
+    AlreadyDone,
+    CloseRequest,
+    PinStillOpen,
+    ShownCloseChanged,
+    ThreadFull,
+)
 from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.projection import pin_state
 from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin
@@ -147,6 +155,109 @@ class Transitions(ServiceBase):
             DonePin,
         )
         self.assertEqual(self.pins_bytes(), before)
+
+
+class RefusedWritesNothing(ServiceBase):
+    """A transition that is refused leaves every state file as it is: not even the same bytes are written again."""
+
+    def ask(self, operation, pid, *args, actor=ALICE_ACTOR):
+        """What PinLifecycle's method `operation`_pin answers to actor, and whether it wrote a file."""
+        method = getattr(PinLifecycle(lambda: self.ctx), operation + "_pin")
+        authority = post_authority(self.store, actor, operation, pid)
+        given = (*args, authority) if operation == "reply" else (authority, *args)
+        before = self.written()
+        out = method(pid, *given)
+        return out, self.written() != before
+
+    def test_no_refused_transition_writes(self):
+        """A missing pin, a second close, a pin of another revision, a confirm of an open pin and of a done one, another
+        close than the one shown, and a full thread; and the close and reply between them do write."""
+        self.ctx = self.context(thread_max=1)
+        pid = self.add()
+        old = self.pin(pid)["rev"] - 1
+        for name, args, refusal in (
+            ("close", (pid + 1, CloseRequest()), PinNotFound),
+            ("reopen", (pid + 1,), PinNotFound),
+            ("confirm", (pid + 1,), PinNotFound),
+            ("reply", (pid + 1, "hello"), PinNotFound),
+            ("close", (pid, CloseRequest(base_rev=old)), StaleRevision),
+            ("reopen", (pid, None, None, old), StaleRevision),
+            ("confirm", (pid,), PinStillOpen),
+            ("reply", (pid, "one"), None),
+            ("reply", (pid, "two"), ThreadFull),
+            ("close", (pid, CloseRequest()), None),
+            ("close", (pid, CloseRequest()), AlreadyClosed),
+            ("confirm", (pid,), AlreadyDone),
+        ):
+            with self.subTest(operation=name, refusal=refusal):
+                out, wrote = self.ask(name, *args)
+                self.assertEqual(wrote, refusal is None)
+                if refusal is not None:
+                    self.assertIsInstance(out, refusal)
+        reviewed = self.add()
+        self.ask("close", reviewed, CloseRequest(), actor=AGENT)
+        out, wrote = self.ask("confirm", reviewed, "2020-01-01 00:00:00")
+        self.assertIsInstance(out, ShownCloseChanged)
+        self.assertFalse(wrote)
+
+
+class RepliesThatReopen(ServiceBase):
+    """Who hears of a person's reply that opens a closed pin again."""
+
+    def test_everyone_tagged_before_hears_of_it_once(self):
+        """The author hears that it is open again and a person tagged on the pin earlier hears the reply; one whom this
+        reply tags hears the tag alone, and the writer hears nothing."""
+        people = {
+            login: {"login": login, "name": name}
+            for login, name in (
+                ("alice@example.com", "Alice Kim"),
+                ("bob@example.com", "Bob Park"),
+                ("carol@example.com", "Carol Lee"),
+                ("dana@example.com", "Dana Yoon"),
+            )
+        }
+        self.ctx = self.context(known_people=lambda pins: people)
+        service = PinLifecycle(lambda: self.ctx)
+        pid = self.add()
+        tags = "@Bob Park @Carol Lee @Dana Yoon look"
+        service.reply_pin(pid, tags, post_authority(self.store, ALICE_ACTOR, "reply", pid))
+        service.reply_pin(pid, "@Alice Kim done?", post_authority(self.store, BOB_ACTOR, "reply", pid))
+        service.close_pin(pid, post_authority(self.store, ALICE_ACTOR, "close", pid), CloseRequest())
+        service.reply_pin(pid, "@Dana Yoon again", post_authority(self.store, BOB_ACTOR, "reply", pid), reopen=True)
+        self.assertEqual(
+            [event for event in self.rec.emitted[-1] if event is not None],
+            [
+                {"type": "mention", "pin": pid, "to": ["dana@example.com"]},
+                {"type": "reopened", "pin": pid, "to": ["alice@example.com"]},
+                {"type": "replied", "pin": pid, "to": ["carol@example.com"]},
+            ],
+        )
+
+
+class PinsWithoutAnAuthor(ServiceBase):
+    """A pin written before pins had an author can still be worked through."""
+
+    def test_every_transition_is_made_and_its_notice_reaches_nobody(self):
+        """An agent's close, a person's reply that opens it again, a second close and a reopen."""
+        pid = self.add()
+        pins = self.store.files.pins_jsonl
+        record = json.loads(pins.read_text(encoding="utf-8"))
+        del record["author"]
+        pins.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        service = PinLifecycle(lambda: self.ctx)
+        self.rec.emitted.clear()
+        for step in ("close", "reply", "close", "reopen"):
+            with self.subTest(step=step):
+                if step == "close":
+                    actor = post_authority(self.store, AGENT, "close", pid)
+                    self.assertIsInstance(service.close_pin(pid, actor, CloseRequest()), ReviewPin)
+                elif step == "reply":
+                    actor = post_authority(self.store, BOB_ACTOR, "reply", pid)
+                    self.assertIsInstance(service.reply_pin(pid, "again", actor), OpenPin)
+                else:
+                    actor = post_authority(self.store, BOB_ACTOR, "reopen", pid)
+                    self.assertIsInstance(service.reopen_pin(pid, actor), OpenPin)
+        self.assertEqual([event for sent in self.rec.emitted for event in sent if event is not None], [])
 
 
 class CloseReplyRef(Base):

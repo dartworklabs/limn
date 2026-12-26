@@ -11,7 +11,8 @@ Run: uv run pytest -q src/limn/security/tests/test_identity_source.py
 import unittest
 from typing import get_args
 
-from limn.security.access import LOCAL_ACTOR, PERSON_SOURCES, IdentitySource, Principal, identity_source
+from limn.security.access import LOCAL_ACTOR, IdentitySource, Principal, identity_source
+from limn.security.values import PERSON_SOURCES
 
 ALICE = {"login": "alice@example.com", "name": "Alice Kim"}
 

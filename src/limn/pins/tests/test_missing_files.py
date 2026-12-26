@@ -25,7 +25,7 @@ from limn.pins.location.missing_rules import Gone, MovedTo, holder, likeness
 from limn.pins.location.missing_service import MissingFiles, PinnedFile
 from limn.security.access import LOCAL_ACTOR
 
-from helpers import Base, add_pin, ps, records, req, split_resp
+from helpers import Base, add_pin, ps, records, req, split_resp, write_records
 
 LINES = ["Sentence number %d tells one more thing." % k for k in range(1, 21)]
 TEXT = "".join(line + "\n" for line in LINES)
@@ -36,8 +36,9 @@ class Holder(unittest.TestCase):
 
     def test_the_only_file_with_the_text_is_it(self):
         """Another file that is nearly the same does not make the exact one uncertain."""
-        near = [*LINES[:-1], "Changed."]
-        self.assertEqual(holder(LINES, {Path("a"): LINES, Path("b"): near}), MovedTo(Path("a")))
+        text = [*LINES, "", "The end."]
+        near = [*text[:-1], "Changed."]
+        self.assertEqual(holder(text, {Path("a"): text, Path("b"): near}), MovedTo(Path("a")))
 
     def test_an_edited_copy_is_it_when_it_is_the_only_one_like_it(self):
         """Four lines in five must be common; two such files, or one below that, are no answer."""
@@ -136,6 +137,26 @@ class Upkeep(Base):
             pin = self.answered()
             self.assertEqual((pin["file"], pin["lo"], pin["hi"], pin.get("stale")), (str(self.old), 6, 7, None))
             self.assertNotIn("위치 잃음", self.shown())
+
+    def test_a_pin_without_text_to_look_for_is_back_with_its_file(self):
+        """A pin of blank lines, whose anchor is empty, and one an old version saved without an anchor stand where they
+        stood, by a write that agents see."""
+        away = self.root.parent / "away.tex"
+        self.old.write_text(TEXT.replace(LINES[5] + "\n" + LINES[6], "\n"), encoding="utf-8")
+        for anchor in ({"anchor": {}}, {}):
+            with self.subTest(anchor=anchor):
+                (row,) = records(ps.APP.snapshot_pins())
+                kept = {k: v for k, v in row.items() if k not in ("anchor", "stale", "sync", "rev", "synced_at")}
+                write_records([{**kept, **anchor, "synced_at": self.old.stat().st_mtime}])
+                os.rename(self.old, away)
+                self.upkeep()
+                self.assertEqual((self.answered()["stale"], self.answered()["rev"]), (True, 1))
+                os.rename(away, self.old)
+                self.upkeep()
+                pin = self.answered()
+                self.assertEqual((pin["lo"], pin["hi"], pin.get("stale"), pin.get("sync")), (6, 7, None, None))
+                self.assertEqual(pin["rev"], 2)
+                self.assertNotIn("위치 잃음", self.shown())
 
     def test_a_renamed_file_takes_its_pin_along(self):
         """A plain rename outside git: the only file with the text, in a folder of the document."""

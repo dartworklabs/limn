@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from limn.pins.editing.fields import parse_scope
-from limn.pins.editing.values import PDF_QUOTE_MAX, Scope
+from limn.pins.editing.values import KIND_MAX, PDF_QUOTE_MAX, Scope
 from limn.pins.element import (
     EL_FILE_MAX,
     EL_LINE_MAX,
@@ -12,12 +12,11 @@ from limn.pins.element import (
     EL_TEXT_MAX,
     ElementImpl,
     PinElement,
-    canonical_impl_path,
 )
 from limn.pins.location.range_choice import VIAS, Via
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import Record
-from limn.platform.text import truncate_quote
+from limn.platform.text import is_canonical_path, truncate_quote
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
 from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, Json, int_field, num_field, source_file
@@ -136,7 +135,7 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
 
     id is a non-empty string; path a list of 1..EL_PATH_MAX non-empty strings ending with id; label and part strings
     when sent (an empty one counts as not sent, as the pick leaves it out); impl, when sent, {file, lo, hi} with file a
-    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.builds.figure_map.is_canonical_path: no '..',
+    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.platform.text.is_canonical_path: no '..',
     '.' or empty part, no leading '/', backslash or NUL) and 1 <= lo <= hi <= EL_LINE_MAX; frac, when sent, four finite
     numbers inside the page with positive area (parse_frac); every other string at most EL_TEXT_MAX characters. Keys
     other than these are dropped, as unknown top-level fields are: the value is the canonical element, and is what is
@@ -177,7 +176,7 @@ def _el_impl(v: object) -> ElementImpl | None | InputRejected:
     if not isinstance(v, dict):
         return bad
     file, lo, hi = v.get("file"), v.get("lo"), v.get("hi")
-    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and canonical_impl_path(file)):
+    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and is_canonical_path(file)):
         return bad
     if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi <= EL_LINE_MAX):
         return bad
@@ -191,7 +190,7 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     (facts.snapshot) before checking the range. src_mtime, when sent, is the version of the file lo and hi were counted
     in (a pick's, a snippet's or a source's src_mtime): a finite number, checked right after them. When it is not the
     version read here, the file's line count says nothing about them, and only 1 <= lo <= hi is asked. page defaults to 1; raw_lo, raw_hi, kind, via (one of
-    range_choice.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to 60 characters) and pdf_build (a page
+    range_choice.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to PDF_QUOTE_MAX characters) and pdf_build (a page
     directory name) are checked in that order when sent (a null counts as not sent), then el on a figure document
     (parse_el; on any other document it is dropped like an unknown field). On a document the browser draws
     (facts.renders_in_browser) there are no pages: page, frac and pdf_build are dropped unread, like an el outside a
@@ -240,7 +239,7 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
                 return v
             raw[k] = v
     kind = d.get("kind")
-    if kind is not None and (not isinstance(kind, str) or len(kind) > 80):
+    if kind is not None and (not isinstance(kind, str) or len(kind) > KIND_MAX):
         return InputRejected("kind 가 올바르지 않습니다.", "bad_kind")
     via = d.get("via")
     if via is not None and via not in VIAS:

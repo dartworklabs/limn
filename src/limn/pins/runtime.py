@@ -630,11 +630,6 @@ class PinCommands:
         over a fresh view), never stored."""
         return self.places().overlaps_by_id(pins)
 
-    def superseded_by_id(self, pins: Sequence[Pin]) -> dict[int, int]:
-        """Which verdict pins of `pins` (the full live set) a newer verdict pin supersedes, judged now
-        (PinPlaces.superseded_by_id over a fresh view), never stored."""
-        return self.places().superseded_by_id(pins)
-
     def overlaps_for_range(self, file: str, lo: int, hi: int) -> list[Json]:
         """The overlap relationships between a not-yet-saved range of file and that file's open pins at their saved positions
         (limn.pins.location.lookup.overlaps_for_range). Nothing is saved."""

@@ -4,9 +4,9 @@ another (previous_build), and a history whose fields and entries can be trusted 
 import json
 import re
 from collections.abc import Iterable
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, get_args
 
-from limn.builds.values import Json, LatexError
+from limn.builds.values import FinishedState, Json, LatexError
 from limn.platform.values import is_finite_num, is_int, is_num
 
 PAGES_DIR_RE = re.compile(r"pages(-\d{14}(-\d+)?)?")
@@ -85,7 +85,7 @@ def restored_last(last: object, seq: int) -> Json | None:
     A missing or unknown state has no result to restore. The sequence remains the history's validated sequence even
     when individual display fields are unusable; a bad field must not prevent the server from starting.
     """
-    if not isinstance(last, dict) or last.get("state") not in ("ok", "ok_errors", "fail"):
+    if not isinstance(last, dict) or last.get("state") not in get_args(FinishedState):
         return None
     state = last["state"]
     saved_errors = last.get("errors")

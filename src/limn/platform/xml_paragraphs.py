@@ -93,7 +93,6 @@ class XmlParagraph:
     runs: list[Run] = field(default_factory=list)
     properties: tuple[int, int] | None = None  # the bytes of Word's paragraph properties element
     former: tuple[int, int] | None = None  # of the record of its properties before a tracked change
-    breaks_section: bool = False  # Word keeps a section's page settings in its last paragraph
     open_end: bool = False  # a field, a tracked change or a bound content control goes on behind it
     link: Link | None = None  # the one the walk is in
     worked_out: bool = False  # a field or a bound content control of a Word document writes some of its text
@@ -102,14 +101,6 @@ class XmlParagraph:
     def text(self) -> str:
         """The paragraph's text on one line."""
         return flat("".join(atom.text for atom in self.atoms))
-
-    @property
-    def depth(self) -> int:
-        """How many levels inside the body the paragraph lies."""
-        depth, outer = 0, self.row.outer
-        while outer is not None:
-            depth, outer = depth + 1, outer.row.outer
-        return depth
 
     @property
     def place(self) -> Place:

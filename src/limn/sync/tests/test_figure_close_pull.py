@@ -706,16 +706,21 @@ class CommandCloseThroughTheServer(AccessBase):
         holds v1's success and v1 is on screen."""
         self.repo.git(self.src, "pull", "--quiet", "--ff-only")
         self.assertEqual(self.repo.head(), self.merged)
-        self.assertNotEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertNotEqual(self.ran_for(), self.merged[:7])
         self.assertEqual(state_snapshot(self.fig)["state"], "ok")
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+
+    def ran_for(self):
+        """The short commit the figure's command last ran for, or None before any run finished."""
+        record = figure.command_record(self.fig)
+        return record and record[0]
 
     def assert_ran_for_the_merged_commit(self):
         """The command ran for the merged commit: its render is on screen, the build's head and the command's recorded
         commit are the merged one."""
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
         self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
-        self.assertEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertEqual(self.ran_for(), self.merged[:7])
 
     def test_after_a_run_cut_short_a_no_build_startup_runs_the_command(self):
         """The server comes back with --no-build after a run was cut short: the command is still due, so startup runs it

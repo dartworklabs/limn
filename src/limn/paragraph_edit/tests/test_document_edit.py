@@ -233,6 +233,14 @@ def test_a_hwp_paragraph_without_a_character_has_no_text_record():
     assert [tag for tag, _, _ in rest] == [68]
 
 
+def test_a_hwp_paragraph_too_long_for_a_short_record_can_be_changed():
+    """A record of 4,095 bytes or more, 2,047 characters here, has its length in a word of its own."""
+    for count in (2045, 2046, 2047, 5000):
+        long = "가" * count
+        new, _ = changed("a.hwp", hwp(["앞", "짧다", "뒤"]), SetWording(2, "짧다", long))
+        assert texts("a.hwp", new) == ["앞", long, "뒤"], count
+
+
 def test_a_new_hwp_paragraph_looks_as_the_one_before_it():
     """Its shape and style are taken over; its page break and its number are not, and the last one of a row says so."""
     new, number = changed("a.hwp", hwp_with([(0, 1), (2, 5)]), InsertParagraph(1, "새 글"))
@@ -574,6 +582,13 @@ def in_hwpx(*texts):
     return hwpx_body("".join(form % text for text in texts))
 
 
+def link_in_hwpx(text, before, after):
+    """A .hwpx file with a link that reads text between two texts; no text element stands where one of them is empty: a
+    paragraph may begin or end with the control itself."""
+    run = "<hp:t>%s</hp:t>" % (before + hwpx_field("HYPERLINK") + text + HWPX_END + after)
+    return hwpx_body('<hp:p id="1"><hp:run charPrIDRef="0">%s</hp:run></hp:p>' % run.replace("<hp:t></hp:t>", ""))
+
+
 def in_word(*bodies):
     """A .docx file with one paragraph for each body; {글} stands for a run that reads 글."""
     made = "".join("<w:p>%s</w:p>" % body for body in bodies)
@@ -651,11 +666,7 @@ LINKS = {
             before + hwp_field("%hlk") + text + hwp_end("%hlk") + after,
         )
     ),
-    "a.hwpx": (
-        lambda text, before, after: in_hwpx(
-            (before + hwpx_field("HYPERLINK") + text + HWPX_END + after).replace("<hp:t></hp:t>", "")
-        )
-    ),
+    "a.hwpx": link_in_hwpx,
     "a.docx": (
         lambda text, before, after: in_word(
             "%s<w:hyperlink w:anchor='a'>%s</w:hyperlink>%s"

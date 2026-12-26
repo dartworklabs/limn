@@ -16,7 +16,6 @@ from typing import Any
 from limn.pins.element import (
     EL_FILE_MAX as MAP_MAX_PATH,
     EL_LINE_MAX as MAP_MAX_LINE,
-    canonical_impl_path as is_canonical_path,
     element_of,
 )
 from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
@@ -24,7 +23,7 @@ from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPl
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
-from limn.platform.text import flat, truncate_quote
+from limn.platform.text import flat, is_canonical_path, truncate_quote
 from limn.platform.values import is_finite_num, is_int
 from limn.security.guidance import token_file_curl
 from limn.security.values import PERSON_SOURCES, IdentitySource, Role
@@ -736,7 +735,7 @@ def element_quote(r: Record) -> str:
 
 
 def _plain_relative(path: str) -> bool:
-    """Is path one an agent may be told to open: canonical and relative (limn.builds.figure_map.is_canonical_path - no
+    """Is path one an agent may be told to open: canonical and relative (limn.platform.text.is_canonical_path - no
     '..', '.', empty part, leading '/', backslash or NUL), with no dot-named part (.git, .env, a hidden folder)?"""
     return is_canonical_path(path) and not any(part.startswith(".") for part in path.split("/"))
 

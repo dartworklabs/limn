@@ -268,6 +268,13 @@ class Attribution(unittest.TestCase):
         # and a pin that was re-synced to the new side (line 12) lands on the same hunk
         self.assertEqual(self.blocks_for(anchored(12, 12, text=NEW)), ("inferred", [B_BLK]))
 
+    def test_a_range_ends_where_its_last_line_stands_now(self):
+        """Lines put into the range push its end down, so a change behind them is the pin's as well."""
+        old = "a\nThe first line of the pin.\nkept\nx = 1\nThe last line of the pin.\nb\n"
+        new = old.replace("kept\n", "one\ntwo\nthree\nkept\n").replace("x = 1", "x = 2")
+        self.files = [fc(old, new, b"@@ -2,0 +3,3 @@\n+one\n+two\n+three\n@@ -4 +7 @@\n-x = 1\n+x = 2\n")]
+        self.assertEqual(self.blocks_for(anchored(2, 5, text=old)), ("inferred", [(2, 0, 2, 3), (3, 1, 6, 1)]))
+
     def test_a_generic_anchor_is_placed_on_the_side_nearer_the_recorded_line(self):
         """Real-state incident: a generic anchor (\begin{equation}) must be placed by distance, not new-side-first."""
         # "\begin{equation}" is found on both sides. The pin kept old-side lines (closed before the server's checkout

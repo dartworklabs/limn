@@ -145,16 +145,9 @@ def source_key(src: Path, file: Path) -> str | None:
     return below.as_posix() if below.parts else None
 
 
-def built_lines(pages: Path, key: str) -> tuple[str, ...] | None:
-    """The lines of the file `key` (source_key) as the build of page folder pages read it, from that folder's record.
-    None when the folder has no record, the record is not a plain file of at most RECORD_MAX_BYTES, is not JSON of this
-    format, or does not hold the file as a list of strings. Nothing is looked up on disk by key: it only names an entry
-    of the parsed record."""
-    return record_lines(read_record(pages), key)
-
-
 def read_record(pages: Path) -> object:
-    """Decode the bounded private record once for a publication read."""
+    """The record of page folder pages, decoded once for a publication read. None when the folder has none, or it is not
+    a plain file of at most RECORD_MAX_BYTES that holds JSON."""
     raw = read_below(pages, SOURCE_NAME, RECORD_MAX_BYTES)
     if raw is None:
         return None
@@ -174,7 +167,9 @@ def record_files(record: object) -> dict[str, tuple[str, ...]]:
 
 
 def record_lines(record: object, key: str) -> tuple[str, ...] | None:
-    """The source lines for one key, independent of any optional field."""
+    """The lines of the file key (source_key) as the build read it, whatever the record's optional fields hold. None when
+    the record is not of this format or does not hold the file as a list of strings. Nothing is looked up on disk by
+    key: it only names an entry of the parsed record."""
     if not isinstance(record, dict) or record.get("format") != SOURCE_FORMAT:
         return None
     files = record.get("files")
