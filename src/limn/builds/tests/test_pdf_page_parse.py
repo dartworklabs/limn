@@ -151,6 +151,21 @@ class TheSamePages(unittest.TestCase):
                 self.assertNotIn(None, got)
                 self.assertFalse(set(got) & set(plain))
 
+    def test_which_of_two_layers_of_one_name_a_page_uses_counts(self):
+        """They say the same of themselves, and the document shows one and hides the other."""
+
+        def used(layer: bytes, hidden: bytes) -> bytes:
+            layers = b"<< /OCGs [20 0 R 21 0 R] /D << /OFF [%s 0 R] >> >>" % hidden
+            tree = paper(b"/OC /L BDC EMC", more={number: b"<< /Type /OCG /Name (Same) >>" for number in (20, 21)})
+            tree[1] = tree[1].replace(b"/Pages", b"/OCProperties %s /Pages" % layers)
+            tree[10] = tree[10].replace(b"/Parent", b"/Resources << /Properties << /L %s 0 R >> >> /Parent" % layer)
+            return pdf(tree)
+
+        shown = page_digests(used(b"20", hidden=b"21"))
+        self.assertNotIn(None, shown)
+        self.assertNotEqual(page_digests(used(b"21", hidden=b"21")), shown)
+        self.assertNotEqual(page_digests(used(b"20", hidden=b"20")), shown)
+
     def test_a_newer_version_of_an_object_counts(self):
         """A PDF changed by adding to its end shows what was added."""
         first = pdf(paper(b"one", b"two"))

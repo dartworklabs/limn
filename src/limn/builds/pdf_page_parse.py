@@ -335,9 +335,10 @@ class _File:
 class _Digests:
     """The digests of a file's objects, each made of what it says and the digests of the objects it leads to."""
 
-    def __init__(self, file: _File) -> None:
-        """Nothing is known yet."""
+    def __init__(self, file: _File, layers: Mapping[int, int]) -> None:
+        """Nothing is known yet. layers has the numbers of the document's layers, each with its place among them."""
         self.file: _File = file
+        self._layers: Mapping[int, int] = layers
         self._known: dict[int, bytes | None] = {}
 
     def of(self, value: PdfValue, depth: int = 0) -> bytes:
@@ -382,7 +383,10 @@ class _Digests:
         """The digest of the object `number`, made once."""
         if number not in self._known:
             self._known[number] = None  # what leads here again before the digest is made goes round in a circle
-            self._known[number] = self.of(self.file.value(number), depth + 1)
+            told = self.of(self.file.value(number), depth + 1)
+            if number in self._layers:  # two layers may say the same of themselves, and one be shown and one not
+                told = hashlib.sha256(b"layer %d" % self._layers[number] + told).digest()
+            self._known[number] = told
         known = self._known[number]
         if known is None:
             raise Unsure("a circle, or something already not sure of")
@@ -400,6 +404,17 @@ class _Digests:
                 raise Unsure("a note that is no link")
             parts.append(self.of({name: held for name, held in about.items() if name not in _NOT_DRAWN}))
         return hashlib.sha256(b"".join(parts)).digest()
+
+
+def _layers(file: _File, catalog: Mapping[bytes, PdfValue]) -> dict[int, int]:
+    """The numbers of the objects that are the document's layers, each with its place in their list."""
+    about = file.follow(catalog.get(b"/OCProperties"))
+    if about is None:
+        return {}
+    listed = file.follow(about.get(b"/OCGs")) if isinstance(about, dict) else None
+    if not isinstance(listed, list):
+        raise Unsure("no list of layers")
+    return {layer.number: place for place, layer in enumerate(listed) if isinstance(layer, Reference)}
 
 
 def _pages(file: _File, catalog: Mapping[bytes, PdfValue]) -> list[dict[bytes, PdfValue]]:
@@ -441,7 +456,7 @@ def page_digests(data: bytes) -> tuple[bytes | None, ...]:
         catalog = file.follow(file.trailer.get(b"/Root"))
         if not isinstance(catalog, dict):
             return ()
-        digests = _Digests(file)
+        digests = _Digests(file, _layers(file, catalog))
         everywhere = b"".join(
             digests.of(catalog[name]) if name in catalog else b"-" for name in (b"/OCProperties", b"/OutputIntents")
         )
