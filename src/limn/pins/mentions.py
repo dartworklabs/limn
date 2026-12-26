@@ -10,7 +10,7 @@ Pure: no files, no clock, no HTTP, no server. Every fact (the people, the record
 
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple, TypeAlias
 
 from limn.pins.editing.values import ASSIGNEE_AGENT
@@ -21,6 +21,7 @@ from limn.platform.values import is_num
 # A person of the @-tag candidates or an events.jsonl record as read from JSON.
 Row: TypeAlias = Mapping[str, Any]
 
+TAG_WORD_MAX = 100  # the characters read of a tag that names nobody
 NOTE_MENTION_COOLDOWN_S = 600  # a note save re-tagging the same person on the same pin notifies them at most this often per editor (issue #10 L3)
 
 
@@ -68,13 +69,18 @@ def mention_hits(
     form). Counting occurrences is what tells a note edit that *adds* another '@Bob' apart from one that only
     fixes a typo next to an existing '@Bob' (note_tags). The text is read with its letters composed (NFC), as the
     names of people come (limn.security.people_store.known_people): a tag may be written decomposed (macOS)."""
+    return [lg for _, pick in _tags(text, people, hints) for lg in pick if lg != exclude]
+
+
+def _tags(text: object, people: Mapping[str, Row], hints: Iterable[str] | None) -> Iterator[tuple[str, list[str]]]:
+    """Every '@name' of text in order: what it says, in lower case, and the logins it names by mention_hits' rules. It
+    says the name that matched, or, where nobody has one (no logins), its first word without the punctuation after it."""
     text = unicodedata.normalize("NFC", str(text or ""))
-    if "@" not in text or not people:
-        return []
+    if "@" not in text:
+        return
     toks, hint_set = mention_tokens(people), set(hints or ())
     # What one tag can need: the longest candidate and the character after it. Lower case never has fewer characters.
     reach = max((len(tok) for tok, _ in toks), default=0) + 1
-    found = []
     for i, ch in enumerate(text):
         if ch != "@" or (i > 0 and (text[i - 1].isalnum() or text[i - 1] in "._-")):
             continue
@@ -87,12 +93,17 @@ def mention_hits(
             if tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
                 continue
             pick = logins if len(logins) == 1 else logins & hint_set
-            for lg in sorted(pick):
-                if lg != exclude:
-                    found.append(lg)
             if pick:
+                yield tok, sorted(pick)
                 break
-    return found
+        else:
+            yield _first_word(text[i + 1 : i + 1 + TAG_WORD_MAX].lower()), []
+
+
+def _first_word(text: str) -> str:
+    """The word that text begins with, without the punctuation after it; "" when it begins with none."""
+    word = text.split(None, 1)[0] if text[:1].strip() else ""
+    return word[: next((n for n in range(len(word), 0, -1) if word[n - 1].isalnum()), 0)]
 
 
 def pin_mentions_all(pin: Pin) -> list[str]:
@@ -196,15 +207,22 @@ def tag_note(
     mentions is the note's resolved tags in first-seen order. standing names whom the note called before this save
     (none for a new pin): such a tag stays as long as its words do, whoever edits the rest - also `me`, who was called
     by somebody else, and the one of two people of the same first name who was picked then. A tag of `me` that did not
-    stand is left out. notify is everyone whose '@name' occurs more
+    stand is left out. Someone standing whom people no longer has (taken off the list, with no act on a pin) has no name
+    to look for: every tag of the old note that names nobody standing was theirs, and what it says goes on calling them,
+    and nobody else who has that first name. notify is everyone whose '@name' occurs more
     often in the new note than in old_note (the note before this edit; empty for a new pin). A typo fix next to an
     existing '@Bob' tags nobody new, while an edit or note_append that writes '@Bob' again does, even though the note
     already tagged him. The caller narrows notify with note_mention_targets() - reading the recent events only when
     notify is not empty."""
-    called = mention_hits(note or "", people, (*(hints or ()), *standing), exclude=None if me in standing else me)
+    gone = [lg for lg in standing if lg not in people]
+    theirs = {
+        said for said, pick in _tags(old_note or "", people, standing) if gone and said and not {*pick} & {*standing}
+    }
+    named = _tags(note or "", people, (*(hints or ()), *standing))
+    called = [lg for said, pick in named for lg in (gone if said in theirs else pick) if lg != me or me in standing]
     counts = Counter(mention_hits(note or "", people, hints, exclude=me))
     before = Counter(mention_hits(old_note or "", people, hints, exclude=me))
-    return NoteTags(tuple(dict.fromkeys(called)), [lg for lg in counts if counts[lg] > before[lg]])
+    return NoteTags(tuple(dict.fromkeys(called)), [lg for lg in counts if counts[lg] > before[lg] and lg in called])
 
 
 def note_tags(
