@@ -11366,7 +11366,7 @@ const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u'
 const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉\u2282⊆∪\u2229|]/u;
 const FUNCTION_WORD =
   /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 

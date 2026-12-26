@@ -4552,17 +4552,25 @@ class RcLayoutFixes(VerdictBase):
                 )
 
     def test_no_chip_check_reads_the_layout_per_scroll_event(self):
-        """Fifty scroll events in one frame run the chips' bar check at most once a frame, and with no chip up it reads no
-        layout (it read the select bar's box on every event)."""
+        """Fifty scroll events run the chips' bar check once in each of the two frames they ask for and never at once, and
+        with no chip up it reads no layout (it read the select bar's box on every event). The frames are run by the test
+        in one go, so a redraw of the page's own cannot add its check to the count."""
         page = self.on("fig")
         got = page.evaluate(
-            """async()=>{let calls=0,reads=0; const o=window.chipsClearOfBar; window.chipsClearOfBar=function(){calls++; return o.apply(this,arguments);};
-              const bar=document.querySelector('#sel-bar'),r=bar.getBoundingClientRect.bind(bar); bar.getBoundingClientRect=()=>{reads++; return r();};
-              const L=document.querySelector('#left'); for(let i=0;i<50;i++)L.dispatchEvent(new Event('scroll'));
-              await new Promise(f=>requestAnimationFrame(()=>requestAnimationFrame(f))); window.chipsClearOfBar=o; return {calls,reads};}"""
+            """async()=>{while(CHIP_FRAME)await new Promise(f=>requestAnimationFrame(f));
+              const check=window.chipsClearOfBar,ask=window.requestAnimationFrame,bar=document.querySelector('#sel-bar'),
+                box=bar.getBoundingClientRect.bind(bar),left=document.querySelector('#left');
+              let calls=0,reads=0,asked=[]; const frames=[];
+              try{
+                window.chipsClearOfBar=()=>{calls++; check();}; bar.getBoundingClientRect=()=>{reads++; return box();};
+                window.requestAnimationFrame=f=>asked.push(f);
+                for(let i=0;i<50;i++)left.dispatchEvent(new Event('scroll'));
+                const atOnce=calls;
+                while(asked.length&&frames.length<5){const now=asked; asked=[]; calls=0; now.forEach(f=>f(performance.now())); frames.push(calls);}
+                return {atOnce,frames:frames.filter(n=>n),reads};
+              }finally{window.requestAnimationFrame=ask; window.chipsClearOfBar=check; delete bar.getBoundingClientRect;}}"""
         )
-        self.assertLessEqual(got["calls"], 2)
-        self.assertEqual(got["reads"], 0)
+        self.assertEqual(got, {"atOnce": 0, "frames": [1, 1], "reads": 0})
 
     def test_what_a_press_adds_gives_way_on_a_tight_row(self):
         """A tight row on the wide band (a page at 1280 x 800 with the panel open is 620px): the earlier link gives its place

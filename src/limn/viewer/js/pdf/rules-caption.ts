@@ -54,7 +54,7 @@ const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '
 // A number that a line of an equation leaves too little room before to stand apart: + l + m (12).
 const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉\u2282⊆∪\u2229|]/u;
 const FUNCTION_WORD =
   /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
