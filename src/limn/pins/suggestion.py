@@ -80,7 +80,7 @@ def hidden_added(s: Suggestion) -> list[tuple[str, int]]:
     code point, 'U+202E' - in the order they first appear in text; [] when it adds none. Every one is counted, a sequence
     the viewer leaves unmarked (an emoji's joiner) included: pins.md flags what an agent should confirm, not what it may
     skip."""
-    counts = Counter(_HIDDEN.findall(s.text))
+    counts: Counter[str] = Counter(_HIDDEN.findall(s.text))
     counts.subtract(_HIDDEN.findall(s.base))
     return [("U+%04X" % ord(ch), n) for ch, n in counts.items() if n > 0]
 

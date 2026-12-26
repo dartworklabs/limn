@@ -23,7 +23,7 @@
   "pins/editing/fields.py": {
     "role-unknown": 1,
     "web-import": 1,
-    "isinstance": 7
+    "isinstance": 6
   },
   "pins/editing/http.py": {
     "role-imports": 1
@@ -35,11 +35,11 @@
   "pins/editing/location.py": {
     "role-unknown": 1,
     "web-import": 2,
-    "isinstance": 29
+    "isinstance": 27
   },
   "pins/editing/rules.py": {
     "role-imports": 7,
-    "isinstance": 57,
+    "isinstance": 50,
     "primitive": 76
   },
   "pins/editing/service.py": {

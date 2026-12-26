@@ -313,7 +313,7 @@ class ThreadEntry:
     ev: ThreadEv | None = None
     ref: str | None = None
     mentions: Sequence[str] | None = None
-    fields: Record = field(default_factory=dict)
+    fields: Record = field(default_factory=dict[str, object])
     order: tuple[str, ...] = field(default=(), compare=False, repr=False)
     # The entry as stored, put together once when it is made. Never handed out: record copies it.
     _written: Record = field(init=False, compare=False, repr=False)
