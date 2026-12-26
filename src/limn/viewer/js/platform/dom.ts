@@ -143,8 +143,13 @@ function isTabStop(x: Element | null): x is HTMLElement {
     getComputedStyle(x).visibility !== 'hidden'
   );
 }
+// Hides or shows an element, writing only a change: whatever watches it is told of a value written again all the same.
+function setHidden(element: HTMLElement, hidden: boolean) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
 
 export {
+  setHidden,
   $,
   $$,
   ICONS,
