@@ -18,7 +18,8 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, TypeAlias
 
 from limn.builds.build_history_parse import History
-from limn.builds.source_parse import is_list, is_object, number_pairs
+from limn.builds.source_parse import number_pairs
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
 

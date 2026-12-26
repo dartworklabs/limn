@@ -18,7 +18,6 @@ from limn.builds import (
     page_folder_store,
     published_maps,
     source_mtime_store,
-    source_parse,
     typst_parse,
 )
 from limn.builds.build_history_parse import BuildEntry, content_entries
@@ -64,6 +63,7 @@ from limn.builds.figure_map import (
 from limn.builds.line_map_rules import Held, SourceFile, letters_in, lines_at_box
 from limn.builds.values import Json
 from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
+from limn.platform.json_parse import is_object
 from limn.platform.text import FreeText, PageNumber, SourceLine
 from limn.runtime.documents import Doc
 from limn.web.parse import DocumentFacts
@@ -280,7 +280,7 @@ class BuildQueries:
             "building": doc.lock.locked(),
             "build": {"state": b["state"], "phase": b["phase"]},
             "build_seq": b.get("seq", 0),
-            "last_state": last.get("state") if source_parse.is_object(last) else None,
+            "last_state": last.get("state") if is_object(last) else None,
             "pages_build": pages.name,
         }
         return ShownBuild(fields, pages, b)

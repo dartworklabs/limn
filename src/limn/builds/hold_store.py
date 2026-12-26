@@ -27,8 +27,8 @@ from typing import TypeGuard
 
 from limn.builds.build_history_parse import valid_build_name
 from limn.builds.document_store import BuildDoc
-from limn.builds.source_parse import is_object
 from limn.platform.files import atomic_write
+from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
 
 HOLDS_NAME = "holds.json"

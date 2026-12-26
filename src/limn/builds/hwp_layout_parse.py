@@ -23,8 +23,8 @@ from limn.builds.office_parse import (
     load_json,
     reach,
 )
-from limn.builds.source_parse import is_list, is_object
 from limn.builds.typst_parse import Mark
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Paragraph, Place
 from limn.platform.values import is_finite_num, is_int
 

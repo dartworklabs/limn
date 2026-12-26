@@ -3,9 +3,10 @@
 import re
 from dataclasses import dataclass
 
+from limn.platform.json_parse import is_object
 from limn.security.values import valid_login
 
-from .update_artifacts_parse import is_object, metadata_object
+from .update_artifacts_parse import metadata_object
 from .update_journal_parse import version_key
 
 

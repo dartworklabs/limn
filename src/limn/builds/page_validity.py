@@ -44,6 +44,7 @@ from limn.builds.run_reads import (
 )
 from limn.platform import tex_names
 from limn.platform.files import atomic_write
+from limn.platform.json_parse import is_object
 from limn.platform.pdf import Box, page_report, special_pages
 from limn.runtime.documents import Doc as Manuscript, FileStamp, KeptFile
 
@@ -291,7 +292,7 @@ def _restate_recipe(pages: Path, field: str, value: str | None) -> None:
         stored = None if raw is None else _loads(raw)
     except (ValueError, RecursionError):
         return
-    if source_parse.is_object(stored):
+    if is_object(stored):
         atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, field: value}, ensure_ascii=False))
 
 

@@ -5,9 +5,9 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeGuard
 
 from limn.administration.wait_values import AgentPost, Epoch, Login, OpenPin, PersonPost, PinNumber, Stamp
+from limn.platform.json_parse import is_list, is_object
 
 _loads: Callable[[bytes], object] = json.loads
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
@@ -34,16 +34,6 @@ class NotLimn:
     """The answer is not one a Limn server gives."""
 
 
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Is value a JSON object (a dict as json.loads makes it, whose keys are strings)?"""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Is value a JSON array?"""
-    return isinstance(value, list)
-
-
 def _decode(body: bytes) -> object:
     """The decoded body, or None when it is not JSON."""
     try:
@@ -55,10 +45,10 @@ def _decode(body: bytes) -> object:
 def server_facts(body: bytes) -> ServerFacts | NotLimn:
     """GET /api/meta?light=1 -> the caller's identity and the pin revision."""
     meta = _decode(body)
-    if not _is_object(meta):
+    if not is_object(meta):
         return NotLimn()
     rev, me = meta.get("pins_rev"), meta.get("me")
-    if not isinstance(rev, str) or not _is_object(me):
+    if not isinstance(rev, str) or not is_object(me):
         return NotLimn()
     login, role = me.get("login"), me.get("role")
     if not isinstance(login, str) or not isinstance(role, str):
@@ -68,7 +58,7 @@ def server_facts(body: bytes) -> ServerFacts | NotLimn:
 
 def _login(actor: object) -> str | None:
     """The login of a recorded identity, or None when the record names nobody."""
-    login = actor.get("login") if _is_object(actor) else None
+    login = actor.get("login") if is_object(actor) else None
     return login if isinstance(login, str) else None
 
 
@@ -98,7 +88,7 @@ def _epoch(value: object) -> Epoch | None:
 def _pin(record: object, own_login: str) -> OpenPin | None:
     """One record of GET /api/pins, or None when it has no number. A record without a creation time is one the
     server still lists, so it is kept."""
-    if not _is_object(record):
+    if not is_object(record):
         return None
     number = record.get("id")
     if type(number) is not int:
@@ -106,8 +96,8 @@ def _pin(record: object, own_login: str) -> OpenPin | None:
     posts: list[AgentPost | PersonPost] = []
     in_thread: list[tuple[object, str | None, Stamp]] = []  # changes whose place among the posts is known
     thread = record.get("thread")
-    for post in thread if _is_list(thread) else []:
-        if _is_object(post) and (at := _stamp(post.get("at"))) is not None:
+    for post in thread if is_list(thread) else []:
+        if is_object(post) and (at := _stamp(post.get("at"))) is not None:
             posts.append(AgentPost(at) if _is_agent(post.get("by"), own_login) else PersonPost(at))
             in_thread.append((post.get("ev"), _login(post.get("by")), at))
     changed: list[Stamp] = []
@@ -118,7 +108,7 @@ def _pin(record: object, own_login: str) -> OpenPin | None:
         if entry is None or (entry, _login(record.get(who)), moment) not in in_thread:
             changed.append(moment)
     addressed = record.get("addressed")
-    people = tuple(Login(login) for login in (addressed if _is_list(addressed) else []) if isinstance(login, str))
+    people = tuple(Login(login) for login in (addressed if is_list(addressed) else []) if isinstance(login, str))
     return OpenPin(
         PinNumber(number),
         _stamp(record.get("at")),
@@ -133,7 +123,7 @@ def open_pins(body: bytes, own_login: str) -> tuple[OpenPin, ...] | NotLimn:
     """GET /api/pins -> the open pins. A record this command cannot read makes the whole answer unusable: leaving it
     out would hide a pin."""
     records = _decode(body)
-    if not _is_list(records):
+    if not is_list(records):
         return NotLimn()
     pins: list[OpenPin] = []
     for record in records:

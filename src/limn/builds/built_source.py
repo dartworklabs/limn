@@ -29,8 +29,9 @@ from pathlib import Path
 
 from limn.builds import warm
 from limn.builds.contracts import References
-from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_list, is_object
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs
 from limn.platform.files import dot_named, read_below
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
 from limn.platform.text import BibliographyText, SyncTeXInputName, is_utf8, manuscript_text, split_lines

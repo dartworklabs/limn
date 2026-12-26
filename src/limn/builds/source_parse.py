@@ -4,20 +4,11 @@ import hashlib
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import SyncTeXInputName
 from limn.platform.values import is_int
 
 SOURCE_FORMAT = 1
-
-
-def is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """JSON objects always have string keys."""
-    return isinstance(value, dict)
-
-
-def is_list(value: object) -> TypeGuard[list[object]]:
-    """A JSON list, whatever it holds."""
-    return isinstance(value, list)
 
 
 def number_pairs(value: object) -> dict[str, tuple[int, int]] | None:

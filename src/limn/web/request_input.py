@@ -4,9 +4,9 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import TypeGuard
 from urllib.parse import parse_qsl
 
+from limn.platform.json_parse import is_list, is_object
 from limn.web.errors import InputRejected
 
 # A request's header block: fields, each `name:value` and the lines that continue it (a leading space or tab), then the
@@ -51,25 +51,15 @@ def _finite_float(value: str) -> float:
     return number
 
 
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """A JSON object, as _object makes one."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """A JSON list."""
-    return isinstance(value, list)
-
-
 def _unicode_scalars(value: object) -> None:
     """Require every decoded string, including keys, to encode as valid UTF-8."""
     if isinstance(value, str):
         value.encode("utf-8")
-    elif _is_object(value):
+    elif is_object(value):
         for key, item in value.items():
             _unicode_scalars(key)
             _unicode_scalars(item)
-    elif _is_list(value):
+    elif is_list(value):
         for item in value:
             _unicode_scalars(item)
 
@@ -83,7 +73,7 @@ def json_object(raw: bytes) -> dict[str, object] | InputRejected:
         _unicode_scalars(value)
     except (ValueError, RecursionError):
         return InputRejected("본문이 올바른 JSON 이 아닙니다.", "bad_json")
-    if not _is_object(value):
+    if not is_object(value):
         return InputRejected("본문은 JSON 객체여야 합니다.", "bad_json")
     return value
 

@@ -5,7 +5,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TypeGuard
+
+from limn.platform.json_parse import is_object
 
 from .update_journal_parse import version_key
 
@@ -27,11 +28,6 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _invalid_constant(_text: str) -> object:
     """NaN and infinity are not JSON numbers."""
     raise ValueError("invalid JSON number")
-
-
-def is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """JSON names are always strings when parsed with the standard decoder."""
-    return isinstance(value, dict)
 
 
 def metadata_object(raw: bytes) -> dict[str, object]:

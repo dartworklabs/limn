@@ -6,8 +6,9 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import TypeAlias, TypedDict, TypeGuard, get_args
 
-from limn.builds.source_parse import REGISTRATION_DIGITS, is_list, is_object, names_registration
+from limn.builds.source_parse import REGISTRATION_DIGITS, names_registration
 from limn.builds.values import FinishedState, Json, LatexError
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text, is_utf8
 from limn.platform.values import is_finite_num, is_int
 

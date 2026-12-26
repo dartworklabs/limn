@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal, TypeAlias
 
-from limn.builds.source_parse import is_list, is_object
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_canonical_path, is_text
 from limn.platform.values import is_finite_num, is_int
 

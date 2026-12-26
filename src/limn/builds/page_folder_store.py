@@ -15,9 +15,9 @@ from typing import TypedDict
 
 from limn.builds.build_history_parse import valid_build_name
 from limn.builds.document_store import BuildDoc, cur_pages
-from limn.builds.source_parse import is_list, is_object
 from limn.builds.values import INCH_M
 from limn.platform.files import atomic_write
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
 
