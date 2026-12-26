@@ -24,6 +24,8 @@ def passage():
         "SEARCH_GUTTER",
         "SEARCH_NUMBER",
         "SEARCH_PITCH",
+        "SEARCH_MARK",
+        "SEARCH_RAGGED",
         "SLANT_MAX",
     )
     source = [helpers_js.module_declaration(flow, name) for name in constants]

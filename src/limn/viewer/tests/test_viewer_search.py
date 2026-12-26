@@ -400,7 +400,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
@@ -436,7 +436,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
@@ -466,6 +466,8 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_RAGGED",
                 "SLANT_MAX",
             )
             + "\n"
@@ -478,6 +480,7 @@ class SearchLogic(unittest.TestCase):
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",
@@ -594,7 +597,15 @@ class SearchLogic(unittest.TestCase):
             )
             segs.append({"text": text, "plain": plain, "box": {"x0": x0, "x1": x1, "y": y, "size": size, "ang": 0}})
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
+            consts(
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_RAGGED",
+            )
             + "\n"
             + fns(
                 "searchFold",
@@ -602,6 +613,7 @@ class SearchLogic(unittest.TestCase):
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",
@@ -773,8 +785,8 @@ class SearchLogic(unittest.TestCase):
                 ("beta", 72, 300, 376),
                 0,
             ),
-            "shown by lines that end apart": (
-                [("a line", 72, 500 - 20 * (n % 2), 700 - 24 * n) for n in range(5)],
+            "shown twice by lines that end apart": (
+                [("a line", 72, 500 - 20 * (n % 2), 700 - 24 * n) for n in range(3)],
                 ("alpha one", 72, 500, 400),
                 ("beta", 72, 300, 376),
                 0,
@@ -801,6 +813,55 @@ class SearchLogic(unittest.TestCase):
         for name, (page, first, second, want) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.counts([*page, first, second], ["one beta"]), {"one beta": want})
+
+    def test_a_paragraph_set_flush_left_is_read_on_where_the_next_word_had_no_room(self):
+        """Word, Typst and many Hangul documents set a paragraph flush left: its lines stop short of the column's edge, each
+        where the next word did not fit. The phrase runs on there, at a line's usual pitch and at a wider one that three
+        pairs of lines show. It does not where the word would have fitted (an address, a list of names), after a short line
+        (a title), after a line that ends its sentence, before a list's mark or number, or where only two pairs show the wide
+        pitch."""
+        text = "the keepers read the gauges twice a day and wrote"
+        body = [(text, 72, 500, 640), ("in the ledger what they had found there", 72, 420, 625)]
+        cases = {
+            "control": (body, (text, 72, 470, 610), ("harbour log for the tide", 72, 250, 595), 1),
+            "a word that had room": (body, (text, 72, 440, 610), ("harbour log for the tide", 72, 250, 595), 0),
+            "a short line": (body, (text, 72, 240, 610), ("harbour" * 6 + " log", 72, 500, 595), 0),
+            "a sentence's end": (body, (text + ".", 72, 470, 610), ("harbour log for the tide", 72, 250, 595), 0),
+            "a list's number": (body, (text, 72, 470, 610), ("2. harbour log for the tide", 72, 250, 595), 0),
+            "a list's bullet": (body, (text, 72, 470, 610), ("\u2022 harbour log for the tide", 72, 250, 595), 0),
+        }
+        for name, (page, first, second, want) in cases.items():
+            with self.subTest(case=name):
+                queries = ["wrote harbour", "wrote. harbour", "wrote 2. harbour", "wrote \u2022 harbour"]
+                self.assertEqual(sum(self.counts([*page, first, second], queries).values()), want)
+        for lines, want in ((5, 1), (3, 0)):
+            page = [(text, 72, 500 - 25 * (n % 2), 700 - 24 * n) for n in range(lines)]
+            pair = [(text, 72, 470, 400), ("harbour log for the tide", 72, 250, 376)]
+            with self.subTest(wide_pairs=lines - 1):
+                self.assertEqual(self.counts(page + pair, ["wrote harbour"]), {"wrote harbour": want})
+
+    def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):
+        """A mark that stands clear of its item's text - [12], 3., (b), a bullet - makes the line two pieces, as a table's
+        row is. The text still runs on into a line that starts right under it, and not into one that starts elsewhere, nor
+        when what stands before it is a word: a row's first cell."""
+        for mark, x, want in (
+            ("[12]", 110, 1),
+            ("3.", 110, 1),
+            ("(b)", 110, 1),
+            ("\u2022", 110, 1),
+            ("3.", 72, 0),
+            ("Gauge", 110, 0),
+        ):
+            items = [
+                {"str": string, "transform": [12, 0, 0, 12, left, y], "width": right - left, "hasEOL": end}
+                for string, left, right, y, end in (
+                    (mark, 72, 90, 700, False),
+                    ("Smith on the tide", 110, 500, 700, True),
+                    ("tables of the coast", x, 300, 685, True),
+                )
+            ]
+            with self.subTest(mark=mark, x=x):
+                self.assertEqual(len(self.read(items, ["tide tables"])[1][0]), want)
 
     def test_a_line_reaching_into_a_column_leaves_that_columns_joins_alone(self):
         """A two-column page - the left column x 72-290, the right x 322-540, every line full and 15pt apart - with
@@ -934,9 +995,19 @@ class SearchLogic(unittest.TestCase):
         """The search reads every page, two scatter plots side by side too, one of 130000 labels and one of 65000, no two
         of them at the same place across the page: every label comes into the page's text."""
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
+            consts(
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_RAGGED",
+            )
             + "\n"
-            + fns("searchBlocks", "searchGutter", "searchEdges", "searchWide", "searchJoin", "searchFlow")
+            + fns(
+                "searchBlocks", "searchGutter", "searchEdges", "searchWide", "searchRagged", "searchJoin", "searchFlow"
+            )
             + """
         const label = i => {
           const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
@@ -1177,6 +1248,8 @@ def corpus_answers(test, case):
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_RAGGED",
                 "SLANT_MAX",
             )
             + "\n"
@@ -1189,6 +1262,7 @@ def corpus_answers(test, case):
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",

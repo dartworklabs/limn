@@ -34,13 +34,15 @@ import { pageSelection } from './state-seams.ts';
 // line that holds an item PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as
 // a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be several items. A line's number in the
 // margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of its line.
-// Each piece is {t, at, parts, end, plain, margin, box}: its text folded (searchFold: at maps into the piece's unfolded
-// text), per item with text the item's index i and where its text starts in the unfolded piece (from), the last
-// character of its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece,
-// whether it is the line's number, and where it stands in PDF units measured in its own direction - {x0, x1 along the
-// line, y: across it, up being +, size: font size, ang: the line's angle in whole degrees}, so a page set sideways reads
-// as an upright one and an italic made by slanting an upright font as its upright line (SLANT_MAX) - or null for text
-// that is skewed further, mirrored or of mixed directions. Blank pieces are left out. Pure.
+// Each piece is {t, at, parts, end, plain, margin, hang, box}: its text folded (searchFold: at maps into the piece's
+// unfolded text), per item with text the item's index i and where its text starts in the unfolded piece (from), the
+// last character of its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one
+// piece, whether it is the line's number, whether it is the text after a list's mark that stands clear of it (hang: the
+// next line may run on from it, though the line is not in one piece), and where it stands in PDF units measured in its
+// own direction - {x0, x1 along the line, y: across it, up being +, size: font size, ang: the line's angle in whole
+// degrees}, so a page set sideways reads as an upright one and an italic made by slanting an upright font as its
+// upright line (SLANT_MAX) - or null for text that is skewed further, mirrored or of mixed directions. Blank pieces are
+// left out. Pure.
 function searchLines(items: PdfTextItem[]): SearchLine[] {
   const rows: SearchRowItem[][] = [];
   let row: SearchRowItem[] = [];
@@ -136,14 +138,19 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     });
     // A number is the last text of its row.
     end(rowItems.some((rowItem) => numbers.has(rowItem)));
-    if (mine.filter((linePiece) => !linePiece.margin).length > 1)
+    const text = mine.filter((linePiece) => !linePiece.margin);
+    if (text.length > 1)
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
+    if (text.length === 2 && SEARCH_MARK.test(text[0].t.trim())) text[1].hang = true;
     lines.push(...mine);
   });
   return lines;
 }
+// The mark of a list's item or an entry of a bibliography, on its own in front of the text: a sign, or a number, a letter
+// or two or a Roman numeral, in brackets or with a stop or not.
+const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.:]?)$/u;
 // How far along its line, in heights, the top of a slanted letter may stand from its foot. A font without an italic is
 // slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
 // drawing.
@@ -460,16 +467,68 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
+// What a line set flush left (searchRagged) shows: how long it is at least, in font sizes, how many lines of its page
+// start where it does, and how many pairs of them stand at a pitch wider than SEARCH_PITCH.JOIN. TURN is the furthest
+// two lines of a paragraph start from each other, in font sizes, and SPACE the narrowest word space.
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+/** Whether a line that stops short of its column's edge was broken there because the next line's first word had no more
+ * room: Word, Typst and many Hangul documents set text flush left, and none of such a paragraph's lines has to reach the
+ * edge. The edge is that of the page's lines of the same size that start where this one does, of which there are three
+ * or more. A short line shows nothing (a title, an address, a table's cell), nor does one that ends a sentence or stands
+ * before a list's mark or number: there a new paragraph as easily begins. At a pitch wider than SEARCH_PITCH.JOIN three
+ * pairs of the page's lines have to stand at it. index is that of the next line in lines. Pure. */
+function searchRagged(lines: SearchLine[], index: number): boolean {
+  const line = lines[index - 1],
+    next = lines[index],
+    { box } = line,
+    nextBox = next.box;
+  if (!box || !nextBox || box.x1 - box.x0 <= SEARCH_RAGGED.WIDTH * box.size) return false;
+  const pitch = (box.y - nextBox.y) / box.size,
+    turn = SEARCH_RAGGED.TURN * box.size,
+    text = next.t.trim();
+  if (pitch < 0.99 || pitch > SEARCH_PITCH.MOST || Math.abs(nextBox.x0 - box.x0) > turn) return false;
+  if (/[.:;!?\u3002\u2026]['")\]]*$/.test(line.t.trimEnd())) return false;
+  if (/^(?:[^\p{L}\p{N}\s('"[{<]|\(?[\p{L}\p{N}]{1,3}[.)]\s|\d+[-.)]?\s|\[\d)/u.test(text)) return false;
+  const alike = (other: SearchLine) =>
+      other.plain && !!other.box && other.box.ang === box.ang && Math.abs(other.box.size - box.size) <= 0.1,
+    peers = lines.flatMap((other) =>
+      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn ? [other.box] : [],
+    ),
+    edge = peers.reduce((most, other) => Math.max(most, other.x1), -Infinity),
+    word = Math.min(
+      ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
+      SEARCH_RAGGED.WIDTH * box.size,
+    );
+  if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
+  if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
+  let pairs = 0,
+    right = -Infinity;
+  for (let k = 1; k < lines.length; k++) {
+    const above = lines[k - 1].box,
+      below = lines[k].box;
+    if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
+    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
+      continue;
+    pairs++;
+    right = Math.max(right, above.x1, below.x1);
+  }
+  if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
+  return pairs >= SEARCH_RAGGED.PAIRS;
+}
 // The break between a line and the next one, with their column edges (searchEdges) and the page's widely set columns
 // (searchWide): a SEARCH_BREAK mark. At a wide pitch a line has to reach the right edge of a column that shows it, not its
 // block's - there a block is one line, which always reaches its own edges - and the next one starts no more than an indent
-// further in or out: a paragraph's first line stands in from the rest, a list item's stands out. Pure.
+// further in or out: a paragraph's first line stands in from the rest, a list item's stands out. The text after a list's
+// mark (hang) runs on into a line that starts right under it. A line that does not
+// reach its edge joins all the same when ragged says that the next word had no room (searchRagged). Pure.
 function searchJoin(
   line: SearchLine,
   next: SearchLine,
   lineEdges: { l: number; r: number; col?: number; blk?: { l: number; r: number } } | null,
   nextEdges: { l: number; r: number; col?: number; blk?: { l: number; r: number } } | null,
   wide: SearchWide[] = [],
+  ragged: () => boolean = () => false,
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -478,8 +537,9 @@ function searchJoin(
     !nextBox ||
     !lineEdges ||
     !nextEdges ||
-    !line.plain ||
+    !(line.plain || line.hang) ||
     !next.plain ||
+    (line.hang && Math.abs(lineBox.x0 - nextBox.x0) > SEARCH_EDGE_POINTS) ||
     lineBox.ang !== nextBox.ang ||
     Math.abs(lineBox.size - nextBox.size) > 0.1
   )
@@ -495,6 +555,7 @@ function searchJoin(
     starts = (x: number, edges: { l: number }, size: number) =>
       x - edges.l <= SEARCH_EDGE_POINTS ||
       (x - edges.l >= 0.9 * size - rounding && x - edges.l <= 2.5 * size + rounding);
+  let joins: boolean;
   if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
     const reaches = wide.some(
       (column) =>
@@ -502,14 +563,13 @@ function searchJoin(
         Math.abs(column.right - lineBox.x1) <= SEARCH_EDGE_POINTS &&
         nextBox.x1 - column.right <= SEARCH_EDGE_POINTS,
     );
-    if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
-  } else if (
-    pitch < lineBox.size - rounding ||
-    lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
-    !starts(lineBox.x0, lineEdges, lineBox.size) ||
-    !starts(nextBox.x0, nextEdges, nextBox.size)
-  )
-    return SEARCH_BREAK.HARD;
+    joins = reaches && Math.abs(nextBox.x0 - lineBox.x0) <= 2.5 * lineBox.size + rounding;
+  } else
+    joins =
+      pitch >= lineBox.size - rounding &&
+      lineEdges.r - lineBox.x1 <= SEARCH_EDGE_POINTS &&
+      (line.hang || (starts(lineBox.x0, lineEdges, lineBox.size) && starts(nextBox.x0, nextEdges, nextBox.size)));
+  if (!joins && !ragged()) return SEARCH_BREAK.HARD;
   if (/[-\u2010\u00AD]/.test(line.end)) return SEARCH_BREAK.HYPH;
   const lastCharacter = line.t.trimEnd().slice(-1),
     firstCharacter = next.t.trimStart().charAt(0);
@@ -537,7 +597,7 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide)
+          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
@@ -701,6 +761,7 @@ interface SearchLine {
   parts: { i: number; from: number }[];
   end: string;
   plain: boolean;
+  hang?: boolean;
   margin: boolean;
   box: SearchPieceBox | null;
 }
