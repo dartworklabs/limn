@@ -63,7 +63,8 @@ back on.
 usage: limn update [--ref <tag|branch>] [--from <install source>] [--dry-run] [--force] [--no-restart]
 
 Reinstalls limn with `uv tool install --force` and restarts the instances that were running. State dirs are never
-touched. To roll back, install the previous tag: limn update --ref v<previous version>.
+touched. A limn installed another way, with pip for example, is not replaced: the command says so and exits 1.
+To roll back, install the previous tag: limn update --ref v<previous version>.
 
   --ref <tag|branch>   what to install (default: the highest v* tag on the remote)
   --from <source>      install from this source (a checkout or a git URL) instead; not together with --ref
@@ -87,9 +88,9 @@ What it does and does not do:
 
 Exit status:
   0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
-  1  an error before any instance was restarted: bad arguments, another update is running, no remote tag, an older
-     release that cannot serve what is here, the install failed (limn stays on the current version) or the unit file
-     could not be written.
+  1  an error before any instance was restarted: bad arguments, a limn that uv tool did not install, another update is
+     running, no remote tag, an older release that cannot serve what is here, the install failed (limn stays on the
+     current version) or the unit file could not be written.
   3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
      failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
      --ref v<previous version>.

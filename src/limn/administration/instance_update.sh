@@ -8,8 +8,8 @@
 #
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
-#   1  an error before any restart: bad arguments, another update is running, no remote tag, an older version that cannot go on
-#      with the documents or pins here, the install failed, the unit file could not be written
+#   1  an error before any restart: bad arguments, a limn that uv tool did not install, another update is running, no remote tag,
+#      an older version that cannot go on with the documents or pins here, the install failed, the unit file could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
@@ -82,6 +82,13 @@ cmd_update() {
         esac
     done
     [[ -z "$ref" || -z "$from" ]] || die "--ref and --from cannot be used together"
+    # A package that uv tool did not install stays as it is, whatever uv installs beside it, and the servers go on with it.
+    case "$_PKG_ROOT" in
+        */site-packages | */dist-packages)
+            [[ -f "$_PKG_ROOT/../../../uv-receipt.toml" ]] ||
+                die "this limn was not installed with uv tool ($_PKG_ROOT), so update cannot replace it — update it the way it was installed, for example: $PYTHON -m pip install --upgrade '${from:-$REPO${ref:+@$ref}}'; then restart each instance: limn stop <name> && limn start <name>"
+            ;;
+    esac
     local spec
     if [[ -n "$from" ]]; then
         spec=$from

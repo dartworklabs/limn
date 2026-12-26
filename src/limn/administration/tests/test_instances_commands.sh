@@ -431,6 +431,23 @@ chk "update --from <spec> installs that source" "'$PV' update --from '$ROOT' --n
 chk "update refuses --ref with --from" "! '$PV' update --ref v1 --from x >/dev/null 2>&1"
 STUB_UV_RC=1 "$PV" update --ref v9.9.8 --no-restart > /dev/null 2> "$T/upd.err"
 chk "a failed install stops with an error" "[[ \$? -ne 0 ]] || grep -q . '$T/upd.err'"
+# A limn from pip is not the one that uv tool would install: the servers would go on with the old package.
+site="$T/pipenv/lib/python3.12/site-packages"
+mkdir -p "$site/limn"
+for part in "$ROOT"/src/limn/*; do
+    case "$part" in */vendor | */__pycache__) ;; *) cp -R "$part" "$site/limn/" ;; esac
+done
+piplimn() { PYTHONPATH="$site" "$PY" -m limn "$@"; }
+: > "$STUB_LOG"
+out=$(cd / && piplimn update --ref v9.9.9 2>&1)
+rc=$?
+chk "update of a limn that uv tool did not install installs nothing and says how to update it" \
+    "[[ $rc -eq 1 ]] && grep -q \"not installed with uv tool .*-m pip install --upgrade '.*@v9.9.9'\" <<< \"\$out\" && ! grep -q '^uv ' '$STUB_LOG'"
+: > "$T/pipenv/uv-receipt.toml"
+out=$(cd / && piplimn update --ref v9.9.9 --no-restart 2>&1)
+rc=$?
+chk "...and one in an environment of uv tool goes on" "[[ $rc -eq 0 ]] && grep -q '^uv tool install --force .*@v9.9.9' '$STUB_LOG'"
+rm -rf "$T/pipenv"
 # uv refuses to install over the metadata that a cut-off installation left, after it has taken the limn command away.
 mkdir -p "$T/cutoff/tools/dartwork-limn/lib/python3.12/site-packages/dartwork_limn-0.5.0.dist-info"
 cat > "$T/cutoff/uv" << 'STUB'

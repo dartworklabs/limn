@@ -428,6 +428,7 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 - 이미 그 태그가 설치돼 있으면(`--ref`가 설치된 판과 같거나, `--ref`가 없을 때 가장 높은 태그가 설치된 판일 때) `already vX — not reinstalling`을 찍고 **설치도 재시작도 하지 않은 채 0으로 끝난다.** 이미 돌고 있는 서버는 메모리에 올린 판 그대로이므로, 앞선 `--no-restart` 업데이트, 재시작 전에 끊긴 업데이트, 실패한 재시작으로 옛 판에 남은 인스턴스도 이 길로는 바뀌지 않는다. 대신 켜진 인스턴스에 실행 중인 판을 물어, 다른 판이면 `<이름> still runs limn <판>`이라고 경고한다. 답하지 않는 서버는 이름을 대지 않는다. `--force`를 주면 다시 설치하고 재시작한다. `--from`에는 이 검사가 없다.
 - 재시작하는 것은 업데이트 직전에 켜져 있던 인스턴스뿐이다. 꺼진 인스턴스는 꺼진 채로 두며, `limn start`로 켤 때 새 판으로 뜬다.
 - `--no-restart`를 주면 설치만 하고 인스턴스를 재시작하지 않는다.
+- `uv tool`로 설치한 `limn`만 바꾼다. pip 등으로 설치한 패키지(`site-packages`에 있고 `uv-receipt.toml`이 없는 환경)에서는 아무것도 설치하지 않고, 설치한 방법으로 올리라고 알리며 1로 끝난다. `uv`가 옆에 사본을 하나 더 만들어도 돌던 `limn`과 유닛은 옛 패키지를 계속 쓰기 때문이다.
 - 설치가 실패하면 현재 판에 머문다. `limn` 명령까지 사라진 실패라면 그 사실과 다시 설치하는 명령을 알린다. 돌던 서버는 계속 돈다.
 - **중간에 끊긴 업데이트는 다시 실행하면 이어진다.** `uv`는 옛 판의 파일과 그 목록(`RECORD`)을 지운 뒤 새 판을 놓는다. 그 사이에 SSH 접속이 끊기거나 머신이 꺼지면 목록 없는 메타데이터 폴더가 남는다. 이후의 `uv tool install`은 `limn` 명령을 지운 다음 `failed to open file …/RECORD`로 실패한다. 그래서 `limn update`와 자동 업데이트의 설치·복구는 설치 직전에 `uv` 도구 폴더에서 목록 없는 Limn 메타데이터만 치운다([`update_leftovers_service.py`](../../src/limn/administration/update_leftovers_service.py)). `limn` 명령이 이미 없으면 `uv tool uninstall dartwork-limn`을 실행하고 [operations.md](operations.md)의 설치 명령으로 다시 설치한다. 설정과 핀은 그대로다.
 - 한 계정에서 `limn update`는 한 번에 하나만 돈다. 다른 수동 업데이트나 자동 업데이트가 도는 동안에는 아무것도 하지 않고 `another Limn update is running`으로 끝난다. 한쪽이 패키지를 바꾸는 사이에 다른 쪽이 서버를 재시작하지 않게 하기 위해서다. 잠금은 `<설정 폴더>/.update-lock`에 건다. 설정 폴더가 없으면 재시작할 인스턴스도 없으므로 걸지 않는다. 잠금이 없는 파일 시스템이면 경고하고 잠금 없이 업데이트한다. 업데이트가 부른 `git`이나 `uv`가 남긴 데몬(`git credential-cache` 등)은 잠금을 이어받지 않으므로 다음 업데이트를 막지 않는다. `--dry-run`은 잠금 없이 돈다.
@@ -496,7 +497,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 실패한 것이 없다. `already vX` 단축, `--dry-run`, `--no-restart`, 켜진 인스턴스가 없는 경우, 재시작한 인스턴스가 401을 답한 경우도 0이다 |
-| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
+| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, `uv tool`로 설치하지 않은 `limn`, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
 | 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
 
 3으로 끝날 때도 모든 인스턴스를 끝까지 시도하며, 마지막에 실패한 인스턴스와 이유를 한 줄로 알린다(`limn: update installed, but 2 of 3 running instance(s) did not come back: paper-a (restart failed), paper-b (not responding)`). 이어서 `limn status <이름>`과 `journalctl --user -u limn@<이름>`으로 원인을 보고, 되돌리려면 위의 `limn update --ref v<이전 판>`을 쓴다. 첫 빌드가 `LIMN_WAIT`보다 오래 걸리는 인스턴스는 서버가 정상이어도 `not responding`으로 센다.
