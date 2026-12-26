@@ -397,7 +397,7 @@ class SearchLogic(unittest.TestCase):
             {"str": "reading", "hasEOL": False},
         ]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
+            consts("SEARCH_NUMBER", "SEARCH_UNSPACED", "SLANT_MAX", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
@@ -425,7 +425,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("Growth", 0, 115, 560, 30), item("time", -90, 300, 500, 20)]
         items += [item(letter, 30 * at, 100 + 9 * at, 400, 5) for at, letter in enumerate("arc")]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
+            consts("SEARCH_NUMBER", "SEARCH_UNSPACED", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
@@ -457,7 +457,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
+            consts("SEARCH_NUMBER", "SEARCH_UNSPACED", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
@@ -494,7 +494,7 @@ class SearchLogic(unittest.TestCase):
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
+            consts("SEARCH_NUMBER", "SEARCH_UNSPACED", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
             + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
@@ -520,6 +520,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
@@ -587,6 +589,47 @@ class SearchLogic(unittest.TestCase):
                 self.assertEqual(marked, [item["str"] for item in items if item["str"].isdigit()])
         hangul = numbered(["관측소의 조류 기록은 바뀌", "고 수위가 달라진다 그리고", "끝난다"], 126, 484, right_end=116)
         self.assertEqual(self.read(hangul, ["바뀌고"])[1], [[["바뀌", "고"]]])
+
+    def test_a_chinese_or_japanese_letter_meets_a_latin_one_with_a_space_or_none(self):
+        """TeX sets a narrow space of its own between a Chinese or Japanese letter and a Latin one or a digit, and a PDF
+        gives it as a space where it is wide enough. No one types it, and some do: each way finds both. Between two Latin
+        words, two Chinese ones and beside Hangul, whose words have spaces, a space is what it was."""
+        items = [line_item("第 3 章 Python の型と numpyの配列 を読む", 72, 484, 700)]
+        items += [line_item("표 3 의 값 the pier", 72, 484, 600)]
+        queries = [
+            "第3章python",
+            "第 3 章 Python の",
+            "型とnumpyの配",
+            "型と numpy の配",
+            "配列を",
+            "表 3",
+            "표3의",
+            "thepier",
+        ]
+        found = [len(hits) for hits in self.read(items, queries)[1]]
+        self.assertEqual(found, [1, 1, 1, 1, 0, 0, 0, 0])
+
+    def test_a_line_of_japanese_with_latin_words_goes_on_in_one_without(self):
+        """The Japanese classes set the Latin letters a twelfth larger than the kana beside them. A line that holds both
+        is of the size of its kana, so its paragraph goes on in a line of kana alone, and one after it. A heading whose
+        kana are larger is still no part of the paragraph below it, nor is a line of Latin words alone."""
+
+        def mixed(kana, latin, y):
+            """A full line at y: its kana in 9.2, the Latin word that ends it in 9.96."""
+            return [line_item(kana, 72, 400, y, 9.2, eol=False), line_item(latin, 400, 484, y, 9.96)]
+
+        items = [line_item("表記の見出し", 72, 484, 715.5, 9.96)]
+        items += [
+            *mixed("この節では型の名前と", "Python", 700),
+            line_item("を並べて書く場合の規則", 72, 484, 684.5, 9.2),
+        ]
+        items += [
+            *mixed("を説明する。次の例は", "numpy", 669),
+            line_item("only latin words here", 72, 484, 653.5, 9.96),
+        ]
+        queries = ["名前とPythonを並べ", "場合の規則を説明", "見出しこの節", "numpy only"]
+        found = [len(hits) for hits in self.read(items, queries)[1]]
+        self.assertEqual(found, [1, 1, 0, 0])
 
     def test_a_number_in_the_margin_is_still_found_at_its_line(self):
         """Someone who looks for a line's number finds it, and the hits step down the page: the number stands between the
@@ -664,6 +707,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
@@ -1232,6 +1277,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
@@ -1486,6 +1533,8 @@ def corpus_answers(test, case):
             "fns": consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",

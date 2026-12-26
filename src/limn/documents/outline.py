@@ -29,6 +29,7 @@ _WRAPPERS = {
     "ensuremath",
     "mathrm",
     "mathbf",
+    "rensuji",  # digits side by side in a Japanese vertical line
 }
 _WORDS = {  # macros of letters that print a fixed text (TeX takes the spaces after them)
     "TeX": "TeX",
@@ -44,6 +45,8 @@ _WORDS = {  # macros of letters that print a fixed text (TeX takes the spaces af
     "textellipsis": "…",
     "nonumberline": "",
     "xspace": "",
+    "<": "",  # the Japanese classes' own: no space before an opening bracket
+    "S": "§",
     "ss": "ß",
     "o": "ø",
     "O": "Ø",
@@ -76,6 +79,10 @@ _ACCENTS = {  # accent macros and the combining mark each puts on the letter aft
 }
 _TOC_WRITE = re.compile(r"\\@writefile\s*\{toc\}")
 _MACRO = re.compile(r"\\([A-Za-z@]+|.)")
+_LENGTH = r"(?:\d+(?:\.\d*)?|\.\d+)\s*(?:\\z[wh](?![A-Za-z@])|fil{1,3}|[a-z]{2})"
+# What a \hskip or \kern goes on for: its length, signed, and how it may stretch.
+_SKIP = re.compile(rf"\s*(-?)\s*{_LENGTH}(?:\s*(?:plus|minus)\s*-?{_LENGTH})*\s?")
+_SECTION_SIGN = re.compile(r"\$\s*\\S\s*\$")
 _LETTER = re.compile(r"\s*(?:\{\s*)?(\\[ij](?![A-Za-z@])|[^\W\d_])\s*")
 _BRACE = re.compile(r"\\.|[{}]", re.DOTALL)
 # What stands before the number of a table-of-contents line: LaTeX's and KOMA's \numberline {n}title, memoir's own for
@@ -124,10 +131,27 @@ def _accented(text: str, pos: int, mark: str) -> tuple[str, int]:
     return unicodedata.normalize("NFC", match[1][-1] + mark), end
 
 
+def _space(text: str, pos: int, macro: str) -> tuple[str, int]:
+    """What the \\hspace, \\hskip or \\kern whose name ends at pos leaves in a title, and the index just past its
+    length: a space for a length of the first two, as hyperref writes it into a bookmark, and nothing for one that draws
+    back or a kern, which moves letters nearer. Raises ValueError when no length stands there."""
+    if macro == "hspace":
+        while text[pos : pos + 1] in (" ", "*"):
+            pos += 1
+        group = tex_group(text, pos)
+        if not group:
+            raise ValueError("space without a length")
+        return "" if group[0].lstrip().startswith("-") else " ", group[1]
+    match = _SKIP.match(text, pos)
+    if not match:
+        raise ValueError("space without a length")
+    return "" if match[1] or macro == "kern" else " ", match.end()
+
+
 def tex_plain(text: str, depth: int = 0) -> str:
     """The display text of a TeX title fragment: text macros unwrapped (\\textbf, \\emph, ... and \\texorpdfstring's PDF
     side), names, text symbols and accented letters written out (_WORDS, _ACCENTS), escaped specials kept, spacing macros
-    as spaces, ``~`` as a space, ``---``/``--`` as dashes, whitespace
+    as spaces (_space), ``~`` as a space, ``---``/``--`` as dashes, whitespace
     collapsed. Conservative display conversion, never a TeX evaluator: raises ValueError for anything else (math, an
     unsupported macro, unbalanced braces, nesting past 12 or text over 4000 characters), and the caller omits the
     label."""
@@ -155,6 +179,9 @@ def tex_plain(text: str, depth: int = 0) -> str:
                 out.append(macro)
             elif macro in (" ", ",", ";", "quad", "qquad", "enspace"):
                 out.append(" ")
+            elif macro in ("hspace", "hskip", "kern"):
+                space, i = _space(text, i, macro)
+                out.append(space)
             elif macro in _WORDS:
                 out.append(_WORDS[macro])
                 while i < len(text) and text[i].isspace():
@@ -175,6 +202,9 @@ def tex_plain(text: str, depth: int = 0) -> str:
                 out.append(tex_plain(value, depth + 1))
             else:
                 raise ValueError("unsupported title macro")
+        elif match := _SECTION_SIGN.match(text, i):
+            out.append("§")
+            i = match.end()
         elif c in "$^_}":
             raise ValueError("unsupported math title")
         else:

@@ -10,13 +10,14 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import chain, pairwise, zip_longest
-from typing import TypeAlias
+from itertools import chain, groupby, pairwise, zip_longest
+from typing import NamedTuple, TypeAlias
 
 from limn.platform.page_nodes import WordLines
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
+from limn.platform.unspaced_words import cuts, is_unspaced, may_adjoin, pieces, reworded
 from limn.platform.word_matches import (
     APART_WEIGHT_MIN,
     NEXT_BONUS,
@@ -24,6 +25,7 @@ from limn.platform.word_matches import (
     Match,
     Pair,
     runs_in,
+    weight_alone,
     weight_of,
     word_for_word,
 )
@@ -443,6 +445,14 @@ def claimed(texts: Sequence[Text]) -> dict[int, int]:
     return Counter(home for text in left for home in text.lists if home)
 
 
+class _Clause(NamedTuple):
+    """A text of the source without spaces that a page prints in parts of its own: how many letters it has, and for each
+    of its words the numbers of the printed runs that have letters of it, and the atoms it may be."""
+
+    letters: int
+    parts: list[tuple[tuple[int, ...], tuple[int, ...]]]
+
+
 class Laying:
     """Lays the words of one unit on the atoms of the source between their windows."""
 
@@ -577,7 +587,8 @@ class Laying:
                 owner.append(number)
                 if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
-        broken = self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
+        unspaced = self._unspaced(texts, pairs, owner)
+        broken = unspaced | self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
         cut = self._cut_off(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner, counted, cut)
         base = self._atoms.start
@@ -810,6 +821,74 @@ class Laying:
                 out.add((number, atom))
         return out
 
+    def _unspaced(self, texts: list[str], pairs: list[list[Pair]], owner: list[int]) -> set[tuple[int, int]]:
+        """Let runs of a script without spaces (unspaced_words) that are printed one after the other, over the end of a row
+        too, be what the source holds of their letters: some of them one clause, and one of them the end of a line of the
+        file and the beginning of the next, which is two runs from here on. The number of each run that goes on with the
+        atom of the one before it, and that atom."""
+        out: set[tuple[int, int]] = set()
+        if len(self._atoms) > PART_ATOMS_MAX or not any(map(is_unspaced, texts)):
+            return out
+        new_texts, new_pairs, new_owner = list[str](), list[list[Pair]](), list[int]()
+        for runs in self._adjoining(texts, owner):
+            found = self._in_clauses(runs, texts, pairs, owner) if any(is_unspaced(texts[at]) for at in runs) else None
+            for text, may, word, goes_on in found or [(texts[at], pairs[at], owner[at], ()) for at in runs]:
+                out.update((len(new_texts), atom) for atom in goes_on)
+                new_texts.append(text)
+                new_pairs.append(may)
+                new_owner.append(word)
+        texts[:], pairs[:], owner[:] = new_texts, new_pairs, new_owner
+        return out
+
+    def _adjoining(self, texts: Sequence[str], owner: Sequence[int]) -> Iterator[range]:
+        """The runs, by their numbers, that are printed one after the other with no sign between them and that the source
+        may write as one word (may_adjoin): all of them, some alone."""
+        start = 0
+        for number in range(1, len(texts)):
+            one, other = self._words[owner[number - 1]], self._words[owner[number]]
+            if one is other:
+                beside = texts[number - 1] + texts[number] in one.text
+            else:
+                beside = one.text.endswith(texts[number - 1]) and other.text.startswith(texts[number])
+            if not beside or one.counts or not may_adjoin(texts[number - 1], texts[number]):
+                yield range(start, number)
+                start = number
+        if texts:
+            yield range(start, len(texts))
+
+    def _in_clauses(
+        self, runs: range, texts: Sequence[str], pairs: Sequence[list[Pair]], owner: Sequence[int]
+    ) -> list[tuple[str, list[Pair], int, set[int]]] | None:
+        """The runs of one text without a sign in it, each cut where the source begins another word: the letters of each part,
+        what it may be, its word, and the atoms that it shares with the part before it. None where they are what they were."""
+        text = "".join(texts[at] for at in runs)
+        if len(runs) == 1 and (len(text) < 2 or any(weight >= weight_of(text) for _, weight in pairs[runs.start])):
+            return None  # it is a word of the source
+        windows = [self._words[owner[at]].window for at in runs]
+        among = self._order.atoms.between(min(one.first for one in windows), max(one.last for one in windows))
+        found = [piece for piece in pieces(text, self._order.atoms, among) if self._is_open(piece.atom)]
+        if not found:
+            return None
+        inner = cuts(found, self._order.atoms)
+        out: list[tuple[str, list[Pair], int, set[int]]] = []
+        begin, above = 0, set[tuple[int, int]]()  # the pieces that the part before is of, by atom and where they begin
+        for at, window in zip(runs, windows, strict=True):
+            end = begin + len(texts[at])
+            held = self._order.atoms.between(window.first, window.last)
+            ends = [begin, *sorted(cut for cut in inner if begin < cut < end), end]
+            for first, last in pairwise(ends):
+                part = text[first:last]
+                may = dict(pairs[at]) if len(ends) == 2 else {}
+                mine = [one for one in found if one.start <= first and last <= one.stop and one.atom in held]
+                for one in mine:
+                    weight = weight_of(part) * (1.0 if one.whole else PART_WEIGHT)
+                    may[one.atom] = max(may.get(one.atom, 0.0), weight)
+                here = {(one.atom, one.start) for one in mine}
+                out.append((part, sorted(may.items()), owner[at], {atom for atom, _ in here & above}))
+                above = here
+            begin = end
+        return out
+
     def _split(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
         """Let a letter that is printed apart from the word it ends in the source be a part of that word, for a part's
         weight, and what stands before it too when it is one letter: a Korean particle after a word in another font, which
@@ -939,6 +1018,7 @@ class Laying:
             for among in (self._read, range(len(self._order.atoms.texts))):
                 for first, last in loose:
                     self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
+                    self._lay_clauses(first, last, among, laid, apart)
         self._lengthen(laid, apart)
         self._weigh(laid)
         atoms = self._order.atoms
@@ -1106,6 +1186,45 @@ class Laying:
                     self._unsure.add(number)
             for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
                 laid[number][at] = sorted(set(chosen))
+
+    def _lay_clauses(self, first: int, last: int, among: range, laid: list[list[list[int]]], apart: list[int]) -> None:
+        """Lay those of the words first to last that are laid nowhere on the one text among atoms that holds their letters,
+        where it is of a script without spaces (reworded): what _lay_apart does for words that are the source's."""
+        for free, numbers in groupby(range(first, last), key=lambda number: not any(laid[number])):
+            runs = [(number, at, run) for number in numbers for at, run in enumerate(runs_in(self._words[number].text))]
+            text = "".join(run for _, _, run in runs)
+            if not free or not is_unspaced(text):
+                continue
+            for clause in self._clauses([run for _, _, run in runs], among):
+                words = {runs[at][0] for of, _ in clause.parts for at in of}
+                short = 2 * clause.letters < REFERRED_WEIGHT_MAX
+                if short and any(map(self._is_referred, words)):
+                    continue
+                name = max(apart) + 1
+                for number in words:
+                    laid[number] = laid[number] or [[] for _ in runs_in(self._words[number].text)]
+                for of, chosen in clause.parts:
+                    for number, at, _ in (runs[each] for each in of):
+                        laid[number][at] = sorted({*laid[number][at], *chosen})
+                        apart[number] = name
+                        if short and (self._unwritten[number] or self._may_refer(number)):
+                            self._unsure.add(number)
+
+    def _clauses(self, printed: Sequence[str], among: range) -> Iterator[_Clause]:
+        """The clauses of the source, each on one line of it, whose letters are those of the runs printed: words of a
+        script without spaces (reworded), and none that is a short part of the runs it is in."""
+        atoms = self._order.atoms
+        wording = reworded(printed, atoms, among)
+        pairs = [
+            [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among] for text, _ in wording
+        ]
+        for match in word_for_word(pairs, atoms):
+            texts = wording[match.start : match.start + match.size]
+            letters = sum(len(text) for text, _ in texts)
+            whole = 2 * letters >= sum(len(printed[at]) for at in {at for _, of in texts for at in of})
+            if whole and len(self._lines(match)) == 1 and any(is_unspaced(text[1:]) for text, _ in texts):
+                parts = zip((of for _, of in texts), zip(*match.places, strict=True), strict=True)
+                yield _Clause(letters, list(parts))
 
     def _is_known(self, first: int, last: int, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
         """Whether the words first to last are explained as they are: some of them are laid where they were read, or on a

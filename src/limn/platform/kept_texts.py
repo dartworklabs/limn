@@ -12,7 +12,7 @@ from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import Atoms
 from limn.platform.word_laying import PlacedWord
-from limn.platform.word_matches import Match, Pair, runs_in, weight_of, word_for_word
+from limn.platform.word_matches import Match, Pair, runs_in, weight_alone, word_for_word
 
 HEAD_LINES_MAX = 4  # the lines that may each hold the words of a page's head, where none of them is one TeX keeps
 
@@ -27,7 +27,7 @@ def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[
     known: set[int] = set()
     for atoms, once in ((order.moved, False), (order.atoms, True)):
         pairs = [
-            [(atom, weight_of(run)) for atom in atoms.where.get(run, ()) if atoms.places[atom] <= last]
+            [(atom, weight_alone(run)) for atom in atoms.where.get(run, ()) if atoms.places[atom] <= last]
             for _, run in runs
         ]
         for match in word_for_word([[] if at in known else pair for at, pair in enumerate(pairs)], atoms):
@@ -47,7 +47,7 @@ def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[
 def _matches(runs: Sequence[tuple[int, str]], atoms: Atoms, among: range) -> list[Match]:
     """Where runs, each with the number of its word, stand word for word in those of atoms that are `among`."""
     pairs: list[list[Pair]] = [
-        [(atom, weight_of(run)) for atom in atoms.where.get(run, ()) if atom in among] for _, run in runs
+        [(atom, weight_alone(run)) for atom in atoms.where.get(run, ()) if atom in among] for _, run in runs
     ]
     return list(word_for_word(pairs, atoms))
 
@@ -65,7 +65,7 @@ def beside_slide(order: ReadingOrder, blocks: Sequence[Sequence[PlacedWord]], sl
         kept = _matches(runs, order.moved, range(len(order.moved.texts)))
         framed = _matches(runs, order.atoms, here)
         holds, frames = sum(match.weight for match in kept), sum(match.weight for match in framed)
-        if 2 * holds < sum(weight_of(run) for _, run in runs) or holds < frames or not holds:
+        if 2 * holds < sum(weight_alone(run) for _, run in runs) or holds < frames or not holds:
             continue
         found: dict[int, set[int]] = {}
         for atoms, matches in ((order.moved, kept), (order.atoms, framed if holds == frames else ())):

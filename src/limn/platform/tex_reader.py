@@ -147,6 +147,7 @@ class Atoms:
     _exits: Mapping[int, Sequence[int]]
     _before: dict[int, tuple[int, ...]] = field(default_factory=dict)
     _alike: dict[tuple[bool, str], list[int]] = field(default_factory=dict)
+    _holding: dict[str, list[int]] = field(default_factory=dict)
 
     def between(self, first: int, last: int) -> range:
         """The atoms of the places first to last."""
@@ -159,6 +160,17 @@ class Atoms:
                 for key in ((True, written[:2]), (False, written[-2:])) if len(written) > 1 else ():
                     self._alike.setdefault(key, []).append(atom)
         found = [self._alike.get(key, ()) for key in ((True, text[:2]), (False, text[-2:]))]
+        return sorted(
+            {atom for run in found for atom in run[bisect_left(run, among.start) : bisect_left(run, among.stop)]}
+        )
+
+    def holding(self, pairs: Iterable[str], among: range) -> list[int]:
+        """The atoms of `among` that hold any of those pairs of letters, not both of which are ASCII."""
+        if not self._holding:
+            for atom, written in enumerate(self.texts):
+                for pair in () if written.isascii() else {written[at : at + 2] for at in range(len(written) - 1)}:
+                    self._holding.setdefault(pair, []).append(atom)
+        found = (self._holding.get(pair, ()) for pair in pairs)
         return sorted(
             {atom for run in found for atom in run[bisect_left(run, among.start) : bisect_left(run, among.stop)]}
         )

@@ -9,9 +9,13 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from limn.platform.tex_reader import Atoms
+from limn.platform.unspaced_words import is_unspaced
 
 RUN_WEIGHT_MAX = (
     8.0  # a longer word says no more about its place than one of this many letters; a Hangul syllable is two
+)
+CLAUSE_WEIGHT_MAX = (
+    12.0  # and a clause of a script that sets no space between its words, no more than one of six letters
 )
 NEXT_BONUS = 1.0  # what a word right after the one before it in the source weighs more
 APART_WEIGHT_MIN = 9.0  # what a text found on its own weighs at least: two words that are not common ones
@@ -27,7 +31,18 @@ def runs_in(text: str) -> list[str]:
 
 def weight_of(run: str) -> float:
     """What it weighs that a run is where its text stands: its letters, a Hangul syllable or a Chinese letter for two."""
-    return min(float(sum(2 if letter >= "\u1100" else 1 for letter in run)), RUN_WEIGHT_MAX)
+    return min(_letters_of(run), RUN_WEIGHT_MAX)
+
+
+def weight_alone(run: str) -> float:
+    """The same where nothing but the text says where it stands. A clause of a script that sets no space between its words
+    says as much there as several of them, so it may weigh more than one word."""
+    return min(_letters_of(run), CLAUSE_WEIGHT_MAX if is_unspaced(run) else RUN_WEIGHT_MAX)
+
+
+def _letters_of(run: str) -> float:
+    """How many letters a run has, a Hangul syllable or a Chinese letter for two."""
+    return float(sum(2 if letter >= "\u1100" else 1 for letter in run))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,21 +119,25 @@ class _Stretches:
         for total, size, _ in self.rows[number].values():
             heaviest[size] = max(total, heaviest.get(size, 0.0))
         for most, size in sorted(((round(most, 6), size) for size, most in heaviest.items()), reverse=True):
-            if (size > 1 and most >= self.least) or (most >= PIECE_WEIGHT_MIN and self.places(number, size, most)):
+            if self._is_telling(size, most) or (most >= PIECE_WEIGHT_MIN and self.places(number, size, most)):
                 return most, size
         return 0.0, 0
 
     def places(self, last: int, size: int, most: float) -> tuple[tuple[int, ...], ...]:
         """Where the match stands that ends with the run `last`: a light one only where it is a text of its own."""
         found = _paths(size, most, self.rows, last)
-        if size > 1 and most >= self.least:
+        if self._is_telling(size, most):
             return found
         return tuple(each for each in found if self.atoms.is_piece(each[0], each[-1]))
+
+    def _is_telling(self, size: int, most: float) -> bool:
+        """Whether a match of that size and weight is told wherever it stands: two runs, or a clause of several words."""
+        return most >= self.least and (size > 1 or most > RUN_WEIGHT_MAX)
 
 
 def word_for_word(pairs: Sequence[Sequence[Pair]], atoms: Atoms, *, least: float = APART_WEIGHT_MIN) -> Iterator[Match]:
     """The stretches of runs that stand word for word in the source, in their order: the heaviest, and then the heaviest on
-    both sides of it, and so on; each of two runs or more and `least` at least, or the whole of a text of its own
+    both sides of it, and so on; each of two runs, or one clause of several words, and `least` at least, or the whole of a text of its own
     (Atoms.pieces) that weighs PIECE_WEIGHT_MIN. pairs: for each run the atoms it may be."""
     stretches = _Stretches(pairs, atoms, least, [], [])
     left: list[tuple[int, int] | Match] = [(0, len(pairs))]  # what is still to be told, the last of it first

@@ -72,12 +72,23 @@ def test_the_lines_the_pages_around_it_left_at_stand_the_nearest_first(tmp_path)
 
 
 def test_a_page_moved_or_magnified_by_the_file_is_measured_as_it_says(tmp_path):
-    """The offsets, the unit and the magnification of the head apply to every node."""
+    """The unit of the head applies to every node, the magnification to what TeX set and not to the offsets."""
     head = HEAD.replace("Magnification:1000", "Magnification:500").replace("X Offset:0", "X Offset:657818")
     head = head.replace("Unit:1", "Unit:4").replace("Y Offset:0", "Y Offset:1315635")
     got = record(tmp_path, "(1,3:657818,0:657818,9,0\n)", head=head)
     assert got is not None
-    assert (got.nodes[1].h, got.nodes[1].v, got.nodes[1].w) == pytest.approx((40, 40, 20), abs=0.001)
+    assert (got.nodes[1].h, got.nodes[1].v, got.nodes[1].w) == pytest.approx((60, 80, 20), abs=0.001)
+
+
+def test_the_origin_of_a_magnified_page_stays_an_inch_from_its_edges(tmp_path):
+    """A jsbook of 12pt, as TeX writes it: what stands at the origin is 72 points from the left and the top of the sheet,
+    and what stands an inch from there, 86.4."""
+    inch = 4736287  # as every engine that writes a DVI file gives the offsets
+    head = HEAD.replace("Magnification:1000", "Magnification:1200").replace("Offset:0", "Offset:%d" % inch)
+    got = record(tmp_path, "(1,3:0,0:9,9,0\n)\n(1,3:%d,%d:9,9,0\n)" % (inch, inch), head=head)
+    assert got is not None
+    at = [(node.h, node.v) for node in got.nodes if node.kind == "("]
+    assert at == [pytest.approx((72, 72), abs=0.01), pytest.approx((158.4, 158.4), abs=0.01)]
 
 
 def test_a_page_longer_than_a_stretch_of_the_file_that_is_read_at_once_is_whole(tmp_path):

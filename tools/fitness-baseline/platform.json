@@ -5,9 +5,6 @@
   "platform/git.py": {
     "isinstance": 1
   },
-  "platform/printed_lines.py": {
-    "branches": 5
-  },
   "platform/synctex.py": {
     "branches": 1
   },

@@ -9981,7 +9981,8 @@ function searchLines(items) {
         );
     let raw = '',
       parts = [],
-      pieceBox = null;
+      pieceBox = null,
+      unspaced = 0;
     const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw);
@@ -9994,13 +9995,14 @@ function searchLines(items) {
           margin,
           box:
             pieceBox && pieceBox.ok
-              ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: pieceBox.size, ang: pieceBox.ang }
+              ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: unspaced || pieceBox.size, ang: pieceBox.ang }
               : null,
         });
       }
       raw = '';
       parts = [];
       pieceBox = null;
+      unspaced = 0;
     };
     rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
@@ -10017,6 +10019,7 @@ function searchLines(items) {
           end();
         if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
           raw += ' ';
+        if (SEARCH_UNSPACED.test(rowItem.it.str)) unspaced = Math.max(unspaced, rowItem.size);
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
@@ -10156,6 +10159,8 @@ function searchNumbers(rows) {
   return numbers;
 }
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
+const SEARCH_UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC]/u;
+const SEARCH_LATIN = /[\p{Script=Latin}\p{N}]/u;
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const SEARCH_EDGE_POINTS = 3;
 const SEARCH_PITCH = Object.freeze({ JOIN: 1.5, MOST: 3, SAME: 0.02, WIDTH: 10 });
@@ -10467,14 +10472,17 @@ function searchCharacter(character) {
 function searchPattern(query) {
   const characters = [...query];
   if (!characters.length) return null;
+  const meets = (one = '', other = '') =>
+    (SEARCH_UNSPACED.test(one) && SEARCH_LATIN.test(other)) || (SEARCH_LATIN.test(one) && SEARCH_UNSPACED.test(other));
   let source = '';
   characters.forEach((character, index) => {
+    const next = characters[index + 1];
     if (character === ' ') {
-      source += '[ \\n\\u0002]';
+      source += meets(characters[index - 1], next) ? '[ \\n\\u0002]?' : '[ \\n\\u0002]';
       return;
     }
     source += searchCharacter(character);
-    if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
+    if (next && next !== ' ') source += `(?:${meets(character, next) ? ' |' : ''}\\u0002|-?\\u0003|\\u0004)?`;
   });
   return new RegExp(source, 'gu');
 }
@@ -12574,8 +12582,10 @@ function outlineTitleNumbered(title, label) {
     bare = (word) => word.replace(/[.:)]+$/, ''),
     number = bare(outlineTitleKey(label.number));
   if (!number || title === own) return false;
-  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
-  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number || title.startsWith(number + ' ');
+  const before = title.slice(0, -own.length),
+    joined = (text) => bare(text.replace(/ /g, ''));
+  return before.split(' ').map(bare).includes(number) || joined(before) === joined(number);
 }
 function mergeOutlineLabels(entries, labels) {
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
