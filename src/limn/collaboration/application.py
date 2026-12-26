@@ -102,7 +102,6 @@ def assemble_collaboration(
     row_admits: Callable[[str], bool],
     events_path: Callable[[], Path],
     events_lock: Callable[[], threading.Lock],
-    cache: Callable[[], events.ReadCache],
     clock: Callable[[], float],
     stamp: Callable[[], str],
     docs: Callable[[], Sequence[Doc]],
@@ -119,7 +118,7 @@ def assemble_collaboration(
         row_admits=row_admits,
         clock=clock,
     )
-    notices = Notices(events_path, events_lock, cache, clock, stamp, docs)
+    notices = Notices(events_path, events_lock, clock, stamp, docs)
     from limn.collaboration.routes import get
 
     return CollaborationSubsystem(

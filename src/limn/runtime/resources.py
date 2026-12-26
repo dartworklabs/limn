@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
-from typing import Any, Generic, Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 from limn.platform.effects import require_writer
 from limn.platform.files import FolderHold
@@ -73,7 +73,6 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     events_lock: threading.Lock = field(default_factory=threading.Lock)
     people_seen: people.SeenMemo = field(default_factory=dict)
     people_warning: people.UnreadableWarning = field(default_factory=people.UnreadableWarning)
-    events_cache: dict[Any, Any] = field(default_factory=dict)
     tokens_cache: access.FileCache[list[TokenRow] | access.TokensUnreadable] = field(default_factory=access.FileCache)
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)
