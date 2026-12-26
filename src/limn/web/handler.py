@@ -140,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
     """One connection's requests. Unbound: a subclass sets `app` (server.Handler) before it serves anything."""
 
     protocol_version = "HTTP/1.1"
+    # The version of a request until its line has been read. The library's own is HTTP/0.9, to which it answers with a bare
+    # body: before Python 3.14 also when it refuses a version, so that the client gets no status.
+    default_request_version: str = ""
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout = 30
     # The slowest client served, in bytes per second: a body or an answer of n bytes has timeout + n / slowest_rate
@@ -204,8 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile = stream
         if not parsed:
             return False
-        if self.request_version == "HTTP/0.9":
-            self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
+        if not self.request_version:
             self.send_error(400, "Bad request syntax (no HTTP version)")
             return False
         if not request_input.header_block(b"".join(block.lines)):
