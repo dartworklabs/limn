@@ -37,8 +37,9 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   </picture>
 </p>
 
-Limn opens LaTeX, Typst, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for LaTeX and
-layout spans for Typst. To look around before you install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
+Limn opens LaTeX, Typst, HWP, Word, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for
+LaTeX and layout spans for Typst. In HWP and Word documents pins point to paragraphs. To look around before you
+install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
 
 ## Install
 
@@ -49,6 +50,7 @@ Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need nei
 Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
 `limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
 several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+A PDF without its source opens the same way without Poppler; its image takes about 0.7 GB.
 
 ### macOS
 
@@ -75,7 +77,7 @@ terminal so the shell finds `uv`.
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.5.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.0
 limn version
 ```
 
@@ -83,7 +85,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.0
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -121,6 +123,10 @@ If a proxy shares a port number, run `limn update --ref v0.4.82` once before ena
 The updater checks each running version without an agent token.
 
 ## Run one server
+
+Not sure which file is the main one, or what is missing? In the manuscript folder, run `limn doctor`. It changes
+nothing. It finds the document, checks the tools and whether the document is open already, and prints the command to
+run next. For one file, run `limn doctor paper.pdf`.
 
 Open a terminal in an existing manuscript folder. Here `.` means that folder.
 Replace `main.tex` with the name of your top-level LaTeX file.
@@ -181,6 +187,31 @@ The compiler reads local inputs under the build root and does not download packa
 Vendor package sources locally and use relative imports. Generated content can map
 to its definition. The LaTeX comparison PDF is unavailable for Typst.
 See [build limits and deployment](docs/handbook/build-sync.md#typst-빌드).
+
+### Review a HWP or Word document
+
+`.hwp`, `.hwpx` and `.docx` files need neither Hancom Office nor Word. Limn draws them with free tools in
+[Docker](https://docs.docker.com/get-started/get-docker/). Make the image once; it takes some minutes and about 0.7 GB.
+
+```bash
+limn para setup
+limn serve --manuscript . --auth local --doc 'report=Report:report.hwp'
+```
+
+Drag over a sentence, a table cell or a text box. The pin points to its paragraph, and your agent edits that
+paragraph in the original file with `limn para`. The rest of the file stays as it was, and the last 20 versions are kept.
+Close the file in your word processor first. On a page header or footer, a displayed equation, an automatic number or
+the text in a picture, the pin points to that area of the page instead of a paragraph.
+
+```bash
+limn para show report.hwp 41-43
+limn para set report.hwp 41 --was 'The text now' --text 'The new text'
+```
+
+Lines and pages can break differently from Hancom Office or Word, whose fonts may not be distributed. Put the
+fonts your document uses in a `fonts` folder beside it. Table rows and columns, pictures, formatting and Word text boxes
+still need the word processor. Save an old `.doc` as `.docx` first. See
+[tools and limits](docs/handbook/build-sync.md#hwpword-문서).
 
 ## Review other documents
 

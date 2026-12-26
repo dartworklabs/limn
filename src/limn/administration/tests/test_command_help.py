@@ -52,7 +52,7 @@ def every_command() -> list[tuple[str, ...]]:
         "doc": case_labels(ADMINISTRATION / "instance_documents.sh", "cmd_doc"),
         "token": compared_names(ADMINISTRATION / "tokens.py", "cmd_token", "sub"),
         "member": compared_names(ADMINISTRATION / "members.py", "cmd_member", "sub"),
-        "auto-update": compared_names(ADMINISTRATION / "update_schedule_service.py", "cmd_auto_update", "args[0]"),
+        "auto-update": compared_names(ADMINISTRATION / "update_schedule_service.py", "_misused", "command"),
     }
     top = compared_names(SRC / "limn" / "cli.py", "main", "cmd") | case_labels(ADMINISTRATION / "instances.sh", "main")
     return [(name,) for name in public(top)] + [
@@ -127,6 +127,12 @@ def test_help_after_other_arguments_wins_over_running_the_command(tmp_path, comm
     assert (r.returncode, r.stderr) == (0, "")
     assert r.stdout.startswith(f"usage: limn {command[0]}")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("command", "fact"), [("remove", "token file"), ("update", "another update is running")])
+def test_help_names_what_the_command_leaves_or_refuses(tmp_path, command, fact):
+    """The kept token still works, and an update that ends with 1 because of another one has not failed."""
+    assert fact in " ".join(limn(tmp_path, command, "--help").stdout.split())
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=" ".join)

@@ -60,8 +60,9 @@ from limn.administration.document_claims_rules import (
     here,
     judge_all,
 )
-from limn.platform.files import BoundedBytes, FileAbsent, OverLimit, ReadRefused, read_file_bounded
+from limn.platform.files import BoundedBytes, FileAbsent, OverLimit, ReadRefused, listed_path, read_file_bounded
 from limn.platform.never import assert_never
+from limn.platform.text import same_name
 from limn.runtime.args import serve_parser
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import StartupRefused, access_options
@@ -102,15 +103,25 @@ ClaimsReport = NoRepository | NoClaimsFile | ClaimsUnusable | ClaimsRead
 
 def _holds_repository(folder: Path) -> bool:
     """Whether `folder` holds a `.git` that looks like git's: a folder with a HEAD (a clone), or a regular file that
-    starts with `gitdir:` (a worktree or submodule). A stray empty `.git` is passed over, as git passes over it."""
+    starts with `gitdir:` (a worktree or submodule). A stray empty `.git` is passed over, as git passes over it. A `.git`
+    folder or file this account may not look into counts, whether it is closed itself or a folder above it is: another
+    account closed it, and a stray one needs no closing."""
     dot_git = folder / ".git"
     if os.path.isdir(dot_git):
-        return os.path.lexists(dot_git / "HEAD")
+        try:
+            os.lstat(dot_git / "HEAD")
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
     found = read_file_bounded(dot_git, 4096)
     match found:
         case BoundedBytes():
             return found.data.startswith(b"gitdir:")
-        case FileAbsent() | OverLimit() | ReadRefused():
+        case ReadRefused():
+            return os.path.isfile(dot_git) and not os.path.islink(dot_git)
+        case FileAbsent() | OverLimit():
             return False
         case _:
             assert_never(found)
@@ -178,18 +189,40 @@ def repositories(manuscript: Path, documents: Sequence[tuple[str, Path]]) -> tup
     if not documents:
         return (Repository(read_claims(manuscript), ()),)
     roots: list[Path | None] = []
-    grouped: dict[Path | None, list[ServedDocument]] = {}
+    grouped: dict[Path | None, list[tuple[str, Path]]] = {}
     for key, file in documents:
         real = file.expanduser().resolve()
         root = repository_root(real.parent)
-        path = DocumentPath(real.relative_to(root).as_posix()) if root is not None else None
         if root not in grouped:
             roots.append(root)
             grouped[root] = []
-        grouped[root].append(ServedDocument(DocumentKey(key), path))
-    return tuple(
-        Repository(read_root(root) if root is not None else NoRepository(), tuple(grouped[root])) for root in roots
-    )
+        grouped[root].append((key, real))
+    return tuple(_repository(root, grouped[root]) for root in roots)
+
+
+def _repository(root: Path | None, documents: Sequence[tuple[str, Path]]) -> Repository:
+    """The repository at root (None: no repository) with its (key, resolved file) documents."""
+    if root is None:
+        return Repository(NoRepository(), tuple(ServedDocument(DocumentKey(key), None) for key, _ in documents))
+    report = read_root(root)
+    match report:
+        case ClaimsRead(claims=claims):
+            claimed = [path for claim in claims.instances for path in claim.documents]
+        case NoClaimsFile() | ClaimsUnusable():
+            claimed = []
+        case _:
+            assert_never(report)
+    return Repository(report, tuple(ServedDocument(DocumentKey(k), _path_of(f, root, claimed)) for k, f in documents))
+
+
+def _path_of(real: Path, root: Path, claimed: Sequence[DocumentPath]) -> DocumentPath:
+    """The path of the document file real below the repository root, as the claims file names it. A claim typed composed
+    (NFC) is one for the file the disk holds taken apart (NFD), and the other way round, unless the disk has a file of
+    the claim's own spelling, which is another document (limn.platform.files.listed_path). Without such a claim, the
+    path the folders list."""
+    path = listed_path(root, real.relative_to(root))
+    alike = (name for name in claimed if same_name(name, path.as_posix()) and listed_path(root, Path(name)) == path)
+    return min(alike, key=lambda name: (name != path.as_posix(), name), default=DocumentPath(path.as_posix()))
 
 
 @dataclass(frozen=True)

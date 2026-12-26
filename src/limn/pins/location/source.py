@@ -2,10 +2,11 @@
 
 import contextlib
 import html
+import os
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -28,7 +29,9 @@ from limn.pins.location.mapping import (
     drawing_lines,
     line_boxes,
     merge_boxes,
+    page_pad,
     range_pad,
+    sets_no_ink,
     sets_nothing,
     strip_comment,
     synctex_range,
@@ -39,13 +42,15 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report, special_pages
+from limn.platform.synctex import PageShipped, PagesRecord, read_pages
+from limn.platform.synctex_pieces import piece_of_line, piece_of_page
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 # SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
 SYNCTEX_WORKERS = 4
 # SyncTeX runs at one time in this process, whoever asks (_synctex): room for a second answer beside a long one, and no
-# more for a dozen drags at once, each run being a process that reads the record of the whole build.
+# more for a dozen drags at once, each run being a process that reads the record of a part of the build or all of it.
 SYNCTEX_PROCESSES = 8
 _synctex_turns = threading.BoundedSemaphore(SYNCTEX_PROCESSES)
 NUMBER_RE = re.compile(r"\d+\.\d+")
@@ -53,6 +58,7 @@ NUMBER_RE = re.compile(r"\d+\.\d+")
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
 WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
 
 
@@ -65,7 +71,7 @@ Told = TypeVar("Told")
 
 def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
     """What ask answers for each of items, in their order, SYNCTEX_WORKERS of them asked at one time. Every start of
-    SyncTeX reads the record of the whole build, so the starts for one answer do not wait for each other. ask must be
+    SyncTeX reads all of the record it is given, so the starts for one answer do not wait for each other. ask must be
     safe to call from several threads; the first of items it raises for raises here, once those running are done."""
     if len(items) < 2:
         return [ask(item) for item in items]
@@ -86,8 +92,9 @@ def _synctex(*asked: str) -> str | None:
 
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
-    missing or times out (10 s)."""
-    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf))
+    missing or times out (10 s). It is asked about the piece of the build that holds the page, which answers as the whole
+    does (synctex_pieces.piece_of_page)."""
+    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, piece_of_page(pdf, page)))
     if out is None:
         return None
     inp = line = None
@@ -107,6 +114,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     exactly as read and in printed order; empty when the line has none, the tool is missing or it times out (10 s).
 
     `tex` is passed to `-i` untouched: SyncTeX selects the file by that name, so the caller owns choosing it.
+    The build is asked by the piece of it that answers this line as the whole does (synctex_pieces.piece_of_line).
     A record is the lines from one `Output:` to the next, and only `Page`, `h`, `v`, `W`, `H` are read (the
     lowercase `x`/`y` are a different pair, and the banner and `before:`/`offset:`/`middle:`/`after:` lines are
     ignored). `v` is the box's bottom reference and `H` its height, so its top edge is `v - H` (measured: `y` in
@@ -118,9 +126,8 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     whole answer stops being JSON and the viewer's JSON.parse throws, which loses every pin of that read and not only
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
-    out = _synctex(
-        "view", "-i", f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}", "-o", str(pdf)
-    )
+    asked = f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}"
+    out = _synctex("view", "-i", asked, "-o", str(piece_of_line(pdf, tex, line)))
     if out is None:
         return []
     records: list[dict[str, str]] = []
@@ -214,26 +221,27 @@ def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
     return read
 
 
-_PdfKey: TypeAlias = tuple[Path, int, int, int, int]
+FileVersion: TypeAlias = tuple[Path, int, int, int, int]
 
 
-def _pdf_key(pdf: Path) -> _PdfKey | None:
-    """Distinguish a published PDF and replacements of a mutable legacy PDF at the same path."""
+def file_version(file: Path) -> FileVersion | None:
+    """Distinguish a published PDF or SyncTeX file and replacements of a mutable legacy one at the same path; None when
+    there is none."""
     try:
-        st = pdf.stat()
+        st = file.stat()
     except OSError:
         return None
-    return pdf, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    return file, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
 @dataclass
 class PageGeometryCache:
     """One run's last 16 PDF versions; None records a successful report with no turned and no cropped page."""
 
-    _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
+    _entries: dict[FileVersion, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def _keep(self, key: _PdfKey, report: bytes) -> PageGeometry | None:
+    def _keep(self, key: FileVersion, report: bytes) -> PageGeometry | None:
         """Keep only parsed geometry, never the full report. Called under the cache lock."""
         geometry = _reported_geometry(key[0], report)
         self._entries[key] = geometry
@@ -243,14 +251,14 @@ class PageGeometryCache:
 
     def remember(self, pdf: Path, report: bytes) -> None:
         """Seed from the renderer's own pdfinfo call after its staged PDF acquires the published path."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 self._keep(key, report)
 
     def read(self, pdf: Path) -> PageGeometry | None:
         """Read all pages once after a restart, eviction or legacy file change. Tool failures can be retried."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is None:
             return None
         with self._lock:
@@ -260,7 +268,7 @@ class PageGeometryCache:
                 report = page_report(pdf, 10)
             except (OSError, subprocess.TimeoutExpired):
                 return None
-            if report.returncode != 0 or _pdf_key(pdf) != key:
+            if report.returncode != 0 or file_version(pdf) != key:
                 return None
             return self._keep(key, report.stdout)
 
@@ -438,6 +446,25 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
         return str(file)
 
 
+@lru_cache(maxsize=16)
+def _read_pages(key: FileVersion) -> PagesRecord:
+    """What a SyncTeX file records of its pages (read_pages), read once per version of the file."""
+    return read_pages(key[0])
+
+
+def _pages_record(pdf: Path) -> PagesRecord:
+    """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
+    key = file_version(pdf.with_suffix(".synctex.gz"))
+    return PagesRecord() if key is None else _read_pages(key)
+
+
+def _pages_left(record: PagesRecord, spelled: Iterable[str]) -> dict[int, PageShipped]:
+    """The pages of `record` that left while TeX was reading the file its build knows by the names `spelled`, by number.
+    None of them for a name of the file that differs from every one of `spelled` in more than dots and slashes."""
+    own = {os.path.normpath(name) for name in spelled}
+    return {left.page: left for left in record.shipped if os.path.normpath(left.name) in own}
+
+
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
     """The (width, height) in points of page `page` (1-based) of a build, or None when the page list has no usable
     size for it: a page number beyond the pages that build left (a .synctex.gz older than the page images), or one the
@@ -449,9 +476,10 @@ def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, 
     return (page_w, page_h) if page_w > 0 and page_h > 0 else None
 
 
-def _only_arguments(text: str, start: int) -> bool:
-    """True when text[start:] is nothing but whitespace and balanced {...} and [...] groups: the arguments of an
-    environment's \\begin, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}.
+def _after_arguments(text: str, start: int) -> int:
+    """Where the arguments of an environment's \\begin that ends at text[start] end: past the whitespace and the balanced
+    {...} and [...] groups there, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}. A group that does not
+    close is no argument, and the end is before it.
 
     A depth counter and not a pattern: a column spec nests braces to any depth (p{\\dimexpr\\linewidth-2cm}), and a
     pattern with a fixed number of levels would pass today's specs and fail on the next. A [...] group closes at the
@@ -462,7 +490,8 @@ def _only_arguments(text: str, start: int) -> bool:
             i += 1
             continue
         if text[i] not in "{[":
-            return False
+            return i
+        opened = i
         closer = "}" if text[i] == "{" else "]"
         depth = 0  # braces open inside the group
         i += 1
@@ -478,12 +507,12 @@ def _only_arguments(text: str, start: int) -> bool:
             elif ch == closer and not depth:
                 break
             elif ch == "}":
-                return False  # a stray } inside a [...] group
+                return opened  # a stray } inside a [...] group
             i += 1
         else:
-            return False  # the group never closed
+            return opened  # the group never closed
         i += 1
-    return True
+    return n
 
 
 def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[int]:
@@ -499,10 +528,11 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     no such list. A one-line environment is not a pair of delimiters - its one line carries the content - and a range
     that opens one environment and closes another, or only one end, has no pair to drop.
 
-    Each of the two lines is dropped only when it is the delimiter and nothing else: \\begin{X} followed by at most its
-    own [optional] and {mandatory} arguments, \\end{X} alone. A line that also carries ink (a tabular's header row
-    after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and dropping it would
-    leave the mark short of the range's ink."""
+    Each of the two lines is dropped only when it puts no ink on the page: \\begin{X} followed by at most its own
+    [optional] and {mandatory} arguments, \\end{X} alone, and either beside commands that print nothing (sets_no_ink:
+    \\begin{figure}[t]\\centering, \\label{fig:a}\\end{figure}), which have no box either. A line that also carries ink (a
+    tabular's header row after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and
+    dropping it would leave the mark short of the range's ink."""
     if lo >= hi:
         return frozenset()
     top = strip_comment(now[lo - 1]).strip()
@@ -517,9 +547,9 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     if opens.group(2).strip() != closes.group(2).strip():
         return frozenset()
     own: set[int] = set()
-    if _only_arguments(top, opens.end()):
+    if sets_no_ink(top[_after_arguments(top, opens.end()) :]):
         own.add(lo)
-    if closes.start() == 0 and closes.end() == len(bottom):
+    if closes.end() == len(bottom) and sets_no_ink(bottom[: closes.start()]):
         own.add(hi)
     return frozenset(own)
 
@@ -556,7 +586,8 @@ def boxes_for_range(
     such a page in the wrong place and clip it to the first page's box - and would answer a pick (which knows the
     page dragged on) and a snippet (which knows no page) different fractions for the same lines. Upright pages share
     the range's leading. A range with a turned page measures padding per page and frame, so differing coordinate
-    origins never become line spacing. The piece count is the whole answer's, checked
+    origins never become line spacing. That padding joins the range's lines; a piece grows by no more than half the blank
+    between the lines of its own page (page_pad). The piece count is the whole answer's, checked
     after the pages are joined, so a range that crosses a page cannot answer twice the limit; the pieces come page by
     page in ascending order, so the (page, y, x) order mapping.merge_boxes gives inside a page is the order of the
     answer, and the first piece is still the topmost piece of the earliest page.
@@ -579,6 +610,12 @@ def boxes_for_range(
     the boxes a mark draws (line_boxes) are weighed, so a box of no height in the page's margin is no such evidence. The
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
     range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
+
+    A line that answers a page which had left before TeX read it does not print there, and that page's boxes are taken out
+    of its answer (_pages_left). TeX tags what it makes as a page leaves - the sheet, the head and the foot, in LuaTeX a
+    kern inside each printed line - with the line it is reading then, and that is often the first line of the text the
+    next page starts with: `synctex view` answers that line with the foot of the page before it, or with the whole of
+    that page. Without a SyncTeX file beside the PDF every answer is kept.
 
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
@@ -610,6 +647,13 @@ def boxes_for_range(
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
+    record = _pages_record(pdf)
+    left = _pages_left(record, (tex, *names))
+
+    def gone(page: int, line: int) -> bool:
+        """Whether `page` had left before any text of `line` could be set on it."""
+        at = left.get(page)
+        return at is not None and (line > at.line or (line == at.line and not at.holds_line))
 
     def occurrences(line: int) -> list[Box]:
         """The full canonical result, plus each distinct box contributed by affordable alias queries."""
@@ -621,8 +665,15 @@ def boxes_for_range(
             distinct.update(dict.fromkeys(read(pdf, alias, line)))
         return list(distinct)
 
-    first, *later = each(occurrences, asked)
-    rest = [row for rows in later for row in rows]
+    answers = each(occurrences, asked)
+    # A line that has no box is answered with the next line's (an \appendix over its first \section): it stands there.
+    stands = list(asked)
+    for k in range(len(asked) - 2, -1, -1):
+        if answers[k] == answers[k + 1]:
+            stands[k] = stands[k + 1]
+    printed = [[row for row in rows if not gone(row[0], line)] for line, rows in zip(stands, answers, strict=True)]
+    first = printed[0]
+    rest = [row for rows in printed[1:] for row in rows]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}
@@ -655,7 +706,8 @@ def boxes_for_range(
         for p in sorted(by_page):
             page_w, page_h = sizes[p]
             here = by_page[p]
-            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here)):
+            grow = page_pad(pad, record.line_gaps.get(p))
+            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here), grow=grow):
                 upright.append((p, (x / page_w, y / page_h, w / page_w, h / page_h)))
         return () if len(upright) > piece_limit else tuple(upright)
 
@@ -692,7 +744,8 @@ def boxes_for_range(
     for (page, plane), here in kept.items():
         pad = range_pad(here)
         page_w, page_h = sizes[page]
-        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here)):
+        grow = page_pad(pad, record.line_gaps.get(page))
+        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here), grow=grow):
             x, y, w, h = plane.display((x, y, w, h))
             pieces.append((page, (x / page_w, y / page_h, w / page_w, h / page_h)))
     pieces.sort(key=lambda piece: (piece[0], piece[1][1], piece[1][0]))
@@ -723,6 +776,29 @@ def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple
     width, height = turned.shown_size
     moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
     return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
+
+
+def displayed_words(
+    pdf: Path, pages: Sequence[tuple[float, float]], geometry_cache: PageGeometryCache
+) -> list[tuple[PageWord, ...]]:
+    """The words of every page of pdf as the page is displayed, read by one pdftotext; empty when it fails."""
+    try:
+        run = run_text_tool(["pdftotext", "-bbox", str(pdf), "-"], DOCUMENT_WORDS_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return []
+    if run.returncode != 0:
+        return []
+    turns = geometry_cache.read(pdf)
+    return [
+        shown_words(
+            tuple(
+                PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
+                for m in WORD_BOX_RE.finditer(page)
+            ),
+            rendered_turn(turns, number, size),
+        )
+        for number, (page, size) in enumerate(zip(run.stdout.split("<page ")[1:], pages, strict=False), 1)
+    ]
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
@@ -761,8 +837,15 @@ def held_words(
     SyncTeX has them: in a frame whose lines of text are level."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
-        words = [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
+    words = level_words(words, turned)
     return [w for w in words if w.left < x1 and x0 < w.right and y0 <= (w.top + w.bottom) / 2 <= y1]
+
+
+def level_words(words: Sequence[PageWord], turned: TurnedPage | None) -> Sequence[PageWord]:
+    """The words of a page as displayed, put where SyncTeX has them: the same but on a turned page."""
+    if turned is None:
+        return words
+    return [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
 
 
 def named_lines(
@@ -885,12 +968,12 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry, as they stand
+    """The words of one run's last 16 pages read, each page of each PDF version (file_version) its own entry, as they stand
     on the whole paper. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
-    _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
+    _entries: dict[tuple[FileVersion, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def read(self, pdf: Path, page: int, turned: TurnedPage | None) -> tuple[PageWord, ...]:
@@ -904,7 +987,7 @@ class PageWordsCache:
         out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 kept = self._entries.get((key, page))
@@ -921,7 +1004,7 @@ class PageWordsCache:
             PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
             for m in WORD_BOX_RE.finditer(run.stdout)
         )
-        if key is not None and run.returncode == 0 and _pdf_key(pdf) == key:
+        if key is not None and run.returncode == 0 and file_version(pdf) == key:
             with self._lock:
                 self._entries[key, page] = words
                 if len(self._entries) > 16:

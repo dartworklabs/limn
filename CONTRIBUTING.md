@@ -11,7 +11,7 @@ uv run pytest -q -rs    # Python tests (server, CLI, migrate, naming)
 bash src/limn/administration/tests/test_instances.sh              # instance manager (stubs systemd/tailscale; touches nothing)
 uv run ruff check                         # lint (the rules in pyproject.toml)
 uv run ruff format --check                # formatting; `uv run ruff format` applies it
-uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
 uv run python tools/check_boundaries.py    # public feature exports and import graph
 uv run python tools/check_fitness.py      # module roles from file names; per-slice baseline may only go down
 uv run python tools/check_types.py        # basedpyright as Linux and macOS; its baseline may only go down

@@ -37,7 +37,7 @@ SECOND = [0.125, 0.5, 0.5, 0.0625]
 
 # The marks() harness: the pins' marks land in `drawn` instead of in a page, one entry per appended element.
 MARKS_HARNESS = r"""
-const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
+const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
 const DOCS=[{key:'d', kind:'tex'}, {key:'fig', kind:'figure'}];   // documents/state.ts (DOC_KIND comes with the closed tables)
 const reviewPending=()=>false;   // no PDF index and no page wrappers in this harness
 const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
@@ -487,6 +487,36 @@ class MarkBoxesOnScreen(BrowserBase):
             ),
             [True, False],
         )
+
+    def test_a_save_by_the_keyboard_leaves_the_undo_uncovered(self):
+        """Ctrl+Enter moves the focus to the new pin's badge, whose description then shows: it stands under the badge,
+        so the undo over the mark can be read and pressed for as long as it is there."""
+        page = self.view()
+        self.BOXES["새 핀"] = [{"page": 1, "frac": SECOND}]
+        box = page.locator("#p1").bounding_box()
+        x, y = box["x"] + box["width"] * 0.25, box["y"] + box["height"] * 0.5
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + box["width"] * 0.3, y + box["height"] * 0.05, steps=6)
+        page.mouse.up()
+        page.wait_for_function("!!COMPOSE.current", timeout=8000)
+        field = page.locator("#sel-pop textarea")
+        field.fill("새 핀")
+        field.press("Control+Enter")
+        page.wait_for_selector(".mark > .nt-chip", timeout=8000)
+        page.wait_for_function("!document.getElementById('tip').hidden", timeout=5000)
+        place = page.evaluate(
+            """() => {
+              const undo = document.querySelector('.mark > .nt-chip [data-act=notice-act]'), at = undo.getBoundingClientRect(),
+                badge = undo.closest('.mark').querySelector('button.mark-jump').getBoundingClientRect(),
+                tip = document.getElementById('tip').getBoundingClientRect();
+              return {pressed: undo.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)),
+                chip: undo.closest('.nt-chip').getBoundingClientRect().toJSON(), badge: badge.toJSON(), tip: tip.toJSON()};
+            }"""
+        )
+        self.assertTrue(place["pressed"], place)
+        self.assertGreaterEqual(place["tip"]["y"], place["badge"]["bottom"])
+        self.assertGreaterEqual(place["tip"]["y"], place["chip"]["bottom"])
 
     def test_a_badge_opens_its_card_and_a_drag_over_a_piece_still_starts_a_selection(self):
         """Pressing the badge scrolls to that pin's card and marks it current; a drag that crosses a piece without a

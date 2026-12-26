@@ -19,12 +19,21 @@ import {
   textNotice,
 } from '../markdown/view-source.ts';
 import { textLineSpan } from '../text/view.ts';
+import { lineOfPlace } from '../markdown/rules-location.ts';
+import { SPLIT } from './state.ts';
 
 // The side pane's Markdown parser, apart from the document view's and the rendered compare's.
 const SIDE_PARSER = newApartParser();
 // Ends a parse of the side pane still waiting (another document, the pane closed).
 function stopSideParse() {
   stopApartParse(SIDE_PARSER, null);
+}
+// Asks for the parser's code again while the pane shows a document's lines for want of it, with nothing to parse: whether
+// it came. false too while an earlier question waits, or once a newer draw or the pane's close ended this one.
+async function sideParserCame() {
+  if (SIDE_PARSER.job || !findMaybe($('#split-body'), '.sp-md[data-limit="' + MARKDOWN_LIMIT.LOAD + '"]', HTMLElement))
+    return false;
+  return !!(await parseApart(SIDE_PARSER, ''))?.ok;
 }
 // Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
 // live() turned false on the way (a newer draw).
@@ -66,6 +75,7 @@ async function sideLines(lines: string[], limit: string | null, live: () => bool
   root.lang = '';
   root.style.setProperty('--gut', String(String(lines.length).length + 1));
   if (limit) {
+    root.dataset.limit = limit;
     const head = document.createElement('div');
     head.className = 'md-limit';
     head.setAttribute('role', 'status');
@@ -92,7 +102,8 @@ function sideNotice(text: string) {
 function sideLineElements() {
   return findAll($('#split-body'), '[data-line],[data-lo]', HTMLElement);
 }
-// The source line at the pane's top and the px of its element above the top; line 0 before any line.
+// The source line at the pane's top, the px of its element above the top and the source it is counted in; line 0 before
+// any line.
 function readLineSpot() {
   const body = $('#split-body'),
     top = body.getBoundingClientRect().top,
@@ -109,26 +120,32 @@ function readLineSpot() {
   }
   if (at < 0 || body.scrollTop <= 0) return { line: 0, off: 0 };
   const element = elements[at];
-  return { line: +(element.dataset.line || element.dataset.lo || 0), off: top - element.getBoundingClientRect().top };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    lines: SPLIT.lines,
+  };
 }
-// Scrolls the pane so that spot's line is at its top, as far into it as it was; the top of the document for line 0.
-// A line no element starts on goes to the last element that starts before it.
-function placeLineSpot(spot: { line: number; off: number } | null) {
+// Scrolls the pane so that spot's line - the same text in the source drawn now (lineOfPlace) - is at its top, as far
+// into it as it was; the top of the document for line 0. A line no element starts on goes to the last element that
+// starts before it.
+function placeLineSpot(spot: { line: number; off: number; lines?: readonly string[] } | null) {
   const body = $('#split-body');
   if (!spot || !spot.line) {
     body.scrollTop = 0;
     return;
   }
+  const line = lineOfPlace(spot, SPLIT.lines);
   let element =
-    findMaybe(body, '[data-line="' + spot.line + '"]', HTMLElement) ||
-    findMaybe(body, '[data-lo="' + spot.line + '"]', HTMLElement);
+    findMaybe(body, '[data-line="' + line + '"]', HTMLElement) ||
+    findMaybe(body, '[data-lo="' + line + '"]', HTMLElement);
   if (!element)
     for (const candidate of sideLineElements()) {
-      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > spot.line) break;
+      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > line) break;
       element = candidate;
     }
   if (!element) return;
   body.scrollTop += element.getBoundingClientRect().top - body.getBoundingClientRect().top + spot.off;
 }
 
-export { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse };
+export { buildSideSource, placeLineSpot, readLineSpot, sideNotice, sideParserCame, stopSideParse };

@@ -38,7 +38,8 @@ from limn.pins.location.mapping import (
     score_range,
     strip_comment,
 )
-from limn.pins.model import LineSpan, OpenPin, Pin
+from limn.pins.model import LineSpan, OpenPin, Pin, Record
+from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
 from limn.platform.values import is_finite_num
 
@@ -240,6 +241,10 @@ def overlaps_for_range(
 SIMILAR_WORDS = 0.5
 # An old line needs this many words before its likeness says anything.
 SIMILAR_MIN_WORDS = 3
+# A line cut short or written out at length is its old self too: the shorter of the two says this share of its words from
+# the longer, and is no less than CUT_LEAST of its size.
+CUT_WORDS = 0.75
+CUT_LEAST = 0.2
 # A full rewrap must carry at least two distinct words: a single label or command is too weak.
 REFLOW_MIN_WORDS = 2
 # How far outside a range a run of paired lines may reach for a line that occurs once.
@@ -249,6 +254,10 @@ SETTLE_CELLS = 250_000
 # The most steps telling whose rewording a line is (_Rewordings) takes for one pin, each a run of pieces looked up on one
 # line: a tenth or two of a second. Past it the pin is lost.
 REWORDING_STEPS = 2_000_000
+# The most lines, old and new, of a replaced stretch whose new lines are read for the range's text (_text_kept).
+GROWN_LINES = 1000
+# How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
+COMMENT_STARTS = ("%", "//", "#")
 # What a run of pieces that one replaced line holds says of that line; one that n lines hold says an nth of it (_Likeness).
 # A whole number that divides by every n up to 16, so that two lines that share as much are exactly as near.
 RUN_WEIGHT = 720_720
@@ -290,6 +299,23 @@ class LineDiff:
         pair = self.pairs[i]
         return self.once[i] and pair is not None and self.alone[pair]
 
+    @cached_property
+    def enclosed(self) -> Sequence[bool]:
+        """Whether each previous line stands between two lines the diff kept, or the file's first or last line in both
+        versions, with every line from one to the other paired with the next one of now. Nothing there changed, so
+        the line is the one it was however often its text occurs. Counted in one pass each way for all the pins."""
+        pairs, size = self.pairs, len(self.pairs)
+        before = [pair is not None and (self.kept(i) or i == pair == 0) for i, pair in enumerate(pairs)]
+        behind = [
+            pair is not None and (self.kept(i) or (i == size - 1 and pair == len(self.now) - 1))
+            for i, pair in enumerate(pairs)
+        ]
+        for i in range(1, size):
+            before[i] = before[i] or (before[i - 1] and _next_to(pairs, i - 1, i))
+        for i in range(size - 2, -1, -1):
+            behind[i] = behind[i] or (behind[i + 1] and _next_to(pairs, i, i + 1))
+        return [a and b for a, b in zip(before, behind, strict=True)]
+
 
 def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
     """The line diff a pin follows from prev to now (LineDiff)."""
@@ -305,8 +331,9 @@ def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
 @final
 class Previous:
     """A file's lines as its pins were last matched on them (the run's copy, limn.pins.location.copies_store) and
-    their line diff to now, the file as read now (line_diff). The diff is counted at the first pin that follows by
-    it and shared by the others: one re-sync diffs the same two versions for every pin on the file."""
+    their line diff to now, the file as read now (line_diff). The diff, and the whole texts a suggested edit is
+    looked for in (_applied), are counted at the first pin that asks and shared by the others: one re-sync compares the
+    same two versions for every pin on the file."""
 
     def __init__(self, lines: Sequence[str], now: Sequence[str]) -> None:
         """The copy lines, to be diffed against now when a pin first asks."""
@@ -320,6 +347,48 @@ class Previous:
         if self._diff is None:
             self._diff = line_diff(self.lines, self._now)
         return self._diff
+
+    @cached_property
+    def passage(self) -> str:
+        """The copy's norm()-ed lines joined with one space each, as _reflowed reads them."""
+        return " ".join(norm(line) for line in self.lines)
+
+    @cached_property
+    def passage_now(self) -> str:
+        """The same of the file as read now."""
+        return " ".join(norm(line) for line in self._now)
+
+
+@final
+class EarlierCount:
+    """The lines of a file as Limn numbered them through 0.6.0: a form feed, a vertical tab, U+001C-U+001E, U+0085,
+    U+2028 and U+2029 ended a line there too (str.splitlines()). A pin stored by such a release past one of them holds
+    a number that names another line now, and its anchor may be a piece of today's line; read by this count both are
+    right again. Counted at the first pin that asks and shared by the others."""
+
+    def __init__(self, now: Sequence[str]) -> None:
+        """The file as read now, split as every reader splits it (limn.platform.text.split_lines)."""
+        self._now: Sequence[str] = now
+
+    @cached_property
+    def _pieces(self) -> list[tuple[int, str]]:
+        """Each line of the earlier count with today's number of the line it stands in; none when the two agree."""
+        found = [(n, piece) for n, line in enumerate(self._now, 1) for piece in (line + "\n").splitlines()]
+        return found if len(found) != len(self._now) else []
+
+    @cached_property
+    def lines(self) -> list[str]:
+        """The lines by the earlier count; none when it is today's count, as in a file without those characters."""
+        return [piece for _, piece in self._pieces]
+
+    @cached_property
+    def nlines(self) -> list[str]:
+        """lines, norm()-ed."""
+        return [norm(line) for line in self.lines]
+
+    def today(self, lo: int, hi: int) -> tuple[int, int]:
+        """The range lo..hi of lines by today's numbers. Both ends are lines of lines."""
+        return self._pieces[lo - 1][0], self._pieces[hi - 1][0]
 
 
 def follow_by_diff(
@@ -347,9 +416,10 @@ def follow_by_diff(
     range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
     a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
     reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
-    reaching at most RUN_REACH lines past the range, holding such a line. A figure replaced in place pairs only its
-    structure lines, which every figure holds, and is lost, unless its whole text stands at one other place: two figures
-    that changed places (_moved). The caller can share line_diff(prev, now) and now's
+    reaching at most RUN_REACH lines past the range, holding such a line, or (4) the diff's own answer, every line of
+    the range between two such lines with nothing changed from one to the other (LineDiff.enclosed). A figure replaced
+    in place pairs only its structure lines, which every figure holds, and is lost, unless its whole text stands at one
+    other place: two figures that changed places (_moved). The caller can share line_diff(prev, now) and now's
     normalised lines across a file's pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
@@ -430,7 +500,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
         diff.once[i] and _replaced_alike(prev, now, pairs, i, settled, rewordings) for i in lines
     )
     if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
-        trusted = _runs_anchored(diff, first, last)
+        trusted = all(diff.enclosed[i] for i in lines) or _runs_anchored(diff, first, last)
     return (s + 1, e + 1) if trusted else None
 
 
@@ -638,6 +708,7 @@ class _Rewordings:
         self._left = REWORDING_STEPS
         self._around: list[tuple[int, int, int, int]] = []
         self._answers: dict[int, bool] = {}
+        self._grown: dict[tuple[int, int, int, int], tuple[int, int] | None] = {}
 
     def stretch(self, i: int) -> tuple[int, int, int, int]:
         """_stretch around line i of prev. The two asked for last are remembered, one around the range and one around
@@ -662,6 +733,23 @@ class _Rewordings:
         if j not in self._answers:
             self._answers[j] = self._anothers(self.stretch(i), j)
         return self._answers[j] or self._left <= 0
+
+    def grown(self, i: int) -> tuple[int, int] | None:
+        """The first and last line of now (0-based) that hold the text of the range's lines around line i, when more lines
+        replaced them than there were and the range held every line replaced there. With no neighbour among those
+        lines, a new one that keeps their words is not a neighbour reworded alike: a paragraph was split, or lines
+        arrived beside or inside it (_text_kept). None when words do not tell, or one of the two lines is a line of
+        another place reworded: the edge is then told by its distance (_start, _end)."""
+        stretch = self.stretch(i)
+        start, end, first_now, last_now = stretch
+        were, are = end - start + 1, last_now - first_now + 1
+        if are <= were or start < self.own[0] or end > self.own[1] or were + are > GROWN_LINES:
+            return None
+        if stretch not in self._grown:
+            kept = _text_kept(self._diff.prev[start : end + 1], self._diff.now[first_now : last_now + 1])
+            span = None if kept is None else (first_now + kept[0], first_now + kept[1])
+            self._grown[stretch] = None if span is None or any(self.of_another(i, j) for j in span) else span
+        return self._grown[stretch]
 
     def _anothers(self, stretch: tuple[int, int, int, int], j: int) -> bool:
         """Whether line j of now, in this stretch, is a line outside the range reworded, or cannot be told from one.
@@ -710,7 +798,8 @@ class _Rewordings:
 def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
-    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when the line
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it. When the stretch
+    gained lines and was the range's alone, the first line that holds its text (_Rewordings.grown). None when the line
     as far from the stretch's start keeps most of i's words, or the line i goes to is a neighbour's (_edge_in_doubt)."""
     i, last = rewordings.own
     pair = pairs[i]
@@ -719,13 +808,15 @@ def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None],
     start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
+    if (grown := rewordings.grown(i)) is not None:
+        return grown[0]
     usual = max(first_now, last_now - (end - i))
     return None if _edge_in_doubt(prev, now, i, usual, min(last_now, first_now + (i - start)), rewordings) else usual
 
 
 def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
-    """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was, or None when the line as far from its end may be i reworded, or the line i goes to is a
+    """The line of now (0-based) the range's last line i goes to, as _start does from the other end: the last line that
+    holds the range's text, as far from the stretch's start as i was, or None when the line as far from its end may be i reworded, or the line i goes to is a
     neighbour's (_edge_in_doubt)."""
     first, i = rewordings.own
     pair = pairs[i]
@@ -734,6 +825,8 @@ def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], r
     start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
+    if (grown := rewordings.grown(i)) is not None:
+        return grown[1]
     usual = min(last_now, first_now + (i - start))
     return None if _edge_in_doubt(prev, now, i, usual, max(first_now, last_now - (end - i)), rewordings) else usual
 
@@ -769,18 +862,56 @@ def _replaced_alike(
 ) -> bool:
     """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar) inside answer (0-based
     first and last lines of now): the line of the stretch that replaced it as far from the stretch's start as i was,
-    or as far from its end - and not a line outside the range reworded (_Rewordings.of_another). A line left outside
-    the answer vouches for nothing in it - two sentences that differ in their subject keep half their words, and words
+    or as far from its end - and not a line outside the range reworded (_Rewordings.of_another); or by more lines that
+    hold its stretch's text between them (_Rewordings.grown). A line left outside the answer vouches for nothing in it - two sentences that differ in their subject keep half their words, and words
     cannot tell a rewording from its neighbour."""
     if pairs[i] is not None:
         return False
     first, last, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return False
+    grown = rewordings.grown(i)
+    if grown is not None and answer[0] <= grown[0] and grown[1] <= answer[1]:
+        return True
     near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
     return any(
         answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) and not rewordings.of_another(i, j) for j in near
     )
+
+
+def _text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None:
+    """The first and last of the new lines (0-based) that hold the old lines' text between them, or None when words do
+    not tell.
+
+    One line is the old text reworded: the one that shares the most words with it. A further line holds some of that text
+    too when most of what it says beyond the lines already taken is the old text's: the rest of a paragraph that was
+    split says what the first part left out, while a sentence of the same kind that arrived beside it repeats what the
+    reworded one says and adds words of its own. The lines taken keep mostly the old text's words between them, as one
+    reworded line must (_similar). Two lines equally like the old text, neither with more of it than the other, may
+    each be it reworded. A comment is no text of the range - the old wording is often left as one above the new -
+    unless the range held one."""
+    said = set[str]().union(*map(_words, old))
+    held_comment = any(line.lstrip().startswith(COMMENT_STARTS) for line in old)
+    words = {
+        j: found
+        for j, line in enumerate(new)
+        if (found := _words(line)) and (held_comment or not line.lstrip().startswith(COMMENT_STARTS))
+    }
+    if not words:
+        return None
+    alike = {j: len(found & said) / len(found | said) for j, found in words.items()}
+    best, *others = sorted(words, key=lambda j: (-alike[j], j))
+    held, taken = set(words[best]), [best]
+    for j in others:
+        beyond = words[j] - held
+        if 2 * len(beyond & said) > len(beyond):
+            taken.append(j)
+            held |= words[j]
+    if not _alike(said, held):
+        return None
+    if any(alike[j] == alike[best] and j not in taken for j in others):
+        return None
+    return min(taken), max(taken)
 
 
 def _words(line: str) -> set[str]:
@@ -789,11 +920,21 @@ def _words(line: str) -> set[str]:
 
 
 def _similar(old: str, new: str) -> bool:
-    """Whether new keeps mostly old's words: at least SIMILAR_WORDS of the words either holds are in both, for an old
-    line of SIMILAR_MIN_WORDS words or more. By words, not characters: two image paths that differ in a name and a
-    number are alike character by character, and a figure replaced in place would be followed."""
-    a, b = _words(old), _words(new)
-    return len(a) >= SIMILAR_MIN_WORDS and len(a & b) / len(a | b) >= SIMILAR_WORDS
+    """Whether new keeps mostly old's words (_alike). By words, not characters: two image paths that differ in a name
+    and a number are alike character by character, and a figure replaced in place would be followed."""
+    return _alike(_words(old), _words(new))
+
+
+def _alike(old: Set[str], new: Set[str]) -> bool:
+    """Whether the words new are the words old reworded, for an old line of SIMILAR_MIN_WORDS words or more: at least
+    SIMILAR_WORDS of the words either holds are in both; or, when one of the two is much shorter, CUT_WORDS of the
+    shorter one's words are in the longer and it is at least CUT_LEAST of its size - a paragraph asked to be shorter
+    says a third of what it said, in its own words, while another paragraph of the document has words of its own."""
+    if len(old) < SIMILAR_MIN_WORDS:
+        return False
+    both, (short, long) = len(old & new), sorted((len(old), len(new)))
+    cut = short >= SIMILAR_MIN_WORDS and short >= CUT_LEAST * long and both >= CUT_WORDS * short
+    return cut or both >= SIMILAR_WORDS * len(old | new)
 
 
 def _runs_anchored(diff: LineDiff, first: int, last: int) -> bool:
@@ -1049,6 +1190,78 @@ def no_weights(_quote: str) -> TokenWeights:
     return ()
 
 
+def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -> tuple[int, int] | None:
+    """Where the suggested text of a pin at span stands in the file as read now (nlines, norm()-ed) once the edit was
+    made as it was suggested, as a 1-based range; None when it does not say. prev is the version the pin was last
+    matched on, with its lines at span.
+
+    The author wrote these lines to stand in the place of the pin's, so where they stand whole is the pin's place
+    however few words they share with the lines they replaced. That holds only of a text that this edit put in. It must
+    stand at one place, as it is or wrapped anew (_reflowed), between the nearest lines the diff paired above and below
+    the range; where else the file says it - a heading or a table's cell often does - tells nothing. No line of the range
+    may be paired with one beside it, also where the file says that line elsewhere too, as cells of a table do: then the
+    text was written next to the pin's lines, not for them. And where
+    prev says the text already - in the middle of a line or over other lines too - it must be all that stands between
+    those two: the pin's lines may hold it, and parting or filling them leaves it on lines of its own beside the rest of
+    them. What is not told here the diff judges. An empty text deletes the lines and leaves nothing to follow."""
+    block = [norm(line) for line in text.split("\n")]
+    joined = " ".join(block)
+    if not any(block) or joined not in prev.passage_now:
+        return None
+    pairs = prev.diff.pairs
+    above = max((pair for pair in pairs[: span.lo - 1] if pair is not None), default=-1)
+    below = min((pair for pair in pairs[span.hi :] if pair is not None), default=len(nlines))
+    between = nlines[above + 1 : below]
+    place = _standing(block, between) or _reflowed(block, between)
+    if place is None or place == "ambiguous":
+        return None
+    first, last = above + place[0], above + place[1]
+    beside = any((pair := pairs[i]) is not None and not first <= pair <= last for i in range(span.lo - 1, span.hi))
+    alone = not any(nlines[above + 1 : first]) and not any(nlines[last + 1 : below])
+    return (first + 1, last + 1) if not beside and (alone or joined not in prev.passage) else None
+
+
+def _standing(block: Sequence[str], nlines: Sequence[str]) -> tuple[int, int] | Literal["ambiguous"] | None:
+    """The 1-based range of nlines where the block (norm()-ed lines) stands whole, line by line; None when nowhere,
+    "ambiguous" when at several places or when telling would take over SETTLE_CELLS comparisons."""
+    size = len(block)
+    starts = [start for start in range(len(nlines) - size + 1) if nlines[start] == block[0]]
+    if len(starts) * size > SETTLE_CELLS:
+        return "ambiguous"
+    places = [start for start in starts if all(nlines[start + i] == line for i, line in enumerate(block))]
+    if len(places) > 1:
+        return "ambiguous"
+    return (places[0] + 1, places[0] + size) if places else None
+
+
+def _recounted(
+    pin: OpenPin,
+    span: LineSpan,
+    anchor: Mapping[str, object],
+    lines: Sequence[str],
+    nlines: Sequence[str],
+    path: str,
+    earlier: EarlierCount,
+) -> OpenPin | None:
+    """The pin with today's numbers when it holds an earlier release's: the file is the version it was synced at, its
+    anchor does not stand at lo..hi by today's count and does by the earlier one. None otherwise, for a lost pin too.
+
+    The text did not move, so sync stays as it was: the mark is as exact as before. rev grows when the range has other
+    numbers, as for any change of them. A pin whose anchor stands at lo..hi by both counts (the file repeats those
+    lines exactly as far apart as the counts differ) cannot be told from one numbered today and is left alone."""
+    if not earlier.lines or pin.core.stale or anchor_stands(anchor, span.lo, span.hi, nlines):
+        return None
+    if not anchor_stands(anchor, span.lo, span.hi, earlier.nlines) or span.hi > len(earlier.lines):
+        return None
+    out = dict(pin.record)
+    lo, hi = earlier.today(span.lo, span.hi)
+    out["lo"], out["hi"] = lo, hi
+    out["anchor"] = anchor_of(lines, lo, hi, comment_marker(path)) or anchor
+    if (lo, hi) != (span.lo, span.hi):
+        out["rev"] = rev_after(pin.core.rev)
+    return OpenPin.from_record(out)
+
+
 def resync(
     pin: OpenPin,
     span: LineSpan,
@@ -1058,6 +1271,9 @@ def resync(
     path: str,
     prev: Previous | None = None,
     weigh: Callable[[str], TokenWeights] = no_weights,
+    earlier: EarlierCount | None = None,
+    *,
+    renamed: bool = False,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -1069,38 +1285,58 @@ def resync(
       from the stored file: it may be a guess).
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
-      one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
+      one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo, or the pin
+      was numbered by an earlier release's count of the file's lines (earlier, the same file by that count): then it
+      gets today's numbers of the same text (_recounted).
     - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
-      against lines (Previous) - is followed (follow_by_diff) if the pin is not lost, the record is not moved and its
-      anchor stands in prev at lo..hi; the anchor is then taken again from the lines it follows to. Without such a
-      copy the anchor is looked up
+      against lines (Previous) - is followed if the pin is not lost, the record is not moved and its anchor stands in
+      prev at lo..hi: to the pin's own suggested edit when that was put in as it was suggested (_applied), else by the
+      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. Without such a copy the
+      anchor is looked up
       (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
-      of lo/hi drops via and keeps a quote of the old place. The anchor is taken again there only on an exact
-      match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
-      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here."""
+      of lo/hi drops via and keeps a quote of the old place. An anchor not found is looked up once more by the count of
+      an earlier release (earlier), whose lines may be pieces of today's. The anchor is taken again there only on an
+      exact match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
+      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here.
+
+    renamed says that path is the file the pin's file became (sync_all): prev is then the text the old file had, it is
+    followed although the paths differ, the new file name alone bumps rev, and `name` becomes the new file's. A pin that lost
+    its file (lose_file) and has it again is matched like one that was never lost: its lines were right in the text the
+    file had."""
     moved = path != span.file  # measured on another file than the stored one (ADR-0006)
     anchor = pin.core.anchor
+    back = bool(pin.core.stale) and pin.core.synced_at is None  # marked by lose_file, and the file is there again
     if anchor is None:  # backfill a legacy pin saved without an anchor, once
         if moved:
             return None  # never from a file the record does not name (it may be a guess)
-        out = dict(pin.record)
+        out = dict(_found_again(pin) if back else pin.record)
         out["anchor"] = anchor_of(lines, span.lo, span.hi, comment_marker(span.file))
         out["synced_at"] = mtime
         return OpenPin.from_record(out)
     if not anchor:  # a pin that selected only blank lines has no anchor to follow
-        return None
+        return OpenPin.from_record({**_found_again(pin), "synced_at": mtime}) if back and not moved else None
     synced_at = pin.core.synced_at if pin.core.synced_at is not None else 0
-    if synced_at >= mtime and (not moved or anchor_holds(anchor, span.lo, nlines)):
-        return None
+    if synced_at >= mtime and not renamed and (not moved or anchor_holds(anchor, span.lo, nlines)):
+        return None if earlier is None else _recounted(pin, span, anchor, lines, nlines, path, earlier)
     out = dict(pin.record)
-    stale = bool(pin.core.stale)
-    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev.lines):
-        carried = follow_by_diff(prev.lines, lines, span.lo, span.hi, prev.diff, nlines=nlines)
+    stale = bool(pin.core.stale) and not back
+    copy = prev if (renamed or not moved) and not stale and prev is not None else None
+    if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
+        copy = None
+    suggested = suggestion_of(pin.record.get("suggest"))
+    applied = None if suggested is None or copy is None else _applied(suggested.text, nlines, span, copy)
+    if applied is not None:
+        found = Found(applied[0], applied[1], True)
+    elif copy is not None:
+        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff, nlines=nlines)
         found = None if carried is None else Found(carried[0], carried[1], True)
     else:
         quote = _text(pin.record.get("quote"))
         words = weigh(quote) if quote and pin.core.via else ()
         found = find_anchor(anchor, span.lo, span.hi, nlines, lines, words, stale)
+        if found is None and earlier is not None and earlier.lines:
+            then = find_anchor(anchor, span.lo, span.hi, earlier.nlines, earlier.lines, words, stale)
+            found = None if then is None else Found(*earlier.today(then.lo, then.hi), then.exact)
     if found is None:
         out["stale"], out["sync"] = True, "lost"
         after = (span.lo, span.hi, True)
@@ -1111,9 +1347,34 @@ def resync(
         if found.exact:
             out["anchor"] = anchor_of(lines, found.lo, found.hi, comment_marker(path)) or anchor
         after = (found.lo, found.hi, False)
-    if after != (span.lo, span.hi, stale):
+    if renamed or after != (span.lo, span.hi, bool(pin.core.stale)):
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file
+    if renamed:
+        out["name"] = path.rpartition("/")[2]  # what a card shows
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
+
+
+def lose_file(pin: OpenPin) -> OpenPin | None:
+    """pin, whose file is gone and was not found anywhere else, marked as lost where it was: stale and sync "lost", like a
+    pin whose text is gone from its file, with rev bumped. synced_at goes, since the pin is matched on no file: that is
+    how resync knows the pin when the file is back, and why it then takes the lines at their word. None for a pin that is
+    lost already. Pure."""
+    if pin.core.stale:
+        return None
+    out = dict(pin.record)
+    out.pop("synced_at", None)
+    out["stale"], out["sync"] = True, "lost"
+    out["rev"] = rev_after(pin.core.rev)
+    return OpenPin.from_record(out)
+
+
+def _found_again(pin: OpenPin) -> Record:
+    """The record of a pin lose_file marked, without the mark and with rev bumped: its file is back."""
+    out = dict(pin.record)
+    out.pop("stale", None)
+    out.pop("sync", None)
+    out["rev"] = rev_after(pin.core.rev)
+    return out

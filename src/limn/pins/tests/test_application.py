@@ -39,6 +39,7 @@ class PinReadViewTests(unittest.TestCase):
             },
             {"id": 2, "doc": "paper", "done": True, "review": True},
             {"id": 3, "doc": "removed"},
+            {"id": 4, "doc": "paper", "done": True},
         ]
         pins = [parse_pin(record) for record in self.records]
         self.view = PinReadView(
@@ -48,11 +49,12 @@ class PinReadViewTests(unittest.TestCase):
         )
 
     def test_counts_and_people_are_plain_read_facts(self) -> None:
-        """Document and collaboration consumers do not receive mutable pin values."""
+        """Document and collaboration consumers do not receive mutable pin values. Every state is counted once: a pin that
+        waits for review is not done."""
         counts, other = self.view.counts_by_document({"paper"})
 
         self.assertEqual((counts, other), ({"paper": 1, "removed": 1}, 1))
-        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 0, "n_review": 1})
+        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 1, "n_review": 1})
         self.assertEqual(self.view.actors()[0]["login"], "alice@example.com")
         self.assertIsNot(self.view.actors()[0], self.records[0])
 
@@ -107,8 +109,9 @@ class MaintenanceBeforeLockTest(Base):
         return free == [True]
 
     def test_before_lock_runs_outside_the_pin_lock(self) -> None:
-        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the pair
-        service's refresh; a failing before_lock does not stop the pass."""
+        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the search
+        for files that are gone and the pair service's refresh, which runs also when the search fails; a failing
+        before_lock does not stop the pass."""
         steps: list[str] = []
         upkeep = PinMaintenance(
             ps.APP.pin_store, 30, before_lock=lambda: steps.append("free" if self.lock_free_elsewhere() else "held")
@@ -117,7 +120,21 @@ class MaintenanceBeforeLockTest(Base):
         self.assertEqual(steps, ["free"])
         self.assertTrue(ps.APP.C.pins_md.exists())
         assembled = ps.APP.assembly.pins
-        self.assertEqual(assembled.startup.maintain.__self__.before_lock, assembled.commands.pairs.refresh)
+        wired = assembled.startup.maintain.__self__.before_lock
+        commands = assembled.commands
+        ran: list[str] = []
+        with (
+            mock.patch.object(type(commands), "look_for_files", lambda _self: ran.append("files")),
+            mock.patch.object(type(commands.pairs), "refresh", lambda _self: ran.append("pairs")),
+        ):
+            wired()
+            self.assertEqual(ran, ["files", "pairs"])
+            with (
+                mock.patch.object(type(commands), "look_for_files", side_effect=OSError("unavailable")),
+                self.assertRaises(OSError),
+            ):
+                wired()
+            self.assertEqual(ran, ["files", "pairs", "pairs"])
 
         def broken() -> None:
             """A preparation that fails."""

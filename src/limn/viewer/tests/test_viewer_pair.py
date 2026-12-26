@@ -1192,6 +1192,24 @@ class PairSide(PairDocsBase):
         self.assertEqual(page.evaluate(MAIN_STATE), main)
         self.assertIsNone(page.evaluate(SIDE_SAYS))
 
+    def test_a_float_that_fits_the_side_pane_is_seen_whole(self):
+        """A figure that would run past the side pane's foot from a third down it stands 8px over that foot instead, all
+        of it in the pane."""
+        page = self.opened()
+        page.evaluate("zoomSidePages(4)")
+        settle(page)
+        room, height = page.evaluate(
+            "[document.querySelector('#split-body').clientHeight, document.querySelector('.sp-pg').offsetHeight]"
+        )
+        tall = room * 0.8 / height
+        self.assertLess(0.2 + tall, 0.8, "the page must go on under the figure")
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"].update(y=0.2, boxes=[{"page": 1, "frac": [0.1, 0.2, 0.8, tall]}])
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        self.assertLessEqual(abs(page.evaluate(SIDE_STANDS, 0.2 + tall) - (room - 8)), 2)
+        self.assertGreater(page.evaluate(SIDE_STANDS, 0.2), 0)
+
     def test_a_late_answer_after_the_side_document_changed_is_dropped(self):
         """The answer held while the side pane's visit or the main pane's moved on (Review Focus 6) - another document
         chosen in the head, the pane closed, the pane drawn again for a new build, the main pane switched away and back -
@@ -1239,6 +1257,27 @@ class PairSide(PairDocsBase):
 
         held_through(away_and_back)
         self.assertEqual(len(self.place_requests()), 4)
+
+    def test_a_press_after_the_side_document_changed_asks_for_itself(self):
+        """The first press's answer is still out when another document is chosen in the head and the partner again: that
+        answer will be dropped, so a new press asks its own and moves the side pane. The late answer changes nothing."""
+        page = self.opened()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(SIDE_PAIR)
+        until(page, "document.querySelector('#split-pair').getAttribute('aria-busy') === 'true'")
+        for doc in ("nt", "en"):
+            page.select_option("#split-doc", doc)
+            page.wait_for_function(
+                "doc => SPLIT.doc === doc && SPLIT.meta && !!document.querySelector('#split-body .sp-pg img')", arg=doc
+            )
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        side_scroll = page.evaluate(SIDE_SCROLL)
+        release()
+        settle(page)
+        self.assertEqual(page.evaluate(SIDE_SCROLL), side_scroll)
+        self.assertEqual(len(self.place_requests()), 2)
+        self.assertIsNone(self.side(page)["busy"])
 
     def test_none_and_place_error_stay_and_say_why(self):
         """A level none answer and one whose arriving side is not printed (to.place_error) leave the side pane where it
@@ -1447,6 +1486,39 @@ class PairSwitchLanding(PairDocsBase):
         page.click(EN_LINK)
         until(page, "%s > 0" % FLASHING)
         until(page, lambda: abs(page.evaluate(STANDS_ON, [2, 0.3]) - depth) <= 2)
+
+    def test_a_float_that_fits_is_seen_whole(self):
+        """A figure 0.35 of the page tall whose top would stand 100px over the pane when put at the leaving block's
+        height, and one that would run past its foot: each lands whole inside the free PDF area, 8px from the edge it
+        would have crossed. One taller than the area keeps the leaving block's height."""
+        page = self.view()
+        self.cached(page)
+        spans = """([number, top, tall]) => {const box = document.getElementById('p' + number).getBoundingClientRect(),
+          area = popoverFreeArea(); return [box.top + top * box.height - area.top,
+            area.bottom - box.top - (top + tall) * box.height];}"""
+        point = page.evaluate("pairPlaces().readingPoint()")
+        height, room = page.evaluate("[document.getElementById('p1').offsetHeight, popoverFreeArea()]")
+        fits = (room["bottom"] - room["top"]) * 0.8 / height
+        over = point["y"] - (point["depth"] + 100) / height
+        for name, leaving_y, tall, edge in (("above", over, fits, 0), ("below", point["y"], fits, 1)):
+            with self.subTest(name):
+                self.place = place_answer("ms", self.pair["ms"])
+                self.place["from"].update(y=leaving_y, boxes=[])
+                self.place["to"].update(y=0.3, boxes=[{"page": 1, "frac": [0.1, 0.3, 0.8, tall]}])
+                page.evaluate("forgetPlace()")
+                page.click(EN_LINK)
+                until(page, "%s > 0" % FLASHING)
+                until(page, lambda tall=tall, edge=edge: abs(page.evaluate(spans, [1, 0.3, tall])[edge] - 8) <= 2)
+                self.assertGreaterEqual(min(page.evaluate(spans, [1, 0.3, tall])), 6)
+                page.evaluate("switchDoc('ms')")
+                page.wait_for_function("DOC==='ms'")
+                settle(page)
+        self.place["to"].update(boxes=[{"page": 1, "frac": [0.1, 0.3, 0.8, fits * 1.3]}])
+        self.place["from"].update(y=point["y"])
+        page.evaluate("forgetPlace()")
+        page.click(EN_LINK)
+        until(page, "%s > 0" % FLASHING)
+        until(page, lambda: abs(page.evaluate(STANDS, 0.3) - point["depth"]) <= 2)
 
     def test_an_answer_after_250ms_is_dropped(self):
         """The answer held 400ms: en stays at its remembered spot, with no flash."""
@@ -1937,6 +2009,27 @@ class PairLag(PairDocsBase):
         until(page, "%s > 0" % FLASHING)
         self.lands(page, SIDES["en"]["y"])
         self.assertEqual(self.place_requests(), [{"doc": ["en"], "file": [TRANSLATION_FILE], "lo": ["4"], "hi": ["4"]}])
+
+    def test_a_row_pressed_on_a_touch_screen_shows_its_place_beside_the_list(self):
+        """The list covers the whole page, a sheet at its highest or a panel over it: the press makes room as a pin's does,
+        and the paragraph's first line rests clear of the list, on this document and on the other."""
+        for name in ("phone 390x844", "fold inner 673x841", "fold inner 841x673"):
+            for button, doc in ((FIRST_GO, "ms"), (FIRST_PAIR, "en")):
+                with self.subTest(screen=name, goes_to=doc):
+                    page = self.view(VIEWPORTS[name])
+                    page.evaluate("setSide(true), setSheetFraction(1)")
+                    settle(page)
+                    page.tap(button)
+                    page.wait_for_function("doc => DOC === doc", arg=doc)
+                    until(page, "%s > 0" % FLASHING)
+                    settle(page)
+                    clear = page.evaluate(
+                        """y => {const box = id => document.getElementById(id).getBoundingClientRect();
+                          const pane = box('left'), sheet = box('p1'), list = box('right'), line = sheet.top + y * sheet.height;
+                          return line >= pane.top && (line + 20 <= list.top || sheet.right <= list.left);}""",
+                        SIDES[doc]["y"],
+                    )
+                    self.assertTrue(clear)
 
     def test_a_press_on_the_document_on_screen_places_without_a_switch(self):
         """On the source, a row's press stays on the source and glides the paragraph to the reading depth, flashing it;

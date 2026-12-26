@@ -267,6 +267,12 @@ class EnglishTable(unittest.TestCase):
                 self.assertTrue(UI_EN.get("reason:" + code), code)
                 self.assertIn("`%s`" % code, api)
 
+    def test_the_reason_table_of_the_api_page_has_every_code(self):
+        """An agent looks a code it met up in the table of api.md §오류 응답, so no code the server emits is absent."""
+        api = (Path(__file__).resolve().parents[4] / "docs/handbook/api.md").read_text(encoding="utf-8")
+        table = api.split("\n### 오류 응답\n", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual(sorted(c for c in emitted_reasons() if "`%s`" % c not in table), [])
+
     def test_no_english_message_for_a_reason_the_server_never_emits(self):
         """A reason:<code> key the server no longer emits is stale."""
         keys = {k[len("reason:") :] for k in UI_EN if k.startswith("reason:")}

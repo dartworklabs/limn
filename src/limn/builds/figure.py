@@ -40,8 +40,9 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.builds.figure_map import DETAIL_TEXT_MAX, MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
-from limn.platform.files import atomic_write, executable_in_tree, tree_part
+from limn.platform.files import atomic_write, executable_in_tree, read_below, tree_part
 from limn.platform.git import git_env
+from limn.platform.process import run_logged
 
 SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (engine.render_pdf_doc)
 # The second line of a figure document's SIG_FILE when the settled signature is a rejection (reject_pair_on_disk): the
@@ -538,10 +539,10 @@ def matches_registration(D: BuildDoc, pages: Path) -> bool:
     A path-bound match proves this registration's last good import even during a partial export. A legacy hash
     proves only the contents, so both live files must still form that exact pair. Never settle the live files here.
     """
-    published_map = built_source.read_below(pages, build.FIGMAP_NAME, MAP_MAX_BYTES)
+    published_map = read_below(pages, build.FIGMAP_NAME, MAP_MAX_BYTES)
     if published_map is None:
         return False
-    published_pdf = built_source.read_below(pages, D.pdf_name, PDF_MAX_BYTES)
+    published_pdf = read_below(pages, D.pdf_name, PDF_MAX_BYTES)
     if published_pdf is None:
         return False
     pair_hash = figure_src_hash(published_pdf, published_map)
@@ -767,7 +768,7 @@ def command_build(
     the state folder, an executable regular file) and run as the one argument [its resolved path] - no shell, no
     arguments - in D's folder (D.src), with standard input closed, the server's environment without its GIT_*
     variables (limn.platform.git.git_env, as every git call gets it; PATH and HOME stay), for at most cfg.timeout
-    seconds, after which its whole process group is killed (engine.run_logged). It runs in the checkout the server
+    seconds, after which its whole process group is killed (run_logged). It runs in the checkout the server
     serves, under D's build lock, which its caller holds.
 
     The commit checked out when the run starts, with the command path, is recorded once the run is over
@@ -801,7 +802,7 @@ def command_build(
         return failed("figure_build", "not an executable file of the manuscript tree: %s" % command, None)
     start_command_run(D, head)
     try:
-        rc, out, timed_out = engine.run_logged([str(exe)], D.src, cfg.timeout, env=git_env(), stdin=subprocess.DEVNULL)
+        rc, out, timed_out = run_logged([str(exe)], D.src, cfg.timeout, env=git_env(), stdin=subprocess.DEVNULL)
     except OSError as e:
         finish_command_run(D, head, command)
         return failed("figure_build", "could not start %s: %s" % (command, e), None)

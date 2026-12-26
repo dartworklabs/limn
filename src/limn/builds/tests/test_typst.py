@@ -1,6 +1,7 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import threading
 import unittest
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -17,7 +19,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.builds import artifacts, engine, source_parse, typst_parse
-from limn.builds.queries import TypstGeometry
+from limn.builds.queries import LineMapGeometry
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
@@ -68,6 +70,20 @@ def test_invalid_fragment_rejects_publication(fragment):
     """A corrupt map cannot supply a partial match."""
     with pytest.raises(ValueError):
         typst_parse.parse({"version": 1, "pages": 1, "marks": [fragment]}, {"a.typ": ["text"]})
+
+
+def test_typst_lines_become_the_lines_of_every_reader():
+    """Typst ends a line at a form feed, U+2028 and three more characters that stand inside a line for every reader of
+    the file: its line 3 of 'x', 'a FF b', 'c' is the file's line 2, its 4 the file's 3. A file without such a character,
+    a line past the end and a row that is no mark keep what the helper said."""
+    box = [1, 0.1, 0.1, 0.2, 0.1]
+    files = {"odd.typ": ["x", "a\x0cb", "c\x0b\x85\u2028\u2029d", "e"], "plain.typ": ["x", "y"]}
+    given = [["odd.typ", n, *box] for n in (1, 2, 3, 4, 8, 9, 10)] + [["plain.typ", 2, *box], ["odd.typ"]]
+    got = typst_parse.in_source_lines({"version": 1, "pages": 1, "marks": given}, files)["marks"]
+    assert [row[1] for row in got[:-1]] == [1, 2, 2, 3, 3, 4, 10, 2]
+    assert got[-1] == ["odd.typ"]
+    plain = {"version": 1, "pages": 1, "marks": given[-2:]}
+    assert typst_parse.in_source_lines(plain, {"plain.typ": ["x", "y"]}) is plain
 
 
 class Typst(Base):
@@ -167,7 +183,7 @@ class Typst(Base):
             ["section.typ", 3, 1, 0.1, 0.5, 0.4, 0.1],
         ]
         (out / "typst.json").write_text(json.dumps(dict(version=1, pages=1, marks=marks)))
-        geometry = TypstGeometry(self.src, out)
+        geometry = LineMapGeometry(self.src, out)
         self.assertIsNone(geometry.hit(1, (0.1, 0.1, 0.4, 0.5)))
         self.assertEqual(geometry.hit(1, (0.25, 0.35, 0, 0)), (self.section, 1, 1))
         self.assertEqual(geometry.hit(1, (0.1, 0.3, 0.4, 0.3)), (self.section, 1, 3))
@@ -179,9 +195,18 @@ class Typst(Base):
         (self.src / "other").mkdir()
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
-        scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
+        scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_snapshot_holds_every_kind_of_file_a_typst_function_loads(self):
+        """A journal's citation style, the plugin of a package kept in the manuscript folder, binary data, a raw block's
+        theme and its syntax are files a source names; left out, the document that names one does not build."""
+        kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
+        for name in kinds:
+            (self.src / name).write_text("x")
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
 
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
         """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
@@ -189,7 +214,7 @@ class Typst(Base):
         if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
             self.skipTest("this file system refuses a name that is not UTF-8")
         dest = self.src.parent / "copy"
-        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, dest)
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -197,7 +222,7 @@ class Typst(Base):
         """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
         manuscript, which no rebuild could clear, nor has the watch build again."""
         saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
-        watched = engine.typst_signature(self.doc, ps.APP.C.state)
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
         folder = os.fsencode(self.src)
         os.mkdir(folder + b"/a\\b")
         made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
@@ -205,7 +230,18 @@ class Typst(Base):
         for name in made:
             os.utime(folder + name, (saved + 3600, saved + 3600))
         self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.typst_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+
+    def test_the_file_word_keeps_beside_an_open_one_is_no_change_of_the_manuscript(self):
+        """Opening the text a Typst manuscript reads in Word writes `~$notes.txt` beside it. Nothing was edited."""
+        (self.src / "notes.txt").write_text("n")
+        saved = artifacts.src_mtime(self.doc, ps.APP.C.state, force=True)
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        lock = self.src / "~$notes.txt"
+        lock.write_text("alice")
+        os.utime(lock, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
@@ -214,6 +250,26 @@ class Typst(Base):
         (out / "typst.json").write_text('{"pdf_sha256":"different"}')
         with self.assertRaisesRegex(ValueError, "do not match"):
             engine._typst_companions(out, self.src, {}, "paper.typ")
+
+    def test_a_published_map_is_in_the_files_own_lines(self):
+        """A build of a source with a form feed publishes the map, the record and the page count of one numbering: the
+        helper's line 3 is the file's line 2, where a pick must land."""
+        self.section.write_bytes(b"First.\nSecond\x0cstill second.\n")
+        out = self.src.parent / "out"
+        out.mkdir()
+        (out / "document.pdf").write_bytes(b"%PDF-1.4")
+        made = {
+            "version": 1,
+            "pages": 1,
+            "pdf_sha256": hashlib.sha256(b"%PDF-1.4").hexdigest(),
+            "inputs": ["paper.typ", "section.typ"],
+            "marks": [["section.typ", 3, 1, 0.1, 0.1, 0.2, 0.1]],
+        }
+        (out / "typst.json").write_text(json.dumps(made))
+        scan = {name: artifacts.ScannedSource(b"", 0.0) for name in made["inputs"]}
+        got = engine._typst_companions(out, self.src, scan, "paper.typ")
+        self.assertEqual(json.loads(got.lines)["marks"], [["section.typ", 2, 1, 0.1, 0.1, 0.2, 0.1]])
+        self.assertEqual(got.sources["section.typ"], ["First.", "Second\x0cstill second."])
 
     def post(self, route, body):
         """Use a real request so document inference and the suggestion checks both run."""
@@ -419,6 +475,96 @@ class Typst(Base):
         self.assertIsInstance(replacement, BuildOk)
         self.assertNotEqual(original.src_hash, replacement.src_hash)
         self.assertIsInstance(start(second)[0], BuildSkipped)
+
+    def printed(self) -> list[str]:
+        """Build the manuscript and return the words of each page of its PDF, a page's words joined by one space."""
+        self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
+        text = subprocess.check_output(["pdftotext", artifacts.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
+        return [" ".join(page.split()) for page in text.split("\f")[:-1]]
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_byte_order_mark_is_no_text_of_the_manuscript(self):
+        """Some editors begin a UTF-8 file with a byte-order mark. Typst's own compiler reads past it; read as text, it
+        turned the first heading into a plain line and gave a file that begins with a page rule an empty first page."""
+        mark = b"\xef\xbb\xbf"
+        self.section.write_bytes(mark + b"= Section\n")
+        self.doc.main.write_bytes(mark + b'#set page(width: 200pt)\n= Opening\n#include "section.typ"\n')
+        self.assertEqual(self.printed(), ["Opening Section"])
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_manuscript_that_prints_the_date_is_built(self):
+        """A title block with datetime.today() prints this machine's date, or the date at the offset it names."""
+        self.section.write_text(
+            "#datetime.today().display() #datetime.today(offset: 14).display() #datetime.today(offset: -12).display()\n"
+        )
+
+        def dates() -> str:
+            """The three dates now: local, UTC+14 and UTC-12."""
+            now = datetime.now(timezone.utc)
+            return " ".join(
+                (now.astimezone(zone)).strftime("%Y-%m-%d")
+                for zone in (None, timezone(timedelta(hours=14)), timezone(timedelta(hours=-12)))
+            )
+
+        before = dates()
+        page = self.printed()[0]
+        self.assertTrue(before in page or dates() in page, page)
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_says_why_a_file_was_not_read(self):
+        """A name with a typing error is the usual reason for a build to fail. The author reads which file was looked for,
+        that a file is not UTF-8, or that packages are not downloaded - not that access was denied, as for all of them."""
+        (self.src / "legacy.typ").write_bytes(b"\xb0\xa1")
+        (self.src / "notes.txt").write_text("x")
+        for source, reason in (
+            ('#include "chapter/none.typ"', "file not found (searched at chapter/none.typ)"),
+            ('#image("gone.png")', "file not found (searched at gone.png)"),
+            ('#include "legacy.typ"', "file is not valid UTF-8"),
+            ('#include "notes.txt"', "not a Typst source file"),
+            ('#import "@preview/cetz:0.2.0"', "failed to load file (Limn downloads no packages)"),
+        ):
+            with self.subTest(source=source):
+                self.section.write_text("\n" + source + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertIn("section.typ:2: " + reason + "\n", failed.output)
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_names_the_line_of_a_data_file(self):
+        """The author goes to the broken entry of a bibliography or a table, which can be hundreds of lines down."""
+        files = {
+            "refs.bib": (
+                '#bibliography("/refs.bib")',
+                "@article{a,\n title={가},\n}\n\n@article{b\n title={U}\n}\n\n@article{c,\n title={V},\n}\n",
+                6,
+            ),
+            "d.json": ('#json("/d.json")', '{\n "a": 1,\n "b": oops\n}\n', 3),
+            "d.csv": ('#csv("/d.csv")', "a,b\r\n1,2\r\n1,2,3\r\n", 3),
+        }
+        for name, (call, broken, line) in files.items():
+            with self.subTest(name=name):
+                (self.src / name).write_bytes(broken.encode())
+                self.section.write_text(call + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertRegex(failed.output, r"(?m)^%s:%d: " % (name, line))
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_a_warning_names_its_file_and_line_and_is_told_from_the_error(self):
+        """A failed build's report lists the warnings above the errors. The author finds the place of each, and which of
+        them stopped the build."""
+        (self.src / "look.typ").write_text('\n\n#set text(font: "No Such Font")\nWords.\n')
+        self.section.write_text('#include "look.typ"\n#unknown-name\n')
+        failed = self.builds.build_all(self.doc)
+        self.assertIsInstance(failed, BuildFailed)
+        self.assertIn("look.typ:3: warning: unknown font family: no such font\n", failed.output)
+        self.assertIn("section.typ:2: unknown variable: unknown-name", failed.output)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

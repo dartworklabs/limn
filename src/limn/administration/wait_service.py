@@ -9,6 +9,8 @@ import http.client
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone, tzinfo
+from zoneinfo import ZoneInfo
 
 from limn.administration.api_client_service import Answer, call
 from limn.administration.wait_answer_parse import NotLimn, ServerFacts, open_pins, server_facts
@@ -121,13 +123,29 @@ def ask(target: Target, path: str, patience: float) -> Answer | Away | Failed:
     return answer
 
 
-def age(stamp: Stamp, now: float) -> float | None:
-    """Seconds since a time this machine's server recorded, or None when it cannot be read or lies ahead."""
+def machine_zone() -> tzinfo:
+    """The time zone this machine is set to, whatever TZ says; UTC when it is set to none, as the C library has it."""
     try:
-        seconds = now - time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
-    except (ValueError, OverflowError):
+        with open("/etc/localtime", "rb") as file:
+            return ZoneInfo.from_file(file)
+    except (OSError, ValueError):
+        return timezone.utc
+
+
+def age(stamp: Stamp, now: float) -> float | None:
+    """Seconds since a time this machine's server recorded, or None when it cannot be read or lies ahead.
+
+    The text names no zone. The server may have the zone of this shell or, as a unit gets no TZ from one, the machine's;
+    and in autumn one hour comes twice. The shortest of the possible ages counts: a person who has just written is
+    never taken for one who stopped hours ago."""
+    ages: list[float] = []
+    try:
+        written = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+        for zone in (None, machine_zone()):
+            ages.extend(now - written.replace(tzinfo=zone, fold=fold).timestamp() for fold in (0, 1))
+    except (ValueError, OverflowError, OSError):
         return None
-    return seconds if seconds >= 0 else None
+    return min((seconds for seconds in ages if seconds >= 0), default=None)
 
 
 @dataclass

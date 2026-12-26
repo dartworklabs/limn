@@ -581,3 +581,110 @@ class UnsentReply(BrowserBase):
         page.locator(card + ' .acts [data-act="reply-open"]').click()
         self.assertEqual(page.input_value(card + " textarea.r-text"), self.TEXT)
         self.assertEqual(page.locator(card + " .r-err:not([hidden])").count(), 0)
+
+    def assert_closed_after_the_reply(self, page):
+        """The other pin's thread has the reply, then the close; the pin is done, and the close can still be undone."""
+
+        def record():
+            """The pin as the server has it."""
+            return find_record(ps.APP.snapshot_pins(), self.other)
+
+        until(page, lambda: len(record().get("thread", [])) > 1)
+        settle(page)
+        self.assertEqual([entry.get("ev", "reply") for entry in record()["thread"]], ["reply", "close"])
+        self.assertEqual((pin_state(record()), page.evaluate("BANNERS.size")), ("done", 0))
+        page.locator('#pins .nt-row [data-act="notice-act"]').click()
+        until(page, lambda: pin_state(record()) == "open")
+
+    def test_a_pin_closed_while_its_reply_waits_stays_closed(self):
+        """[완료] is pressed while the reply to the same pin still waits behind its undo: the reply goes first. Sent after
+        the close, it would open the pin again."""
+        page = self.open(1)
+        card = self.write(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="close"]').click()
+        self.assert_closed_after_the_reply(page)
+
+    def test_a_pin_closed_while_its_reply_is_on_its_way_stays_closed(self):
+        """[완료] is pressed before the server has answered the reply to the same pin: the close waits for that answer."""
+        page, late = self.open(1), []
+        self.on_reply = [late.append]
+        card = self.send(page, self.other)
+        page.locator(card + ' .acts [data-act="close"]').click()
+        # Requests are handled in turn: a close that did not wait is handled before this one's answer.
+        page.evaluate("fetch('/api/meta').then(answer=>answer.text())")
+        super().route(late[0])
+        self.assert_closed_after_the_reply(page)
+
+    def test_a_close_after_a_reply_does_not_pass_over_another_persons_change(self):
+        """The reply raises the pin's revision, and the close follows it. A change by someone else in between still stops
+        the close: the card that was closed did not show it."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        self.arrive(self.other, "먼저 쓴 답글")
+        page.locator(card + ' .acts [data-act="close"]').click()
+        until(page, "BANNERS.size>0")
+        self.assertEqual(page.evaluate("[...BANNERS.values()].map(n=>n.title)"), ["다른 쪽이 이 핀을 먼저 바꿨습니다"])
+        until(page, lambda: self.TEXT in self.said(self.other))
+        settle(page)
+        self.assertEqual(pin_state(find_record(ps.APP.snapshot_pins(), self.other)), "open")
+
+    def test_a_reply_that_fails_before_a_close_leaves_its_text(self):
+        """The reply is refused by the connection and the close goes through: the pin is closed, and the words are kept."""
+        page = self.open(1)
+        card = self.write(page, self.other)
+        self.on_reply = [self.lose]
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="close"]').click()
+        until(page, lambda: pin_state(find_record(ps.APP.snapshot_pins(), self.other)) == "done")
+        until(page, "!!REPLY&&REPLY.id===%d" % self.other)
+        self.assertEqual(page.evaluate("REPLY.el.querySelector('textarea.r-text').value"), self.TEXT)
+        self.assertNotIn(self.TEXT, self.said(self.other))
+
+    def edit_over_a_reply(self, page, between):
+        """Reply to the other pin, open its edit card while the reply waits, let the reply go after `between`, then save
+        the note with one word more. Answers the banners' titles."""
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="edit"]').click()
+        page.locator(card + " textarea.e-note").press_sequentially(" 꼭")
+        between()
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        until(page, lambda: self.TEXT in self.said(self.other))
+        settle(page)
+        page.locator(card + ' [data-act="esave"]').click()
+        settle(page)
+        return page.evaluate("[...BANNERS.values()].map(notice=>notice.title)")
+
+    def test_a_reply_does_not_refuse_its_writers_own_edit(self):
+        """The reply raises the pin's revision under the open edit card: the note is saved at the first [저장]."""
+        page = self.open(1)
+        self.assertEqual(self.edit_over_a_reply(page, lambda: None), [])
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.other)["note"], "확인 꼭")
+
+    def test_a_reply_does_not_hide_another_persons_change_from_the_edit(self):
+        """Someone else changed the pin before the reply went: the edit is refused as before, and nothing is written."""
+        page = self.open(1)
+        titles = self.edit_over_a_reply(page, lambda: self.arrive(self.other, "먼저 쓴 답글"))
+        self.assertEqual(titles, ["다른 쪽(에이전트나 자동 줄 맞춤)이 이 핀을 먼저 바꿨습니다"])
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.other)["note"], "확인")
+
+    def test_a_confirm_sent_early_does_not_pass_the_reply_before_it(self):
+        """A reply that opens the pin again still waits when the pin is confirmed, and [x] sends the confirm at once: the
+        reply goes first, and the confirm is refused aloud. The other way round the pin would open again without a word."""
+        page = self.open(1)
+        card = self.write(page, self.review)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="confirm"]').click()
+        page.locator('#review-pins .nt-row [data-act="notice-x"]').click()
+        until(page, lambda: self.TEXT in self.said(self.review))
+        settle(page)
+        self.assertEqual(
+            page.evaluate("[...BANNERS.values()].map(notice=>notice.title)"),
+            ["핀 #%d 은 이미 다시 열렸습니다" % self.review],
+        )
+        record = find_record(ps.APP.snapshot_pins(), self.review)
+        self.assertEqual([entry["ev"] for entry in record["thread"]], ["close", "reopen"])

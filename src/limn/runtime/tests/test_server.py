@@ -851,8 +851,9 @@ class StartupRefusals(unittest.TestCase):
             self.assertEqual(
                 refused,
                 StartupRefused(
-                    "%s: found none top-level .tex files under %s. Specify one with "
-                    "--main.\n  (none)" % (startup.APP_NAME, root)
+                    "%s: no LaTeX (.tex) or Typst (.typ) main file at the top of %s. Name it with --main, or open a "
+                    "document of another kind (.docx, .hwp, .hwpx, .pdf, .md) with --doc <key>=<name>:<path>."
+                    % (startup.APP_NAME, root)
                 ),
             )
             (root / "a.tex").write_text("\\documentclass{article}\n")

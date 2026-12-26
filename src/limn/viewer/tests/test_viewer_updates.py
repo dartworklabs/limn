@@ -422,7 +422,7 @@ class PureRules(unittest.TestCase):
         asked again. Mutation: drop the call while one is out -> one request, no version, fails."""
         got = node_json(
             ["checkVersion"],
-            """const VERSION={page:'',server:'',at:0,busy:false,again:false}; let calls=0,fail=null;
+            """const API_WAIT={READ:8000},VERSION={page:'',server:'',at:0,busy:false,again:false}; let calls=0,fail=null;
             function drawStatus(){} function versionOutdated(){return VERSION.server&&VERSION.server!=='0.4.51'?VERSION.server:'';}
             async function api(){calls++; if(calls===1)return new Promise((_,no)=>{fail=no;}); return {data:{version:'0.4.99'}};}
             const idle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setTimeout(r,0));};
@@ -453,7 +453,7 @@ class PureRules(unittest.TestCase):
 GROUP_FNS = [
     "splitMessage", "noticeDupe", "noticeDot", "makeNotice", "lineNote", "endNotice", "noticeText", "armNotice", "noticeHeld",
     "lineHeld", "holdLine", "releaseLine", "lineHoverOut", "lineVisible", "noticeAct", "noticeClose", "noticeFocusBack",
-    "sourceEntry", "sourceOk", "isUndo", "lineCap", "sameWords", "noticeDots", "holdsDot", "groupNote", "regroup",
+    "sourceEntry", "sourceOk", "isUndo", "lineCap", "sameWords", "saidAgain", "noticeDots", "holdsDot", "groupNote", "regroup",
     "digestBegin", "digestSoon", "digestHold", "digestEnd", "digestBrief", "digestLine", "digestNote", "digestReplay",
     "digestTake", "newsSlot", "keysHeld", "noticeLess", "keptNews", "reviewNewsWithout", "digestClosed", "newsDupe", "foldedNews",
     "foldedLess", "digestRetitle", "foldedGone", "digestDots", "reviewPins", "reviewNewsStale", "dropStaleReview",
@@ -887,6 +887,20 @@ class UpdateFlows(BrowserBase):
         self.assertEqual([url.split("light=")[1][0] for url in urls], list("10101"))
         self.assertNotIn("private-draft", "".join(urls))
 
+    def test_a_version_check_without_an_answer_is_given_up_and_asked_again(self):
+        """A connection that went without a word leaves the version check with no answer. The check that comes after the
+        return is left to the one that is out, so that one is given up after a read's wait and the server asked again."""
+        page = self.view()
+        held = []
+        page.evaluate("API_WAIT.READ=200")
+        page.route("**/api/version", lambda route: held.append(route))
+        page.evaluate("()=>{void checkVersion(drawStatus);}")
+        until(page, lambda: held)
+        page.unroute("**/api/version")
+        page.route("**/api/version", lambda route: route.fulfill(json={"name": "Limn", "version": "99.0.0"}))
+        page.evaluate("()=>{void checkVersion(drawStatus);}")
+        until(page, "VERSION.server==='99.0.0'")
+
     def test_a_changed_markdown_source_says_so_tints_its_lines_and_is_seen_only_when_dismissed(self):
         """The source changed on disk: the redraw says '노트가 바뀌었습니다 — 커밋 없이 파일이 바뀌었습니다 · 바뀐 곳 2' with
         [바뀐 곳], and the changed lines carry the tint; [바뀐 곳] keeps the message and goes to a place; [x] takes the tint
@@ -1052,6 +1066,23 @@ class UpdateFlows(BrowserBase):
         settle(a)
         self.assertEqual(self.line(a), [t for t in self.line(a) if "바뀌었습니다" not in t])
         self.assertEqual(a.evaluate(tinted), 0)
+
+    def test_a_new_pins_note_is_not_cut_inside_an_emoji(self):
+        """Bob's note has an emoji across each place where its start is cut: the message on the status line (40) and the
+        badge's description (60). Both show the whole emoji, not a broken half (read here as the screen
+        draws it: toWellFormed)."""
+        page = self.view()
+        until(page, "PINS_APPLIED_SEQ>0")
+        start = "가" * 39 + "😀"
+        note = start + "나" * 18 + "😀끝끝"
+        add_pin({"file": str(self.md), "lo": 3, "hi": 3, "note": note}, actor(BOB), doc=self.nt)
+        self.poll(page)
+        until(page, "LINE.some(n=>n.group==='new:nt')")
+        said = page.evaluate("LINE.map(n=>(n.title+' — '+n.desc).toWellFormed())")
+        self.assertTrue([line for line in said if line.endswith(" · " + start)], said)
+        until(page, "!!document.querySelector('.md-badge')")
+        tip = page.evaluate("document.querySelector('.md-badge').dataset.tip.toWellFormed()")
+        self.assertTrue(tip.endswith(" · " + note[:-1] + "…"), tip)
 
     def test_a_coauthors_new_pin_and_an_agent_closing_pins_one_by_one_are_one_message_each(self):
         """Bob's new pin on this document: '새 핀 #N — Bob Park · L3 · …' with [보기]. The agent closing three of Alice's

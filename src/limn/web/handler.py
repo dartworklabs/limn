@@ -17,6 +17,7 @@ import io
 import re
 import socket
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
@@ -33,6 +34,7 @@ from limn.runtime.startup import APP_NAME, app_version
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
+from limn.web.compression import accepts_gzip, gzip_body
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
 from limn.web.pace import Pace
 from limn.web.reply import Reply, etag_matches, json_reply as _json_reply
@@ -224,20 +226,26 @@ class Handler(BaseHTTPRequestHandler):
         etag: str | None = None,
         disposition: str | None = None,
         csp: str | None = None,
+        compress: bool = False,
+        reason: str | None = None,
     ) -> None:
         """Send one complete response: status, Content-Type/Length, Cache-Control (no-store unless given; page images
         cache privately for 10 minutes - they are manuscript pages, like the PDFs), the ETag when given, nosniff,
-        WWW-Authenticate on 401, Connection: close on every error, and the anti-framing pair end_headers adds - with
+        WWW-Authenticate on 401, a refusal's reason as X-Limn-Reason, Connection: close on every error, and the anti-framing pair end_headers adds - with
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
-        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. The body goes
-        out SEND_BYTES at a time. A client that does not take one within `timeout`, or not all of them within
-        `timeout` and the time slowest_rate gives the body's size, is cut off (TimeoutError)."""
+        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. With
+        compress, a client that takes gzip gets the body packed (limn.web.compression) under Content-Encoding, and
+        every form of the answer says Vary: Accept-Encoding. The body, as packed, goes out SEND_BYTES at a time. A
+        client that does not take one within `timeout`, or not all of them within `timeout` and the time slowest_rate
+        gives the body's size, is cut off (TimeoutError)."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache or "no-store")
+            if compress:
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return
@@ -245,8 +253,15 @@ class Handler(BaseHTTPRequestHandler):
             # The connection is closed after an error. The request may not have been read to completion, and
             # if the leftover bytes get read as the next request, they'd bypass --allow and author attribution (request smuggling).
             self.close_connection = True
+        packed = compress and accepts_gzip(self.headers.get_all("Accept-Encoding") or ())
+        if packed:
+            body = gzip_body(body)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        if compress:
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         if cache is None or code >= 400:
             cache = "private, max-age=600" if ctype == "image/png" and code < 400 else "no-store"
@@ -258,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if code == 401:
             self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
+        if reason is not None:
+            self.send_header("X-Limn-Reason", reason)
         if self.close_connection:
             self.send_header("Connection", "close")
         self._pace.begin(len(body))
@@ -293,8 +310,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def _json(self, obj: object, code: int = 200) -> None:
-        """Send obj as a UTF-8 JSON response (non-ASCII kept as is)."""
-        self._send(*_json_reply(obj, code))
+        """Send obj as a UTF-8 JSON response (non-ASCII kept as is), an error's reason in X-Limn-Reason too."""
+        match obj:
+            case {"reason": str(told)} if code >= 400:
+                reason = told
+            case object():
+                reason = None
+        self._send(*_json_reply(obj, code), reason=reason)
 
     def _read_raw(self) -> bytes:
         """Reads the request body to completion before any response, on every path (including GET/403/404).
@@ -462,14 +484,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _refuse(self, e: HTTPError) -> None:
         """Send a refusal: the readable HTML page to a browser opening / (in page_lang's language, with the run's
-        --ui-lang as the default), the JSON error body to everyone else."""
+        --ui-lang as the default), the JSON error body to everyone else. Both carry the reason in X-Limn-Reason: the
+        viewer's service worker reads a refused page or file by its head alone (sw.js refused)."""
         if self._wants_page():
             query = request_input.query_values(urlparse(self.path).query)
             lang = page_lang(
                 self.headers, {} if isinstance(query, InputRejected) else query, self.app.settings().ui_lang
             )
             page = error_page_html(e, lang, self.app.messages())
-            return self._send(e.code, page.encode("utf-8"), "text/html; charset=utf-8", csp=page_csp.page_policy(page))
+            return self._send(
+                e.code,
+                page.encode("utf-8"),
+                "text/html; charset=utf-8",
+                csp=page_csp.page_policy(page),
+                reason=e.reason,
+            )
         self._json(e.body, e.code)
 
     def _run(self, fn: Callable[[ExitStack], None]) -> None:
@@ -566,7 +595,14 @@ class Handler(BaseHTTPRequestHandler):
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(
-            path, q, D, actor, self.principal, self.headers.get("Host") or "", self.headers.get("If-None-Match")
+            path,
+            q,
+            D,
+            actor,
+            self.principal,
+            self.headers.get("Host") or "",
+            self.headers.get("If-None-Match"),
+            time.monotonic_ns(),
         )
         bundle = self.app.routes.bundle
         with ANSWER_SLOTS:

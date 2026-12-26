@@ -20,6 +20,7 @@ import {
   setComposeIntent,
   setComposePicking,
   setComposeRetrySave,
+  paragraphWords,
 } from '../app/state.ts';
 import { dragChoice, changeDragMode } from '../pdf/view-quote.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
@@ -48,7 +49,7 @@ import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { $, focusFell, focusHold, findAll, findMaybe } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from '../app/rules-tables.ts';
-import { lineRange } from '../app/rules-pins.ts';
+import { lineRange, placeName } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { imeOpen } from '../platform/composition.ts';
 import { QUOTE_OPEN, autoGrow } from './view-text.ts';
@@ -188,7 +189,7 @@ function renderComposer() {
   }
   $('#composer').classList.remove('region');
   const copy = selection.name + ' L' + selection.lo + '-L' + selection.hi;
-  $('#c-loc').textContent = selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  $('#c-loc').textContent = placeName(selection);
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
@@ -203,9 +204,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate('{n}줄', { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate('드래그한 줄 {range}', { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -230,7 +231,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate('{n}줄', { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)

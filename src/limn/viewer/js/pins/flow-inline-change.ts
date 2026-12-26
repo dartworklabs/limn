@@ -1,11 +1,12 @@
-import { findAnyPin } from '../app/state.ts';
+import { findAnyPin, numbersParagraphs, paragraphWords } from '../app/state.ts';
 import { pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { PIN_STATE, SCOPE_MODE, SCOPE_SOURCE } from '../app/rules-tables.ts';
-import { pdoc, withDocQuery } from '../documents/state.ts';
+import { docKindOf, pdoc, withDocQuery } from '../documents/state.ts';
 import { api } from '../platform/api.ts';
 import { translate } from '../platform/i18n.ts';
-import { html, setHtml } from '../platform/markup.ts';
+import { html, setHtml, type Html } from '../platform/markup.ts';
 import { matchRevision, referencedCommit, REVISION_RECENT } from '../revisions/flow.ts';
+import { renderParagraphDiff, withoutWords } from '../revisions/view-paragraph-diff.ts';
 import { CARD_CHANGES } from './state.ts';
 import { inlinePairs } from './rules-inline-change.ts';
 import { inlinePassages } from './view-inline-change.ts';
@@ -37,8 +38,9 @@ async function inlineCommit(shown: ReviewClose, doc: string | null) {
     : null;
 }
 
-/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
-function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
+/** The patch of pin pinId's own edits in `commit`. A pin can own only part of the commit. Never substitute an unrelated
+ * or incomplete commit for its edits: null. */
+function inlinePatch(answer: RevisionDiff, commit: string, pinId: number) {
   const scope = answer.scope;
   if (
     answer.id !== commit ||
@@ -52,11 +54,17 @@ function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
     scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
   // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
   if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
-  return inlinePairs(patch.diff, scope.hunks);
+  return { diff: patch.diff, hunks: scope.hunks, inferred: scope.source === SCOPE_SOURCE.INFERRED };
+}
+/** Pin pinId's own edits in `commit` as passages before and after, or null when they cannot be told (inlinePatch). */
+function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
+  const patch = inlinePatch(answer, commit, pinId);
+  return patch && inlinePairs(patch.diff, patch.hunks);
 }
 
-// A reading jump and the inline preview use the same commit and pin-scope checks.
-async function readPinEdit(pin: Pin, current: () => boolean) {
+/** The commit of the pin's close and the server's answer about the pin's part of it; null when no commit can be named or
+ * the reader has gone on. */
+async function readPinDiff(pin: Pin, current: () => boolean) {
   const doc = pdoc(pin);
   const commit = await inlineCommit(reviewClose(pin), doc);
   if (!current() || !commit) return null;
@@ -65,9 +73,28 @@ async function readPinEdit(pin: Pin, current: () => boolean) {
     silent: true,
     wait: 5000,
   });
-  if (!current()) return null;
-  const edits = inlineEdits(data, commit, pin.id);
-  return edits && { edits, inferred: data.scope?.source === SCOPE_SOURCE.INFERRED };
+  return current() ? { data, commit } : null;
+}
+// A reading jump and the inline preview use the same commit and pin-scope checks.
+async function readPinEdit(pin: Pin, current: () => boolean) {
+  const found = await readPinDiff(pin, current),
+    edits = found && inlineEdits(found.data, found.commit, pin.id);
+  return edits && { edits, inferred: found.data.scope?.source === SCOPE_SOURCE.INFERRED };
+}
+/** What a card shows of the pin's change; null when it cannot be told. A HWP or Word document's is drawn as the changes
+ * view draws it, a paragraph at a time, or says why there are no words to compare. */
+function cardChange(answer: RevisionDiff, commit: string, pin: Pin): Html | null {
+  const patch = inlinePatch(answer, commit, pin.id);
+  if (!numbersParagraphs(docKindOf(pdoc(pin)))) {
+    const edits = patch && inlinePairs(patch.diff, patch.hunks);
+    return edits && inlinePassages(edits, patch.inferred);
+  }
+  const why = withoutWords(answer);
+  if (why) return html`<div role="status">${why}</div>`;
+  return (
+    patch &&
+    html`${patch.inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${renderParagraphDiff(patch.diff, { neighbours: false })}`
+  );
 }
 
 /** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
@@ -77,7 +104,7 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
     doc = pdoc(pin);
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
-  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
+  status.textContent = translate(paragraphWords('소스 변경 내용을 읽는 중입니다.', docKindOf(doc)));
   container.replaceChildren(status);
   function current() {
     const active = findAnyPin(shown.id);
@@ -91,8 +118,8 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
   }
   let preview;
   try {
-    const change = await readPinEdit(pin, () => !!current());
-    if (change) preview = inlinePassages(change.edits, change.inferred);
+    const found = await readPinDiff(pin, () => !!current());
+    preview = found && cardChange(found.data, found.commit, pin);
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }

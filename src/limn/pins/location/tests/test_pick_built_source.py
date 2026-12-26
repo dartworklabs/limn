@@ -9,6 +9,7 @@ runs a real build and asks over the pick's HTTP entry.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_built_source.py
 """
 
+import itertools
 import json
 import os
 import subprocess
@@ -549,16 +550,15 @@ class RealBuild(Base):
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):
         """A word alone on the last printed line of a lemma or a list is named by SyncTeX for the \\end line below it:
-        the answer is the paragraph or the item the word ends, not the whole environment. A verbatim block, which TeX
-        reads whole, is answered whole: its \\end line stands for each of its lines, and the word may be on another
-        one than the last."""
+        the answer is the paragraph or the item the word ends, not the whole environment. So is a line of a verbatim
+        block, which TeX reads whole and names by its \\end line alone, where the same word ends another line of it."""
         self.D = ps.APP.docs[0]
         self.main.write_text(ONE_WORD_BEFORE_END, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         build = limn_build.cur_pages(self.D)
         printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
-        for word, lines in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (19, 23))):
-            for at in [w for w in printed if w.text == word]:
+        for word, *each in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (20, 20), (22, 22))):
+            for at, lines in zip([w for w in printed if w.text == word], each, strict=True):
                 with self.subTest(word=word, top=at.top):
                     box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
@@ -600,15 +600,19 @@ class RealBuild(Base):
         self.assertEqual((after["raw_lo"], after["raw_hi"]), (before["raw_lo"] + 5, before["raw_hi"] + 5))
         self.assertEqual(after["warn"], "")
 
-    def chapter_after_a_formula(self, chapter, space, rows=FORMULA_ROWS):
-        """Build FORMULA_THEN_CHAPTER, whose formula of rows stands space down its page, with chapter as chapter.tex. Returns a
-        function that picks a box of page 1 and that page's words, once SyncTeX names the page's blank places by the
-        chapter (self.blank, the line)."""
+    def chapter_after_a_formula(self, chapter, space, rows=FORMULA_ROWS, kept=True):
+        """Build FORMULA_THEN_CHAPTER, whose formula of rows stands space down its page, with chapter as chapter.tex.
+        Returns a function that picks a box of page 1 and that page's words, once SyncTeX names the page's blank places
+        by the chapter (self.blank, the line). Without kept the build has no record of the lines it read, as one made by
+        an older Limn: its answer comes from what SyncTeX names at points of the box, not from the box's words."""
         self.D = ps.APP.docs[0]
         (self.src / "chapter.tex").write_text(chapter, encoding="utf-8")
-        self.main.write_text(FORMULA_THEN_CHAPTER % (space, rows), encoding="utf-8")
+        # the comment makes the second build of one formula a new one, which has a page record of its own
+        self.main.write_text(FORMULA_THEN_CHAPTER % (space, rows) + f"% kept: {kept}\n", encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         pages = limn_build.cur_pages(self.D)
+        if not kept:
+            (pages / built_source.SOURCE_NAME).unlink()
         pdf = ps.APP.assembly.builds.pins.publication(self.D, pages.name, ps.APP.C.state).pdf
         corner = pick_source.synctex_edit(pdf, 1, 0.0, 0.0)
         assert corner is not None
@@ -625,26 +629,28 @@ class RealBuild(Base):
     def test_a_box_around_a_formula_stays_in_its_file_when_another_file_put_the_page_out(self):
         """Most points of a box from the formula to its number are in white space that SyncTeX names by an equation of the
         chapter, on the next page: the answer is the formula of main.tex, not that equation, however far the box
-        reaches into the space around it."""
+        reaches into the space around it, and whether or not the build kept the lines it read."""
         chapter = "\\begin{equation}\n  E = m c^2\n\\end{equation}\nThe chapter goes on.\n"
-        picked, words = self.chapter_after_a_formula(chapter, "6.5in")
-        above, below, number = (next(w for w in words if w.text == t) for t in ("AboveText", "BelowText", "(1)"))
-        ink = [w for w in words if above.bottom <= w.top and w.bottom <= below.top]
-        left, top, bottom = min(w.left for w in ink), min(w.top for w in ink), max(w.bottom for w in ink)
-        for start, pad in ((left, 0.0), (left, 3.0), (left + 30.0, 1.0)):
-            with self.subTest(start=start - left, pad=pad):
-                answer = picked(start, top - pad, number.right, bottom + pad)
-                self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.main), 6, 11), answer)
+        for kept in (True, False):
+            picked, words = self.chapter_after_a_formula(chapter, "6.5in", kept=kept)
+            above, below, number = (next(w for w in words if w.text == t) for t in ("AboveText", "BelowText", "(1)"))
+            ink = [w for w in words if above.bottom <= w.top and w.bottom <= below.top]
+            left, top, bottom = min(w.left for w in ink), min(w.top for w in ink), max(w.bottom for w in ink)
+            for start, pad in ((left, 0.0), (left, 3.0), (left + 30.0, 1.0)):
+                with self.subTest(start=start - left, pad=pad, kept=kept):
+                    answer = picked(start, top - pad, number.right, bottom + pad)
+                    self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.main), 6, 11), answer)
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_formula_whose_rows_begin_with_a_bare_letter_stays_in_its_file(self):
         """SyncTeX names the first letter of such a row by the blank before it, the chapter's line, and only the rest of
-        the row by the formula: the row is main.tex's all the same."""
+        the row by the formula: the row is main.tex's all the same, whether or not the build kept the lines it read."""
         chapter = "\\begin{equation}\n  E = m c^2\n\\end{equation}\nThe chapter goes on.\n"
-        for first, second in (("x &= y", "z &= w"), (r"\dot{Q} &= m c \Delta T", "W &= P t")):
-            with self.subTest(first):
+        starts = (("x &= y", "z &= w"), (r"\dot{Q} &= m c \Delta T", "W &= P t"))
+        for (first, second), kept in itertools.product(starts, (True, False)):
+            with self.subTest(first, kept=kept):
                 rows = f"    {first} \\\\\n    {second}"
-                picked, words = self.chapter_after_a_formula(chapter, "6.5in", rows)
+                picked, words = self.chapter_after_a_formula(chapter, "6.5in", rows, kept)
                 above, below, number = (
                     next(w for w in words if w.text == t) for t in ("AboveText", "BelowText", "(1)")
                 )
@@ -658,10 +664,11 @@ class RealBuild(Base):
     def test_a_box_on_the_display_that_put_the_page_out_stays_on_it(self):
         """The chapter opens with a display broken over the end of the page: SyncTeX names the page's blank places, and
         the words of the display too, by its last line. A box over its first rows and the last row of main.tex above
-        them is answered with the display, which most of its points are on."""
+        them is answered with the display, which most of its points are on, by a build that did not keep the lines it
+        read: only there do the points choose the file."""
         rows = " \\\\\n".join(f"  x_{{{n}}} &= y_{{{n}}} + z_{{{n}}}" for n in range(1, 31))
         chapter = f"\\allowdisplaybreaks\n\\begin{{align}}\n{rows}\n\\end{{align}}\n"
-        picked, words = self.chapter_after_a_formula(chapter, "4.5in")
+        picked, words = self.chapter_after_a_formula(chapter, "4.5in", kept=False)
         self.assertEqual(self.blank, 33)
         above, fourth = (next(w for w in words if w.text == t) for t in ("BelowText", "(4)"))
         answer = picked(above.left, above.top, fourth.right, fourth.bottom)

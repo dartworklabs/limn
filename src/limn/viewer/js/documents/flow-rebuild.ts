@@ -24,9 +24,9 @@ import { drawMeta } from './view-meta.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
-import { $, findAll, findElement } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findAll, findElement } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
-import { docInfo, withDocQuery } from './state.ts';
+import { docInfo, noPdfYet, withDocQuery } from './state.ts';
 import { drawDocTabs } from './view-tabs.ts';
 import { changesView, documentPins, documentWork, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
 import { topAnchor, restoreAnchor } from '../layout/flow.ts';
@@ -109,6 +109,8 @@ async function refreshDoc(meta?: Meta) {
     listed.n_pages = snapshot.pages.length;
     drawDocTabs();
   }
+  // A pin's number that has the focus is drawn at its new place only once the pins are read again (load, below).
+  const focusedBadge = badgeFocus();
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -121,7 +123,6 @@ async function refreshDoc(meta?: Meta) {
     pageSurface().releaseVector();
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
-      pageElement.dataset.ptw = String(page.pt_w);
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
       findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
     });
@@ -139,6 +140,7 @@ async function refreshDoc(meta?: Meta) {
   pageSurface().openVector();
   if (document.body.classList.contains('revision-open')) changesView().load();
   await documentPins().load();
+  if (visitDoc === DOC && seq === SWITCHSEQ) badgeRefocus(focusedBadge);
 }
 // On ok_errors|fail, the panel itself is opened right away: it is where a failed build is said (with the pull's line,
 // pullSuffix), and the status line's failure item (compact) and #build-err-chip (the desktop's chips, while the panel
@@ -175,14 +177,13 @@ function rebuildSources(doc: string | null): string[] {
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build: BuildStatus): string {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).

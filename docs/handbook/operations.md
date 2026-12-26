@@ -25,7 +25,7 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 - `pdftotext`
 - `rsync` (있으면 쓴다)
 
-LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX).
+LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX). HWP와 Word 문서를 그리는 도구도 같은 식으로 컨테이너에서 돈다. 원본 없는 PDF와 그림, Typst 문서에 드는 Poppler도 그렇다([build-sync.md](build-sync.md) §HWP·Word 문서).
 
 회귀 테스트는 처리기의 socketpair와 실제 loopback TCP·자식 프로세스를 함께 쓴다. 저장소 루트에서 다음처럼 실행한다. 검사별 도구 요구와 CI 범위는 [verification.md](verification.md)가 정한다.
 
@@ -51,13 +51,13 @@ uv run pytest -q -rs
 
 | 선택 | 현재 동작과 이유 |
 | --- | --- |
-| `--manuscript`, `--main`, `--doc` | 원고 루트를 지정한다. `--main`과 `--doc`을 생략하면 읽을 수 있는 최상위 `.tex` 파일마다 처음 20,000자에서 주석 밖의 `\documentclass`를 찾는다. `\%`로 이스케이프하지 않은 `%`부터 줄 끝까지는 주석이며, 후보가 하나일 때만 기동한다. 이 탐지는 TeX 명령을 실행하지 않으므로 같은 줄의 `\verb!%!` 또는 `\url{a%20b}` 뒤에 클래스 선언이 있으면 놓칠 수 있다. 이때는 `--main`으로 직접 지정한다. `--main`은 원고 폴더 바로 아래의 LaTeX 메인 파일이다. 하위 폴더의 메인이 심볼릭 링크를 푼 뒤에도 `.tex`이면 `--doc 'main=본문:.::paper/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 안내한다. `.sty`처럼 `--main`으로 빌드할 수 있는 다른 확장자는 파일이 있는 폴더를 `--manuscript`로 지정하고 파일 이름을 `--main`으로 준다. `.md`, 그림 지도(`.limnmap.json`), 텍스트 문서의 확장자(`.py`·`.txt` 등. LaTeX 메인일 수 있는 `.bib`·`.sty`·`.cls`·`.bst`는 받는다)를 주면 빌드하지 않고 `--doc <키>=<이름>:<경로>` 꼴을 알리며 기동을 거절한다. 메인(찾은 것도)이 심볼릭 링크를 푼 뒤 점으로 시작하는 이름 아래이면 `--doc` 경로처럼 기동을 거절한다. 메인 파일 이름 자체가 점으로 시작해도(`--main .py`, `--main .draft.tex`) 같다. 이전 판은 접미사가 없는 점 파일(`.py`)을 LaTeX 메인으로 받았으므로, 그런 메인으로 등록한 인스턴스는 이 판부터 `limn run` 에서 멈춘다. 파일 이름을 점으로 시작하지 않게 바꾸고(`git mv .py main.tex`) 그 이름으로 등록하면 된다([instances.md](instances.md) §점 파일 메인을 쓰던 설정). 찾을 때 점 파일(`.draft.tex`)은 후보가 아니다. 여러 문서와 Markdown·텍스트 문서는 `--doc`을 쓰며 `--main`과 함께 쓰지 않는다(§여러 문서 (`--doc`)) |
+| `--manuscript`, `--main`, `--doc` | 원고 루트를 지정한다. `--main`과 `--doc`을 생략하면 읽을 수 있는 최상위 `.tex` 파일마다 처음 20,000자에서 주석 밖의 `\documentclass`를 찾고, 그런 파일이 없으면 최상위 `.typ` 파일을 찾는다. `\%`로 이스케이프하지 않은 `%`부터 줄 끝까지는 주석이며, 후보가 하나일 때만 기동한다. 이 탐지는 TeX 명령을 실행하지 않으므로 같은 줄의 `\verb!%!` 또는 `\url{a%20b}` 뒤에 클래스 선언이 있으면 놓칠 수 있다. 이때는 `--main`으로 직접 지정한다. `--main`은 원고 폴더 바로 아래의 LaTeX 또는 Typst 메인 파일이다. 하위 폴더의 메인이 심볼릭 링크를 푼 뒤에도 `.tex`이면 `--doc 'main=본문:.::paper/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 안내한다. `.sty`처럼 `--main`으로 빌드할 수 있는 다른 확장자는 파일이 있는 폴더를 `--manuscript`로 지정하고 파일 이름을 `--main`으로 준다. `.typ`은 Typst 메인으로 받는다. HWP·Word(`.hwp`·`.hwpx`·`.docx`), `.pdf`, `.md`, 그림 지도(`.limnmap.json`), 텍스트 문서의 확장자(`.py`·`.txt` 등. LaTeX 메인일 수 있는 `.bib`·`.sty`·`.cls`·`.bst`는 받는다)를 주면 빌드하지 않고 `--doc <키>=<이름>:<경로>` 꼴을 알리며 기동을 거절한다. 옛 Word 형식(`.doc`)은 `.docx`로 저장하라고 알린다. 메인(찾은 것도)이 심볼릭 링크를 푼 뒤 점으로 시작하는 이름 아래이면 `--doc` 경로처럼 기동을 거절한다. 메인 파일 이름 자체가 점으로 시작해도(`--main .py`, `--main .draft.tex`) 같다. 이전 판은 접미사가 없는 점 파일(`.py`)을 LaTeX 메인으로 받았으므로, 그런 메인으로 등록한 인스턴스는 이 판부터 `limn run` 에서 멈춘다. 파일 이름을 점으로 시작하지 않게 바꾸고(`git mv .py main.tex`) 그 이름으로 등록하면 된다([instances.md](instances.md) §점 파일 메인을 쓰던 설정). 찾을 때 점 파일(`.draft.tex`)은 후보가 아니다. 여러 문서와 Markdown·텍스트 문서는 `--doc`을 쓰며 `--main`과 함께 쓰지 않는다(§여러 문서 (`--doc`)) |
 | `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 첫 빌드가 도는 사이 다른 서버가 그 포트를 먼저 열면 다음 빈 포트로 옮기고, 요약과 `pins.md` 에는 실제로 연 포트를 적는다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
 | `--max-connections N` | 양의 정수 N을 주면 리스너별 admitted 연결 수를 제한한다. 생략하면 기존 무제한 입장과 worker 시작 실패 처리를 유지한다. 잘못된 값은 argparse가 리스닝 전에 거부하며 기본 숫자나 별도 숫자 최대값은 없다(§선택형 연결 입장 상한) |
 | `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug에는 원고 경로의 해시가 들어간다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
 | `--tex` / `--tex-image` | `auto` / Limn의 이미지. LaTeX 도구를 호스트에서 돌릴지 Docker 컨테이너에서 돌릴지와 그 이미지를 정한다. `auto`는 `latexmk`가 PATH에 없을 때만 컨테이너를 쓴다. 상시 인스턴스는 `EXTRA_ARGS`로 준다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
-| `--build-timeout` | `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 도는 중에 서버가 Ctrl+C·`SIGTERM`·`SIGHUP`으로 끝나면 그 그룹도 함께 끝낸다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
-| `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
+| `--build-timeout` | 초로 세는 양의 정수다. `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 도는 중에 서버가 Ctrl+C·`SIGTERM`·`SIGHUP`으로 끝나면 그 그룹도 함께 끝낸다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
+| `--dpi` | 양의 정수이고 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다. 목록 항목 위의 선택은 목록이 여기 있어도 그 항목이 기본이다([domain.md](domain.md) §범위 사다리) |
 | `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 그 그림 문서는 지도가 아직 없어도 기동한다(문서 폴더는 있어야 한다). 출력을 커밋하지 않는 저장소의 새 클론이다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 면 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸을 때만), `--git-pull` 에서 명령이 밀렸을 때(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼을 때), 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
 | `--pair SOURCE=TRANSLATION` | 그 실행의 LaTeX 문서 둘을 번역 짝(원문 → 번역문)으로 선언한다(반복). 두 키가 `--doc` 문서에 있고, 서로 다르고, 둘 다 원고에서 빌드하는 LaTeX 문서이고, 한 문서는 짝 하나에만 들어야 한다. 어기면 그 값과 규칙을 대고 기동을 거절한다. 주지 않은 실행은 짝이 없고, `pins.md` 와 API 응답이 짝 기능이 생기기 전과 바이트까지 같다. 인스턴스 설정 키는 `PAIRS` 다([instances.md](instances.md) §번역 짝 (`PAIRS=`)). 연결 값은 상태 폴더의 `pairs.json` 에 있다(§상태 파일 배치). `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
@@ -126,12 +126,12 @@ uv run pytest -q -rs
 
 역할은 `people.json`에 사람마다 적는다. 역할별로 할 수 있는 일은 다음과 같다.
 
-- `viewer`: 읽기와 `/api/pick`·`/api/revision-build`만 한다.
-- `agent`: 확인(confirm)과 전체 지우기(`/api/clear`)를 빼고 전부 한다. 토큰으로 들어온 주체는 늘 이 역할이다.
-- `editor`: 전체 지우기를 빼고 전부 한다. 역할이 적히지 않은 사람의 기본값이다.
-- `owner`: 전부 한다.
+- `viewer`: 읽기와 `/api/pick`·`/api/revision-build`·`/api/update/check`만 한다.
+- `agent`: 확인(confirm), 소유자 전용 작업, 판정 핀 만들기·지우기·되살리기, 업데이트 확인을 빼고 전부 한다. 토큰으로 들어온 주체는 늘 이 역할이다.
+- `editor`: 소유자 전용 작업을 빼고 전부 한다. 역할이 적히지 않은 사람의 기본값이다.
+- `owner`: 전부 한다. 즉시 설치(`POST /api/update/apply`)만은 계정 운영자가 따로 지정한 소유자가 한다([api.md](api.md) §정식 버전 확인과 설치).
 
-소유자 전용 변경 HTTP 엔드포인트는 여섯이다. `POST /api/clear`(확인 본문 필요), 휴지통의 영구 삭제 `POST /api/pins/{id}/purge`, 그리고 멤버 관리 넷 — 전환 `POST /api/access/managed`(확인 본문 필요)와 `POST /api/members/add`·`/role`·`/remove`다. 그 가운데 멤버를 바꾸는 **셋**(`/api/members/add`·`/role`·`/remove`)은 관리 모드인 인스턴스에서만 받고, 아니면 `409 not_managed`다. **전환은 그 상태를 요구하지 않는다** — 관리 모드를 켜는 동작이라, 접근 관리의 네 쓰기 가운데 관리 모드가 아닌 인스턴스에서 받는 것은 이 하나다. 나머지 둘(`POST /api/clear`와 휴지통의 영구 삭제)은 접근 관리와 무관하게 어느 인스턴스에서나 돈다. 읽기 가운데 소유자만 보는 경로도 하나 생겼다 — `GET /api/access`(멤버 목록과 들일 수 있는 사람). 토큰과 그 밖의 설정은 그대로 CLI와 파일 수준이다(`limn token`). 화면은 `viewer`·`editor` 역할만 줄 수 있고 `owner`·`agent`는 `limn member`로만 만든다. 명령과 역할 표는 [instances.md](instances.md) §접근: 토큰과 멤버, HTTP 쪽 계약은 [api.md](api.md) §인증에 있다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6·D9.
+즉시 설치 말고 소유자 전용 변경 HTTP 엔드포인트는 여섯이다. `POST /api/clear`(확인 본문 필요), 휴지통의 영구 삭제 `POST /api/pins/{id}/purge`, 그리고 멤버 관리 넷 — 전환 `POST /api/access/managed`(확인 본문 필요)와 `POST /api/members/add`·`/role`·`/remove`다. 그 가운데 멤버를 바꾸는 **셋**(`/api/members/add`·`/role`·`/remove`)은 관리 모드인 인스턴스에서만 받고, 아니면 `409 not_managed`다. **전환은 그 상태를 요구하지 않는다** — 관리 모드를 켜는 동작이라, 접근 관리의 네 쓰기 가운데 관리 모드가 아닌 인스턴스에서 받는 것은 이 하나다. 나머지 둘(`POST /api/clear`와 휴지통의 영구 삭제)은 접근 관리와 무관하게 어느 인스턴스에서나 돈다. 읽기 가운데 소유자만 보는 경로는 `GET /api/access`(멤버 목록과 들일 수 있는 사람)와, 지정한 소유자만 보는 `GET /api/update/status` 둘이다. 토큰과 그 밖의 설정은 그대로 CLI와 파일 수준이다(`limn token`). 화면은 `viewer`·`editor` 역할만 줄 수 있고 `owner`·`agent`는 `limn member`로만 만든다. 명령과 역할 표는 [instances.md](instances.md) §접근: 토큰과 멤버, HTTP 쪽 계약은 [api.md](api.md) §인증에 있다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6·D9.
 
 **테일넷 후보 목록의 한도 세 값.** `GET /api/access`가 보여 줄 후보를 모을 때 서버는 이 기기의 `tailscaled`를 로컬 API로 한 번 읽는다([api.md](api.md) §테일넷 후보 목록). 그 읽기에 걸린 값은 셋이고, 각각 까닭이 있다.
 
@@ -171,6 +171,7 @@ uv run pytest -q -rs
 | 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 어느 쪽이든 `--manuscript` 안이어야 한다. 밖이면 기동에 실패한다. 핀이 가리킬 수 있는 파일은 원고 트리 안뿐이기 때문이다. 심볼릭 링크를 푼 경로가 `--manuscript` 아래에서 점으로 시작하는 이름(`.private/`·`.draft.tex` 등) 아래여도 기동에 실패하고, 오류가 그 이름을 알린다. `::` 의 빌드 루트도 같다. 그런 파일은 원고 트리가 아니어서(§보안 제약) Limn이 읽지 않으므로 문서가 될 수 없다 |
 | `x/main.tex` | LaTeX 문서. 빌드 루트(사본으로 복사하는 범위)는 `x/`, 빌드도 `x/`에서 돈다 |
 | `root::sub/main.tex` | LaTeX 문서. 빌드 루트는 `root/`, 메인은 `root/sub/main.tex`, 빌드는 `root/sub/`에서 돈다. 메인이 `../`로 빌드 루트 안의 다른 폴더를 읽을 때 쓴다. `::`는 한 번만 쓰고, 메인은 빌드 루트 안에 있어야 한다. 그림 지도에도 쓴다(아래 줄) |
+| `x/report.hwp`, `x/report.hwpx`, `x/paper.docx` | HWP·Word 문서. 핀은 문단 번호로 찍힌다. `::` 표기는 받지 않는다. 이 문서 하나만 열 때도 `--main`이 아니라 `--doc`을 쓴다([build-sync.md](build-sync.md) §HWP·Word 문서) |
 | `x/file.pdf` | 보기 전용. 재빌드가 없고, 파일이 바뀌면(3초마다 확인) 쪽을 다시 그린다. 핀은 쪽과 영역으로 찍는다 |
 | `x/figures.limnmap.json` | 그림 문서. 그림 저장소가 낸 PDF와 요소 지도를 가져온다. 재빌드가 없고, 두 파일이 바뀌고 서로 맞으면(3초마다 확인) 쪽을 다시 그린다. 핀은 그 그림을 그린 코드의 줄 핀이다(코드 줄이 없는 요소는 쪽·영역 핀). `--doc-build` 로 빌드 명령을 정한 그림 문서는 재빌드가 있다. 그 명령을 돌린 뒤 가져온다(§실행 인자) |
 | `x/notes.md` | Markdown 문서. 빌드가 없고, 뷰어가 원문을 그린다([viewer.md](viewer.md) §Markdown 화면). 원문을 고치면 몇 초 안에(가벼운 폴링) 다시 그린다. 핀은 쪽 없는 줄 핀이다([api.md](api.md) §Markdown 문서의 핀). 확장자는 `.md` 하나이고 대소문자를 가리지 않는다. `::` 표기는 받지 않는다. 원문은 1 MiB까지 그린다 |
@@ -181,7 +182,7 @@ uv run pytest -q -rs
 | `--doc` 없음 | `--manuscript`·`--main`의 문서 하나(키 `main`)를 띄운다. 상태 폴더는 아래 '상태 파일 배치' 절의 단일 문서 배치다 |
 | 기동 빌드 | 여러 문서면 문서마다 백그라운드로 빌드하고 서버는 바로 뜬다. 한 문서가 실패해도 기동은 계속되고, 그 탭이 오류 패널을 보여 준다. `--no-build`는 지금 등록한 원고의 쪽이 이미 있는 문서만 건너뛴다. `--doc` 없이 띄운 LaTeX 문서 하나는 빌드를 기다리고, 실패했을 때 보일 쪽이 없으면 기동을 거절한다. 쪽이 있는 문서라도 TeX 도구나 latexmkrc가 바뀐 LaTeX 문서와 서버가 꺼진 동안 고친 Typst 문서는 그 쪽을 보이면서 다시 빌드한다([build-sync.md](build-sync.md) §기동 때 지금 빌드 등록). 빌드 명령이 있는 그림 문서는 기동 때 명령을 돌린다. `--no-build` 면 쪽이 있고 마지막 빌드가 성공했고 명령이 지금 커밋으로 이미 돈 문서만 건너뛴다. Markdown·텍스트 문서는 빌드하지 않는다 |
 | 되돌리기 | `.md` 등록이 없는 판(0.4.47 이하)은 Markdown 문서가 있는 설정으로 시작하지 않는다. 그 판으로 되돌리기 전에 그 문서를 `--doc`(인스턴스는 `limn doc remove`)에서 뺀다. 상태 폴더의 핀은 그대로 읽히고 `pins.md` 의 `## 설정에 없는 문서` 소절로 간다([api.md](api.md) §Markdown 문서의 핀). 텍스트 문서 등록이 없는 판(0.4.50 이하)도 같다. 그 판으로 되돌리기 전에 텍스트 문서를 뺀다([api.md](api.md) §텍스트 문서의 핀) |
-| `--git-pull` | 저장소 단위로 한 번 돈다. 두 문서를 동시에 재빌드해도 fetch·merge는 한 번이고, 다른 쪽은 그 결과(`pull.shared: true`)를 쓴다 |
+| `--git-pull` | 저장소 단위로 한 번 돈다. 두 문서를 동시에 재빌드해도 fetch·merge가 겹치지 않는다. 재빌드 요청 뒤에 시작한 pull이 있으면 다시 당기지 않고 그 결과(`pull.shared: true`)를 쓴다 |
 
 ### 그림 문서와 다른 사본
 
@@ -225,6 +226,27 @@ Figma API 로는 코멘트를 해결 처리할 수 없다. 에이전트는 고�
 - 새 논문 추가·업데이트·제거 절차
 
 서버 쪽 `--doc`/`--main` 인자 자체의 계약(형식, 키 규칙, 경로 규칙)은 위 표가 정본이며 인스턴스 관리자를 써도 바뀌지 않는다.
+
+## 문단 고치기 (`limn para`)
+
+HWP와 Word 문서는 텍스트 편집기로 고칠 수 없다. `limn para`가 핀의 문단 번호로 원본을 읽고 고친다. 서버와 따로 도는 명령이고, `setup` 말고는 Docker가 필요 없다. 인자는 `limn para --help`가 정한다.
+
+```bash
+limn para show 보고서.hwp 41-43
+limn para set 보고서.hwp 41 --was '지금 글' --text '새 글'
+limn para insert 보고서.hwp --after 41 --text '새 문단'
+limn para delete 보고서.hwp 42 --was '지금 글'
+limn para setup
+```
+
+- **그 문단만 바꾼다.** 나머지 바이트는 그대로다. 문단 안에서도 바뀌지 않은 글자는 서식을 지킨다. 넣은 문단은 앞 문단의 모양을 따른다. 문단 끝의 각주·메모 표시, 링크, 필드, 위·아래 첨자의 모양은 따르지 않고 그 앞 글의 모양을 따른다. 앞 문단이 그런 글뿐이면 HWP와 HWPX에서는 문단 스타일의 글자 모양을 쓴다. 링크 바로 앞이나 뒤에 넣은 글은 링크에 들어가지 않는다. 주소나 영문 낱말이 그대로 이어지는 글(`https://a.b`에 붙인 `/c`)만 링크에 남는다.
+- **어긋나면 거절한다.** 문단이 `--was`와 다르거나, 파일이 읽기 전용이거나, 그사이 바뀌었거나, 한글을 뺀 워드 프로세서가 파일을 열어 둔 표시(`~$…`, `.~lock.…#`)가 있으면 고치지 않는다. 한글이 연 파일은 표시가 없어 알 수 없으므로 닫고 고친다.
+- **고친 뒤 다시 읽는다.** 그 문단 말고 다른 문단의 글이나 자리가 달라졌으면 원본을 바꾸지 않는다.
+- **앞 판을 남긴다.** `~/.cache/limn/para-backup/<경로 해시>/`에 문서마다 마지막 20개를 소유자만 읽게 두고, 고칠 때마다 경로를 찍는다. `XDG_CACHE_HOME`이 있으면 그 아래다.
+- **함께 쓰는 사람이 그대로 연다.** 새 파일이 옛 파일의 자리에 들어가며 그룹, 권한, 접근 목록(ACL)을 물려받는다. macOS에서는 Python이 접근 목록을 옮기지 못한다. 하드 링크로 만든 다른 이름은 옛 글을 그대로 갖는다. 고치기는 하고, 그 이름을 stderr에 한 줄로 알린다. 같은 폴더의 이름은 그대로 대고, 다른 폴더의 것은 수만 댄다. 심볼릭 링크로 연 파일은 링크가 가리키는 파일을 고친다.
+- **고치지 않는 것.** 표의 행과 열, 그림, 수식, 서식, 각주 번호, 계산된 필드의 글(상호 참조, 수식, 날짜 등), 변경 추적이 걸린 글, Word의 글상자, 문서 제목처럼 파일의 다른 곳에 있는 값을 보여 주는 Word 콘텐츠 컨트롤(`w:dataBinding`)의 글이다. 그 글을 바꿔도 Word는 묶인 값을 찍는다. 한글이나 Word로 고친다. 필드와 변경 추적의 바깥 글은 같은 문단이어도 고친다. HWP의 누름틀, 링크, 책갈피, 메모에 든 글은 저자가 쓴 글이라 고친다.
+
+종료 코드는 0이 성공, 1이 거절(아무것도 바뀌지 않음), 2가 잘못 쓴 명령이다. 실행 정본은 [`paragraph_edit/`](../../src/limn/paragraph_edit/para_command_service.py)다.
 
 ## 포트 충돌 회피 (강제)
 
@@ -422,7 +444,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── pages.cur                 # 지금 쪽 이미지 디렉토리 이름(포인터, 원자적 교체)
 ├── builds.json               # 빌드 이력(build id·원고 지문·seq·마지막 결과) — 위치 추정·build_seq 원천
 ├── builds.json.corrupt-*.bak  # 빌드 이력이 깨졌을 때 다음 쓰기 전 원본 보존(조건부, 권한 0600)
-├── pages-<build_id>/         # page-*.png + 짝이 맞는 PDF·synctex·aux 사본, latexmk 의 .fls, 빌드 방식 recipe.json, 빌드가 읽은 원고 줄 source.json(그림 문서는 지도 사본 figmap.json 과 지도가 가리키는 스크립트의 줄 source.json) (현재와 직전 1개만 유지, 붙잡힌 빌드는 PNG 를 지우고 slim.json 을 둔 채 남김)
+├── pages-<build_id>/         # page-*.png + 짝이 맞는 PDF·synctex·aux 사본, latexmk 의 .fls, 빌드 방식 recipe.json, 빌드가 읽은 원고 줄 source.json, 긴 LaTeX 문서는 synctex 를 쪽 묶음으로 나눈 synctex-pages/(그림 문서는 지도 사본 figmap.json 과 지도가 가리키는 스크립트의 줄 source.json) (현재와 직전 1개만 유지, 붙잡힌 빌드는 PNG 를 지우고 slim.json 을 둔 채 남김)
 ├── holds.json                # 빌드 붙잡기 — 빌드 이름별 끝 시각·설정 시각·요청자·붙잡은 쪽(holder)별 끝(빌드 8개·빌드당 몫 16개·7일, 끝난 몫은 읽고 쓸 때 버림, 원자적 교체)
 ├── pages/                    # 옛 배치 — pages.cur 가 없거나 유효한 쪽 폴더를 가리키지 않으면 이 경로를 쓴다
 ├── pins.jsonl                # 현재 핀 전체(매번 원자적으로 다시 씀)

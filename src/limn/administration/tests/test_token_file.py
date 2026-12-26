@@ -164,6 +164,17 @@ class SaveTokenFile(SandboxTest):
         self.assertEqual([t["hash"] for t in self.box.tokens()], [access.token_hash(token.strip())])
         self.assertFalse((self.box.cfg / "paper.token").exists())  # never next to the source copy
 
+    def test_the_printed_curl_line_reads_the_file_when_the_config_folder_has_a_space(self):
+        """The `$(cat …)` of the message, pasted into a shell, gives the saved token whatever the folder is called."""
+        folder = self.box.root / "my conf & co"
+        self.box.cfg.rename(folder)
+        env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder))
+        r = run_limn("token", "create", "paper", "--save", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command = r.stderr.split("Bearer $(", 1)[1].split(')" <base>', 1)[0]
+        read = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(read.stdout, (folder / "paper.token").read_text(encoding="utf-8"), command + read.stderr)
+
     def test_print_also_prints_the_saved_token(self):
         """--print is the only way --save shows the token, and it is the same one the file holds."""
         r = self.limn("token", "create", "paper", "--save", "--print")
@@ -823,11 +834,12 @@ entry()
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
 
     def test_start_stops_waiting_at_a_401(self):
-        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at once instead of waiting out LIMN_WAIT."""
+        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at the 401 instead of waiting out LIMN_WAIT, which asks the
+        server once for each of its seconds. The questions are counted: how long the command takes is the machine's load."""
         self.serve(loopback_agent=False)
-        t0 = time.monotonic()
         r = self.limn("start", "paper", "--no-serve")
-        self.assertLess(time.monotonic() - t0, 15)
+        asked = self.curl_log.read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(asked), int(self.box.env["LIMN_WAIT"]), asked)
         self.assertIn("answers 401", r.stderr)
         self.assertIn("limn token create paper --save", r.stderr)
         self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)

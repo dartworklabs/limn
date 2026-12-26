@@ -6,14 +6,33 @@ import { $, eventElement, findMaybe } from '../platform/dom.ts';
 import { readTextPage } from './flow.ts';
 import { viewportPoint } from './rules-geometry.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
-import { VECTOR_PDF } from './state-vector.ts';
-import { bindReferenceFrame, cardRoom, positionCard, positionReference } from './view-reference-frame.ts';
+import { VECTOR_PDF, releasePageData } from './state-vector.ts';
+import { mentionAt, printedElsewhere, type PrintedTarget } from './flow-printed-references.ts';
+import { destinationKind } from './rules-destination.ts';
+import type { Area } from './rules-page-ink.ts';
+import { drawCard } from './view-reference-card.ts';
+import {
+  cutPicture,
+  drawObjectCard,
+  findObject,
+  markObject,
+  type MeantObject,
+  type PageDrawer,
+  type PagePart,
+} from './view-reference-object.ts';
+import { bindReferenceFrame, cardHead, positionReference, referenceButton } from './view-reference-frame.ts';
 
-type Reference = { source: HTMLButtonElement; doc: PdfDocument; destination: string | PdfDestination };
+/** A link and where it leads: a destination the PDF gives, or a target read from the pages' text. */
+type Reference = {
+  source: HTMLButtonElement;
+  doc: PdfDocument;
+  destination: string | PdfDestination | null;
+  target: PrintedTarget | null;
+};
 interface Preview {
   link: Reference;
   fixed: boolean;
-  /** Show the whole page even for a citation: the reader asked for the entry's surroundings. */
+  /** Show the whole page even where a card would do: the reader asked for the surroundings. */
   whole: boolean;
   panel: HTMLElement;
   task?: PdfRenderTask;
@@ -22,18 +41,21 @@ let preview: Preview | null = null;
 let dwell = 0,
   leave = 0;
 
+/** Close the open preview and tell whether there was one. Its link takes the focus when restore asks for it, and when the
+ * preview held the focus: the focus would go with it to the document's start. */
 function dismissReference(restore = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   const old = preview;
   preview = null;
   if (!old) return false;
+  const held = old.panel.contains(document.activeElement);
   old.link.source.setAttribute('aria-expanded', 'false');
   old.task?.cancel();
   old.panel.remove();
   const canvas = old.panel.querySelector('canvas');
   if (canvas) canvas.width = canvas.height = 0;
-  if (restore) old.link.source.focus({ preventScroll: true });
+  if (restore || held) old.link.source.focus({ preventScroll: true });
   return true;
 }
 
@@ -62,65 +84,30 @@ function placeReferenceBox(element: HTMLElement, view: PdfViewport, [x, y, endX,
   return true;
 }
 
-// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
-function internalReference(data: unknown): data is { rect: number[]; dest: string | PdfDestination } {
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !('subtype' in data) ||
-    data.subtype !== 'Link' ||
-    'url' in data ||
-    'unsafeUrl' in data ||
-    'action' in data ||
-    !('dest' in data) ||
-    !('rect' in data) ||
-    !Array.isArray(data.rect) ||
-    data.rect.length !== 4 ||
-    !data.rect.every(Number.isFinite)
-  )
-    return false;
-  const destination = data.dest;
-  if (typeof destination === 'string') return destination.length > 0;
-  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
-  const parts: unknown[] = destination;
-  const [ref, kind, ...args] = parts;
-  return (
-    (Number.isInteger(ref) ||
-      (!!ref &&
-        typeof ref === 'object' &&
-        'num' in ref &&
-        'gen' in ref &&
-        Number.isInteger(ref.num) &&
-        Number.isInteger(ref.gen))) &&
-    !!kind &&
-    typeof kind === 'object' &&
-    'name' in kind &&
-    typeof kind.name === 'string' &&
-    args.every((value) => value === null || Number.isFinite(value))
-  );
+/** The title bar of a preview's card. [쪽 보기] opens the whole page in its place. */
+function cardTitle({ link }: Preview, caption: string) {
+  const showPage = () => {
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
+    showReference(link, true, true);
+  };
+  return cardHead(caption, showPage, () => dismissReference(true));
 }
 
-function referenceButton(label: string, icon: string, action: () => void) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn-ghost btn-icon';
-  button.setAttribute('aria-label', label);
-  setHtml(button, html`${lucideIcon(icon)}`);
-  button.addEventListener('click', action);
-  return button;
+/** Keep a preview that the reader has taken in hand: the pointer's leaving closes it no more. */
+function holdReference(current: Preview) {
+  current.fixed = true;
 }
 
-const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
-  CARD_PAD = 12, // px round the entry
-  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
-/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
- * the link. Hovering a number then leaves the paragraph being read in view. */
+const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
+ * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
 function drawCitationCard(
   current: Preview,
   view: PdfViewport,
   boxes: readonly LineBox[],
-  paper: HTMLElement,
+  part: PagePart,
   caption: string,
+  draw: PageDrawer,
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
@@ -134,71 +121,80 @@ function drawCitationCard(
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
     );
-  const most = Math.min(CARD_WIDTH, cardRoom()) - 2 * CARD_PAD - 2;
-  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
-    pageHeight = (pageWidth * view.height) / view.width;
-  const crop = document.createElement('div');
-  crop.className = 'ref-crop';
-  crop.tabIndex = 0;
-  crop.setAttribute('role', 'region');
-  crop.setAttribute('aria-label', caption);
-  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
-  Object.assign(paper.style, {
-    width: pageWidth + 'px',
-    marginLeft: -left * pageWidth + 'px',
-    marginTop: -top * pageHeight + 'px',
-  });
-  crop.append(paper);
-  const head = document.createElement('div'),
-    label = document.createElement('span');
-  head.className = 'ref-head';
-  label.textContent = caption;
-  const whole = document.createElement('button');
-  whole.type = 'button';
-  whole.className = 'btn-ghost btn-sm';
-  whole.textContent = translate('쪽 보기');
-  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
-  whole.addEventListener('click', () => {
-    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
-    showReference(link, true, true);
-  });
-  head.append(
-    label,
-    whole,
-    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
-  );
-  panel.classList.add('ref-card');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(head, crop);
-  document.body.append(panel);
-  positionCard(panel, link.source);
-  focusReference(current);
+  const area = {
+    left: left * view.width,
+    top: top * view.height,
+    right: right * view.width,
+    bottom: bottom * view.height,
+  };
+  if (!(area.right > area.left && area.bottom > area.top)) return false;
+  const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
+  if (!picture) return false;
+  const opening = { widest: CITATION_WIDTH, whole: true, held: () => holdReference(current) };
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, opening);
+  return true;
 }
 
-/** Draw the single destination page and its optional citation highlights before showing the current preview. */
+/** The page a link leads to and the point there in PDF units, or null for a destination that names none. `row` is the
+ * page's row that names the object, where the whole document tells it. LaTeX can give two objects one destination, an
+ * appendix's equation (A.1) that of equation (1): the words under the link then name the page. */
+async function referencePlace({ doc, destination, target }: Reference, meant: MeantObject | null) {
+  const printed = ({ page, row }: PrintedTarget) => ({ number: page, x: null, y: null, exact: false, row });
+  if (target) return printed(target);
+  const found = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
+  if (!found || found[0] == null) return null;
+  const index = typeof found[0] === 'number' ? found[0] : await doc.getPageIndex(found[0]);
+  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null;
+  const elsewhere = meant?.labels ? printedElsewhere(doc, meant.kind, meant.labels, index + 1) : null;
+  if (elsewhere) return printed(elsewhere);
+  const kind = found[1]?.name;
+  const x = kind === 'XYZ' ? found[2] : null,
+    y = kind === 'FitH' || kind === 'FitBH' ? found[2] : kind === 'FitR' ? found[5] : found[3];
+  const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ', row: null };
+}
+
+/** The figure, table or equation a link means: by its target, by its destination's name or by the words printed under
+ * it. Null for any other link. */
+async function meantObject({ source, doc, destination, target }: Reference): Promise<MeantObject | null> {
+  if (target) return { kind: target.kind, labels: [target.label] };
+  const host = source.closest('.pg');
+  if (!(host instanceof HTMLElement)) return null;
+  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const page = host.getBoundingClientRect(),
+    box = source.getBoundingClientRect();
+  const mention = await mentionAt(
+    doc,
+    Number(host.dataset.page),
+    (box.left + box.width / 2 - page.left) / page.width,
+    (box.top + box.height / 2 - page.top) / page.height,
+  );
+  if (!kind) return mention;
+  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+}
+
+/** Draw the page a link leads to, and show the cited entry or the object there, or the page itself. */
 async function drawReference(current: Preview) {
   const {
+    link,
     link: { source, doc, destination },
     panel,
   } = current;
-  const target = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
-  if (!target || target[0] == null || preview !== current) return;
-  const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
-  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
-  const page = await doc.getPage(index + 1);
+  const meant = await meantObject(link).catch(() => null);
+  const place = await referencePlace(link, meant);
+  if (!place || preview !== current) return;
+  const page = await doc.getPage(place.number);
   if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(panel, source)) return;
   const view = page.getViewport({ scale: 1 });
-  const kind = target[1]?.name;
-  const x = target[2],
-    y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
-  const [atX, atY] = viewportPoint(
-    view,
-    typeof x === 'number' && kind === 'XYZ' ? x : 0,
-    typeof y === 'number' ? y : 0,
-  );
-  const top = Number.isFinite(y) && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0;
-  const title = translateTemplate('{page}쪽', { page: index + 1 });
+  const { x, y } = place;
+  const [atX, atY] = viewportPoint(view, x ?? 0, y ?? 0);
+  // Where the page opens, in page fractions; `lead` is the share of the window left over it.
+  let start: { left: number; top: number; lead: number | null } = {
+    left: atX,
+    top: y !== null && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0,
+    lead: null,
+  };
+  const title = translateTemplate('{page}쪽', { page: place.number });
   const head = document.createElement('div'),
     body = document.createElement('div'),
     paper = document.createElement('div'),
@@ -215,15 +211,16 @@ async function drawReference(current: Preview) {
   let zoomed = false;
   /** Keep the first visible row and column on resize, or return to the destination when zooming. */
   function fit(apply?: () => void) {
-    const row = apply ? body.scrollTop / canvas.offsetHeight : top;
-    const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
+    const row = apply ? body.scrollTop / canvas.offsetHeight : start.top;
+    const column = apply ? body.scrollLeft / canvas.offsetWidth : start.left;
     apply?.();
     // A very wide preview can otherwise show just the title of a plot. Keep roughly half a
     // portrait page in view on first open. Manual width fitting and zoom remain available.
     const inset = Math.min(16, body.clientHeight / 8);
     const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
     paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
-    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
+    const lead = start.lead === null ? inset : start.lead * body.clientHeight;
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : lead);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
@@ -252,16 +249,63 @@ async function drawReference(current: Preview) {
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
-  await current.task.promise;
+  try {
+    await current.task.promise;
+  } finally {
+    releasePageData(page); // drawn once: the preview zooms its canvas
+  }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const part = { canvas, left: 0, top: 0, density: canvas.width / view.width };
+  /** Draw an area of the page again for a card the reader has made larger. */
+  async function drawAgain({ left, top, right, bottom }: Area, density: number) {
+    const sharper = document.createElement('canvas');
+    sharper.width = Math.max(1, Math.round((right - left) * density));
+    sharper.height = Math.max(1, Math.round((bottom - top) * density));
+    const canvasContext = sharper.getContext('2d');
+    if (!canvasContext || preview !== current || doc !== VECTOR_PDF.doc) return null;
+    current.task?.cancel();
+    const task = page.render({
+      canvasContext,
+      viewport: page.getViewport({ scale: density, offsetX: -left * density, offsetY: -top * density }),
+      transform: [1, 0, 0, 1, 0, 0],
+    });
+    current.task = task;
+    try {
+      await task.promise;
+    } finally {
+      if (current.task === task) current.task = undefined;
+      releasePageData(page);
+    }
+    return preview === current ? { canvas: sharper, left, top, density } : null;
+  }
   const name = typeof destination === 'string' ? destination : undefined;
   const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
-  const point = kind === 'XYZ' && typeof x === 'number' && typeof y === 'number' && onPage ? { x, y } : null;
+  const point = destination && place.exact && x !== null && y !== null && onPage ? { x, y } : null;
   // Use the selection limits on just this page. Missing or oversized text leaves a plain preview.
-  const text = point && mayCite(name) ? await readTextPage(doc, index + 1, true).catch(() => null) : null;
+  const text = meant || (point && mayCite(name)) ? await readTextPage(doc, place.number, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
-  const citation = point && text ? citationLines(text.lines, point, name) : null;
+  const spot = y === null ? null : { x: x === null ? null : atX * view.width, y: atY * view.height };
+  const object = meant && text ? findObject(text, canvas, meant, spot, place.row) : null;
+  if (object) {
+    const caption = object.name + ' · ' + title;
+    label.textContent = caption;
+    panel.setAttribute('aria-label', caption);
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', caption);
+    if (
+      !current.whole &&
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain, () =>
+        holdReference(current),
+      )
+    ) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
+      return;
+    }
+    start = markObject(paper, object, view.width, view.height);
+  }
+  const citation = !object && point && text ? citationLines(text.lines, point, name) : null;
   if (citation) {
     for (const { x0, x1, y: baseline, size } of citation.boxes) {
       const mark = document.createElement('div');
@@ -278,8 +322,9 @@ async function drawReference(current: Preview) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
-    if (!current.whole) {
-      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+    if (!current.whole && drawCitationCard(current, view, citation.boxes, part, label.textContent, drawAgain)) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
       return;
     }
   }
@@ -322,7 +367,7 @@ function showReference(link: Reference, fixed: boolean, whole = false) {
   panel.addEventListener('pointerenter', () => clearTimeout(leave));
   panel.addEventListener('pointerleave', leaveReference);
   panel.addEventListener('pointerdown', () => {
-    if (preview) preview.fixed = true;
+    if (preview) holdReference(preview);
   });
   const current = { link, panel, fixed, whole };
   preview = current;
@@ -334,48 +379,6 @@ function showReference(link: Reference, fixed: boolean, whole = false) {
     });
 }
 
-/** Create an interactive hit target only for a visible, internal link on this page. */
-function addReference(host: HTMLElement, doc: PdfDocument, view: PdfViewport, data: unknown) {
-  if (!internalReference(data)) return;
-  const source = document.createElement('button'),
-    link = { source, doc, destination: data.dest };
-  if (!placeReferenceBox(source, view, data.rect)) return;
-  source.type = 'button';
-  source.className = 'pdf-ref';
-  source.setAttribute('aria-label', translate('참조 미리보기'));
-  source.setAttribute('aria-expanded', 'false');
-  source.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
-    clearTimeout(dwell);
-    dwell = window.setTimeout(() => showReference(link, false), 180);
-  });
-  source.addEventListener('pointerleave', leaveReference);
-  source.addEventListener('click', () => showReference(link, true));
-  host.append(source);
-}
-
-const layers = new WeakMap<HTMLElement, HTMLElement>();
-async function readReferences(host: HTMLElement, doc: PdfDocument, page: PdfPage, view: PdfViewport) {
-  if (layers.has(host)) return;
-  const layer = document.createElement('div');
-  layer.className = 'ref-layer';
-  layers.set(host, layer);
-  host.append(layer);
-  try {
-    const items = await page.getAnnotations();
-    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
-    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
-  } catch {
-    layer.remove();
-  }
-}
-function releaseReferences(host: HTMLElement) {
-  const layer = layers.get(host);
-  if (!layer) return;
-  if (preview && layer.contains(preview.link.source)) dismissReference();
-  layer.remove();
-  layers.delete(host);
-}
 function watchReferences() {
   window.addEventListener(
     'pointerdown',
@@ -389,4 +392,24 @@ function watchReferences() {
   $('#left').addEventListener('scroll', () => dismissReference(), { passive: true });
   window.addEventListener('resize', () => dismissReference());
 }
-export { readReferences, releaseReferences, dismissReference, watchReferences };
+/** Close the preview a page's link opened, when the page's links are taken down. */
+function dismissReferenceOf(layer: HTMLElement) {
+  if (preview && layer.contains(preview.link.source)) dismissReference();
+}
+/** Open the preview once the mouse has rested on a link, unless one is held open. */
+function dwellOnReference(link: Reference) {
+  if (preview?.fixed) return;
+  clearTimeout(dwell);
+  dwell = window.setTimeout(() => showReference(link, false), 180);
+}
+
+export {
+  dismissReference,
+  dismissReferenceOf,
+  dwellOnReference,
+  leaveReference,
+  placeReferenceBox,
+  showReference,
+  watchReferences,
+};
+export type { Reference };

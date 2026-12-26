@@ -215,10 +215,10 @@ class MixedLimits(TextBase):
 class LineEnds(TextBase):
     """Line ends the server splits on that are not LF or CRLF are counted above the lines."""
 
-    TEXT = b"a = 1\r\nb = 2\x0cc = 3\xe2\x80\xa8d = 4\x0ce = 5\n"
+    TEXT = b"a = 1\r\nb = 2\rc = 3\rd = 4\re = 5\n"
 
     def test_the_notice_names_each_with_its_count_and_crlf_is_none_of_them(self):
-        """Two form feeds and a U+2028 (CRLF not counted): the notice names them; five lines carry the server's numbers."""
+        """Three lone CRs (CRLF not counted): the notice names them; five lines carry the server's numbers."""
         page = self.open_tx()
         got = page.evaluate(
             "(()=>{const n=document.querySelector('#md .tx-note[data-note=ends]');"
@@ -226,10 +226,24 @@ class LineEnds(TextBase):
         )
         self.assertEqual(
             got["note"],
-            "줄 끝 3곳이 LF가 아닙니다(U+000C 2, U+2028 1). Limn은 거기서 줄을 나누므로, 줄 번호가 LF만 세는 편집기·git과 "
+            "줄 끝 3곳이 LF가 아닙니다(U+000D 3). Limn은 거기서 줄을 나누므로, 줄 번호가 LF만 세는 편집기·git과 "
             "다를 수 있고 복사하면 LF로 바뀝니다",
         )
         self.assertEqual(got["lines"], ["a = 1\n", "b = 2\n", "c = 3\n", "d = 4\n", "e = 5\n"])
+
+    def test_a_form_feed_and_a_line_separator_stay_in_their_line(self):
+        """A form feed and U+2028 end no line, as for an editor and git: one line on screen holds them, each in a box
+        that names it, and the notice of line ends is not there."""
+        self.write("a = 1\x0cb = 2\u2028c = 3\nd = 4\n".encode())
+        page = self.open_tx()
+        got = page.evaluate(
+            "({note:!!document.querySelector('#md .tx-note[data-note=ends]'),"
+            "lines:[...document.querySelectorAll('#md .ln')].map(e=>[e.dataset.line,e.textContent]),"
+            "boxes:[...document.querySelectorAll('#md .ln .cc')].map(e=>e.dataset.cc)})"
+        )
+        self.assertFalse(got["note"])
+        self.assertEqual(got["lines"], [["1", "a = 1\x0cb = 2\u2028c = 3\n"], ["2", "d = 4\n"]])
+        self.assertEqual(got["boxes"], ["\u240c", "U+2028"])
 
     def test_a_document_of_lf_and_crlf_has_no_such_notice(self):
         """LF and CRLF only: no notice."""

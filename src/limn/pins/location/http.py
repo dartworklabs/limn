@@ -47,8 +47,9 @@ def pick(app: LocationApp, doc: Doc, body: Mapping[str, Any]) -> Body:
 
 def snippet(app: LocationApp, doc: Doc, query: Query) -> Body:
     """GET /api/snippet after the common request guards; a document with an element map gets the raw rung as its
-    ladder, ?text=1 adds the range's exact lines, ?levels=1 the range ladder, and ?boxes=1 beside it makes every rung
-    carry where its own lines print, the answer naming the build they were measured against (`boxes_build`,
+    ladder, and so does a range of a built document's .bib, whose paragraphs are no paragraphs of print; ?text=1 adds
+    the range's exact lines, ?levels=1 the range ladder, and ?boxes=1 beside it makes every rung carry where its own
+    lines print, the answer naming the build they were measured against (`boxes_build`,
     range.snippet_api and service.PinLocationService.snippet).
 
     A mark is asked for, never implied, because it is not free: the forward pass runs one `synctex view` process per
@@ -70,7 +71,9 @@ def snippet(app: LocationApp, doc: Doc, query: Query) -> Body:
     facts = app.document_facts(doc)
     rng = accepted(pick_input.parse_snippet(query, facts))
     levels = parse_flag(query, "levels")
-    source_ladder = not doc.has_element_map  # the ladder - and so the marks - come from the document's own text
+    # The ladder - and so the marks - come from the document's own text. A build prints no line of its .bib.
+    printed = not (doc.builds_from_source and rng.file.suffix.lower() == ".bib")
+    source_ladder = printed and not doc.has_element_map
     asked = levels and source_ladder and parse_flag(query, "boxes")
     marks = _page_on_screen(facts) if asked else None
     return app.location_service.snippet(doc, rng, levels, source_ladder, parse_flag(query, "text"), marks)

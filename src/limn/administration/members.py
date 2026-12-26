@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from limn.administration import member_state
-from limn.administration.targets import CliError, cli_audit, missing_note, split_target
+from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
 
 
 def cmd_member(argv: Sequence[str]) -> int:
@@ -11,7 +11,7 @@ def cmd_member(argv: Sequence[str]) -> int:
 
     Edit <state>/people.json through member_state in limn.security.people_store's format with
     cli_audit. A running server applies the change from its next request. A missing
-    member or unknown subcommand raises CliError; invalid input, duplicate members,
+    member raises CliError; an unknown subcommand gives 2; invalid input, duplicate members,
     and an unreadable file raise ValueError. main() prints both.
     """
     sub = argv[0] if argv else ""
@@ -75,4 +75,4 @@ def cmd_member(argv: Sequence[str]) -> int:
             )
         print("%s is now %s — %s" % (changed["login"], changed["role"], note))
         return 0
-    raise CliError("limn member add|list|remove|role <instance> ... (unknown subcommand: '%s')" % sub)
+    return unknown_command("member", sub, "add, list, remove or role")

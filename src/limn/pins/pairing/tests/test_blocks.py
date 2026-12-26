@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import replace
 
-from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, blocks_of, overlapping
+from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, BlockLines, blocks_of, overlapping
 from limn.pins.pairing.model import (
     Block,
     BodyRange,
@@ -19,6 +19,8 @@ from limn.pins.pairing.model import (
     SourceLine,
     Span,
 )
+
+from helpers_cpu import cpu_budget
 
 FILE = FileRel("paper.tex")
 LEVELS = {"section": 2, "subsection": 3}
@@ -238,9 +240,9 @@ def test_display_math_after_text_without_a_blank_line_is_its_own_block():
     body = BodyRange(LineNo(124), LineNo(len(lines)))
     blocks = blocks_of(FILE, lines, facts, spans, body, frozenset())
     assert shape(blocks) == [("para", 124, 124), ("env", 125, 128), ("para", 129, 129)]
-    assert overlapping(blocks, Span(FILE, LineNo(124), LineNo(129))) == (0, 1, 2)
-    assert overlapping(blocks, Span(FILE, LineNo(126), LineNo(126))) == (1,)
-    assert overlapping(blocks, Span(FileRel("other.tex"), LineNo(124), LineNo(129))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(124), LineNo(129))) == (0, 1, 2)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(126), LineNo(126))) == (1,)
+    assert overlapping(BlockLines(blocks), Span(FileRel("other.tex"), LineNo(124), LineNo(129))) == ()
 
 
 def test_a_float_block_is_marked_floating():
@@ -302,8 +304,8 @@ def test_the_blocks_of_a_range_are_the_ones_with_a_text_line_in_it():
         text = {n for n, line in enumerate(lines, 1) if line and not line.startswith("%")}
         expected = [i for i, b in enumerate(blocks) if text & {*range(lo, hi + 1)} & {*range(b.lo, b.hi + 1)}]
         other = tuple(replace(b, file=FileRel("other.tex")) for b in blocks)
-        assert list(overlapping(blocks, Span(FILE, LineNo(lo), LineNo(hi)))) == expected
-        assert overlapping(other + blocks, Span(FILE, LineNo(lo), LineNo(hi))) == tuple(
+        assert list(overlapping(BlockLines(blocks), Span(FILE, LineNo(lo), LineNo(hi)))) == expected
+        assert overlapping(BlockLines(other + blocks), Span(FILE, LineNo(lo), LineNo(hi))) == tuple(
             i + len(other) for i in expected
         )
 
@@ -313,9 +315,21 @@ def test_many_ranges_in_a_long_document_are_looked_up_in_time():
     each of them."""
     blocks = split("text\n\n" * 20_000)
     started = time.process_time()  # a busy machine lengthens the wait, not the work
-    found = [overlapping(blocks, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
-    assert time.process_time() - started < 1.5
+    by_line = BlockLines(blocks)
+    found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
+    assert time.process_time() - started < cpu_budget(0.9)
     assert found[1] == (67, 68)
+
+
+def test_a_file_whose_blocks_another_file_splits_is_looked_up_on_both_sides():
+    """An input in the middle of a file puts its blocks between the file's own: a range that spans the input line finds
+    the blocks before and after it, by their place in reading order, and none of the input's."""
+    own = split("before\n\n\n\nafter\n\nlast")
+    read = tuple(replace(b, file=FileRel("input.tex")) for b in split("one\n\ntwo"))
+    by_line = BlockLines(own[:1] + read + own[1:])
+    assert overlapping(by_line, Span(FILE, LineNo(1), LineNo(5))) == (0, 3)
+    assert overlapping(by_line, Span(FILE, LineNo(6), LineNo(9))) == (4,)
+    assert overlapping(by_line, Span(FileRel("input.tex"), LineNo(2), LineNo(5))) == (2,)
 
 
 def test_a_range_over_only_blank_or_comment_lines_overlaps_no_block():
@@ -323,7 +337,7 @@ def test_a_range_over_only_blank_or_comment_lines_overlaps_no_block():
     a paragraph keeps whole, or a blank or comment line inside an environment."""
     blocks = split("가\n% note\n나\n\n\\begin{equation}\na\n\n% c\n\\end{equation}")
     assert shape(blocks) == [("para", 1, 3), ("env", 5, 9)]
-    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(2))) == ()
-    assert overlapping(blocks, Span(FILE, LineNo(7), LineNo(8))) == ()
-    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(3))) == (0,)
-    assert overlapping(blocks, Span(FILE, LineNo(6), LineNo(6))) == (1,)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(2), LineNo(2))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(7), LineNo(8))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(2), LineNo(3))) == (0,)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(6), LineNo(6))) == (1,)

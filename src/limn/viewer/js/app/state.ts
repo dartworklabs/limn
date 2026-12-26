@@ -1,4 +1,5 @@
 import { REQUEST_KIND, DOC_KIND, LAYOUT_MODE, LAYOUT_BAND } from './rules-tables.ts';
+import { tableEntry } from '../platform/tables.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
 ('use strict');
 const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
@@ -29,10 +30,54 @@ const BAND_MODE = Object.freeze({
 function isFigureKind(kind: string | undefined) {
   return kind === DOC_KIND.FIGURE;
 }
-// Whether a document of this `kind` is rebuilt from its source: a LaTeX or Typst manuscript. A view-only PDF and a figure redraw
+// Whether a document of this `kind` is rebuilt from its source: a LaTeX, Typst, HWP or Word manuscript. A view-only PDF and a figure redraw
 // when their files change, so they have no rebuild and word a finished build as a redraw.
 function buildsFromSource(kind: string) {
-  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST;
+  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST || numbersParagraphs(kind);
+}
+// Whether the line numbers of a document of this `kind` are paragraph numbers (the server's numbers_paragraphs,
+// limn.runtime.documents.Doc.numbers_paragraphs): a HWP and a Word one.
+function numbersParagraphs(kind: string | undefined) {
+  return kind === DOC_KIND.HWP || kind === DOC_KIND.WORD;
+}
+// Whether a document of this `kind` has the changes view (the server's shows_revisions): every kind but Typst.
+// latexdiff compares LaTeX only; a figure, a browser-drawn document and one read by its paragraphs compare in their own
+// ways.
+function hasChangesView(kind: string | undefined) {
+  return kind !== DOC_KIND.TYPST;
+}
+// What the words about lines say in a document whose numbers are paragraph numbers.
+const PARAGRAPH_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  '{n}줄': '{n}문단',
+  줄: '문단',
+  '드래그한 줄': '드래그한 문단',
+  '드래그한 줄 {range}': '드래그한 문단 {range}',
+  '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
+  '넓히기 전에 드래그 영역이 직접 가리킨 줄만 잡습니다': '넓히기 전에 드래그 영역이 직접 가리킨 문단만 잡습니다',
+  '흐린 줄을 누르면 그 줄까지 넓어집니다': '흐린 문단을 누르면 그 문단까지 넓어집니다',
+  '흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다':
+    '흐린 문단을 누르면 그 문단까지 넓어지고, −를 누르면 그 문단이 빠집니다',
+  '이 줄 빼기 (L{n})': '이 문단 빼기 (L{n})',
+  '제안 수정은 80줄까지': '제안 수정은 80문단까지',
+  '소스 변경 내용을 읽는 중입니다.': '변경 내용을 읽는 중입니다.',
+  '소스 변경 내용을 읽지 못했습니다.': '변경 내용을 읽지 못했습니다.',
+  '소스 변경 내용을 읽지 못했습니다: {error}': '변경 내용을 읽지 못했습니다: {error}',
+  '변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.':
+    '변경 내용이 커서 앞부분만 표시했습니다.',
+  '이 줄을 바꾼 가장 최근 커밋': '이 문단을 바꾼 가장 최근 커밋',
+  '에이전트가 기록한 줄': '에이전트가 기록한 문단',
+  '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다':
+    '이 커밋의 변경에서 핀이 가리키는 문단을 찾지 못했습니다 — 가장 가까운 문단을 보입니다',
+  '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다':
+    '핀이 가리키는 문단은 바뀌지 않았고 바로 곁(±5문단)이 바뀌었습니다 — 가장 가까운 문단을 보입니다',
+  '강조한 줄이 핀 범위입니다': '테두리를 두른 문단이 핀이 가리키는 문단입니다',
+  '제안 수정은 80줄까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다':
+    '제안 수정은 80문단까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다',
+});
+// The UI words `text` (a key of the English table) as a document of this `kind`, or the one on screen, says them: about
+// paragraphs instead of lines when its numbers are paragraph numbers.
+function paragraphWords(text: string, kind = META?.kind) {
+  return (numbersParagraphs(kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -681,6 +726,9 @@ export {
   VIEW_BY,
   ZOOMED,
   buildsFromSource,
+  hasChangesView,
+  numbersParagraphs,
+  paragraphWords,
   captureVisit,
   currentVisit,
   imeHeldIn,

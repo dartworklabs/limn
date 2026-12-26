@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard, TypeVar
 
-from limn.builds import built_source, source_parse, typst_parse
+from limn.builds import source_parse, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
@@ -54,7 +54,16 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, in_state_folder, state_in_source
+from limn.platform.files import (
+    PATH_MAX_CHARS,
+    atomic_write,
+    dot_named,
+    in_state_folder,
+    read_below,
+    resolve_below,
+    state_in_source,
+)
+from limn.platform.lock_files import is_lock_file
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
 
@@ -67,7 +76,10 @@ BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 20
 
 SRC_TEX_EXTS = (".tex", ".bib", ".sty", ".cls", ".bst")
 SRC_FIG_EXTS = (".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg")
-TYPST_EXTS = (".typ", ".bib", ".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".webp", ".gif") + SRC_FIG_EXTS
+TYPST_DATA_EXTS = (".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".cbor")
+TYPST_STYLE_EXTS = (".csl", ".wasm", ".tmtheme", ".sublime-syntax")  # what cite, plugin and raw load
+TYPST_EXTS = (".typ", ".bib", ".webp", ".gif") + SRC_FIG_EXTS + TYPST_DATA_EXTS + TYPST_STYLE_EXTS
+FONT_EXTS = (".ttf", ".otf", ".ttc")  # the fonts a HWP or Word document brings in fonts/
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.
 BUILD_OUTDIRS = ("build", "out") + BUILD_EXCLUDE_DIRS
@@ -135,7 +147,17 @@ class BuildDoc(BuildStateHolder, Protocol):
 
     @property
     def uses_typst(self) -> bool:
-        """Whether this document has a Typst input set and frame geometry."""
+        """Whether the Typst compiler builds it."""
+        ...
+
+    @property
+    def numbers_paragraphs(self) -> bool:
+        """Whether it is a HWP or Word document, made from one file."""
+        ...
+
+    @property
+    def has_line_map(self) -> bool:
+        """Whether its builds record their inputs and a line map (limn.builds.typst_parse)."""
         ...
 
     @property
@@ -387,11 +409,11 @@ def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
     inside base (already resolved) and no part below base is dot-named, the manuscript tree's rule for dot names
     (limn.platform.files.dot_named). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
     the folder base itself, or a path that cannot be resolved. Symlinks are resolved, so a link that leads out of base
-    is outside. The file need not exist; only metadata is read."""
+    is outside, and the path is spelled as base's folders list it (limn.platform.files.resolve_below). The file need not exist; only metadata is read."""
     if not rel or len(rel) > PATH_MAX_CHARS or rel.startswith("/") or "\\" in rel or "\x00" in rel:
         return None
     try:
-        real = (start / rel).resolve()
+        real = resolve_below(start / rel, base)
         below = real.relative_to(base)
     except (ValueError, OSError, RuntimeError):
         return None
@@ -509,12 +531,15 @@ class BuildMapCache:
 # read (contracts.BuiltRange, not the range in the file as it is today).
 MarkKey: TypeAlias = tuple[str, str, str, int, int, int]
 
-# Mark answers kept per run. GET /api/pins answers every open pin of every document at once and the viewer polls it, so
-# the cache is worth having only if a whole instance's pins fit at once: 512 is several times the open pins a
-# manuscript carries in practice (Limn's own pins.md has held dozens), and the pins of one poll never evict each
-# other. A miss is what the number is sized against, not a hit: it reads that build's source record - up to
-# RECORD_MAX_BYTES, 33 MB of JSON (limn.builds.built_source) - and runs one `synctex view` process per line of text.
-MARK_CACHE_MAX = 512
+# Mark answers kept per run. The viewer's pin list asks for every live pin of every document at once, the closed ones
+# included (GET /api/pins?all=1), and asks again after every change, so the cache is worth having only if a whole
+# instance's pins fit at once: with one more range than fits, asking them all in turn drops each answer before it is
+# asked for again, and every read of the list computes every mark. The number is several times the live pins of the
+# largest instance foreseen (thousands). A miss is what it is sized against, not a hit: it reads that build's source
+# record - up to RECORD_MAX_BYTES, 33 MB of JSON (limn.builds.built_source) - and runs one `synctex view` process per
+# line of text, each of which reads the SyncTeX file of the whole build, or of a few of its pages where the build has
+# pieces that answer the line (limn.platform.synctex_pieces).
+MARK_CACHE_MAX = 16384
 
 
 @dataclass
@@ -538,11 +563,11 @@ class RangeBoxCache:
     text (13 ms each, measured on a 35-page document) although most of their ranges had not moved at all. Keyed by
     the build's lines, a pin whose range the edit did not touch hits.
 
-    At most MARK_CACHE_MAX entries, the oldest dropped first (the newest always stays). The memory that holds: an
-    entry's key is two paths of at most PATH_MAX_CHARS characters, a build name and three integers, and its value at
-    most the piece limit of a mark (eight) times five numbers, so an entry is bounded by about 8 KB and the whole
-    cache by about 4 MB. A parsed map has no such bound and needs a byte budget of its own (BuildMapCache.max_bytes);
-    this one is bounded by its count.
+    At most MARK_CACHE_MAX entries, the oldest dropped first (the newest always stays). The memory that holds: the
+    ranges of one file in one listing share the key's strings, so an entry is its own tuple, two integers and at most
+    the piece limit of a mark (eight) times five numbers - about 0.6 KB for the usual one piece, 2.5 KB for eight -
+    and a full cache is about 10 MB, 40 MB at worst. A parsed map has no such bound and needs a byte budget of its own
+    (BuildMapCache.max_bytes); this one is bounded by its count.
 
     A rebuild publishes a new page folder and so misses, which is right: the pages are redrawn and the coordinates
     are new. An edit misses only the ranges it moved, which is also right: those ranges either stand on other lines
@@ -550,26 +575,43 @@ class RangeBoxCache:
 
     Request threads share it: every read and write of the entries is under the lock, and the tuples it holds are
     immutable, so an answer handed out stays usable while another thread evicts it. The computation runs outside the
-    lock, so two threads that miss the same key at once may both run it; each gets an equal answer - the entry is a
-    function of its key - and the later one is kept. The composition root makes one per run (builds.assemble_builds).
+    lock, and once at a time for a key: a thread that misses a key another one is computing waits for that answer. After
+    a build every open viewer asks for the whole list at the same moment, and without the wait each of them would run
+    every process of the list. The composition root makes one per run (builds.assemble_builds).
     """
 
     _entries: dict[MarkKey, MarkPieces] = field(default_factory=dict)
+    _running: dict[MarkKey, threading.Event] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def answer(self, key: MarkKey, compute: Callable[[], MarkPieces]) -> MarkPieces:
         """The pieces of the range key names, from the cache or from compute(). A mark of no pieces is an answer like
-        any other and is kept: finding out that a range prints nowhere costs the same read and the same processes."""
-        with self._lock:
-            hit = self._entries.get(key)
-        if hit is not None:
-            return hit
-        got = compute()
-        with self._lock:
-            self._entries[key] = got
-            while len(self._entries) > MARK_CACHE_MAX:
-                del self._entries[next(iter(self._entries))]
-        return got
+        any other and is kept: finding out that a range prints nowhere costs the same read and the same processes.
+
+        While another thread computes this key the call waits for it, and computes the key itself only when that one
+        raised or its answer has been evicted already. What compute raises reaches its own caller alone. compute must
+        not ask this cache for the same key."""
+        while True:
+            with self._lock:
+                hit = self._entries.get(key)
+                if hit is not None:
+                    return hit
+                other = self._running.get(key)
+                if other is None:
+                    done = self._running[key] = threading.Event()
+                    break
+            other.wait()
+        try:
+            got = compute()
+            with self._lock:
+                self._entries[key] = got
+                while len(self._entries) > MARK_CACHE_MAX:
+                    del self._entries[next(iter(self._entries))]
+            return got
+        finally:
+            with self._lock:
+                del self._running[key]
+            done.set()
 
     def held(self) -> int:
         """How many answers the cache holds now: at most MARK_CACHE_MAX."""
@@ -1131,6 +1173,7 @@ def _restored_last(last: object, seq: int) -> Json | None:
 def seed_builds(D: BuildDoc, state_dir: Path) -> None:
     """Add the current build (made by an earlier instance) to history once if it isn't already there, and restore the last build result into D's build state.
 
+    The history keeps no page count, so the restored state counts the pages on screen; a failed build made none.
     Which manuscript that build was made from is unknown. But if the current manuscript's src_mtime is at or
     before that build's reference time (built_src_mtime.txt, or the PDF timestamp if absent), no file has
     been edited since, so the current manuscript's fingerprint is adopted as that build's fingerprint - this
@@ -1173,7 +1216,7 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
     kw = {"seq": h["seq"]}
     restored = _restored_last(h.get("last"), h["seq"])
     if restored is not None:
-        kw.update(restored)
+        kw.update(restored, pages=0 if restored["state"] == "fail" else count_folder_pages(cur))
     state_update(D, **kw)
 
 
@@ -1288,8 +1331,8 @@ def _kept_inputs(D: BuildDoc, name: str | None) -> frozenset[str] | None:
         pages = D.dir / name
     else:
         return None
-    if D.uses_typst:
-        raw = built_source.read_below(pages, typst_parse.INPUT_NAME, RECORDER_MAX_BYTES)
+    if D.has_line_map:
+        raw = read_below(pages, typst_parse.INPUT_NAME, RECORDER_MAX_BYTES)
         try:
             return typst_parse.read_inputs(raw) if raw else None
         except (ValueError, RecursionError):
@@ -1341,6 +1384,22 @@ def set_apart(apart: ApartPaths, parts: tuple[str, ...], reads: frozenset[str]) 
     return apart.is_main(parts) or os.path.splitext(parts[-1])[1].lower() in SRC_FIG_EXTS
 
 
+def _paragraph_sources(D: BuildDoc, root: Path) -> Iterator[tuple[str, os.DirEntry[str]]]:
+    """What a HWP or Word document is made from: its one file, and the fonts in fonts/ beside it. No link is followed."""
+    wanted = D.main_rel.as_posix()
+    folder = D.main_rel.parent
+    for below, suffixes in ((folder, None), (folder / "fonts", FONT_EXTS)):
+        try:
+            entries = sorted(os.scandir(root / below), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            rel = (below / e.name).as_posix()
+            chosen = rel == wanted if suffixes is None else e.name.lower().endswith(suffixes)
+            if chosen and not e.name.startswith(".") and e.is_file(follow_symlinks=False):
+                yield rel, e
+
+
 def iter_sources(
     D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset(), keep_apart: bool = False
 ) -> Iterator[tuple[str, os.DirEntry[str]]]:
@@ -1349,11 +1408,14 @@ def iter_sources(
     src_mtime (badge / stale-PDF warning) and source_fingerprint (build fingerprint) look at the same list -
     if they saw different files, mismatches like "badge is off but estimation is on" would appear. Dot (.)
     directories, build artifacts / directories the build rsync excludes (BUILD_OUTDIRS), the state directory
-    (state_dir) when placed inside the manuscript, and the root's main PDF are all excluded; for a Typst document, so are
-    the names its helper cannot take (typst_parse.valid_name), which no source of it can read. So are the files another
-    document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
+    (state_dir) when placed inside the manuscript, the root's main PDF and the lock files of a word processor are all
+    excluded; for a Typst document, so are the names its helper cannot take (typst_parse.valid_name), which no source of
+    it can read. So are the files another document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
     True, which the build asks for to hash everything once and choose after latexmk has said what it read. The paths of
     D.apart are relative to the build root, so the list is the same over D.src and over the build copy D.build."""
+    if D.numbers_paragraphs:
+        yield from _paragraph_sources(D, root)
+        return
     extensions = TYPST_EXTS if D.uses_typst else SRC_MTIME_EXTS
     main_pdf = D.pdf_name
     # the PDF next to the main .tex (a build artifact / committed copy) is not part of the manuscript
@@ -1378,9 +1440,9 @@ def iter_sources(
             elif e.is_file(follow_symlinks=False):
                 if e.name == main_pdf and rel_parts == main_at:
                     continue
-                if os.path.splitext(e.name)[1].lower() in extensions:
+                if os.path.splitext(e.name)[1].lower() in extensions and not is_lock_file(e.name):
                     rel = "/".join(rel_parts + (e.name,))
-                    if D.uses_typst and not typst_parse.valid_name(rel):
+                    if D.has_line_map and not typst_parse.valid_name(rel):
                         continue
                     if set_apart(apart, rel_parts + (e.name,), reads):
                         continue
@@ -1459,13 +1521,14 @@ def registration(D: BuildDoc) -> bytes:
     return os.fsencode(D.src) + b"\0" + os.fsencode(D.main)
 
 
-def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
+def fingerprint_of(scan: Mapping[str, ScannedSource], *, mapped: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
-    layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
-    the registered root and entry point so a former include cannot stand in for the main on restart."""
+    layout. A build with a line map (mapped: its document) records the main alongside all included files, with no
+    separate recipe. Bind its fingerprint to the registered root and entry point so a former include cannot stand in
+    for the main on restart."""
     digest = _scan_digest(scan)
-    return digest if typst is None else source_parse.bind_registration(registration(typst), digest)
+    return digest if mapped is None else source_parse.bind_registration(registration(mapped), digest)
 
 
 def _scan_digest(scan: Mapping[str, ScannedSource], prefix: bytes = b"") -> str:
@@ -1484,7 +1547,7 @@ def mixed_typst_fingerprint(D: BuildDoc, scan: Mapping[str, ScannedSource]) -> s
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
     """Manuscript fingerprint over the files iter_sources yields (same arguments): fingerprint_of their scan."""
-    return fingerprint_of(scan_sources(D, root, state_dir, reads), typst=D if D.uses_typst else None)
+    return fingerprint_of(scan_sources(D, root, state_dir, reads), mapped=D if D.has_line_map else None)
 
 
 def without_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> dict[str, ScannedSource]:

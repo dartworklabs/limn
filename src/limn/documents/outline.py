@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 TOC_LEVELS = ("part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph")
-LABELS_MAX = 200  # rows kept from one .aux
+LABELS_MAX = 2000  # rows kept from one .aux: as many as the viewer lists of a PDF's outline (OUTLINE_MAX_ENTRIES)
 ANCHOR_MAX = 200  # characters kept of a hyperref anchor
 PAGE_MAX = 40  # characters kept of a raw page label when the title cannot be converted
 _WRAPPERS = {

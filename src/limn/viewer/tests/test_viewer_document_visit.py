@@ -2,8 +2,10 @@
 
 ``DocumentVisitActions`` runs delayed document-switch continuations of the served JavaScript under node.
 ``NewestBuildStays`` runs the viewer in Chromium while a build of the open document finishes: an answer made before the
-build and delivered after it, and one that never comes, must not leave the pages of the build before on screen
-(docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기).
+build and delivered after it, and one that never comes or is cut off, must not leave the pages of the build before - or
+none - on screen
+(docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기). ``NeverBuilt`` opens a document
+that has no build at all and reads what the screen says of its PDF, ``LostPdf`` one whose PDF does not come.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
 """
@@ -20,6 +22,8 @@ from helpers_browser import BrowserBase, settle, until
 from helpers_figure import BUILD1, BUILD2, viewer_build
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
+# What the outline panel says in place of a list.
+OUTLINE_SAYS = "document.querySelector('#outline-items').textContent"
 
 
 class DocumentVisitActions(unittest.TestCase):
@@ -103,18 +107,9 @@ class DocumentVisitActions(unittest.TestCase):
         self.assertEqual(result, {"doc": "other", "target": None, "back": None, "modeCalls": 0})
 
 
-class NewestBuildStays(BrowserBase):
-    """The manuscript ms, open beside a second LaTeX document (sup), is built again while one of the page's reads of it
-    is late or lost. The page's own timers are off: each light poll is the test's, so what one poll does is what is
-    read."""
-
-    # What the page says of the build on screen: the meta's, the first page picture's, the count taken as processed.
-    SHOWN = (
-        "()=>({meta:META.pages_build,picture:new URL(document.querySelector('#p1 img').src).pathname.split('/')[2],"
-        "seq:BUILD.lastSeq})"
-    )
-    DONE = "PDF 재빌드 완료"
-    LOST = "화면 정보 읽기 실패"
+class BuiltDocuments(BrowserBase):
+    """The manuscript ms on screen beside a second LaTeX document (sup). The page's own timers are off: each light poll
+    is the test's, so what one poll does is what is read (holds no test)."""
 
     def setUp(self):
         """Serve the two documents, each with BUILD1 on screen as its fourth finished build."""
@@ -123,39 +118,16 @@ class NewestBuildStays(BrowserBase):
         docs = startup_documents.make_docs(["ms=본문:main.tex", "sup=부록:sup.tex"], self.main.parent, ps.APP.C.paths)
         assert isinstance(docs, list), docs
         ps.APP.set_docs(docs)
-        self.ms = docs[0]
+        self.ms, self.sup = docs
         for doc in docs:
             viewer_build(doc, BUILD1)
             self.count(doc, 4)
-        self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
-        self.full_reads = 0
-        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
 
     @staticmethod
     def count(doc, seq, state="ok"):
         """Set doc's finished-build count and how the last one ended, as the server publishes them together."""
         with doc.bstate_lock:
-            doc.bstate.update(state=state, phase=None, seq=seq, elapsed_s=3, errors=[])
-
-    def finish_build(self, seq=5, name=BUILD2):
-        """A build of ms finishes: its pages are on screen first, then it is counted (builds/run.py finish_build)."""
-        viewer_build(self.ms, name)
-        self.count(self.ms, seq)
-
-    def route(self, route):
-        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
-        build polls a test asked to lose."""
-        address = urlparse(route.request.url)
-        query = parse_qs(address.query)
-        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
-            self.lost_polls -= 1
-            return route.abort("connectionreset")
-        if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
-            self.full_reads += 1
-            act, self.on_full_meta = self.on_full_meta, None
-            if act:
-                return act(route)
-        return super().route(route)
+            doc.bstate.update(state=state, phase=None, seq=seq, elapsed_s=3, errors=[], last={"state": state})
 
     def view(self):
         """The viewer on ms with its light-poll timer off."""
@@ -178,6 +150,47 @@ class NewestBuildStays(BrowserBase):
     def said(self, page):
         """The status line's messages."""
         return page.evaluate("LINE.map(n=>n.title+' '+n.desc)")
+
+
+class NewestBuildStays(BuiltDocuments):
+    """The manuscript ms, open beside a second LaTeX document (sup), is built again while one of the page's reads of it
+    is late or lost. The page's own timers are off: each light poll is the test's, so what one poll does is what is
+    read."""
+
+    # What the page says of the build on screen: the meta's, the first page picture's, the count taken as processed.
+    SHOWN = (
+        "()=>({meta:META.pages_build,picture:new URL(document.querySelector('#p1 img').src).pathname.split('/')[2],"
+        "seq:BUILD.lastSeq})"
+    )
+    DONE = "PDF 재빌드 완료"
+    LOST = "화면 정보 읽기 실패"
+
+    def setUp(self):
+        """The two documents, and what a test asks to happen to the page's reads."""
+        super().setUp()
+        self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
+        self.full_reads = 0
+        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
+
+    def finish_build(self, seq=5, name=BUILD2):
+        """A build of ms finishes: its pages are on screen first, then it is counted (builds/run.py finish_build)."""
+        viewer_build(self.ms, name)
+        self.count(self.ms, seq)
+
+    def route(self, route):
+        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
+        build polls a test asked to lose."""
+        address = urlparse(route.request.url)
+        query = parse_qs(address.query)
+        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
+            self.lost_polls -= 1
+            return route.abort("connectionreset")
+        if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
+            self.full_reads += 1
+            act, self.on_full_meta = self.on_full_meta, None
+            if act:
+                return act(route)
+        return super().route(route)
 
     def shows(self, page, build, seq):
         """Assert that the page's meta, page pictures and processed count are of build, the seq-th."""
@@ -205,6 +218,24 @@ class NewestBuildStays(BrowserBase):
         self.poll(page)
         self.shows(page, BUILD2, 5)
 
+    def test_a_switch_whose_answer_is_cut_off_says_so_and_keeps_the_document_on_screen(self):
+        """The connection drops in the middle of the answer that names sup's pages. ms stays on screen with its pages, the
+        status line says that sup could not be opened, and its [다시 시도] opens it. The switch used to go on with no
+        answer at all: an empty screen, and not a word."""
+        page = self.view()
+        page.evaluate(
+            """()=>{const real=window.fetch; let cut=1; window.fetch=(url,init)=>{
+              if(!cut||!String(url).startsWith('/api/meta?doc=sup')) return real(url,init);
+              cut--; return Promise.resolve(new Response(new ReadableStream({start(body){
+                body.enqueue(new TextEncoder().encode('{"kind":"tex","pages":[')); body.error(new TypeError('Failed to fetch'));}}),
+                {status:200,headers:{'Content-Type':'application/json'}}));};}"""
+        )
+        page.evaluate("()=>{void switchDoc('sup').catch(()=>{});}")
+        until(page, "LINE.some(n=>n.title==='문서 열기 실패')")
+        self.assertEqual(page.evaluate("[DOC,META.doc,document.querySelectorAll('#doc .pg').length]"), ["ms", "ms", 2])
+        page.evaluate("noticeAct(LINE.find(n=>n.title==='문서 열기 실패').n)")
+        until(page, "DOC==='sup'&&META.doc==='sup'")
+
     def test_a_lost_read_of_a_new_build_is_asked_again_by_each_poll_and_said_done_only_once_shown(self):
         """This tab's rebuild finishes and its meta read is lost twice: the line says the read failed, not that the
         rebuild is done, and each poll asks once more. The read that comes through draws the build, ends the failure
@@ -228,6 +259,21 @@ class NewestBuildStays(BrowserBase):
         page.evaluate("LINE.slice().forEach(n=>endNotice(n,true))")
         self.poll(page)
         self.assertEqual((self.full_reads, self.said(page)), (3, []))
+
+    def test_a_build_poll_without_an_answer_is_given_up_and_the_next_one_shows_the_build(self):
+        """A connection that went without a word leaves a build poll with no answer. One poll is out at a time, so the
+        poll is given up after a read's wait; until then nothing would say that a build runs or has ended."""
+        page = self.view()
+        held = []
+        page.evaluate("API_WAIT.READ=200")
+        page.route("**/api/build?*", lambda route: held.append(route))
+        page.evaluate("()=>{void pollBuild();}")
+        until(page, lambda: held)
+        page.unroute("**/api/build?*")
+        self.finish_build()
+        until(page, "BUILD.inflight===null")
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
 
     def test_a_failed_builds_panel_opens_once_the_lost_read_came_through(self):
         """A build that failed keeps the pages. Its lost read is asked again as any build's is, and its panel opens then;
@@ -349,3 +395,116 @@ class NewestBuildStays(BrowserBase):
         self.assertEqual(
             page.evaluate("[SHOWN_BUILD.error,$('#build-err').hidden,$('#build-err-chip').hidden]"), [None, True, True]
         )
+
+
+class OtherDocumentsFailures(BuiltDocuments):
+    """What the status line says of the builds of a document that is not on screen."""
+
+    FAILED, ERRORS = "부록 빌드 실패", "부록 빌드에 LaTeX 오류"
+
+    def built(self, page, seq, state):
+        """A build of sup ends in state, counted seq-th, and the page's next poll hears of it; returns the titles that
+        speak of its failure."""
+        self.count(self.sup, seq, state)
+        self.poll(page)
+        return self.failures(page)
+
+    def failures(self, page):
+        """The titles on the status line that speak of a failed build of sup."""
+        return [t for t in page.evaluate("LINE.map(n=>n.title)") if t in (self.FAILED, self.ERRORS)]
+
+    def test_each_failure_takes_the_place_of_the_one_before(self):
+        """An author who builds sup again and again until it compiles leaves one line about it, of the last build."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "ok_errors"), [self.ERRORS])
+        self.assertEqual(self.built(page, 6, "ok_errors"), [self.ERRORS])
+        self.assertEqual(self.built(page, 7, "fail"), [self.FAILED])
+
+    def test_it_goes_once_the_document_builds_again(self):
+        """The line says what is true: a build of sup that succeeded has no failure to open."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "fail"), [self.FAILED])
+        self.assertEqual(self.built(page, 6, "ok"), [])
+
+    def test_it_goes_once_the_document_is_on_screen(self):
+        """Opened by its tab instead of the message's [열기]: the error panel says it there, and the line no more."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "fail"), [self.FAILED])
+        self.to(page, "sup")
+        settle(page)
+        self.assertEqual(self.failures(page), [])
+
+
+class NeverBuilt(BuiltDocuments):
+    """A third LaTeX document (new) whose first and only build failed: it has no page, and no PDF of an earlier build."""
+
+    def setUp(self):
+        """Add new to the two documents: no build on screen, one finished build counted, failed."""
+        super().setUp()
+        (self.main.parent / "new.tex").write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        docs = startup_documents.make_docs(
+            ["ms=본문:main.tex", "sup=부록:sup.tex", "new=새 글:new.tex"], self.main.parent, ps.APP.C.paths
+        )
+        assert isinstance(docs, list), docs
+        ps.APP.set_docs(docs)
+        self.count(docs[0], 4)
+        self.count(docs[1], 4)
+        self.count(docs[2], 1, "fail")
+
+    def opened(self, lang="ko", **device):
+        """The viewer gone from ms to new, with new's build state read and drawn."""
+        page = self.open(0, lang=lang, **device)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.to(page, "new")
+        until(page, "SHOWN_BUILD.error!==null&&BUILD.inflight===null")
+        settle(page)
+        self.assertEqual(page.evaluate("[META.pages.length,document.querySelectorAll('#doc .pg').length]"), [0, 0])
+        return page
+
+    def test_a_failed_first_build_says_that_there_is_no_pdf_yet(self):
+        """The error panel's title and the phone's status line name an earlier PDF only where one is on screen: with no
+        build before the failed one they say that there is none, in both languages."""
+        phone = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}
+        for lang, title, line in (
+            ("ko", "빌드 실패 — 아직 PDF가 없습니다", "빌드 실패 · 아직 PDF가 없습니다"),
+            ("en", "Build failed — there is no PDF yet", "Build failed · no PDF yet"),
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(
+                    self.opened(lang).evaluate("document.querySelector('#build-err b').textContent"), title
+                )
+                self.assertIn(line, self.opened(lang, **phone).evaluate("document.querySelector('#status').innerText"))
+
+    def test_a_document_without_a_pdf_asks_for_none_and_says_so_in_its_outline(self):
+        """No request goes out for new's PDF, so nothing says that its pages are shown as images, and the outline says
+        that there is no PDF instead of being read for ever. Back on ms, which has pages, its PDF is asked for again."""
+        asked = []
+        page = self.open(0)
+        page.on("request", lambda request: "/pdf?" in request.url and asked.append(request.url.split("doc=")[-1]))
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.to(page, "new")
+        settle(page)
+        self.assertEqual(page.evaluate(OUTLINE_SAYS), "아직 PDF가 없습니다.")
+        self.assertEqual((asked, page.evaluate("document.querySelector('#vec-chip').hidden")), ([], True))
+        self.to(page, "sup")
+        settle(page)
+        self.assertEqual(asked, ["sup"])
+
+
+class LostPdf(BuiltDocuments):
+    """The pages of a document are on screen, but its PDF cannot be had from the server."""
+
+    def test_an_outline_that_will_not_be_read_says_so(self):
+        """The server fails to send sup's PDF, or PDF.js itself: the outline, which said it was being read, says that it
+        could not be, both on the first document and after a switch."""
+        for lost in ("**/pdf?*", "**/vendor/pdfjs/pdf.min.mjs*"):
+            with self.subTest(lost=lost):
+                page = self.open(0)
+                page.route(lost, lambda route: route.fulfill(status=500, body="no"))
+                page.reload()
+                page.wait_for_function("typeof META!=='undefined'&&META&&DOC==='ms'")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")
+                self.to(page, "sup")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")

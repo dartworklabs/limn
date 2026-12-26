@@ -12,10 +12,10 @@ import {
   setLastScrollAt,
   endJumpForScroll,
 } from '../layout/flow-scroll.ts';
-import { SCROLL_KEYS } from '../pdf/view-outline.ts';
 import {
   eventElement,
   findClosest,
+  SCROLL_KEYS,
   typingNow,
   searchToPage,
   $,
@@ -34,6 +34,7 @@ import { verdictPress } from './flow-save.ts';
 import { ARMED_VERDICT, disarmVerdict } from './flow-words.ts';
 import { openReadingReason, isKeyGuarded } from './input-reason.ts';
 import { stickSoon } from './state-line-renderer.ts';
+import { liftCards } from './view-floating-line.ts';
 import { READING_LINE_PAGE, CANCEL_OUT, pageLineSlot } from './state-lines.ts';
 import {
   pageUnderReadingLine,
@@ -199,7 +200,8 @@ $('#left').addEventListener(
 
 // A scrolling key is the person's hand on the pages only where it scrolls them: on the PDF area, on a control in it (a
 // line's word lets the arrows through) or on nothing - not in a text field, and not Space on a button, which it
-// presses. ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
+// presses. One pressed on a bar's button is told of by the rule that gives it to the pages (layout/input-scroll-keys.ts).
+// ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
 // take for the person's own scroll, or a digit pressed while it glides would save on a page passed.
 window.addEventListener(
   'keydown',
@@ -507,7 +509,12 @@ function watchVerdictLayout() {
   panel.addEventListener('animationend', (event) => {
     if (event.target === panel) stickSoon();
   });
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
+  if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => {
+      // before this frame is painted: a message's card never shows over the words it would cover
+      liftCards(findAll(document, '#doc .pv', HTMLElement));
+      stickSoon();
+    }).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {

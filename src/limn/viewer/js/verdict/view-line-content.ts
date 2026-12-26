@@ -21,7 +21,14 @@ import {
   LINE_SAVE_ERROR,
   LINE_UNDO_OFFERS,
 } from './state-lines.ts';
-import { verdictStateWord, VERDICT_ARM_MS, canCancelVerdict, pageLineName, canVerdict } from './view-pins.ts';
+import {
+  verdictStateWord,
+  isVerdictWaiting,
+  VERDICT_ARM_MS,
+  canCancelVerdict,
+  pageLineName,
+  canVerdict,
+} from './view-pins.ts';
 import { isReasonField } from './view-reason-field.ts';
 import { inlineReason, reasonPopoverHtml } from './view-reason.ts';
 
@@ -34,9 +41,17 @@ import { inlineReason, reasonPopoverHtml } from './view-reason.ts';
 // popover (reasonPopoverHtml) is the line's last child, laid above it.
 /**
  * @param [chip] - the line holds a save chip or its reason popover: it draws no descriptions @param [panel] - the panel
- * beside the pages (verdict/view-panel.ts)
+ * beside the pages (verdict/view-panel.ts) @param [stacked] - the line stands in rows (.pv-stack), its words first: the
+ * parts come in the order orderLineParts left them in, which a morph by place (morphChildren) needs
  */
-function pageLineHtml(page: number, list: Pin[] | undefined, verdicts: DocVerdicts, chip?: boolean, panel?: boolean) {
+function pageLineHtml(
+  page: number,
+  list: Pin[] | undefined,
+  verdicts: DocVerdicts,
+  chip?: boolean,
+  panel?: boolean,
+  stacked?: boolean,
+) {
   const cur = list && list[0],
     earlier = list ? list.slice(1).filter((pin) => pinState(pin) === PIN_STATE.OPEN) : [];
   // Before the first pin list is applied (PINS_APPLIED_SEQ) the line knows no verdict yet: '판정 읽는 중…', buttons
@@ -46,16 +61,17 @@ function pageLineHtml(page: number, list: Pin[] | undefined, verdicts: DocVerdic
     other = !!cur && !!cur.author && !isMe(cur.author);
   // One order for every state: '판정 #4 채택 · 처리 대기', then who made it and when if someone else did. The number is
   // a link to the card (the viewer's link style), the word is bold. A claimed one names who has it: '처리 중(Agent B)'
-  // - the name after it is the pin's author.
+  // - the name after it is the pin's author. That name and its brackets are one part (.pv-who), which a short row leaves
+  // out (ROW_STEPS); in either language they follow the state's own word.
   const mark = '\u0001',
     by = cur && pinState(cur) === PIN_STATE.OPEN && claimActive(cur) && cur.claimed_by ? who(cur.claimed_by) : '',
     state = cur ? verdictStateWord(cur) : '',
-    parts = by ? translateTemplate('처리 중({name})', { name: mark }).split(mark) : [state];
+    [untilName, afterName] = by ? translateTemplate('처리 중({name})', { name: mark }).split(mark) : [state, ''];
   const text =
     cur && key
       ? html`<span class="pv-s">${translate('판정')} <span class="pin-ref pv-ref hit" role="link" tabindex="0" data-act="pin-ref" data-ref="${cur.id}" \
 aria-label="${translateTemplate('지금 판정 #{id} 카드로 갑니다', { id: cur.id })}" data-tip="${translateTemplate('핀 #{id} 로 갑니다', { id: cur.id })}">#${cur.id}</span> <b class="vd-w" translate="no">${verdictLabel(key)}</b></span>\
-<span class="pv-sep" aria-hidden="true">·</span><span class="pv-st">${parts[0]}${by ? html`<span class="pv-by" translate="no">${by}</span>${parts[1] || ''}` : ''}</span>\
+<span class="pv-sep" aria-hidden="true">·</span><span class="pv-st${isVerdictWaiting(cur) ? ' pv-wait' : ''}">${state}${by ? html`<span class="pv-who">${untilName.slice(state.length)}<span class="pv-by" translate="no">${by}</span>${afterName}</span>` : ''}</span>\
 ${other ? html`<span class="pv-sep" aria-hidden="true">·</span><span class="pv-au" translate="no">${who(cur.author)}</span> ${relSpan(cur.at, 'pv-at', '')}` : ''}\
 ${inlineReason(page, cur)}`
       : html`<span class="pv-s pv-none">${translate(loading ? '판정 읽는 중…' : '판정 없음')}</span>${loading ? '' : inlineReason(page, undefined)}`;
@@ -98,17 +114,20 @@ ${lineTipAttribute(!!chip, translate('이 판정을 거둡니다. 핀은 휴지�
     ? html`<span class="pv-sep pv-ea" aria-hidden="true">·</span><button type="button" class="btn-ghost btn-sm pv-early hit" data-act="pv-earlier" data-ref="${earlier[0].id}" data-n="${earlierCount}" aria-label="${earlierName}" \
 ${lineTipAttribute(!!chip, earlierName + ' — ' + translate('이 쪽의 더 새 판정으로 대체되어 실행하지 않는 열린 판정 핀입니다. 누르면 그 카드로 갑니다'))}><span class="pv-early-w">${translateTemplate('이전 {n}건', { n: earlierCount })}</span></button>`
     : '';
-  // The reading page's line - the one that floats - names what it decides: '7쪽 · [후보] PL18 · …' (figureName), cut to
-  // fit. Its two spans are on every line, hidden but on the reading one: the line's children keep their places when the
-  // reading page moves, so the morph (morphNode) never takes a focused button out of the page. A hidden one holds the
-  // identifier, so every line is fitted as the reading line it may become (fitPageLines). The panel beside the pages
-  // (verdict/view-panel.ts) names its page and figure whole: the title on rows of its own under the identifier, kept
-  // even when empty, so the words below stand at one height for every page. A view-only PDF has no titles.
-  const isReadingLine = READING_LINE_PAGE === page || !!panel,
-    lineName = isReadingLine ? pageLineName(page) : { id: pageLineName(page).id, rest: '' };
-  const name = panel
-    ? html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${lineName.id}</span>${isFigureKind(META ? META.kind : undefined) ? html`<span class="pv-fig-t">${lineName.rest}</span>` : ''}</span><span class="pv-sep pv-fig-sep" aria-hidden="true">·</span>`
-    : html`<span class="pv-fig" translate="no"${isReadingLine ? '' : html` hidden`}><span class="pv-fig-id">${lineName.id}</span>${lineName.rest ? html`<span class="pv-fig-t">${' · ' + lineName.rest}</span>` : ''}</span><span class="pv-sep pv-fig-sep" aria-hidden="true"${isReadingLine ? '' : html` hidden`}>·</span>`;
+  // Every line names what it decides by its identifier ('7쪽 · PL18'), so buttons between two figures say whose they are;
+  // the reading page's line - the one that floats - adds the title ('7쪽 · [후보] PL18 · …', figureName), cut to fit. The
+  // panel beside the pages (verdict/view-panel.ts) names its page and figure whole: the title on rows of its own under
+  // the identifier, kept even when empty, so the words below stand at one height for every page. A view-only PDF has no
+  // titles.
+  const { id: figureId, rest: figureTitle } = pageLineName(page);
+  const title = panel
+    ? isFigureKind(META ? META.kind : undefined)
+      ? html`<span class="pv-fig-t">${figureTitle}</span>`
+      : ''
+    : READING_LINE_PAGE === page && figureTitle
+      ? html`<span class="pv-fig-t">${' · ' + figureTitle}</span>`
+      : '';
+  const name = html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${figureId}</span>${title}</span><span class="pv-sep pv-fig-sep" aria-hidden="true">·</span>`;
   const keys = KEYED_PAGE === page,
     target = translateTemplate('{page}쪽', { page }),
     held = TAKEN_BACK_HOLD.get(slot),
@@ -148,11 +167,13 @@ data-act="pv-undo" data-id="u${lineUndo.id}" aria-label="${translateTemplate('�
     want,
     next || savingKey !== undefined ? PRESSED_AS.SAVING : cur ? pressedAsOf(cur) : PRESSED_AS.NONE,
   );
-  // In the panel the words come right under the name - one place on the screen for every page, whatever the state under
-  // them says - and the Tab order follows the rows: the words, then the state's links and actions.
-  if (panel)
-    return html`${name}${buttons}<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>${err}${hint}${reasonPopoverHtml(page)}`;
-  return html`${name}<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>${buttons}${err}${hint}${reasonPopoverHtml(page)}`;
+  // The Tab order follows what is seen. In the panel the words come right under the name - one place on the screen for
+  // every page, whatever the state under them says -, on a stacked line right under their page, over the name; a row
+  // ends with them.
+  const stateRow = html`<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>`,
+    after = html`${err}${hint}${reasonPopoverHtml(page)}`;
+  if (panel) return html`${name}${buttons}${stateRow}${after}`;
+  return stacked ? html`${buttons}${name}${stateRow}${after}` : html`${name}${stateRow}${buttons}${after}`;
 }
 
 // A line control's description: data-tip, or - on a line that holds a save chip or its reason popover (pageLineHtml

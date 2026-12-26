@@ -2,7 +2,7 @@
 
 A Markdown document has no PDF and no page images; the viewer draws it from its source. The server stays the authority
 on line numbers: it sends the source already split into lines, numbered as every other line consumer numbers them
-(limn.platform.files.tex_lines, str.splitlines()), and the viewer joins them with "\\n" before parsing and never splits
+(limn.platform.files.tex_lines, limn.platform.text.split_lines), and the viewer joins them with "\\n" before parsing and never splits
 the raw bytes itself. The file is read through the checked manuscript handle (limn.platform.files.file_in_tree, which
 the caller obtains) with a bounded read, so a source over SOURCE_MAX_BYTES is refused without ever being held whole.
 
@@ -10,12 +10,11 @@ Nothing here writes: a read is one bounded read of one checked descriptor, stamp
 before its first byte. Each outcome is its own value; limn.documents.http answers every one of them in one place.
 """
 
-import re
-from collections import Counter
 from dataclasses import dataclass
 from typing import TypeAlias
 
 from limn.platform.files import BoundedBytes, ManuscriptFile, OverLimit, ReadRefused
+from limn.platform.text import split_lines, split_lines_with_ends
 
 # The most bytes of source the server reads and sends (ADR-0025 D7; the HTML surface spec's §결정 5, item 6, gives the
 # measurements behind it). A larger source is answered 413 with no lines.
@@ -25,7 +24,7 @@ SOURCE_MAX_BYTES = 1_048_576
 @dataclass(frozen=True)
 class SourceLines:
     """The source, split as the server numbers lines (source_lines): line n of a pin is lines[n - 1]. line_ends counts the
-    line ends it was split on that are not LF or CRLF (other_line_ends): an editor or git that counts LF alone numbers
+    line ends it was split on that are not LF or CRLF (other_line_ends): git and an editor that count LF alone number
     the lines after one of them otherwise. src_mtime is the
     file's st_mtime, stat'ed on the very descriptor the lines were read from, before its first byte - the same measure
     GET /api/meta's src_mtime takes of a document that is not built. A save that replaces the file while it is read
@@ -62,29 +61,23 @@ SourceRead: TypeAlias = SourceLines | SourceTooLarge | SourceNotUtf8 | SourceUnr
 
 
 def source_lines(data: bytes) -> list[str] | None:
-    """data decoded as UTF-8 and split with str.splitlines(), or None when it is not UTF-8.
+    """data decoded as UTF-8 and split by split_lines, or None when it is not UTF-8.
 
     These are the lines tex_lines gives for a file holding data: tex_lines reads in text mode, whose universal newlines
-    turn "\\r\\n" and a lone "\\r" into "\\n" before the split, and splitlines treats each of those as one line end too, so
-    the two agree on every line end - "\\n", "\\r\\n", "\\r", "\\v", "\\f", "\\x1c"-"\\x1e", "\\x85", U+2028, U+2029 - and
-    on every line's text. A byte-order mark stays in the first line, as it does there. Pure."""
+    turn "\\r\\n" and a lone "\\r" into "\\n" before the split, and split_lines takes each of those as one line end too, so
+    the two agree on every line's text. A byte-order mark stays in the first line, as it does there. Pure."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return text.splitlines()
-
-
-# Every line end str.splitlines() splits on: CRLF first, so that it is one line end and not a CR and an LF.
-_LINE_END = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+    return split_lines(text)
 
 
 def other_line_ends(text: str) -> tuple[tuple[str, int], ...]:
-    """The line ends str.splitlines() splits text on that are not LF or CRLF, by code point name ('U+000D' for a lone CR,
-    'U+000C', 'U+2028') with how many of each, in the order they first appear; () when every line ends in LF or CRLF.
-    Pure."""
-    counts = Counter(m for m in _LINE_END.findall(text) if m not in ("\n", "\r\n"))
-    return tuple(("U+%04X" % ord(end), n) for end, n in counts.items())
+    """The line ends split_lines splits text on that are not LF or CRLF, by code point name with how many of each: the
+    lone CRs as 'U+000D', or () when every line ends in LF or CRLF. Pure."""
+    lone = sum(1 for line in split_lines_with_ends(text) if line.endswith("\r"))
+    return (("U+000D", lone),) if lone else ()
 
 
 def read_source(file: ManuscriptFile, limit: int = SOURCE_MAX_BYTES) -> SourceRead:

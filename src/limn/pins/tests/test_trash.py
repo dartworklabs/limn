@@ -10,6 +10,7 @@ test_viewer_browser.py.
 Run: uv run pytest -q src/limn/pins/tests/test_trash.py
 """
 
+import errno
 import io
 import json
 import threading
@@ -26,6 +27,7 @@ from limn.pins.location import position
 from limn.pins.model import PinNotFound
 from limn.pins.store import dump_jsonl
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
+from limn.platform import files
 from limn.platform.files import atomic_write
 
 from helpers import ApplicationFixture, blank_png, minimal_pdf, ps, set_config, trash_records
@@ -676,6 +678,18 @@ class ClearEndpoint(AccessBase):
         self.assertEqual(ps.APP.C.pins_jsonl.read_bytes(), before_live)
         self.assertEqual(self.backups(), [])
 
+    def test_a_clear_without_room_on_the_disk_moves_nothing(self):
+        """A full disk cannot take the empty list. The clear fails before the pins move to their archive - a move needs
+        no room, so they would be gone while the owner reads that it failed - and it goes through once there is room."""
+        stored = (ps.APP.C.pins_jsonl.read_bytes(), ps.APP.C.pins_md.read_bytes())
+        with mock.patch.object(files.os, "fsync", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertEqual(self.call("POST", "/api/clear", CLEAR_BODY, ALICE)[0], 500)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual((ps.APP.C.pins_jsonl.read_bytes(), ps.APP.C.pins_md.read_bytes()), stored)
+        self.assertEqual(list(ps.APP.C.state.glob(".pins.md.tmp*")), [])
+        code, answer = self.call("POST", "/api/clear", CLEAR_BODY, ALICE)
+        self.assertEqual((code, answer["cleared"], self.backups()), (200, 2, [answer["archive"]]))
+
     def test_clear_markdown_write_failure_keeps_archive_and_restart_repairs_list(self):
         """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text."""
         shadow = dict(ps.APP.read_pins()[0][0].record)
@@ -686,16 +700,16 @@ class ClearEndpoint(AccessBase):
         before_events = len(ps.APP.notices.read()[0])
         audit = ps.APP.C.audit_file
         before_audit = audit.read_bytes() if audit.exists() else b""
-        real_write = limn_store.atomic_write
+        real_replace = files.os.replace
 
-        def fail_markdown(path, text):
-            """Fail the first Markdown replacement after the live file has moved to its archive."""
-            if path == ps.APP.C.pins_md:
+        def fail_markdown(source, target):
+            """Fail the replacement of the Markdown list, after the live file has moved to its archive."""
+            if target == ps.APP.C.pins_md:
                 raise OSError("markdown unavailable")
-            real_write(path, text)
+            real_replace(source, target)
 
         with (
-            mock.patch.object(limn_store, "atomic_write", side_effect=fail_markdown),
+            mock.patch.object(files.os, "replace", side_effect=fail_markdown),
             self.assertRaisesRegex(OSError, "markdown unavailable"),
         ):
             ps.APP.pin_trash.clear_pins(post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None))

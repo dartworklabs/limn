@@ -52,7 +52,7 @@
 #   limn tailnet-setup                     prints the commands with which an administrator installs limn-tailnet once, so
 #                                          that the accounts of one group can publish the servers they run (print only)
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
-#                                          does not delete the state dir
+#                                          does not delete the state dir or the token file
 #   limn run <name>                        (unit-only) reads the config and execs into the server
 #   limn token create|path|list|revoke <name> … agent API tokens (create --save writes <config dir>/<name>.token);
 #                                          limn member add|list|remove|role <name> … roles
@@ -65,7 +65,7 @@
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
 # no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
-# is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
+# is an extended notation (LaTeX and Typst) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.
 #
@@ -112,7 +112,7 @@ SOURCE_DIR="${LIMN_SOURCE_DIR:-$CONFIG_DIR}"
 USER_UNIT_DIR="${LIMN_USER_UNIT_DIR:-$_XDG_CONFIG/systemd/user}"
 # Port ledger (optional). A file listing ports advertised by other serving units on this machine;
 # read and avoided if present. If LIMN_LEDGER_GEN points to a generator (a script that takes
-# <unit dir> <config dir...> and prints "<port> <unit>" lines), the ledger is regenerated after
+# <unit dir> <config dir> and prints "<port> <unit>" lines), the ledger is regenerated after
 # add/remove. If not set, the ledger is never written (so we don't half-overwrite someone else's file).
 LEDGER="${LIMN_LEDGER:-$_XDG_CONFIG/served/reserved-ports.txt}"
 LEDGER_GEN="${LIMN_LEDGER_GEN:-}"
@@ -173,9 +173,15 @@ find_python() {
         "$PY_MIN_MAJOR" "$PY_MIN_MINOR" "${first:-no python3 or python3.1x there}" "$PY_FIX" >&2
     return 1
 }
-PYTHON=$(find_python 2> /dev/null) || PYTHON=""
+PYTHON=""
 PYTHON_WHY="" # why there is none - main() stops with it, except for help
-[[ -n "$PYTHON" ]] || PYTHON_WHY=$(find_python 2>&1 > /dev/null)
+# Bash before 5.1 (macOS has 3.2) hands a <<< over in a temporary file. Without room for one, read gets nothing: every Python
+# would look too old here, and later a config would look empty.
+if { read -r _ <<< x; } 2> /dev/null; then
+    PYTHON=$(find_python 2> /dev/null) || PYTHON_WHY=$(find_python 2>&1 > /dev/null)
+else
+    PYTHON_WHY="the shell cannot write a temporary file — is the disk full?"
+fi
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The folder holding the limn package (src/ in a checkout, site-packages when installed), for the Python helpers.
 _PKG_ROOT="$(cd "$_HERE/../.." && pwd)"
@@ -192,8 +198,18 @@ die() {
     printf 'limn: %s\n' "$*" >&2
     exit 1
 }
+# misuse <what is wrong> — the command line itself is wrong, as opposed to something that could not be done: exit status 2, as for
+# every command that Python reads. limn update answers 1 for it, as its table of exit codes says (instances.md).
+misuse() {
+    printf 'limn: %s\n' "$*" >&2
+    exit 2
+}
 say() { printf '%s\n' "$*"; }
 warn() { printf 'limn: warning: %s\n' "$*" >&2; }
+
+# need_value <the arguments still to read> — dies when the option they start with is the last one, without its value. `shift 2`
+# would then remove nothing, and the loop that reads the options would never end.
+need_value() { (($# >= 2)) || misuse "$1 needs a value"; }
 
 unit_of() { printf 'limn@%s.service' "$1"; }
 
@@ -217,16 +233,24 @@ sysu() {
     systemctl --user "$@"
 }
 
+# matches_ascii <text> <regex> — whether the text matches, with [a-z] meaning the 26 letters: in a locale such as en_US.UTF-8 it
+# takes é too, which neither systemd nor the server takes in a name.
+matches_ascii() (
+    LC_ALL=C
+    [[ "$1" =~ $2 ]]
+)
+
 valid_name() {
-    [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 1
+    matches_ascii "$1" '^[a-z0-9][a-z0-9-]*$' || return 1
     # `serve` collides with DATA_ROOT/serve, where `limn serve` keeps its state dir (the default state dir is DATA_ROOT/<name>).
     [[ "$1" != serve ]]
 }
 need_name() {
-    [[ -n "${1:-}" ]] || die "a name is required"
+    [[ -n "${1:-}" ]] || misuse "a name is required"
     valid_name "$1" || die "name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '$1'"
 }
-valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 1024 && $1 <= 65535)); }
+# No leading zero (bash reads 02000 as 1024, the server as 2000) and at most five digits (a longer number wraps around in (( ))).
+valid_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && (($1 >= 1024 && $1 <= 65535)); }
 
 # ── config file ──
 # The format is a subset of a systemd EnvironmentFile: one `KEY=VALUE` line, values are bare or
@@ -235,8 +259,8 @@ valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 1024 && $1 <= 65535)); }
 conf_of() { printf '%s/%s.env' "$CONFIG_DIR" "$1"; }
 src_of() { printf '%s/%s.env' "$SOURCE_DIR" "$1"; }
 
-env_get() { # env_get <file> <KEY>
-    awk -v k="$2" -v q="'" '
+env_get() { # env_get <file> <KEY>; in the C locale, so that every awk takes the same characters for spaces
+    LC_ALL=C awk -v k="$2" -v q="'" '
         { sub(/\r$/, "") }
         $0 ~ "^[[:space:]]*" k "=" {
             v = $0; sub("^[[:space:]]*" k "=", "", v); sub(/[[:space:]]+$/, "", v)
@@ -245,6 +269,12 @@ env_get() { # env_get <file> <KEY>
             val = v; found = 1
         }
         END { if (found) print val }' "$1"
+}
+
+# plain_port <PORT value> — without the leading zeros an older limn took: the server reads the value as a decimal number, bash
+# as an octal one. Printed; anything else as it is, for valid_port to refuse.
+plain_port() {
+    if [[ "$1" =~ ^0+([1-9][0-9]*)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '%s' "$1"; fi
 }
 
 # Reads an instance's config into C_* globals.
@@ -259,8 +289,8 @@ load() { # load <name>
     C_UI_LANG=$(env_get "$f" UI_LANG)
     C_MANUSCRIPT=$(env_get "$f" MANUSCRIPT)
     C_MAIN=$(env_get "$f" MAIN)
-    C_PORT=$(env_get "$f" PORT)
-    C_TS_PORT=$(env_get "$f" TS_PORT)
+    C_PORT=$(plain_port "$(env_get "$f" PORT)")
+    C_TS_PORT=$(plain_port "$(env_get "$f" TS_PORT)")
     C_STATE_DIR=$(env_get "$f" STATE_DIR)
     [[ -n "$C_STATE_DIR" ]] || C_STATE_DIR="$DATA_ROOT/$1"
     C_GIT_PULL=$(env_get "$f" GIT_PULL)
@@ -362,6 +392,17 @@ access_args() {
     return 0
 }
 
+# char_count <text> — how many characters the UTF-8 text has, in any locale: ${#x} counts bytes where the locale is not a UTF-8
+# one (LC_ALL=C, or a locale this machine does not have), and a Hangul syllable is three. Every byte but the ones that continue a
+# character is counted. Printed.
+char_count() {
+    (
+        LC_ALL=C
+        leading=${1//[$'\x80'-$'\xbf']/}
+        printf '%s' "${#leading}"
+    )
+}
+
 safe_value() { # is this value safe to write to a config file?
     # '\' below is a pattern for one literal backslash, not an attempt to escape a quote.
     # shellcheck disable=SC1003
@@ -374,6 +415,18 @@ emit() { # emit <KEY> <value> — emits no line at all if empty
     [[ -n "$2" ]] || return 0
     # Values containing whitespace or `#` get quoted (some parsers read `#` as a comment).
     if [[ "$2" == *[[:space:]]* || "$2" == *'#'* ]]; then printf '%s="%s"\n' "$1" "$2"; else printf '%s=%s\n' "$1" "$2"; fi
+}
+
+# save_conf <file> <text> — makes the text the whole content of a config or of the unit, a link followed to its target. It is
+# written beside the file and moved into its place, so a full disk or a killed command leaves the old file as it was. Fails when
+# it cannot.
+save_conf() {
+    local f tmp
+    f=$(physical_file "$1") || return 1
+    tmp="$f.new.$$"
+    if { [[ ! -e "$f" ]] || cp -p "$f" "$tmp"; } && printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$f"; then return 0; fi
+    rm -f "$tmp"
+    return 1
 }
 
 instances() { # names that have a config (home config + repo source)
@@ -399,15 +452,25 @@ own_port_lines() { # ports from instance configs → "<port> limn@<name>"
     done
     return 0
 }
+# generate_ledger — the lines LEDGER_GEN prints for the unit files and for every config that instances reads: also those of
+# the source dir, which hold a reservation before they are linked. The generator is asked once per folder, because a script may
+# insist on its two arguments. A linked config is seen twice and its lines given once. Fails when the generator does.
+generate_ledger() {
+    local units=$LEDGER_UNITS_DIR tmp="" rc=0
+    if [[ ! -d "$units" ]]; then tmp=$(mktemp -d) && units=$tmp; fi
+    {
+        "$LEDGER_GEN" "$units" "$CONFIG_DIR" && {
+            [[ "$SOURCE_DIR" == "$CONFIG_DIR" || ! -d "$SOURCE_DIR" ]] \
+                || "$LEDGER_GEN" "$units" "$SOURCE_DIR" | sed -n '/^[0-9]/p' # its comments are in the ledger already
+        }
+    } | awk '!/^[0-9]/ || !seen[$0]++' || rc=$?
+    [[ -z "$tmp" ]] || rmdir "$tmp"
+    return "$rc"
+}
 ledger_lines() {
     {
         if [[ -n "$LEDGER_GEN" ]]; then
-            local extra=("$CONFIG_DIR")
-            [[ "$SOURCE_DIR" != "$CONFIG_DIR" && -d "$SOURCE_DIR" ]] && extra+=("$SOURCE_DIR")
-            local units=$LEDGER_UNITS_DIR tmp=""
-            if [[ ! -d "$units" ]]; then tmp=$(mktemp -d) && units=$tmp; fi
-            "$LEDGER_GEN" "$units" "${extra[@]}"
-            [[ -n "$tmp" ]] && rmdir "$tmp"
+            generate_ledger
         elif [[ -f "$LEDGER" ]]; then
             grep -vE '^[[:space:]]*(#|$)' "$LEDGER"
         fi
@@ -420,7 +483,7 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
     mkdir -p "$(dirname "$LEDGER")" || return 1
     local t
     t=$(mktemp "$(dirname "$LEDGER")/.limn-ledger.XXXXXX") || return 1
-    if "$LEDGER_GEN" "$LEDGER_UNITS_DIR" "$CONFIG_DIR" > "$t"; then
+    if generate_ledger > "$t"; then
         mv -f "$t" "$LEDGER"
     else
         rm -f "$t"
@@ -431,38 +494,51 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
 
 # ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
 # uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
-# when tailscale takes longer to answer.
+# when tailscale takes longer to answer. Fails, without a line, when it does not answer or limn cannot read the answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
     ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
+rows, seen = [], set()
 try:
     d = json.load(sys.stdin) or {}
+    web = d.get("Web") or {}
+    fun = d.get("AllowFunnel") or {}
+    funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
+    for hp, cfg in web.items():
+        port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
+        h = (cfg or {}).get("Handlers") or {}
+        root = h.get("/") or {}
+        proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
+        uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
+        seen.add(port)
+        rows.append((port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-"))
+    for port in (d.get("TCP") or {}):
+        if port not in seen:
+            rows.append((port, "-", 1 if port in funnel_ports else 0, "-"))
 except Exception:
-    sys.exit(0)
-web = d.get("Web") or {}
-fun = d.get("AllowFunnel") or {}
-funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
-seen = set()
-for hp, cfg in web.items():
-    port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
-    h = (cfg or {}).get("Handlers") or {}
-    root = h.get("/") or {}
-    proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
-    uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
-    seen.add(port)
-    print(port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-")
-for port in (d.get("TCP") or {}):
-    if port not in seen:
-        print(port, "-", 1 if port in funnel_ports else 0, "-")
+    sys.exit(1)
+for row in rows:
+    print(*row)
 '
 }
 ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]
-# ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
-# nothing, also when tailscale takes longer than <seconds> to answer.
-ts_other_account_to() {
-    ts_map "${2:-}" | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
+# serve_state <tailnet port> — where the port leads: its target, none, or that tailscale does not say, for people. Printed.
+serve_state() {
+    local map to
+    if map=$(ts_map "$TS_QUERY_S"); then
+        to=$(awk -v p="$1" '$1 == p { print $2; exit }' <<< "$map")
+        printf '%s' "${to:-none}"
+    else
+        printf 'unknown, tailscale does not answer'
+    fi
 }
+# other_account_to <local port> — the uid of another account for which an entry of the ts_map on stdin leads to that local
+# port, whatever its tailnet port, or nothing.
+other_account_to() { awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'; }
+# ts_other_account_to <local port> [<seconds>] — other_account_to of what tailscale serves now, nothing also when it takes longer
+# than <seconds> to answer.
+ts_other_account_to() { ts_map "${2:-}" | other_account_to "$1"; }
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
     if command -v ss > /dev/null 2>&1; then
@@ -476,9 +552,12 @@ s=socket.socket(); s.bind(("0.0.0.0", int(sys.argv[1]))); s.close()' "$1" 2> /de
 
 # Read the ledger and serve list only once while picking a port (re-reading per candidate would mean
 # hundreds of generator/tailscale calls for one band scan). Only the LISTEN check runs per candidate.
-snapshot_ports() {
-    _SNAP_LEDGER=$(ledger_lines)
-    _SNAP_TS=$(ts_map)
+snapshot_ledger() { _SNAP_LEDGER=$(ledger_lines); }
+# snapshot_serve — the other half, asked of tailscale for TS_QUERY_S seconds at most. It does not need the lock: the entry of
+# another instance comes after its config, which is in the ledger.
+snapshot_serve() {
+    _SNAP_TS=$(ts_map "$TS_QUERY_S") \
+        || warn "tailscale does not answer, so a tailnet port that something other than limn publishes is not seen as taken"
 }
 # port_taken <port> [<own name>] — if the ledger, LISTEN, or serve catches it, prints the reason and returns 0.
 port_taken() {
@@ -662,7 +741,7 @@ config_server_args() {
     done < <( (access_args && printf '%s\n' "${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"}") 2> /dev/null)
     if [[ -n "$C_EXTRA_ARGS" ]]; then
         read -r -a extra <<< "$C_EXTRA_ARGS"
-        SERVER_ARGS+=("${extra[@]}")
+        SERVER_ARGS+=("${extra[@]+"${extra[@]}"}")
     fi
     return 0
 }
@@ -738,7 +817,9 @@ claims_check() {
 installed_unit_path() { # the PATH line of the unit limn generated, if there is one
     local f="$USER_UNIT_DIR/limn@.service"
     if [[ ! -f "$f" || -L "$f" ]] || ! grep -q '^# limn:generated' "$f"; then return 0; fi
-    sed -n 's/^Environment=PATH=//p' "$f" | head -n 1
+    # Back from how render_unit writes it: quoted and escaped when it has to be, with each % doubled.
+    sed -nE -e '/^Environment="PATH=.*"$/{' -e 's/^Environment="PATH=(.*)"$/\1/' -e 's/\\(["\\])/\1/g' -e p -e '}' \
+        -e 's/^Environment=PATH=//p' "$f" | sed 's/%%/%/g' | head -n 1
 }
 tex_on() { # tex_on <PATH> — the pdflatex a lookup along PATH would run, or nothing
     local d dirs
@@ -782,12 +863,41 @@ unit_path() {
     fi
     printf '%s' "$out"
 }
+# render_unit — the template with this machine's paths, printed. systemd reads % as the start of a specifier, so each one is
+# doubled. It splits the values of Environment= and ExecStart= at spaces and takes quotes and backslashes in them as syntax, so a
+# value with one of those is quoted and escaped (man systemd.syntax); the path of a condition it takes as it stands. A program
+# whose path has a quote or a backslash it does not start in any notation, and a control character fits in no line.
 render_unit() {
     [[ -f "$UNIT_TEMPLATE" ]] || die "unit template not found: $UNIT_TEMPLATE"
-    local bin=$LIMN_BIN cfg=$CONFIG_DIR path
+    local path
     path=$(unit_path)
-    awk -v bin="$bin" -v cfg="$cfg" -v path="$path" '
-        { gsub(/@LIMN_BIN@/, bin); gsub(/@LIMN_CONFIG_DIR@/, cfg); gsub(/@LIMN_PATH@/, path); print }' "$UNIT_TEMPLATE"
+    [[ "$LIMN_BIN" != *[[:cntrl:]\"\'\\]* ]] \
+        || die "systemd cannot start a program whose path has a quote, a backslash or a control character: $LIMN_BIN"
+    [[ "$CONFIG_DIR" != *[[:cntrl:]]* ]] || die "a systemd unit cannot hold a config folder with a control character: $CONFIG_DIR"
+    [[ "$path" != *[[:cntrl:]]* ]] \
+        || die "a systemd unit cannot hold a PATH with a control character — set LIMN_UNIT_PATH to the PATH the unit is to have: $path"
+    _bin=$LIMN_BIN _cfg=$CONFIG_DIR _path=$path awk '
+        # text with every mark replaced by value, as it is (gsub would read & in it).
+        function fill(text, mark, value,    i, done) {
+            while ((i = index(text, mark)) > 0) {
+                done = done substr(text, 1, i - 1) value
+                text = substr(text, i + length(mark))
+            }
+            return done text
+        }
+        function paths(text) {
+            text = fill(text, "@LIMN_BIN@", fill(ENVIRON["_bin"], "%", "%%"))
+            text = fill(text, "@LIMN_CONFIG_DIR@", fill(ENVIRON["_cfg"], "%", "%%"))
+            return fill(text, "@LIMN_PATH@", fill(ENVIRON["_path"], "%", "%%"))
+        }
+        # one word of a value: \047 is the single quote.
+        function word(text) {
+            if (text !~ /[[:space:]"\047\\]/) return text
+            return "\"" fill(fill(text, "\\", "\\\\"), "\"", "\\\"") "\""
+        }
+        /^Environment=[^"]*@LIMN_/ { print "Environment=" word(paths(substr($0, 13))); next }
+        /^ExecStart=@LIMN_BIN@/ { print "ExecStart=" word(paths("@LIMN_BIN@")) substr($0, 21); next }
+        { print paths($0) }' "$UNIT_TEMPLATE"
 }
 ensure_unit() {
     local dst="$USER_UNIT_DIR/limn@.service" want
@@ -800,9 +910,13 @@ ensure_unit() {
             || die "$dst was not generated by limn — check it by hand"
         [[ "$(cat "$dst")" == "$want" ]] && return 0
     fi
-    printf '%s\n' "$want" > "$dst" || die "could not write the unit: $dst"
+    save_conf "$dst" "$want" || die "could not write the unit: $dst"
     say "installed unit template: $dst"
-    sysu daemon-reload
+    # Said, because no later command does it again: the file is right by then.
+    sysu daemon-reload || {
+        warn "systemd has not read the new unit, so servers start with the old one until you run: systemctl --user daemon-reload"
+        return 1
+    }
 }
 
 ensure_conf_link() { # if only the repo source exists, link it into home
@@ -963,7 +1077,7 @@ refused_hint() {
 # READY_HOW tells the caller how the last check authenticated (for refused_hint). The token file is read once; the
 # token goes with a check only while this account holds the port (own_listener), which a starting unit may not yet.
 wait_ready() {
-    local i code tok="" t f
+    local deadline=$((SECONDS + WAIT_S)) code tok="" t f
     f=$(token_file_of "$1")
     if tok=$(token_of "$1"); then
         READY_HOW=withheld
@@ -972,7 +1086,7 @@ wait_ready() {
         READY_HOW=none
         [[ -e "$f" || -L "$f" ]] && READY_HOW=unusable
     fi
-    for ((i = 0; i < WAIT_S; i++)); do
+    while :; do
         t=""
         if [[ -n "$tok" ]] && own_listener "$2"; then
             t=$tok
@@ -985,8 +1099,8 @@ wait_ready() {
             return 2
         fi
         sleep 1
+        ((SECONDS < deadline)) || return 1
     done
-    return 1
 }
 
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
@@ -1004,8 +1118,13 @@ sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /de
 # change_serve on|off <tailnet port> <local port> — changes the serve entry as this account, or, when that fails and
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
+# Taking an entry down gets TS_CHANGE_S seconds; opening one gets as long as it takes, since tailscale may wait for a person.
+# An entry that is still there after tailscale ended without an error counts as a failure: tailscale asks before it takes down
+# one with more than one path, as limn-tailnet makes it, and does nothing without a yes. So does one that tailscale does not
+# say is gone. An entry that leads elsewhere by then is somebody else's, and this one is gone.
+TS_CHANGE_S=30
 change_serve() {
-    local what=$1 ts=$2 lp=$3 why also rc=0
+    local what=$1 ts=$2 lp=$3 why left also rc=0
     if [[ "$what" == on ]]; then
         # Its stdout is left out: limn reports the entry itself. But with certificates off, tailscale says there how to turn
         # them on, and then waits until somebody has, or ends as if it had published the address. The question has no time limit:
@@ -1018,7 +1137,16 @@ change_serve() {
         why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 >&3 3>&-) || rc=$?
         exec 3>&-
     else
-        why=$(tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+        # Nobody sees its question, so nothing on stdin answers it: it would wait there until its time is up.
+        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null < /dev/null) || rc=$?
+        [[ $rc -eq 0 || -n "$why" ]] || why="tailscale did not take tailnet :$ts down, and gave no reason (status $rc)"
+        if [[ $rc -eq 0 ]]; then
+            case "$(serve_state "$ts")" in
+                "http://127.0.0.1:$lp") rc=1 left="tailscale left tailnet :$ts open" ;;
+                unknown*) rc=1 left="tailscale does not say whether tailnet :$ts is down, so it may still be open" ;;
+            esac
+            [[ $rc -eq 0 ]] || why="$why${why:+$'\n'}$left — to take it down: tailscale serve --yes --https=$ts off"
+        fi
     fi
     if [[ $rc -eq 0 ]]; then
         [[ -z "$why" ]] || printf '%s\n' "$why" >&2 # what tailscale warns about while it does the change
@@ -1037,7 +1165,7 @@ change_serve() {
 
 # cmd_tailnet_setup — prints how an administrator installs limn-tailnet. It changes nothing and needs no root.
 cmd_tailnet_setup() {
-    [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
+    [[ $# -eq 0 ]] || misuse "usage: limn tailnet-setup"
     cat << SETUP
 # Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
 # account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
@@ -1057,11 +1185,17 @@ echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g roo
 SETUP
 }
 
-# serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
+# serve_on <name> <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else,
+# or when tailscale does not say whether it does.
 serve_on() {
-    local ts=$1 lp=$2 cur line note="" want="http://127.0.0.1:$2"
+    local ts=$2 lp=$3 map cur other line note="" want="http://127.0.0.1:$3"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
-    cur=$(ts_proxy_of "$ts")
+    # tailscale serve replaces what the port leads to, so limn asks for one only once it knows that nothing is there.
+    map=$(ts_map) || die "tailscale does not say what it serves (tailscale serve status), so tailnet :$ts, which may be somebody else's, is left as it is — once it answers, limn start opens it"
+    # Seen here first when tailscale did not answer refuse_taken_port.
+    other=$(other_account_to "$lp" <<< "$map")
+    [[ -z "$other" ]] || refuse_address_of "$other" "$1" "$lp"
+    cur=$(awk -v p="$ts" '$1 == p { print $2; exit }' <<< "$map")
     if [[ "$cur" == "$want" ]]; then
         note=" (already set)"
         # This is only a hint, so a tailscaled that does not answer must not hold up the start.
@@ -1083,11 +1217,19 @@ serve_on() {
     say "tailscale serve :$ts → $want$note"
 }
 # serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
-# one without a mark that leads to its server. The operator could take those down too.
+# one without a mark that leads to its server. The operator could take those down too. AUTH is read from the loaded config.
 serve_off() {
-    local ts=$1 lp=$2 cur owner
+    local ts=$1 lp=$2 cur owner how map
     command -v tailscale > /dev/null 2>&1 || return 0
-    read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
+    if ! map=$(ts_map "$TS_QUERY_S"); then
+        # Nothing to say of an instance limn never publishes.
+        serve_allowed_for "$C_AUTH" || return 0
+        how="only the tailscale operator can take it down once tailscale answers"
+        [[ ! -x "$TAILNET_HELPER" ]] || how="once tailscale answers, take it down with: sudo $TAILNET_HELPER off $ts $lp — or, as the tailscale operator"
+        warn "tailscale does not answer, so tailnet :$ts may still lead to local port $lp — $how: tailscale serve --https=$ts off"
+        return 0
+    fi
+    read -r _ cur _ owner <<< "$(awk -v p="$ts" '$1 == p { print; exit }' <<< "$map")"
     if [[ -z "$cur" ]]; then
         say "tailscale serve :$ts not set"
     elif [[ "$cur" != "http://127.0.0.1:$lp" ]]; then
@@ -1096,9 +1238,12 @@ serve_off() {
         warn "tailnet :$ts is published for another account (uid $owner) — leaving it alone"
     elif [[ "$owner" == - ]] && loopback_taken "$lp"; then
         warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
+    elif change_serve off "$ts" "$lp"; then
+        say "tailscale serve :$ts unset"
     else
-        change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
-        [[ -z "$(ts_proxy_of "$ts")" ]] && say "tailscale serve :$ts unset"
+        warn "failed to unserve(:$ts)"
+        # It may be gone nevertheless: tailscale took it down, and only its answer came too late.
+        [[ "$(serve_state "$ts")" != none ]] || say "tailscale serve :$ts unset"
     fi
 }
 
@@ -1110,6 +1255,20 @@ open_pins() { # <state dir> → open pin count (pins.md header line. Doesn't hit
     local n
     n=$(sed -nE 's/.*열린 핀 ([0-9]+)건.*/\1/p' "$1/pins.md" | head -1)
     printf '%s' "${n:-?}"
+}
+
+# cut_label <label> — a label nobody typed, cut to LABEL_MAX characters with "…" as the last, as the server cuts the default one
+# (limn.runtime.startup.run_label): a long repository name does not stop limn add. Printed.
+LABEL_MAX=40
+cut_label() {
+    local label=$1
+    if (($(char_count "$label") > LABEL_MAX)); then
+        # One byte at a time where the locale is not UTF-8, so a character goes whole: the count falls with its first byte.
+        while (($(char_count "$label") >= LABEL_MAX)); do label=${label%?}; done
+        # In a UTF-8 locale of macOS bash takes the first byte of "…" for a letter, and so for a part of a name without braces.
+        label="${label}…"
+    fi
+    printf '%s' "$label"
 }
 
 default_label() { # manuscript git repo name — the tail of the origin URL, or the repo dir name if none
@@ -1154,13 +1313,22 @@ detect_main() { main_detection_py one "$1"; }
 # stat rejects -c, so the GNU form fails there and the BSD form runs; on GNU the -c form succeeds for any existing file.
 stat_fmt() { stat -c "$1" "$3" 2> /dev/null || stat -f "$2" "$3" 2> /dev/null; }
 
-with_lock() { # keeps concurrent adds from overlapping between port-picking and config-writing
-    mkdir -p "$CONFIG_DIR"
-    if command -v flock > /dev/null 2>&1; then
-        exec 9> "$CONFIG_DIR/.lock"
-        flock -w 30 9 || die "another limn holds the lock: $CONFIG_DIR/.lock"
-    fi
+# with_lock — keeps two commands from overlapping between what they read of the configs (the free ports, one instance's documents)
+# and what they write. Held until unlock or the end of the command. Without flock, or on a file system that has no locks, the
+# command goes on without it.
+with_lock() {
+    local f="$CONFIG_DIR/.lock" rc=0
+    mkdir -p "$CONFIG_DIR" || die "could not create dir: $CONFIG_DIR"
+    command -v flock > /dev/null 2>&1 || return 0
+    { exec 9> "$f"; } 2> /dev/null || die "could not open the lock file: $f (no permission, or no room on the disk)"
+    flock -w 30 9 || rc=$?
+    case $rc in
+        0) ;;
+        1) die "another limn holds the lock: $f" ;;
+        *) warn "$f cannot be locked, so run no second limn command that changes a config until this one ends" ;;
+    esac
 }
+unlock() { exec 9>&-; }
 
 # with_timeout <seconds> <command...> — runs the command, killed after the given seconds: GNU timeout (Linux),
 # gtimeout (Homebrew coreutils), or perl's alarm (every macOS has perl) — macOS has no timeout(1). Without any of
@@ -1208,7 +1376,7 @@ main() {
         _auto-refresh-unit) ensure_unit ;;
         _auto-ready) auto_ready "$@" ;;
         _own-listener) own_listener "$@" ;;
-        list | ls) cmd_list ;;
+        list | ls) cmd_list "$@" ;;
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;
         snippet) cmd_snippet "$@" ;;
@@ -1218,7 +1386,7 @@ main() {
         run) cmd_run "$@" ;;
         -h | --help | help | "") usage ;;
         *)
-            usage >&2
+            printf 'limn: unknown command: %s (limn --help lists the commands)\n' "$c" >&2
             exit 2
             ;;
     esac

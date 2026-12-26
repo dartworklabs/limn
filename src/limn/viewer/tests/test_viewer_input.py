@@ -269,7 +269,7 @@ class GestureLogic(unittest.TestCase):
     def test_double_tap_is_two_taps_within_300ms_and_24px_and_toggles_fit_and_2x(self):
         """A second tap near the first zooms: fit width -> 2x, any other width -> fit width."""
         got = self.run_js(
-            ["isDoubleTap", "doubleTapWidth"],
+            ["isDoubleTap", "atFitWidth", "doubleTapWidth"],
             "[isDoubleTap({t:0,x:10,y:10},{t:250,x:20,y:25}),isDoubleTap({t:0,x:10,y:10},{t:350,x:10,y:10}),"
             "isDoubleTap({t:0,x:10,y:10},{t:100,x:40,y:10}),isDoubleTap(null,{t:0,x:0,y:0}),"
             "doubleTapWidth(800,800),doubleTapWidth(830,800),doubleTapWidth(1600,800),doubleTapWidth(500,800)]",
@@ -657,20 +657,33 @@ class ViewerBase(BrowserBase):
         helpers_browser.Finger: its touches carry their own times and it rests before it lifts, so the browser starts no
         fling the next tap would stop instead of clicking.
 
-        The sleeps are the finger's timing, not waits for the page: dt sets the drag's speed - the release speed the
-        viewer measures (performance.now()) - and hold a still press, and only their lower bound matters - a loaded
-        machine stretches them, the way a slower finger would."""
+        The sleeps are the finger's timing, not waits for the page: dt sets the drag's speed and hold a still press, and
+        only their lower bound matters - a loaded machine stretches them, the way a slower finger would."""
         Finger(cdp, pace=dt).down(x0, y0, hold=hold).glide(x1, y1, steps).up()
 
-    def flick(self, cdp, x0, y0, x1, y1, steps=12, dt=0.016):
-        """swipe() as it was before Finger, kept for the tests of a release's speed: lifted while still moving, with no
-        times of its own, so the speed is the moves' arrival. Nothing must follow it at once - a flick on a native
-        scroller flings, and the tap that stops a fling is no click."""
-        self.touch(cdp, "touchStart", [(x0, y0)])
+    def flick(self, cdp, x0, y0, x1, y1, steps=4, gap=0.008, pace=0.0, rest=0.008):
+        """A one-finger drag for the tests of a release's speed: steps moves gap s apart by the finger's own clock, lifted
+        rest s after the last, each event delivered pace s after the one before it. The viewer takes the speed from the
+        events' own times (event.timeStamp), so neither the runner's delay nor pace changes it. Returns once the lift's
+        time has passed. Nothing must follow it at once - a flick on a native scroller flings, and the tap that stops a
+        fling is no click."""
+        at = time.time()
+
+        def send(kind, points):
+            """One touch event at the finger's time."""
+            cdp.send(
+                "Input.dispatchTouchEvent",
+                {"type": kind, "touchPoints": [{"x": x, "y": y, "id": 0} for x, y in points], "timestamp": at},
+            )
+            time.sleep(pace)
+
+        send("touchStart", [(x0, y0)])
         for i in range(1, steps + 1):
-            self.touch(cdp, "touchMove", [(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)])
-            time.sleep(dt)
-        self.touch(cdp, "touchEnd", [])
+            at += gap
+            send("touchMove", [(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)])
+        at += rest
+        send("touchEnd", [])
+        time.sleep(max(0.0, at - time.time()))
 
     def tap(self, cdp, x, y):
         """A short tap: down and up go out together. Sent one by one, a busy machine held the finger down past the tool bar's
@@ -782,6 +795,59 @@ class DesktopPanelCollapse(ViewerBase):
                 page.mouse.click(x, icon["y"] + icon["height"] / 2)
                 self.assertFalse(page.evaluate("SIDE_OPEN"))
                 self.assertEqual(page.evaluate(PROBE)["prefs"]["side"], 400)
+
+    def test_the_page_is_fitted_again_when_the_wide_panel_opens_and_folds(self):
+        """A page fitted beside a folded panel fits beside the open one too, whichever control opened it, and nothing
+        scrolls sideways; folded again it takes its width back, and the reader stays on the same spot throughout. A
+        zoom the reader chose is left as it is."""
+        fit = (
+            "()=>{const l=document.querySelector('#left'),s=readingSpot(); return {over:l.scrollWidth-l.clientWidth,"
+            "page:Math.round(document.querySelector('#p1').getBoundingClientRect().width),at:s.page+s.frac};}"
+        )
+        for how in ("button", "handle", "key"):
+            with self.subTest(how=how):
+                page = self.view(LAP, prefs={"sideClosed": True})
+                page.evaluate("()=>{const l=document.querySelector('#left'); l.scrollTop=l.scrollHeight*0.4;}")
+                settle(page)
+                seen = [page.evaluate(fit)]
+                for open_ in (True, False):
+                    if how == "button":
+                        page.click("#nav-side")
+                    elif how == "key":
+                        page.keyboard.press("Control+\\")
+                    else:
+                        box = page.locator("#grip").bounding_box()
+                        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 40)
+                    page.wait_for_function("o=>SIDE_OPEN===o&&!SIDE_SLIDE", arg=open_)
+                    settle(page)
+                    seen.append(page.evaluate(fit))
+                self.assertEqual([state["over"] for state in seen], [0, 0, 0])
+                self.assertLess(seen[1]["page"], seen[0]["page"])
+                self.assertEqual(seen[2]["page"], seen[0]["page"])
+                for state in seen[1:]:
+                    self.assertAlmostEqual(state["at"], seen[0]["at"], delta=0.12)
+        page = self.view(LAP, prefs={"sideClosed": True, "w": 700})
+        page.click("#nav-side")
+        page.wait_for_function("SIDE_OPEN&&!SIDE_SLIDE")
+        settle(page)
+        self.assertEqual(page.evaluate(fit)["page"], 700)
+
+    def test_a_held_key_turns_the_panel_once(self):
+        """Ctrl+\\ held down, or Enter on the handle, is one press: the keyboard's repeats do not open and fold the
+        panel in turn."""
+        for key, handle in (("Control+\\", None), ("Enter", "#grip")):
+            with self.subTest(key=key):
+                page = self.view(LAP)
+                self.assertTrue(page.evaluate("SIDE_OPEN"))
+                if handle:
+                    page.focus(handle)
+                held = key.split("+")
+                for part in [*held, held[-1], held[-1], held[-1]]:  # a key that is down already repeats
+                    page.keyboard.down(part)
+                for part in reversed(held):
+                    page.keyboard.up(part)
+                settle(page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
 
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
         """The three zones while dragging, the collapsed wide layout, and a single click on the rail."""
@@ -1172,6 +1238,9 @@ class ReviewRegressions(ViewerBase):
 DRAFT_KEYS = "Object.keys(sessionStorage).filter(k=>k.startsWith('limnDraft:'))"
 # The debounced draft save has run and stored a draft whose note is the argument (no save left pending).
 DRAFT_SAVED = "n=>DRAFT.timer===0&&%s.some(k=>JSON.parse(sessionStorage.getItem(k)).note===n)" % DRAFT_KEYS
+# The history entry of a sheet that a reload closed is gone. The viewer takes it with history.back(), which the browser
+# ends later: a press of back that comes first is the same step, and the viewer would take it for its own.
+LEFT_ENTRY_GONE = "!BACK_SKIP&&!(history.state&&history.state.limnLayer)"
 
 
 class DraftPersistence(ViewerBase):
@@ -1236,6 +1305,103 @@ class DraftPersistence(ViewerBase):
         got = self.restored(page)
         self.assertEqual(got[:3], [True, lo, "폰에서 쓰던 메모"])
         self.assertTrue(page.evaluate("SIDE_OPEN"))  # a restored draft opens the collapsed sheet
+
+    def test_back_after_reloads_with_a_draft_open_closes_the_sheet_and_then_leaves(self):
+        """Phone, history fallback: a reload brings the draft and its sheet back over the entry the sheet had, and does
+        not add another: after two of them the first back still closes the sheet and the second leaves."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.long_press_pick(self.cdp(page), page)
+        page.tap("[data-act=pop-more]")
+        page.locator("#note").fill("다시 읽는 메모")
+        page.wait_for_function(DRAFT_SAVED, arg="다시 읽는 메모")
+        for _ in range(2):
+            self.reload(page)
+            self.assertTrue(page.evaluate("SIDE_OPEN&&BACK.kind==='history'"))
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_a_reload_that_reads_no_document_spends_no_back_on_the_sheet_it_closed(self):
+        """Phone, history fallback: the page is read again with the sheet open and the server refuses the document. No
+        sheet comes back, and neither does its entry: the first back leaves Limn."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.route("**/api/meta*", lambda route: route.fulfill(status=500, json={"error": "no answer"}))
+        page.reload()
+        page.wait_for_function("LINE.length>0")
+        page.wait_for_function(LEFT_ENTRY_GONE)
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_a_sheet_that_comes_back_late_with_its_draft_takes_one_back(self):
+        """Phone, history fallback: read again with a draft in the open sheet while the server is away. Once it answers,
+        the draft and its sheet are back: the first back closes the sheet and the second leaves Limn."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.long_press_pick(self.cdp(page), page)
+        page.tap("[data-act=pop-more]")
+        page.locator("#note").fill("서버를 기다린 메모")
+        page.wait_for_function(DRAFT_SAVED, arg="서버를 기다린 메모")
+        page.route("**/api/meta*", lambda route: route.fulfill(status=502, body="away"))
+        page.reload()
+        page.wait_for_function("LINE.length>0")
+        page.wait_for_function("!BACK_SKIP")  # Chrome 158 drops the step here, and the entry stays for the sheet
+        settle(page)
+        page.unroute("**/api/meta*")
+        page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertEqual(self.restored(page)[2], "서버를 기다린 메모")
+        self.assertTrue(page.evaluate("SIDE_OPEN&&BACK.kind==='history'"))
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_a_step_back_the_browser_never_takes_holds_up_nothing(self):
+        """Phone, history fallback: the browser drops the history.back() that takes a closed sheet's entry away. What waits
+        for that step, as a followed link does, runs all the same, and the sheet opened next closes at the first back."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER + "History.prototype.back=()=>{};")
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.evaluate("()=>{setSide(false); afterLayerEntry(()=>{window.__went=true;});}")
+        self.assertEqual(page.evaluate("[BACK_SKIP,!!window.__went]"), [True, False])
+        page.wait_for_function("window.__went", timeout=5000)
+        self.assertFalse(page.evaluate("BACK_SKIP"))
+        page.evaluate("setSide(true)")
+        settle(page)
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN", timeout=5000)
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_the_document_on_screen_opens_again_after_a_reload_the_server_missed(self):
+        """Phone, history fallback: the sheet was opened on the manuscript and the figures were chosen from it, then the
+        page is read again while the server is away. The entry under the sheet still names the manuscript; the figures
+        are what opens once the server answers, and the first back leaves Limn."""
+        helpers_figure.viewer_docs(ps.APP, ps.APP.C.src)
+        self.addCleanup(ps.APP.set_docs, None)
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.evaluate("switchDoc('fig',{keepMode:true})")
+        page.evaluate("savePrefs({lastDoc:'ms'})")  # another tab of this browser looked at the manuscript since
+        self.assertEqual(page.evaluate("[location.hash,!!history.state.limnLayer]"), ["#doc=fig", True])
+        away = re.compile(r"/api/(meta|docs)")
+        page.route(away, lambda route: route.fulfill(status=502, body="away"))
+        page.reload()
+        page.wait_for_function("LINE.length>0&&" + LEFT_ENTRY_GONE)
+        self.assertEqual(page.evaluate("location.hash"), "#doc=fig")
+        page.unroute(away)
+        page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("[DOC,location.hash]"), ["fig", "#doc=fig"])
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
 
     def test_discard_on_the_restore_message_clears_the_draft_after_its_undo_window(self):
         """[버리기] goes through the usual discard (with its own undo); once that undo is gone nothing is kept."""
@@ -1369,14 +1535,39 @@ class FoldOverlay(ViewerBase):
         cdp = self.cdp(page)
         self.open_panel(page, cdp)
         x, y = self.panel_point(page)
-        self.flick(cdp, x, y, x + 60, y, steps=12, dt=0.06)  # a release speed under test: the old events, on purpose
+        self.flick(cdp, x, y, x + 60, y, steps=12, gap=0.06)
         settle(page)
         self.assertTrue(page.evaluate("SIDE_OPEN"))
         self.assertEqual(
             page.evaluate("Math.round(document.querySelector('#right').getBoundingClientRect().right)"), 842
         )
-        self.flick(cdp, x, y, x + 60, y, steps=2, dt=0)  # CDP moves land ~30ms apart: ~0.9px/ms
+        self.flick(cdp, x, y, x + 60, y)
         page.wait_for_function("!SIDE_OPEN")
+
+    def test_a_swipe_a_busy_page_hears_late_is_judged_by_when_the_finger_moved(self):
+        """A page that hears its finger at the wrong time: 100px swiped slowly whose moves all arrive at once stay open, and
+        60px flicked whose moves arrive 70ms apart close. Timed by their arrival, the first closed the panel under a finger
+        that only looked behind it, and the second did nothing."""
+        page = self.view(FOLD)
+        cdp = self.cdp(page)
+        self.open_panel(page, cdp)
+        x, y = self.panel_point(page)
+        self.flick(cdp, x, y, x + 100, y, steps=10, gap=0.08)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.flick(cdp, x, y, x + 60, y, steps=6, gap=0.008, pace=0.07)
+        page.wait_for_function("!SIDE_OPEN")
+
+    def test_a_swipe_that_stops_before_the_finger_lifts_springs_back(self):
+        """100px at a flick's speed, then a finger at rest for 0.4s: no fling, whatever its speed was on the way. A still
+        finger sends no moves, so the speed of the last ones used to close the panel."""
+        page = self.view(FOLD)
+        cdp = self.cdp(page)
+        self.open_panel(page, cdp)
+        x, y = self.panel_point(page)
+        self.flick(cdp, x, y, x + 100, y, steps=2, rest=0.4)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
 
     def test_a_draft_rubber_bands_the_swipe_and_never_closes(self):
         """Composing: at most 24px of follow, then back."""
@@ -1599,6 +1790,23 @@ class FoldOverlay(ViewerBase):
         page.wait_for_function("!SIDE_OPEN")
         self.assertEqual(page.evaluate("window.__pinViewerBoot"), boot)
 
+    def test_back_gesture_closes_the_panel_that_replaced_the_outline(self):
+        """Without CloseWatcher: [핀 N] pressed over the open outline closes it and opens the panel at once, so one
+        layer's history entry goes as the next one's comes. Back closes the panel and Limn stays; with nothing open the
+        entry is gone, so no press of back is spent on it."""
+        page = self.view(FOLD, init=NO_CLOSE_WATCHER)
+        boot = page.evaluate("window.__pinViewerBoot")
+        cdp = self.cdp(page)
+        self.tap(cdp, *self.center(page, "#nav-toc-toggle"))
+        page.wait_for_function("OUTLINE_MID_OPEN&&!!(history.state&&history.state.limnLayer)")
+        settle(page)
+        self.open_panel(page, cdp)
+        self.assertFalse(page.evaluate("OUTLINE_MID_OPEN"))
+        page.wait_for_function("!BACK_SKIP")
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        self.assertEqual(page.evaluate("[window.__pinViewerBoot,!!history.state,BACK]"), [boot, False, None])
+
     def test_side_by_side_panel_has_no_swipe(self):
         """901-1099px: the panel sits beside the document, so only the handle changes it."""
         page = self.view(SIDE_BY_SIDE)
@@ -1713,24 +1921,41 @@ class PhoneSheet(ViewerBase):
         page.wait_for_function("!SIDE_OPEN")
 
     def test_a_downward_fling_collapses_and_an_upward_fling_steps_up(self):
-        """A fast pull-down collapses and a fast flick up steps up, even when the test runner is delayed."""
+        """A fast pull-down collapses and a fast flick up steps up; the same moves with the finger stopped before it lifts
+        leave the sheet where it was held."""
         page = self.view(PHONE, prefs={"sheetF": 0.45})
         cdp = self.cdp(page)
         self.tap(cdp, *self.center(page, "#btn-side"))
         page.wait_for_function("SIDE_OPEN")
         settle(page)
-        # The rule uses dragSample timestamps to judge velocity. Give this gesture 10 ms between samples so a loaded
-        # runner cannot turn the intended fast input into a slow drag while CDP dispatches the same touch points.
-        page.evaluate("""() => {
-          const sample = dragSample;
-          dragSample = (pts, _t, pos) => sample(pts, pts.length ? pts[pts.length - 1][0] + 10 : 0, pos);
-        }""")
         x, y = self.center(page, "#sheet-grip")
-        self.flick(cdp, x, y, x, y - 60, steps=2, dt=0)  # release speeds under test: the old events, on purpose
+        self.flick(cdp, x, y, x, y - 60)
         settle(page)
         self.assertAlmostEqual(page.evaluate("prefs().sheetF"), 0.64, delta=0.01)
+        held = page.evaluate(self.SH)["h"]
         x, y = self.center(page, "#sheet-grip")
-        self.flick(cdp, x, y, x, y + 70, steps=3, dt=0.01)
+        self.flick(cdp, x, y, x, y + 70, rest=0.4)
+        settle(page)
+        s = page.evaluate(self.SH)
+        self.assertTrue(s["open"])
+        self.assertAlmostEqual(s["h"], held - 70, delta=1.5)
+        x, y = self.center(page, "#sheet-grip")
+        self.flick(cdp, x, y, x, y + 70)
+        page.wait_for_function("!SIDE_OPEN")
+
+    def test_the_list_flicked_down_at_its_top_collapses_the_sheet_and_a_stopped_pull_keeps_it(self):
+        """The same rule where the list's own pull moves the sheet (pullDown, touch events)."""
+        page = self.view(PHONE)
+        cdp = self.cdp(page)
+        self.tap(cdp, *self.center(page, "#btn-side"))
+        page.wait_for_function("SIDE_OPEN")
+        settle(page)
+        y = page.locator("#list").bounding_box()["y"] + 60
+        self.flick(cdp, 190, y, 190, y + 80, rest=0.4)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        y = page.locator("#list").bounding_box()["y"] + 40
+        self.flick(cdp, 190, y, 190, y + 80)
         page.wait_for_function("!SIDE_OPEN")
 
     def test_a_draft_stops_the_sheet_at_30_percent_instead_of_collapsing(self):
@@ -1790,6 +2015,20 @@ class PhoneSheet(ViewerBase):
         page.go_back()
         page.wait_for_function("!SIDE_OPEN")
         self.assertEqual(page.evaluate("window.__pinViewerBoot"), boot)
+
+    def test_back_after_a_reload_with_the_sheet_open_is_not_spent_on_the_sheet(self):
+        """History fallback: the page reloaded with its sheet open starts with it folded, and the entry the sheet had
+        goes: the next back leaves Limn at once."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.tap(self.cdp(page), *self.center(page, "#btn-side"))
+        page.wait_for_function("SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        page.reload()
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.wait_for_function("!BACK_SKIP")  # the entry goes with history.back(), which lands later
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
 
     def test_close_watcher_closes_the_sheet_on_a_close_request(self):
         """With CloseWatcher (Chrome on Android), the sheet listens for the system back; Esc is the desktop close request."""
@@ -2389,7 +2628,7 @@ class PhoneTouchSizes(ViewerBase):
 
     def test_the_card_row_is_three_icons_and_two_names_and_the_head_is_one_link(self):
         """An open card's six equal buttons were 40px wide in a tablet panel (diagnosis P4): [보기] is now the head's
-        'No. N · L… · N쪽' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
+        'No. N · N쪽 · L…' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
         [답글][완료] keep their names; every one still answers a 44px box and keeps its data-act."""
         page = self.view(PHONE)
         card = self.open_card(page)
@@ -2420,7 +2659,7 @@ class PhoneTouchSizes(ViewerBase):
             card,
         )
         self.assertEqual(len(head), 1)
-        self.assertRegex(head[0], r"^No\. \d+ · L30-L31 · 1쪽$")
+        self.assertRegex(head[0], r"^No\. \d+ · 1쪽 · L30-L31$")
         self.assertEqual(page.evaluate(MISSES_44, card + " .acts button," + card + " .head [data-act=view]"), [])
 
     def test_the_mouse_actions_share_one_compact_gap(self):
@@ -5346,6 +5585,42 @@ class BarAndSheets(ViewerBase):
         self.assertEqual(page.evaluate("document.querySelector('#status .st-bar i').style.width"), "33%")
         gated.release_all()
         page.wait_for_function("SHOWN_BUILD.cur===null&&document.querySelector('#status').hidden", timeout=20000)
+
+    def test_the_bar_follows_the_build_while_a_message_stands_first(self):
+        """An error message is the line's first item, and one item more waits behind it before, during and after the build:
+        the bar comes with the build, fills with the pages drawn, and goes when the build ends. On the desktop, where
+        the build itself is no item of the line, a message that came during the build keeps no bar after it."""
+        for device in (BAR_PHONES[0], {"viewport": {"width": 1440, "height": 900}}):
+            with self.subTest(width=device["viewport"]["width"]):
+                self.fake_build = None
+                page = self.view(device, init=NO_PNG_CHIP)
+                page.evaluate("lineNote('핀을 저장하지 못했습니다', 'err'), $('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+                self.fake_build = {"state": "running", "phase": "latex", "elapsed_s": 20, "seq": 0}
+                page.evaluate("pollBuild()")
+                page.wait_for_function("SHOWN_BUILD.cur !== null")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": None})
+                self.fake_build = dict(self.fake_build, phase="render", progress={"done": 12, "total": 25})
+                page.wait_for_function("SHOWN_BUILD.cur.phase === 'render'")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": "48"})
+                self.fake_build = None
+                page.wait_for_function("SHOWN_BUILD.cur === null")
+                page.evaluate("$('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+
+    def test_the_kept_pins_turn_to_a_warning_when_one_of_them_needs_a_look(self):
+        """Two pins wait to be sent, and one of them is then held back: the line's mark changes with its words."""
+        page = self.view(BAR_PHONES[0], init=NO_PNG_CHIP)
+        page.evaluate("""() => {window.__held = 0;
+          setOfflineQueue({...offlineQueue(), queued: () => 2, held: () => window.__held}); drawStatus();}""")
+        mark = "document.querySelector('#status .st-ic svg').classList.contains('ic-triangle-alert')"
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 연결되면 반영합니다")
+        self.assertFalse(page.evaluate(mark))
+        page.evaluate("window.__held = 1; drawStatus();")
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 1개는 확인이 필요합니다")
+        self.assertTrue(page.evaluate(mark))
 
     def test_without_a_progress_field_the_render_keeps_the_seconds_and_a_bar_that_does_not_know_its_end(self):
         """An older server's build answer has no progress field: its page render reads as before this field - the phase
@@ -8357,6 +8632,24 @@ class UpdateSettings(ViewerBase):
         self.assertFalse(page.is_visible("#update-install"))
         self.assertIn("save", page.inner_text("#update-message").lower())
         page.evaluate("setComposeSaving(false)")
+
+    def test_the_time_of_a_check_is_written_the_same_way_in_every_browser_language(self):
+        """An up-to-date answer names the time as `HH:MM` in the screen's language, not in the browser's: a Korean
+        browser put "오후" into the English screen and an English one "PM" into the Korean screen."""
+        for lang, locale, words in (
+            ("en", "ko-KR", r"^Up to date\. Checked at \d\d:\d\d\.$"),
+            ("ko", "en-US", r"^최신 버전입니다\. \d\d:\d\d 확인$"),
+        ):
+            with self.subTest(lang=lang, locale=locale):
+                page = self.view({**DESK, "locale": locale}, lang=lang)
+                page.route(
+                    "**/api/update/check",
+                    lambda r: r.fulfill(json=dict(status="current", current="1.0.0", latest="1.0.0")),
+                )
+                page.click("#btn-settings")
+                page.click("#update-check")
+                page.wait_for_function("/\\d:\\d\\d/.test(document.querySelector('#update-message').textContent)")
+                self.assertRegex(page.inner_text("#update-message"), words)
 
     def test_keyboard_and_mismatched_running_version_never_claim_success(self):
         page = self.view(DESK)

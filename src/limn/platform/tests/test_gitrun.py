@@ -124,6 +124,7 @@ DISPLAY_SETTINGS = {
     "diff.suppressBlankEmpty": "true",
     "i18n.commitEncoding": "EUC-KR",
     "i18n.logOutputEncoding": "EUC-KR",
+    "log.diffMerges": "off",
     "log.follow": "true",
     "log.showRoot": "false",
     "log.showSignature": "true",
@@ -136,7 +137,8 @@ class PersonalDisplaySettings(unittest.TestCase):
 
     def setUp(self):
         """A repository whose commits hold a file with a Hangul name and a blank line, a Korean subject and a submodule
-        entry, the second one signed, and an empty home folder as HOME."""
+        entry, the second one signed, a merge that brings the second onto the first (self.merge, on no branch), and an
+        empty home folder as HOME."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home, self.repo = Path(tmp.name) / "home", Path(tmp.name) / "repo"
@@ -160,19 +162,24 @@ class PersonalDisplaySettings(unittest.TestCase):
         plain_git(
             self.repo, "reset", "--soft", plain_git(self.repo, "hash-object", "-t", "commit", "-w", str(signed)).strip()
         )
+        merge = ["commit-tree", "-m", "병합", "-p", "HEAD~1", "-p", "HEAD", "HEAD^{tree}"]
+        self.merge = plain_git(self.repo, *merge).strip()
 
     def printed(self) -> list[tuple[int | None, str, str]]:
-        """The history of one path, the first commit and the second, as Limn asks for them."""
+        """The history of one path, the first commit, the second and the merge, as Limn asks for them."""
         path = ["--", ":(glob)본문.tex"]
         return [
             gitrun.git(["log", "--topo-order", "--format=%H %s", *path], self.repo),
             gitrun.git(["show", "--format=", "HEAD~1"], self.repo),
             gitrun.git(["show", "--format=", "HEAD"], self.repo),
+            gitrun.git(["show", "--format=", "-m", "--first-parent", self.merge], self.repo),
         ]
 
     def test_no_personal_setting_changes_what_git_prints(self):
-        """Each of DISPLAY_SETTINGS in the global configuration leaves history and patches as they are without it."""
+        """Each of DISPLAY_SETTINGS in the global configuration leaves history and patches as they are without it. The
+        merge's patch is the one of the commit it brings in."""
         expected = self.printed()
+        self.assertEqual(expected[3], expected[2])
         for name, value in DISPLAY_SETTINGS.items():
             with self.subTest(setting=name):
                 (self.home / ".gitconfig").unlink(missing_ok=True)
@@ -238,6 +245,46 @@ class GitOutcome(unittest.TestCase):
             self.addCleanup(kill_quietly, pid)
             self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
 
+    def test_a_long_git_answers_its_status_and_ends_when_told_to_or_out_of_time(self):
+        """git_until gives git's exit status. A git still at work when stop is set, when its time is up, or when it has
+        said nothing for longer than it may, is killed with every process it started and answers None at once, and so
+        does one that cannot start. One that goes on saying something is waited for."""
+        with tempfile.TemporaryDirectory() as tmp:
+            never = threading.Event()
+            self.assertEqual(gitrun.git_until(never, ["init", "--quiet", "."], tmp, 30, 30), 0)
+            self.assertEqual(gitrun.git_until(never, ["rev-parse", "--verify", "--quiet", "none"], tmp, 30, 30), 1)
+            self.assertIsNone(gitrun.git_until(never, ["version"], Path(tmp) / "gone", 30, 30))
+            talks = "alias.talk=!for i in 1 2 3 4 5; do echo $i >&2; sleep 0.4; done"
+            self.assertEqual(gitrun.git_until(never, ["-c", talks, "talk"], tmp, 30, 1.5), 0)
+            for told, limit, silence in ((True, 60, 60), (False, 1, 60), (False, 60, 1)):
+                with self.subTest(told=told, limit=limit):
+                    pid_file, stop = Path(tmp) / ("pid-%s-%d" % (told, limit)), threading.Event()
+                    if told:
+                        threading.Timer(0.5, stop.set).start()
+                    began = time.monotonic()
+                    alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
+                    self.assertIsNone(gitrun.git_until(stop, ["-c", alias, "wait"], tmp, limit, silence))
+                    self.assertLess(time.monotonic() - began, 10)
+                    self.assertTrue(process_gone(int(pid_file.read_text())))
+
+    def test_a_long_git_does_not_outlive_limn(self):
+        """A Limn that exits while such a git is at work takes it along, though nobody set stop."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
+            limn = (
+                "import sys, threading, time\n"
+                "from pathlib import Path\n"
+                "from limn.platform.git import git_until\n"
+                "work = (threading.Event(), ['-c', sys.argv[1], 'wait'], '.', 60, 60)\n"
+                "threading.Thread(target=git_until, args=work, daemon=True).start()\n"
+                "while not (Path('pid').is_file() and Path('pid').read_text().strip()):\n"
+                "    time.sleep(0.02)\n"
+            )
+            env = dict(os.environ, PYTHONPATH=str(SRC.parent))
+            subprocess.run([sys.executable, "-c", limn, alias], cwd=tmp, env=env, timeout=30, check=True)
+            self.assertTrue(process_gone(int(pid_file.read_text())))
+
     def test_invalid_command_remains_a_programming_error(self):
         """The execution-failure outcome must not swallow command-shape defects."""
         with self.assertRaises(TypeError):
@@ -260,7 +307,8 @@ class NoOtherGitCall(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_gitrun_never_uses_a_shell(self):
-        """gitrun.py starts processes only with subprocess.Popen (run_git, open_git), and passes no shell argument."""
+        """gitrun.py starts processes only with subprocess.Popen (run_git, git_until, open_git), and passes no shell
+        argument."""
         tree = ast.parse(Path(gitrun.__file__).read_text(encoding="utf-8"))
         starts = {
             "subprocess.Popen",
@@ -270,7 +318,7 @@ class NoOtherGitCall(unittest.TestCase):
             "subprocess.check_output",
         }
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) in starts]
-        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen", "subprocess.Popen"])
+        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen"] * 3)
         for call in calls:
             self.assertNotIn("shell", {k.arg for k in call.keywords})
 
@@ -393,6 +441,13 @@ class ReadOnlyGit(unittest.TestCase):
         code, out, _err = gitrun.read_git(["-c", "alias.raw=!printf 'a\\377b'", "raw"], self.repo, 10)
         self.assertEqual((code, out), (0, "a\udcffb"))
 
+    def test_read_git_keeps_a_cr_and_git_reads_it_as_a_line_end(self):
+        """read_git gives a CR as git wrote it, so its lines are git's (LF alone); git() still reads CRLF and a lone CR
+        as LF."""
+        raw = ["-c", "alias.raw=!printf 'a\\rb\\r\\nc'", "raw"]
+        self.assertEqual(gitrun.read_git(raw, self.repo, 10)[:2], (0, "a\rb\r\nc"))
+        self.assertEqual(gitrun.git(raw, self.repo, 10)[:2], (0, "a\nb\nc"))
+
     def test_read_git_normalizes_start_failure_and_timeout(self):
         """A git that cannot start, or runs out of time, gives the empty outcome git() gives."""
         self.assertEqual(gitrun.read_git(["status"], self.repo / "missing", 10), (None, "", ""))
@@ -501,6 +556,7 @@ class CallSites(unittest.TestCase):
         repo, (first, second) = self.repo, self.commits
         doc = SimpleNamespace(
             shows_revisions=True,
+            numbers_paragraphs=False,
             main=repo / "main.tex",
             src=repo,
             registered_main=repo / "main.tex",

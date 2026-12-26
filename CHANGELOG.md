@@ -1,5 +1,266 @@
 # Changelog
 
+## 0.8.0 — 2026-12-26
+
+With LaTeX in Docker (`--tex docker`), the first start after this update makes
+the image again, about three minutes. An instance that runs as a service does
+not make images by itself: run `limn serve --tex docker` in a terminal once.
+
+New:
+
+- The lines of a drag on a LaTeX page are found another way: from the order in
+  which TeX read, set and printed the words of the page. Titles, authors,
+  captions, footnotes, table cells, listings, slides, the table of contents,
+  tables scaled with `\resizebox` and turned text get their lines, where a drag
+  was refused or answered with a paragraph beside it. On 4,500 drags over papers
+  in 15 journal classes, 188 used to be refused and about 110 were wrong; now none
+  that has an answer is refused, and three are wrong: the date or the number at the
+  foot of a slide is answered with the lines of the slide. When the same words
+  stand in several places and the page does not say which one was printed, the pin
+  names all of those lines instead of guessing, or warns that it leaves one out.
+- A manuscript in an encoding older than UTF-8 (Latin-1, CP949 and others) can be
+  pinned like any other.
+- A PDF without its source, a Typst document or a drawing needs no Poppler on
+  the computer when Docker is there.
+
+Changed:
+
+- The image that runs LaTeX in Docker holds `ulem`, `soul` and the TeX Gyre fonts
+  too. When a build misses a package or a font that the image lacks, the build
+  log says so and names the two ways out.
+- When the tools' containers end (an update of Docker, a clean-up), a running
+  server starts them again. Every drag and build used to fail until Limn was
+  started again.
+- A paper of many pages is drawn faster with LaTeX in Docker.
+- After it has made an image, Limn names the images other versions left and the
+  command that removes them. It removes none itself.
+
+Fixed:
+
+- A rebuild you ask for right after a push shows your commit. With several
+  documents it could show the one before.
+- When documents share a folder, a commit that changes one of them no longer says
+  that the others changed.
+- A translation shortened together with its source leaves the list of paragraphs
+  that lag behind. A paragraph stays in it when only an equation, a heading or a
+  list item beside it was removed.
+- A page opened only once can be opened again without a network; before, it had to
+  be loaded twice. Losing the connection in the middle of an update no longer
+  leaves a page that cannot start, and a picture or PDF opened in a tab of its own
+  no longer takes the place of the viewer that is kept.
+- When the server turns you away because you were taken off its member list, the
+  copy of the paper that your browser kept for opening without a network is
+  dropped. What you wrote and have not sent stays, and so does the copy when the
+  server only cannot read its member list.
+- A LaTeX build no longer fails where an earlier run used LaTeX in Docker and this
+  one takes only Poppler from there.
+- A build that stopped because the disk was full is tried again by itself, also
+  where pdfTeX does not name the reason.
+- When Docker runs but turns your account away, Limn says so and links to how to
+  get access, instead of asking you to start Docker. When an image cannot be made,
+  the message points to Docker's own reason.
+
+For agents, `pins.md` is as it was, and the HTTP API gains one header: an error
+carries its `reason` in `X-Limn-Reason` too. A pick can answer where it was refused
+before, and with fewer lines. The skill now says how to see that a rebuilt PDF
+holds your commit, and how to tell which cell or word a pin means.
+
+## 0.7.0 — 2026-12-25
+
+If you review Typst manuscripts, install `limn-typst` again from this version
+(`cargo install --locked --path typst` in its source folder). The one you have
+still draws the pages, but the lines it names in a build's messages need the
+new one.
+
+New:
+
+- Drag over an entry of the printed bibliography, and the pin points to that
+  entry in your `.bib` file. It used to be refused, or to point to the line that
+  prints the whole list. When Limn cannot tell which entry it is, it answers as
+  before.
+- A Mermaid flowchart that sets its own colours is drawn, in the colours of the
+  viewer. It used to be shown as its source.
+- When the file of a pin is renamed or moved, the pin goes with it, if Git or
+  the text says for certain where it went. When the file is gone, the pin says
+  that its place is lost instead of naming a file that is not there.
+
+Changed in the viewer:
+
+- A folded pin in the list says its page and the first words you chose, or
+  that it is a figure, a table or an equation, instead of line numbers. The note
+  box says the same before the file and the lines.
+- A long press on a phone or tablet marks the whole paragraph it picks, and the
+  quote is that paragraph. It used to mark a small box and quote a few cut words.
+- A double tap on a page in two columns fits the column you tapped to the screen.
+- Pressing an author-year citation such as "[Kim, 2024]" shows that entry alone,
+  not the whole last page.
+- The marks of two pins on neighbouring lines meet in one line instead of
+  lying over each other.
+- When you go from a figure to the translation, the same figure is on the screen.
+- The side pane opens fitted to its width, and keeps the width you chose when
+  you open another document in it.
+
+Changed:
+
+- A commit that does not compile is built once, not every minute. Limn builds
+  it again when the commit, a file or a tool changes, or when you press
+  rebuild. A failure of the machine (time, memory, disk, Docker) is tried again
+  after a minute, then less and less often, at most once an hour.
+- Lines are counted as editors, Git and TeX count them. A form feed or a Unicode
+  line separator no longer starts a line of its own. Pins that an earlier
+  version numbered the other way get today's numbers of the same text.
+- A command line written wrongly ends with status 2 instead of 1, and says what
+  is wrong with it; `limn update` keeps 1. What `limn serve` says when it cannot
+  start is in English, as the rest of the command line is.
+
+Faster:
+
+- Picking a place and opening the pin list take the same time in a book as in a
+  paper. On 531 pages a pick went from 1.8 to 0.1 seconds, and the first list of
+  60 pins after a build from 13 seconds to less than one. A build made by an
+  earlier version stays as slow as it was until the next one.
+- Projects with many pins: with more than about 500 pins on lines, every save made
+  each open page wait up to half a minute for the list. Marks once measured are
+  now kept, and pages that ask for the list at the same moment share one answer.
+  A change of one pin no longer redraws the whole list of finished pins, which
+  stopped the page for a second or more.
+- The viewer's script is sent without its comments: 480 instead of 886 KB on a
+  first visit.
+
+Fixed:
+
+- Saving a pin or a note:
+  - a pin is not saved twice when the page is loaded again before the answer
+    came, and words added to a note are not written twice when the answer was lost;
+  - a pin kept while the connection was lost is sent only in the name of the
+    person who wrote it, and one that the server refuses is kept with the reason
+    instead of waiting for ever;
+  - a paragraph picked while the connection was lost keeps all its words;
+  - after a save with Ctrl+Enter, the description of the new pin no longer
+    covers the button that takes the save back.
+- Word, HWP and HWPX documents changed with `limn para`:
+  - words added beside a footnote or a link no longer look like a footnote or a
+    link, and a new paragraph does not take the look of a link or a raised letter;
+  - text that Word takes from elsewhere is refused instead of being changed for
+    one opening;
+  - no half copy stays when the disk is full, people who share the file can still
+    open it, and the command says when another hard link of it keeps the old text.
+- Typst: a build names the right line of a data file (`.bib`, `.json`, `.csv`) it
+  cannot read, and its warnings say the file and line and are told from the
+  error that stopped the build.
+- A file whose name has Hangul or accented letters is found whether the disk
+  spells them composed or taken apart, as macOS does.
+- Two quick choices in the outline: the second one keeps its mark.
+- The refusal to rebuild a document says why for its kind.
+- The small file Word or LibreOffice keeps beside an open document is named as
+  what it is, by `limn doctor`, `limn serve` and `limn para`, and no longer
+  counts as a change of a Typst manuscript.
+- `limn serve --help` says what each option does, an unknown command is named
+  instead of half the commands being printed, and `--main` names what it takes
+  (`.tex` and `.typ`) and points a Word, HWP or PDF file to `--doc`.
+
+For agents, the HTTP API and `pins.md` keep what they had and gain:
+
+- `via: "bib"` in the answer of a pick and in a pin on a bibliography entry. Its
+  `file`, `lo` and `hi` are the entry's lines in the `.bib` file, and `score` is
+  `null`;
+- `stale: true` and `sync: "lost"`, which a pin without its text has had, also
+  for a pin whose file is gone. `file`, `lo` and `hi` are then its last place, and
+  `rel_path` is not there.
+
+## 0.6.0 — 2026-12-25
+
+New:
+
+- Review Hangul and Word documents (`.hwp`, `.hwpx`, `.docx`). Drag over a
+  sentence, a table cell or a text box, and the pin points to that paragraph.
+  Your agent changes that one paragraph in the original file with the new
+  command `limn para`; the rest of the file stays as it was. Limn draws the
+  pages with free tools in Docker, so neither Hancom Office nor Word is needed:
+  run `limn para setup` once, which takes some minutes and about 0.7 GB. Lines
+  and pages can break differently from the word processor.
+- **Changes** shows a changed paragraph of these documents before and after,
+  with the changed words marked, and so does the card of a pin.
+- `limn doctor` says how to open what is in a folder: which file is the main
+  one, what is missing, whether it is open already, and the command to run next.
+  It changes nothing. The `limn` skill now starts from it, so "open this paper
+  on my phone" is enough to tell an agent.
+- Press "Figure 3", "Table 1" or "Eq. (2)" in the text to see that figure, table
+  or equation in a card, also in a PDF without links, such as one made with
+  Word. Drag the card's corner to enlarge it, move it by its title, or pinch.
+
+Access. Update soon if agents reach your instance with tokens, or if its state
+folder is on a drive that can go away:
+
+- A token that was revoked or mistyped is refused however it is written after
+  `Bearer`, or without that word. With a tab or a pasted blank in the header,
+  the request was answered as the person or the local agent at that address.
+- When the state folder is away while the server runs, nobody new gets in. An
+  instance with managed access used to admit everyone then.
+
+Changed:
+
+- A landscape page among upright ones is drawn as wide as they are. One such
+  page used to make all the others smaller. It is now smaller than its printed
+  size at 100 %. Slides and figures are as before.
+- A pin follows its paragraph when the paragraph is split, cut short or gets a
+  new neighbour, and when a suggested edit is put in as it was written. It used
+  to be marked as lost.
+- The scroll keys (Page Down, Space, the arrows, Home and End) move a document
+  that was just opened.
+- The first page comes up sooner on a slow line, and the next visit downloads
+  only what changed.
+- On a wide screen the page is fitted again when the pin panel opens or folds,
+  unless you chose a zoom.
+
+Fixed:
+
+- Pins and notes:
+  - the number of a pin on a paragraph that opens a page stands on that page,
+    not on the foot of the one before, and **View** goes there;
+  - a note, a reply or a suggested edit that could not be saved is kept and said
+    so, also when the connection is lost, the browser's storage is full, or
+    another document is opened meanwhile;
+  - a deleted pin no longer comes back into the list before the server has
+    answered, and one that somebody restores meanwhile is shown again;
+  - a drag picks the right lines in more tables, displayed equations, beamer
+    frames and pages with a figure beside the text.
+- **Changes** and comparisons:
+  - only the changed words of a long paragraph are marked;
+  - the comparison PDF takes manuscripts in Latin-1 and other 8-bit encodings,
+    and files read with `\input x` or `\import`;
+  - a merge shows its changes whatever your Git settings are;
+  - the place you were reading stays when the document is edited above it.
+- Markdown: a diagram whose labels break their lines with `<br/>` is drawn.
+- Builds:
+  - a relative link to a file outside the manuscript folder is followed;
+  - a Typst manuscript can use its own citation style, plugins and themes;
+  - TeX and figure commands end with the server.
+- `--git-pull` goes on after a slow download instead of starting it anew, and
+  says when the branch is gone or cannot be merged.
+- Search finds a phrase over a line's end also in widely spaced text, and in a
+  manuscript with line numbers in its margin.
+- Safari, Firefox, touch screens, the keyboard and screen readers: many small
+  faults, such as a second finger that took over a drag, a number hidden under
+  the bottom bar, or a focus lost after a card was closed.
+- The commands: `limn add`, `start`, `update`, `migrate` and `remove` say what
+  failed and stop, and a command that was interrupted can be run again. A full
+  disk or a damaged line in a state file no longer loses pins.
+
+For agents, the HTTP API and `pins.md` keep what they had and gain:
+
+- the document kinds `hwp` and `word`, in which `lo`, `hi` and `L41-L43` are
+  paragraph numbers. Their subsection in `pins.md` ends with
+  `— 번호는 문단 번호`;
+- `format_only` and `unread` in the answer of `GET /api/revision-diff` for these
+  two kinds;
+- gzip for the page and the viewer's own files, and an `ETag` on those files.
+
+A malformed request is answered `400`, and a header that carries a Limn token
+without being `Authorization: Bearer <token>` is answered `401`. Close a pin on
+a Hangul or Word document with its commit as `ref` and the paragraphs in
+`changes`, so that the reviewer sees them before and after.
+
 ## 0.5.3 — 2026-12-24
 
 - **Changes** keeps to the history of the document. This matters when people who

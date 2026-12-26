@@ -728,8 +728,8 @@ def not_member_refusal(login: object) -> HTTPError:
 
 def check_role(p: Principal, path: str, trash_days: int) -> None:
     """Role rule for state-changing (POST) requests, applied once in the handler before dispatch. A viewer may only
-    run computations (/api/pick, /api/revision-build); an agent may use declared actions except confirm; editor and owner may
-    do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
+    run computations (/api/pick, /api/revision-build) and ask for the latest release (/api/update/check); an agent may
+    use declared actions except confirm; editor and owner may do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
     delete from the Trash (OWNER_POST_RE, v0.2.2), which only the owner may call; that refusal quotes trash_days, how
     long the Trash keeps a pin. The member operations (MEMBER_OPERATIONS) are owner-only too. Tokens and the other
     settings are CLI/file level. A refusal raises HTTPError 403 (viewer_only / confirm_by_human / owner_only)."""
@@ -1017,20 +1017,36 @@ def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
     return hit
 
 
+# The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
+_SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# A Limn token wherever it stands in a header value (limn.administration.token_state issues `limn_` and 43 of these
+# characters). Shorter ones are taken for a token too, cut in the copying.
+_LIMN_TOKEN_RE = re.compile(r"limn_[A-Za-z0-9_-]{16}")
+
+
 def bearer_of(headers: Message) -> str | None:
-    """The token of an `Authorization: Bearer <token>` header, None when there is no Bearer header. Other schemes
-    are not Limn's and are ignored. An empty or repeated Bearer header raises HTTPError 401 bad_bearer - it is never
-    read as "no token"."""
-    vals = headers.get_all("Authorization") or []
+    """The token of an `Authorization: Bearer <token>` header, whatever stands between the two, None when there is no
+    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, a value that
+    begins with no scheme at all, and one that carries a Limn token in any other way raise HTTPError 401 bad_bearer -
+    they are never read as "no token"."""
+    vals = [value.strip() for value in headers.get_all("Authorization") or []]
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    bearer = [v for v in vals if v.strip().split(" ", 1)[0].lower() == "bearer"]
-    if not bearer:
+    if not vals or not vals[0]:
         return None
-    parts = bearer[0].strip().split(None, 1)
-    if len(bearer) > 1 or len(parts) != 2 or not parts[1].strip():
+    # The scheme ends where its characters do, not at a blank: a pasted no-break space reaches the server as two other
+    # characters (a header is read as Latin-1), and as a part of the scheme they would make the token another scheme's
+    # and its bearer someone else.
+    scheme = _SCHEME_RE.match(vals[0])
+    is_bearer = scheme is not None and scheme[0].lower() == "bearer"
+    # Another scheme's value is ignored, unless whoever wrote it meant a Limn token: `Bearer` left out, joined to the
+    # token or in single quotes is a scheme by its characters.
+    if scheme is not None and not is_bearer and _LIMN_TOKEN_RE.search(vals[0]) is None:
+        return None
+    token = vals[0][scheme.end() :].strip() if scheme is not None and is_bearer else ""
+    if not token:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    return str(parts[1].strip())
+    return token
 
 
 # ---------------------------------------------------------------- people.json roles and members

@@ -7,8 +7,8 @@ phrase nobody wrote. So the expectations stay an independent oracle even when th
 
 Most documents use no packages at all: the CI `tex` job installs texlive-latex-base, texlive-plain-generic and
 texlive-xetex, so a `\\usepackage` outside that set would make the corpus unbuildable there. A case that needs a
-publisher's document class names the file in `cls`, and the test skips it where that file is not installed (and
-fails under LIMN_TEST_REQUIRE_TEX=1, which the `tex` job sets, since there it is installed on purpose).
+publisher's document class or another package names the file in `cls`, and the test skips it where that file is not
+installed (and fails under LIMN_TEST_REQUIRE_TEX=1, which the `tex` job sets, since there it is installed on purpose).
 
 A `spans` query must be found *and* its hit must lie on more than one line. Without that second half a query TeX
 happened to fit on one line would pass while testing nothing, so each is written longer than a column holds -
@@ -375,10 +375,20 @@ also carries ordinary running text of its own.
 """
 
 
+# BODY as a review copy: the lineno package numbers its lines in the margin. The gutter is LaTeX's default, no wider than
+# the numbers' distance from their text, so the right column's numbers stand over the ends of the left one's lines.
+NUMBERED = BODY.replace(r"\pagestyle{empty}", r"\usepackage{lineno}\linenumbers\pagestyle{empty}")
+
+# The same body at double spacing, as a journal asks a copy for review to be set (`\doublespacing` sets 10pt text at
+# this \linespread), on a taller text block that holds as many lines. Its paragraphs' lines stand as far apart as a
+# heading does from its text elsewhere, so the page itself has to show that they are one paragraph's.
+DOUBLE = BODY.replace(r"\textheight=220pt", r"\textheight=420pt\linespread{1.667}")
+
+
 # Each case: the document, the least number of lines each half of the first page's text area must hold (so that
 # page really is set in two columns), queries that must be found across a line break, queries that must find
 # nothing, and the elements those queries are about, which must still be found somewhere. A case whose document
-# needs a class outside the base TeX install names that file in `cls`.
+# needs a class or a package outside the base TeX install names that file in `cls`.
 CASES = (
     {
         "name": "two-column body with a float caption at the foot of a column",
@@ -401,6 +411,40 @@ CASES = (
         "present": (
             "The gauge and its housing by the door",  # the caption itself: without it the query above is vacuous
         ),
+    },
+    {
+        "name": "a two-column body whose lines are numbered in the margin",
+        "tex": NUMBERED,
+        "cls": "lineno.sty",
+        "rows": 8,
+        "spans": (
+            "sends the record on by the evening post, because the harbour trust",
+            "wants the tide logged before the boats are iced and the hull",
+            "the same gauge, which the keeper has read since the year the station",
+            "fill the first column and spill into the second, because a document",
+        ),
+        "absent": (
+            # as in the first case: what stands between these is not the numbers alone
+            "where this class puts a bottom float. Table 1",
+            "Tidal observations of the harbour The keeper of the quay",
+        ),
+        "present": ("The gauge and its housing by the door",),
+    },
+    {
+        "name": "a two-column body at double spacing",
+        "tex": DOUBLE,
+        "rows": 8,
+        "spans": (
+            "sends the record on by the evening post, because the harbour trust",
+            "wants the tide logged before the boats are iced and the hull",
+            "the same gauge, which the keeper has read since the year the station",
+            "fill the first column and spill into the second, because a document",
+        ),
+        "absent": (
+            "where this class puts a bottom float. Table 1",
+            "Tidal observations of the harbour The keeper of the quay",
+        ),
+        "present": ("The gauge and its housing by the door",),
     },
     {
         "name": "a paragraph with a line wider than the column directly under it",

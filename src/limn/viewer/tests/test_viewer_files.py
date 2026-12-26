@@ -6,6 +6,7 @@ scripts and individual modules when Node is available.
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_files.py
 """
 
+import gzip
 import os
 import re
 import shutil
@@ -84,11 +85,17 @@ class ViewerFiles(unittest.TestCase):
             self.assertTrue((VIEWER / name).read_bytes().endswith(b"\n"), name)
 
     def test_assembled_page_is_the_parts_joined_in_cascade_order(self):
-        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order -
-        nothing added between or around them - load_viewer_script() is the built script as the repository keeps it, and
+        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order
+        without their comments - nothing added between or around them, every rule as written - load_viewer_script() is the built script as the repository keeps it, and
         neither the served template nor the served script keeps a marker."""
         page = (VIEWER / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(assemble.load_viewer_html(VIEWER), page.replace("__APP_CSS__", viewer_css()))
+        css = viewer_css()
+        served = assemble.load_viewer_html(VIEWER)
+        self.assertEqual(served, page.replace("__APP_CSS__", assemble.without_css_comments(css)))
+        # Against a plain reading of the sources, not the build's own: the same rules, blank space aside.
+        before, after = page.split("__APP_CSS__")
+        rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        self.assertEqual("".join(served[len(before) : -len(after)].split()), "".join(rules.split()))
         self.assertEqual(
             assemble.load_viewer_script(VIEWER), (VIEWER / "dist" / "viewer.js").read_text(encoding="utf-8")
         )
@@ -178,6 +185,99 @@ class ViewerScriptRoute(Base):
         self.assertEqual(h["content-security-policy"], "frame-ancestors 'none'")
         self.assertEqual(raw.decode("utf-8"), VIEWER_FILES.script)
         self.assertEqual(self.get("/viewer.js", {"Host": "evil.example"})[0], 403)
+
+
+class ViewerTransfer(Base):
+    """How the viewer's own files travel: gzip for a browser that asks, and no second download of a file it still holds.
+
+    A phone on a slow network waits for these files before the first page shows, so their size on the wire is what the
+    first visit costs. The bytes a client reads are the same either way."""
+
+    TEXT = (
+        "/",
+        "/viewer.js",
+        "/md-parse.mjs",
+        "/sw.js",
+        "/vendor/pdfjs/pdf.min.mjs",
+        "/vendor/pdfjs/pdf.worker.min.mjs",
+        "/vendor/markdown-it/markdown-it.esm.min.mjs",
+        "/vendor/mermaid/worker.mjs",
+        "/vendor/katex/katex.mjs",
+        "/vendor/katex/katex.css",
+        "/vendor/pretendard/pretendard.css",
+    )
+
+    def get(self, path, headers=None):
+        """One GET on its own connection: status, lowercase headers, body."""
+        return split_resp(self.talk(req("GET", path, headers=headers)))
+
+    def test_a_text_file_goes_out_compressed_when_asked(self):
+        """Every text file of the viewer: gzip and its own length for a client that takes it, the plain bytes for one
+        that does not, the same content in both, and Vary so that no cache between them mixes the two up."""
+        for path in self.TEXT:
+            with self.subTest(path):
+                code, plain_head, plain = self.get(path)
+                self.assertEqual((code, plain_head.get("content-encoding")), (200, None))
+                self.assertEqual(plain_head["vary"], "Accept-Encoding")
+                code, head, packed = self.get(path, {"Accept-Encoding": "gzip, deflate, br"})
+                self.assertEqual((code, head.get("content-encoding")), (200, "gzip"))
+                self.assertEqual(head["vary"], "Accept-Encoding")
+                self.assertEqual(head["content-length"], str(len(packed)))
+                self.assertEqual(gzip.decompress(packed), plain)
+                self.assertLess(len(packed), len(plain) / 2)
+                for name in ("content-type", "cache-control", "content-security-policy"):
+                    self.assertEqual(head[name], plain_head[name], name)
+
+    def test_a_refused_coding_gets_plain_bytes(self):
+        """gzip;q=0 is a refusal."""
+        code, head, body = self.get("/viewer.js", {"Accept-Encoding": "gzip;q=0, *"})
+        self.assertEqual((code, head.get("content-encoding")), (200, None))
+        self.assertEqual(body.decode("utf-8"), VIEWER_FILES.script)
+
+    def test_pictures_fonts_answers_and_refusals_stay_as_they_are(self):
+        """A picture or a font is packed already. An API answer holds people's text beside what a request sent, so it
+        is never compressed; nor is a refusal."""
+        font = next((assemble.default_pretendard_dir()).glob("*.woff2")).name
+        for path, want in (
+            ("/favicon-32.png", 200),
+            ("/vendor/pretendard/" + font, 200),
+            ("/api/version", 200),
+            ("/api/pins", 200),
+            ("/api/docs", 200),
+            ("/vendor/pdfjs/none.mjs", 404),
+        ):
+            with self.subTest(path):
+                code, head, _ = self.get(path, {"Accept-Encoding": "gzip"})
+                self.assertEqual(code, want)
+                self.assertNotIn("content-encoding", head)
+                self.assertNotIn("vary", head)
+
+    def test_a_script_the_browser_still_holds_is_not_sent_again(self):
+        """The scripts are asked for again on every load (no-cache), so without a validator each visit downloads them
+        whole. A client that names the tag it holds, from either form, gets an empty 304 with the tag, the cache rule
+        and Vary; another tag gets the file."""
+        for path in self.TEXT[1:]:
+            with self.subTest(path):
+                tags = {self.get(path, {"Accept-Encoding": e})[1].get("etag") for e in ("gzip", "identity")}
+                self.assertEqual(len(tags), 1)
+                tag = tags.pop()
+                self.assertRegex(tag or "", r'^W/"[0-9a-f]{16}"$')
+                code, head, body = self.get(path, {"Accept-Encoding": "gzip", "If-None-Match": tag})
+                self.assertEqual((code, body), (304, b""))
+                self.assertEqual((head["etag"], head["vary"]), (tag, "Accept-Encoding"))
+                self.assertEqual(head["cache-control"], self.get(path)[1]["cache-control"])
+                self.assertEqual(self.get(path, {"If-None-Match": 'W/"0000000000000000"'})[0], 200)
+
+    def test_the_page_itself_has_no_tag(self):
+        """The page is no-store, so no browser holds one to ask about, and nothing answers 304 for it."""
+        head = self.get("/")[1]
+        self.assertEqual((head.get("etag"), head["cache-control"]), (None, "no-store"))
+        self.assertEqual(self.get("/", {"If-None-Match": "*"})[0], 200)
+
+    def test_two_files_never_share_a_tag(self):
+        """The tag is made of the content, so another file or another edition of one is another tag."""
+        tags = [self.get(path)[1].get("etag") for path in self.TEXT[1:]]
+        self.assertEqual(len(set(tags)), len(tags))
 
 
 class ServiceWorkerRoute(Base):

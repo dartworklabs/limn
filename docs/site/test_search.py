@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Browser, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 SITE = Path(__file__).resolve().parents[2] / "build/docs"
 WALKTHROUGH = Path(__file__).resolve().parents[1] / "assets/walkthrough"
@@ -207,7 +207,8 @@ def test_copy_button_takes_the_whole_command(browser: Browser) -> None:
     assert page.evaluate("navigator.clipboard.readText()") == command
     # A browser that refuses leaves the command selected instead of doing nothing.
     page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('refused')) }")
-    page.get_by_role("button", name="Copy").nth(1).click()
+    install = page.locator("div.highlight", has_text="uv tool install .")
+    install.get_by_role("button", name="Copy").first.click()
     assert page.evaluate("getSelection().toString().trim()").startswith("uv tool install .")
     context.close()
 
@@ -294,13 +295,21 @@ OLDER_SEARCH = (
 )
 
 
+def search(page: Page, words: str) -> None:
+    """Search for words from the guide's own box and wait for the end of the search. With the heading that says so comes a
+    sentence above the results that moves them down, so a button pressed on a link before it is let go beside the link:
+    no click."""
+    page.locator('input[name="q"]').fill(words)
+    page.locator('input[name="q"]').press("Enter")
+    page.get_by_role("heading", name=re.compile("^(Search Results|검색 결과)$")).wait_for()
+
+
 def test_search_opens_what_it_found(browser: Browser) -> None:
     """A result must not land on a closed line or tab that hides the words the reader searched for."""
     page = browser.new_page()
     page.add_init_script(OLDER_SEARCH)
     page.goto((SITE / "index.html").as_uri())
-    page.locator('input[name="q"]').fill("synctex")
-    page.locator('input[name="q"]').press("Enter")
+    search(page, "synctex")
     page.locator("#search-results a", has_text="Troubleshooting").click()
     opened = page.locator(".symptoms details[open]")
     expect(opened).to_have_count(1)
@@ -309,8 +318,7 @@ def test_search_opens_what_it_found(browser: Browser) -> None:
     page.on("pageerror", lambda error: errors.append(str(error)))
     # Ubuntu is also the name of a tab.
     for words, system in (("homebrew", "macOS"), ("texlive", "Debian or Ubuntu"), ("ubuntu", "Debian or Ubuntu")):
-        page.locator('input[name="q"]').fill(words)
-        page.locator('input[name="q"]').press("Enter")
+        search(page, words)
         page.locator("#search-results a", has_text="Install").first.click()
         expect(page.get_by_role("tab", name=system)).to_have_attribute("aria-selected", "true")
     assert not errors
@@ -323,8 +331,7 @@ def test_every_result_opens_what_it_found_in_a_new_tab(browser: Browser) -> None
     context.add_init_script(OLDER_SEARCH)
     page = context.new_page()
     page.goto((SITE / "index.html").as_uri())
-    page.locator('input[name="q"]').fill("latex")
-    page.locator('input[name="q"]').press("Enter")
+    search(page, "latex")
     for title in ("Install", "Troubleshooting"):
         with context.expect_page() as opened:
             page.locator("#search-results a", has_text=title).first.click(button="middle")
@@ -351,10 +358,7 @@ def test_korean_search_and_translation(browser: Browser, query: str, title: str,
     """Keep short terms mandatory, match attached particles, and switch languages on the same topic."""
     page = browser.new_page()
     page.goto((SITE / "ko/index.html").as_uri())
-    search = page.locator('input[name="q"]')
-    search.fill(query)
-    search.press("Enter")
-    page.get_by_role("heading", name="검색 결과").wait_for()
+    search(page, query)
     hits = page.locator("#search-results li a")
     assert hits.all_text_contents() == [title]
     hits.click()

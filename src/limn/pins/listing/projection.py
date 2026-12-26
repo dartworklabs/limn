@@ -30,7 +30,7 @@ from limn.pins.idem import IDEM_FIELD
 from limn.pins.location.mapping import anchor_stands, mark_wire
 from limn.pins.location.position import EstContext, epoch, pin_est
 from limn.pins.mentions import addressed_to, fyi_mentions_to
-from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, parse_pin, state_of
+from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, state_of
 from limn.pins.needs import BoxesFor, FollowElement
 from limn.pins.pairing.model import PinPlace as PairPlace
 from limn.pins.pairing.place_answer import place_wire
@@ -181,6 +181,13 @@ def line_marks(anchor: Row | None, shown: Json, boxes: BoxesFor | None) -> Json:
     return {"boxes": mark_wire(pieces)} if pieces else {}
 
 
+def _on_screen_as_drawn(shown: Json, est: bool) -> bool:
+    """Whether pin `shown` is a bibliography entry's and still on the page it was drawn on: its mark is then the
+    rectangle that was dragged, and only a build after that asks where the entry prints (docs/adr/0099)."""
+    file = _shown_file(shown.get("file"))
+    return file is not None and file.lower().endswith(".bib") and not est
+
+
 def element_marks(r: Row, fmap: FollowElement | None) -> Json:
     """The read-time position of pin r's element on its figure document's current map: {} unless r carries a well-formed
     el (limn.pins.element) and fmap answers its current position; else el_sync and, when the
@@ -202,6 +209,7 @@ def element_marks(r: Row, fmap: FollowElement | None) -> Json:
 
 
 def pin_view(
+    pin: Pin,
     r: Row,
     shown: Json,
     rel: list[Json],
@@ -213,7 +221,8 @@ def pin_view(
     boxes: BoxesFor | None = None,
     pair: PairPlace | None = None,
 ) -> Json:
-    """One GET /api/pins record: shown (r as the API shows it) followed by rel, est, doc, state, addressed and fyi, in
+    """One GET /api/pins record of pin: r is its stored record (pin.record), rendered once by the caller, who also
+        needs it, and the answer is shown (r as the API shows it) followed by rel, est, doc, state, addressed and fyi, in
         that order, then superseded_by - only when a newer verdict pin supersedes this one, the number of the pin that is
         its target's current verdict (limn.pins.verdict.superseded_by) - then, for a figure pin with an element on fmap,
         its document's current map, mark, mark_page and el_sync (element_marks), and for a line pin whose anchor stands on
@@ -225,12 +234,11 @@ def pin_view(
         20:02 (23 min in)"); none when claimed_at is not a readable time. A suggest_state that shown carries
         (public_record) moves to the very end, so it is the last field here as in a change response's pin. Never changes r
         or shown."""
-    pin = parse_pin(r)
     rec = dict(shown, rel=rel, est=est, doc=doc, state=pin.state, addressed=addressed_to(pin), fyi=fyi_mentions_to(pin))
     if superseded_by is not None:
         rec["superseded_by"] = superseded_by
     rec.update(element_marks(r, fmap))
-    rec.update(line_marks(pin.core.anchor, shown, boxes))
+    rec.update(line_marks(pin.core.anchor, shown, None if _on_screen_as_drawn(shown, est) else boxes))
     if pair is not None:
         rec["pair"] = {"doc": pair.doc, **place_wire(pair.place)}
     if claim_holds(r, now) and not is_num(r.get("claim_ts")):
@@ -243,7 +251,7 @@ def pin_view(
 
 
 def pins_payload(
-    rows: Sequence[Row],
+    pins: Sequence[Pin],
     allp: bool,
     rel: Mapping[int, list[Json]],
     show: Show,
@@ -255,10 +263,12 @@ def pins_payload(
     line_boxes: Callable[[str], BoxesFor | None] = no_line_boxes,
     pair_placer: Callable[[str], PairPlacer | None] = no_pair_placer,
 ) -> list[Json]:
-    """GET /api/pins: the open pins of rows in row order (every pin when allp), each as pin_view() gives it.
+    """GET /api/pins: the open ones of pins in their order (every pin when allp), each as pin_view() gives it. The pins
+    come parsed from the store and are not parsed again: this answer is the one every open viewer reads after every
+    change, closed pins included.
 
-    rel is the overlaps of all rows (limn.pins.location.position.overlaps_by_id; a listed pin without an entry has []).
-    superseded is the supersession of all rows (limn.pins.verdict.superseded_by: {pin id: current verdict's id}), so
+    rel is the overlaps of all live pins (limn.pins.location.position.overlaps_by_id; a listed pin without an entry has []).
+    superseded is the supersession of all live pins (limn.pins.verdict.superseded_by: {pin id: current verdict's id}), so
     an open verdict pin is told it is superseded by a closed newer one that the default list does not show.
     doc_of names a pin's document and est_context gives the estimation facts of a document by key, or None when the
     instance no longer serves it - then est is True (placed on a PDF that is not on screen). est_context is asked
@@ -276,15 +286,15 @@ def pins_payload(
     askers: dict[str, BoxesFor | None] = {}
     placers: dict[str, PairPlacer | None] = {}
     out = []
-    for r in rows:
-        if not (allp or state_of(r) is OpenPin):
+    for pin in pins:
+        if not (allp or state_of(pin.record) is OpenPin):
             continue
+        r = pin.record
         k = doc_of(r)
         if k not in ctxs:
             ctxs[k] = est_context(k)
         ctx = ctxs[k]
         fmap = ask = place = None
-        pin = parse_pin(r)
         if element_of(r.get("el")) is not None:
             if k not in maps:
                 maps[k] = figure_map(k)
@@ -299,7 +309,9 @@ def pins_payload(
             place = None if placer is None else placer(pin)
         est = pin_est(r, ctx) if ctx is not None else True
         pid = pin.core.pid
-        out.append(pin_view(r, show(r), rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask, place))
+        out.append(
+            pin_view(pin, r, show(r), rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask, place)
+        )
     return out
 
 

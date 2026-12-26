@@ -15,6 +15,22 @@ const esc = (text: unknown) =>
 function eventElement(event: Event) {
   return event.target instanceof Element ? event.target : null;
 }
+// Whether the press a drag began with is a mouse's that named the button it held. Kept with the drag for releaseLost: a
+// pen, or a mouse whose press named none, cannot tell a lost release.
+function namesButtons(press: PointerEvent) {
+  return press.pointerType === 'mouse' && press.buttons > 0;
+}
+// Whether a move of a drag's pointer says that its release never came, as when a menu or a dialog of the system took it:
+// the mouse moves with every button up. A button that went down during the drag and outlasts the left one still holds
+// the drag, whose pointerup comes with the last button. named: namesButtons of the drag's press.
+function releaseLost(named: boolean, move: PointerEvent) {
+  return named && !move.buttons;
+}
+// Whether a key is held with Alt, Ctrl or ⌘: another key than the one alone, which a control that answers the plain key
+// leaves to the browser (Alt+← is its Back) or to the viewer's own shortcuts.
+function withModifier(event: KeyboardEvent) {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 interface ElementClass<Found extends Element> {
@@ -50,6 +66,8 @@ function eventClosest<Found extends Element>(event: Event, selector: string, typ
   const target = eventElement(event);
   return target ? findClosest(target, selector, type) : null;
 }
+// The keys a browser scrolls by, with nothing in focus that has its own use for them.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 // Whether a text field has focus - a textarea, a text input or editable content - which on a touch screen means the
 // keyboard is up.
 function typingNow() {
@@ -78,6 +96,18 @@ function searchToPage() {
   pdfArea.tabIndex = -1;
   pdfArea.addEventListener('blur', () => pdfArea.removeAttribute('tabindex'), { once: true });
   pdfArea.focus({ preventScroll: true });
+}
+// The pin whose number badge has the focus - on a page's mark or in a Markdown document's gutter - or null. A redraw makes
+// the badges anew, and the focus goes back to that pin's new one (badgeRefocus).
+function badgeFocus(): string | null {
+  const focused = focusedElement();
+  return (focused && focused.matches('[data-act="mark-jump"]') && focused.dataset.id) || null;
+}
+// Gives the focus that fell with a redrawn badge back to pin id's new one, without a scroll. Nothing when the pin has
+// none any more, or when the focus is somewhere again.
+function badgeRefocus(id: string | null) {
+  if (!id || (document.activeElement && document.activeElement !== document.body)) return;
+  findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement)?.focus({ preventScroll: true });
 }
 function focusFell() {
   const focused = document.activeElement;
@@ -125,12 +155,18 @@ export {
   findAll,
   findClosest,
   eventClosest,
+  SCROLL_KEYS,
   typingNow,
   focusedElement,
   isDisabled,
   searchToPage,
+  badgeFocus,
+  badgeRefocus,
   focusFell,
   focusHold,
   TABBABLE,
   isTabStop,
+  namesButtons,
+  releaseLost,
+  withModifier,
 };

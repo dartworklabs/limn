@@ -57,6 +57,7 @@ from limn.builds import (
     PageFolderCache,
     TexContainers,
     assemble_builds,
+    start_office,
     start_tex,
 )
 from limn.collaboration import CollaborationSubsystem, assemble_collaboration
@@ -67,10 +68,11 @@ from limn.pins import (
     SyncedCopies,
     TokenCache,
     assemble_pins,
+    entry_marks,
     range_boxes,
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
-from limn.platform.git import git as _git
+from limn.platform.git import git as _git, git_until
 from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
@@ -302,10 +304,14 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         maps=lambda: resources().figure_maps,
         pages=lambda: resources().page_folders,
         figure_shown=lambda: pins.commands.refresh_pins_md(),
-        marks=lambda doc, file, built, now, pdf, pages, names, typst_boxes: range_boxes(
-            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, typst_boxes=typst_boxes
+        marks=lambda doc, file, built, now, pdf, pages, names, line_boxes: range_boxes(
+            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, line_boxes=line_boxes
+        ),
+        entry_marks=lambda references, pdf, pages: entry_marks(
+            references, pdf, pages, geometry_cache=pins.commands.geometry
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
+        rebuild_asked=lambda: resources().pull_share.ask(),
     )
     pins = assemble_pins(
         settings=settings,
@@ -351,10 +357,12 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             watch=resources().sync_watch,
             start_build=builds.commands.build_async,
             command_due=builds.commands.command_due,
+            worth_building=builds.commands.worth_building,
             last_failed=builds.last_failed,
             built_head=builds.published_head,
             refresh_now=builds.commands.refresh_now,
             git=_git,
+            git_until=git_until,
             build_timeout=settings().timeout,
         )
     )
@@ -599,8 +607,10 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
 def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
-    the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex),
-    the store and builds, the listening server, then the summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from that listener.
+    the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex)
+    and those for HWP and Word documents (limn.builds.start_office), the store and builds, the listening server, then the
+    summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from
+    that listener.
     A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
@@ -638,6 +648,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
                 pass
             case TexContainers() as containers:
                 app.environment.RT.closers.append(containers.close)
+        if (reading := start_office([doc.kind for doc in served], run.config.state)) is not None:
+            app.environment.RT.closers.append(reading.close)
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:
             app.environment.RT.stop()

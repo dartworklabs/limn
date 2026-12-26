@@ -55,10 +55,6 @@ class DocumentClaims:
         """The entry that claims the document at `path`, or None when no entry does."""
         return next((c for c in self.instances if path in c.documents), None)
 
-    def entry_at(self, origin: Origin) -> InstanceClaim | None:
-        """The entry for the instance at `origin`, or None when the file has none."""
-        return next((c for c in self.instances if c.origin == origin), None)
-
 
 @dataclass(frozen=True)
 class Sibling:
@@ -167,11 +163,6 @@ def here(verdict: Verdict) -> bool:
             return False
         case _:
             assert_never(verdict)
-
-
-def served_here(judged: Sequence[Judged]) -> tuple[Judged, ...]:
-    """The documents this instance claims, in order."""
-    return tuple(j for j in judged if here(j.verdict))
 
 
 def blocking(judged: Sequence[Judged]) -> tuple[Judged, ...]:

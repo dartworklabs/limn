@@ -135,11 +135,6 @@ class RunConfig:
         return self.state / "pages.cur"
 
     @property
-    def built_src_mtime_file(self) -> Path:
-        """The manuscript mtime the current build was made from."""
-        return self.state / "built_src_mtime.txt"
-
-    @property
     def builds_file(self) -> Path:
         """The build history of the single document."""
         return self.state / "builds.json"

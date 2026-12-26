@@ -31,7 +31,7 @@ function markBadgeSides(){LOG.push(['placeBadges']);}
 const HELD={sid:1};
 function holdReasonFocus(){LOG.push(['holdReasonFocus']); return HELD;}
 function restoreReasonFocus(held){LOG.push(['restoreReasonFocus',held===HELD]);}
-function sizePageLines(){LOG.push(['sizeLines']);}
+function sizeLinesAtScale(){LOG.push(['sizeLines']);}
 function pageVerdictPins(){LOG.push(['pagePins']); return new Map([[2,[{id:7,verdict:'ok'}]]]);}
 function pick(region){LOG.push(['pick',region.page,region.doc]); return Promise.resolve();}
 function discardSelection(){LOG.push(['discard']);}
@@ -68,8 +68,11 @@ class DrawingThePages(unittest.TestCase):
     const DOC={replaceChildren(){LOG.push(['clear']);},appendChild(){}};
     function $(sel){return DOC;} function isMarkdownDoc(){return MD;}
     function setHtml(){} function html(){return '';} function pageWidth(){return 600;} function pageSrc(){return '';}
+    function drawnPoints(){return [600,600];}
     function pageWidthVars(){LOG.push(['widthVars']);} function observeVectorPages(){LOG.push(['observe']);}
     function drawZoom(){LOG.push(['drawZoom']);}
+    function noticeFocus(){return null;} function noticeRefocus(){} function badgeFocus(){return null;}
+    function badgeRefocus(){}
     """
 
     def test_a_pdf_document_is_drawn_between_the_reason_fields_hold_and_return(self):
@@ -100,21 +103,36 @@ class DrawingThePages(unittest.TestCase):
         self.assertEqual(got, [[["markdownBuild"]], None, 3])
 
     def test_a_scale_places_the_badges_then_sizes_the_verdict_lines(self):
-        """Between sizing the pages and placing the chips; a fit that keeps the scale only places the badges."""
+        """Between sizing the pages and placing the chips; then the reference's card goes, whose link has moved, and the
+        section strip is asked for last. A fit that keeps the scale only places the badges."""
         got = run(
             r"""
-            let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
+            let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true,META={}; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
             function widestPagePoints(){return 600;} function widthBounds(){return [0,1e9];} function fitWidth(){return 0;}
             function setPageScale(v){PAGE_SCALE=v;} function sizePages(){LOG.push(['sizePages']);}
-            function placeChips(){LOG.push(['placeChips']);} function saveScale(){} function invalidateVectorDraws(){}
+            function placeChips(){LOG.push(['placeChips']);} function dismissReference(){LOG.push(['dismissReference']);}
+            function saveScale(){} function invalidateVectorDraws(){}
             function drawZoom(){} function savedScale(){return null;} function defaultScale(){return 1;}
+            function updateSectionStripSoon(){LOG.push(['strip']);}
             const LEFT={getClientRects:()=>[1]}; function $(){return LEFT;}
             """,
             extract_js_fn("setScale"),
             extract_js_fn("autoFitWidth"),
             "setScale(1.5); LOG.push(['--']); autoFitWidth(); console.log(JSON.stringify(LOG));",
         )
-        self.assertEqual(got, [["sizePages"], ["placeBadges"], ["sizeLines"], ["placeChips"], ["--"], ["placeBadges"]])
+        self.assertEqual(
+            got,
+            [
+                ["sizePages"],
+                ["placeBadges"],
+                ["sizeLines"],
+                ["placeChips"],
+                ["dismissReference"],
+                ["strip"],
+                ["--"],
+                ["placeBadges"],
+            ],
+        )
 
 
 class GoingToAPlace(unittest.TestCase):
@@ -307,6 +325,7 @@ class HandingTheSelection(unittest.TestCase):
 LINE_FEATURES = r"""
 const LOG=[];
 function openSelectionPopover(box){LOG.push(['openPopover',box.id]);}
+const CHOSEN={}; function moveSelectionPopover(box){LOG.push(['movePopover',box===CHOSEN]);}
 const TEXT_RUNGS=[{level:'raw'}];
 function buildTextView(stale,ends){LOG.push(['textBuild',typeof stale,ends]); return Promise.resolve(null);}
 function textLevels(range){LOG.push(['textLevels',range.lo,range.hi]); return TEXT_RUNGS;}
@@ -437,11 +456,13 @@ class DrawingTheLines(unittest.TestCase):
         )
 
     def test_the_marks_come_after_the_outline_and_before_the_ladder(self):
-        """The focus on a message is read before the old column goes and given back once the marks are on the new one."""
+        """The focus on a message or a pin's badge is read before the old column goes and given back once the marks are on
+        the new one; the open note is stood by the chosen lines once they are marked."""
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
-            const MARKDOWN_VIEW={want:null,shown:'a',spot:null}; function recordDrawnSource(){}
+            const MARKDOWN_VIEW={want:null,shown:'a',spot:null,lines:['x'],drawnLines:['x']}; function recordDrawnSource(){}
+            function refreshMovedSpot(){} function keepReadingSpot(){} function keepOpenSources(){} function openChosenSource(){}
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
             function prepareDiagrams(){} function preparePictures(){}
@@ -449,16 +470,30 @@ class DrawingTheLines(unittest.TestCase):
             function relevelForLineView(){LOG.push(['relevel']);} function markChosenLines(){} function shownChoice(){}
             function updateMarkdownStrip(){LOG.push(['strip']);} function readSpot(){} function tintChangedLines(){}
             function noticeFocus(){LOG.push(['focus']); return 'undo';} function noticeRefocus(was){LOG.push(['refocus',was]);}
+            function badgeFocus(){LOG.push(['badge']); return '3';} function badgeRefocus(was){LOG.push(['rebadge',was]);}
+            class HTMLElement {} const document={}; function findMaybe(){return CHOSEN;}
             """,
             "let PENDING_PIN_JUMP=null,PENDING_HEADING=null;",
             extract_js_fn("finishPendingPinJump"),
             extract_js_fn("finishPendingHeading"),
             extract_js_fn("prepareMarkdownColumn"),
             extract_js_fn("showDocumentNode"),
-            "showDocumentNode({dataset:{}}); console.log(JSON.stringify(LOG));",
+            "showDocumentNode({dataset:{},classList:{contains(){return false;}}}); console.log(JSON.stringify(LOG));",
         )
         self.assertEqual(
-            got, [["focus"], ["replace"], ["outline"], ["marks"], ["refocus", "undo"], ["relevel"], ["strip"]]
+            got,
+            [
+                ["focus"],
+                ["badge"],
+                ["replace"],
+                ["outline"],
+                ["marks"],
+                ["refocus", "undo"],
+                ["rebadge", "3"],
+                ["relevel"],
+                ["movePopover", True],
+                ["strip"],
+            ],
         )
 
 

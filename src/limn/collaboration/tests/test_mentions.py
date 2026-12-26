@@ -32,6 +32,8 @@ from limn.pins.mentions import (
 from limn.pins.model import ThreadEntry, parse_pin
 from limn.security.people_store import known_people
 
+from helpers_cpu import cpu_budget
+
 MENTIONS_PY = Path(mentions.__file__)
 PEOPLE = {
     "alice@example.com": {"login": "alice@example.com", "name": "Alice Kim"},
@@ -122,7 +124,7 @@ class Resolve(unittest.TestCase):
         than the longest candidate needs, not at everything after it."""
         started = time.process_time()  # a busy machine lengthens the wait, not the work
         self.assertEqual(mention_hits("@" * 200_000, PEOPLE), [])
-        self.assertLess(time.process_time() - started, 2.0)
+        self.assertLess(time.process_time() - started, cpu_budget(1.2))
 
     def test_a_name_and_its_tag_match_however_their_letters_are_composed(self):
         """macOS hands out some Hangul and accented letters decomposed (NFD: a copied file name, a shell argument). A

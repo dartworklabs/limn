@@ -2,10 +2,11 @@
 const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_KEEP_MARGIN = '150% 0px',
   VECTOR_DETAIL_MARGIN = 0.25;
-// What is drawn for one page (view-draw.ts pageDrawState): its page canvas and the size it was drawn at, its detail canvas
-// with the region of the page (fractions) it covers and the size and pixel ratio it was drawn at, and whether the page
-// must be drawn again.
+// What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
+// and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
+// pixel ratio it was drawn at, and whether the page must be drawn again.
 interface PageDrawState {
+  page: PdfPage | null;
   base: HTMLCanvasElement | null;
   bw: number;
   bh: number;
@@ -108,6 +109,13 @@ function forgetVectorDocument(doc: PdfDocument | null) {
     if (cachedDoc === doc) VECTOR_PDF.cache.delete(cachedKey);
   });
 }
+/** Frees what PDF.js keeps of a page it has drawn or read - its operators and decoded images, several MB for a page with
+ * a picture - unless the page's canvases are up: a zoom draws those again from it. PDF.js never lets go by itself, so
+ * whoever has read a page away from the canvases calls this when done. */
+function releasePageData(page: PdfPage) {
+  for (const pageState of VECTOR_PDF.st.values()) if (pageState.page === page) return;
+  page.cleanup();
+}
 // For measurement (Playwright): canvas count, render time.
 window.__pinVec = VECTOR_PDF;
 
@@ -138,6 +146,7 @@ export {
   setVectorOpenedAt,
   isVectorCached,
   forgetVectorDocument,
+  releasePageData,
   trackVectorOpening,
   vectorSettled,
 };

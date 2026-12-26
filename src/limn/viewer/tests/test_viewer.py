@@ -92,7 +92,12 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pdoc"),
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
+            extract_js_fn("entryKey"),
+            extract_js_fn("pinFileName"),
             extract_js_fn("locText"),
+            # a folded card's place: these pins are LaTeX lines with no quote, so it is their lines
+            "const PLACE_WORDS_MAX=40; function objectWord(){return '';} function markHiddenHtml(t){return t;}",
+            extract_js_fn("placeWords"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
             extract_js_fn("arcTime"),
@@ -877,7 +882,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
-                ".ref-card .ref-head",  # a citation's card stays at its link: nothing to drag
+                ".ref-card .ref-crop",  # one finger scrolls a card's picture; two zoom it (input-card-zoom.ts)
                 ".ref-head",
                 ".ref-resize",
                 "body.selmode .pg",
@@ -902,7 +907,7 @@ class FrontendMobileStructure(unittest.TestCase):
         for ev in ("pointermove", "pointerup", "pointercancel"):
             self.assertIn("window.addEventListener('%s'" % ev, HTML)
         self.assertIn(sq("if(mouse||SELMODE)"), SCRIPT_SQ)  # mouse still drags like before, regardless of mode
-        self.assertIn(sq("if(!event.isPrimary){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
+        self.assertIn(sq("if(!leads){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
         self.assertNotIn(
             sq("window.addEventListener('mouseup',event=>{if(!DRAG)"), SCRIPT_SQ
         )  # no old mouse-only path remains
@@ -1081,7 +1086,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 r"""
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
-            function scheduleVectorDraw(){}
+            function drawOpenedDocument(){}
             function pageMarks(){return {draw(){}};}
             const translationSources=[];
             function pageSelection(){return {syncSelectionTranslation(){
@@ -1170,15 +1175,18 @@ class FrontendZoom(unittest.TestCase):
         for ev in ("gesturestart", "gesturechange", "gestureend", "touchstart", "touchmove", "touchend", "touchcancel"):
             self.assertIn(sq("pdfArea.addEventListener('%s'" % ev), SCRIPT_SQ)
         blk = sq(js_call("pdfArea.addEventListener('touchstart'"))
-        self.assertIn("event.touches.length!==2", blk)
+        self.assertIn("fingers.length!==2", blk)
         self.assertIn("cancelDrag();cancelLongPress();", blk)  # a pinch discards the in-progress selection/long-press
         self.assertIn("{passive:false}", blk)
 
     def test_keyboard_zoom_skips_inputs(self):
-        """Only modifier shortcuts outside fields reach the visible PDF's controller."""
+        """Only modifier shortcuts outside fields and dialogs reach the visible PDF's controller."""
         body = sq(js_listener_body("document", "keydown", "inField"))
+        self.assertLess(
+            body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), body.index("zoomKey(event)")
+        )
         self.assertIn(
-            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&!inField&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
+            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&onPage&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
             body,
         )
         self.assertIn("event.preventDefault();zoomVisiblePdf(zoomAction)", body)
@@ -1389,8 +1397,9 @@ class FrontendMobileLogic(unittest.TestCase):
             [
                 consts,
                 r"""
-            const out=[]; let META=null;
-            const pg={getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
+            const out=[], REPICK=null; let META=null;
+            function dragPage(){return null;}   // the page's text cannot be read, so no paragraph is looked for
+            const pg={isConnected:true,dataset:{page:'1'},getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
             function newBox(){return {};} function finishRect(pg,box,x0,y0,x1,y1){out.push([x0,y0,x1,y1].map(v=>+v.toFixed(4)));}
             """,
                 extract_js_fn("fracAt"),
@@ -2007,7 +2016,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^:is\(\.mark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,\.qmark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2151,6 +2160,23 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertIn("(나)", extract_js_fn("messageHtml"))
         self.assertIn("(나)", extract_js_fn("whoWhen"))  # the first comment's and every timeline entry's head
 
+    def test_an_avatar_shows_the_whole_first_letter_of_a_name(self):
+        """An avatar without a photo shows the name's first letter (domain.md: 이름 첫 글자), whole: a letter beyond
+        U+FFFF is two UTF-16 units, and half of one draws as a replacement mark."""
+        names = ["alice", "서준", "𠮷田", "😀 Kim", " bob"]
+        js = [
+            js_esc(),
+            js_icons(),
+            "function who(a){return a.name;}",
+            extract_js_fn("isAgent"),
+            extract_js_fn("avatar"),
+        ]
+        js.append(
+            "console.log(JSON.stringify(%s.map(name=>"
+            "/av-l\">(.*?)</.exec(String(avatar({login:'alice@example.com',name})))[1])));" % json.dumps(names)
+        )
+        self.assertEqual(json.loads(run_node("\n".join(js))), ["A", "서", "𠮷", "😀", "B"])
+
     def test_touch_targets_in_archive_rows(self):
         """On touch an archive row's [원래 요청], its reply line and the reply count each answer the 44px hit (--hit)."""
         coarse = self.css[self.css.index("@media (pointer:coarse){") :]
@@ -2189,16 +2215,13 @@ class FrontendSemanticAudit(unittest.TestCase):
 
     def test_change_view_on_fold_and_phone(self):
         """On a fold the changes view yields the overlay panel's width; on touch the file picker and the build-warning
-        toggle answer 44px; a nearby-only change never claims a highlighted line."""
+        toggle answer 44px."""
         # [변경 보기] phone/fold QA (2026-09-25): on a fold (the overlay panel, body.mid-overlay), the pin panel floats on top,
         # hiding the right half of the diff and the [원고로] button — only the change view yields space
         # equal to the panel width. Commit picking / build-warning expand are 44px on touch.
         self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}", self.css)
         self.assertIn("#revision-file-row select{min-height:var(--control-h-touch)}", self.css)
         self.assertIn("#revision-warning summary{line-height:var(--control-h-touch)}", self.css)
-        # if the pin's range line isn't in the diff and only nearby lines changed, don't say "the highlighted line is the pin's range" (there is no highlighted line).
-        self.assertIn(sq("target.near=!first&&target.hit"), sq(extract_js_fn("highlightPinLines")))
-        self.assertIn(sq("target.near?'핀 범위 줄 자체는 바뀌지 않았고", True), sq(extract_js_fn("drawPinGuide")))
 
     def test_references_share_one_link_style_and_pending_looks_pending(self):
         # one consistent link style (QA 2026-09-24): #number, line range, page N, and in-text #12 all share
@@ -2775,6 +2798,8 @@ class FrontendDocs(unittest.TestCase):
         js = "\n".join(
             [
                 js_source_diff(),
+                "function isParagraphDoc(){return false;}",
+                extract_js_fn("drawPatch"),
                 extract_js_fn("renderRevisionFile"),
                 r"""
             const REVISION_VIEW={whole:'+from first\n+from second',files:[
@@ -2823,8 +2848,10 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_switch_shortcuts_skip_input_fields(self):
+        """The keys that switch documents are read only on the page: outside an input field and any open dialog."""
         body = sq(js_listener_body("document", "keydown", "inField"))
-        i = body.index("if(multiDoc()&&!inField){")
+        i = body.index("if(multiDoc()&&onPage){")
+        self.assertLess(body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), i)
         self.assertIn("event.key==='PageUp'||event.key==='PageDown'", body[i:])
         self.assertIn("/^Digit[1-9]$/.test(event.code||'')", body[i:])
         self.assertLess(
@@ -3498,7 +3525,7 @@ class FrontendFigure(unittest.TestCase):
         js = "\n".join(
             [
                 r"""
-            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
+            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
             const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
             const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
@@ -3575,9 +3602,12 @@ class FrontendFigure(unittest.TestCase):
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
                             "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
-                            " function splitPane(){return {docsNoted(){}};}"
+                            " function splitPane(){return {docsNoted(){}};} function sourceOk(){}"
                             " function forgetPlace(){} function touchPair(){} function refreshPair(){}",
-                            *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
+                            *[
+                                extract_js_fn(n)
+                                for n in ("buildsFromSource", "buildFailureSource", "pollBuildOnce", "noteOtherDocs")
+                            ],
                             r"""
                         (async()=>{
                           BUILD.asked=true; REPLY={data:{state:'ok',seq:1,elapsed_s:3}}; await pollBuildOnce();
@@ -3602,7 +3632,16 @@ class FrontendFigure(unittest.TestCase):
                 js_tooltips(),
                 *[
                     extract_js_fn(n)
-                    for n in ("isFrac", "hasMark", "pinPlace", "isRegion", "locCopy", "lineRange", "arcLoc")
+                    for n in (
+                        "isFrac",
+                        "hasMark",
+                        "pinPlace",
+                        "isRegion",
+                        "pinFileName",
+                        "locCopy",
+                        "lineRange",
+                        "arcLoc",
+                    )
                 ],
                 r"""
             const moved={kind:'region',pdf:'fig.pdf',name:'fig.pdf',page:1,frac:[0.1,0.1,0.2,0.2],mark:[0.3,0.4,0.1,0.05],mark_page:2};
@@ -4002,6 +4041,7 @@ class FrontendArchive(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 "const ARC_OPEN=new Set(); let LAYOUT='wide', REPLY=null, META=null; const THREAD_OPEN=new Set(); function avatar(){return '';}",
@@ -4135,6 +4175,8 @@ class FrontendArchive(unittest.TestCase):
         self.assertEqual(out, [["완료 3 새 1", "false", True, True], ["완료 3", "true", False, True], ["완료 5 새 1"]])
 
     def test_sections_are_sticky_and_wired(self):
+        """The three sections are in the page under heads that stay at the top, and drawPins draws each from the list of
+        its state: the done section's rows newest first, by doneCard."""
         h = HTML
         for sid in ("sec-open", "sec-review", "sec-done"):
             self.assertIn('id="%s"' % sid, h)
@@ -4163,7 +4205,7 @@ class FrontendArchive(unittest.TestCase):
             sq(body),
         )
         self.assertIn(sq("const doneRows=foundIn(doneListed).slice().reverse();"), sq(body))
-        self.assertIn("doneRows.map(doneCard)", body)
+        self.assertIn(sq("drawDoneRows(doneRows,doneCard)"), sq(body))
         # the same list functions (listDone/listDropped) are used for document switching and the "all documents" toggle too
         self.assertIn(sq("const openListed=listOpen(),doneListed=listDone(),droppedListed=listDropped();"), sq(body))
 
@@ -4375,6 +4417,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function selectionSnapshot(){return null;} function restoreSelection(){} let MID_OVERLAY=false; function relayout(){}
             function saveDraftSoon(){} function syncDraft(){} function savedDraftSnapshot(){return null;}
             function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+            function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+            function removeDraft(){} function isRestoredDraft(){return false;}
             async function loadPins(){} function useLevel(){} function isRegion(){return false;} function kindFor(){return 'line';}
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
@@ -4412,7 +4456,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
-                JS_API_WAIT + extract_js_fn("pick"),
+                "function releasedDrag(){return undefined;}",  # these drags read no text of their page (pdf/input-selection.ts)
+                JS_API_WAIT + extract_js_fn("keptRegion") + extract_js_fn("pick"),
                 extra_body,
             ]
         )
@@ -4971,7 +5016,7 @@ class FrontendThread(unittest.TestCase):
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
         self.assertIn(
-            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,})"),
             sq(send),
         )
         self.assertIn(
@@ -5909,6 +5954,14 @@ class FrontendNotify(unittest.TestCase):
         self.assertEqual(out[3], {"title": "핀 #5 · DEMO-B", "body": "Bob Park님이 불렀습니다: "})
         self.assertEqual(out[4], {"title": "핀 #6 · 본문", "body": "검토 대기: 답했다"})
 
+    def test_a_notification_does_not_cut_its_excerpt_inside_an_emoji(self):
+        """An emoji is two UTF-16 units. One that lies across the excerpt's end is shown whole, not as a broken half."""
+        js = self.harness("""
+            const S={login:'s@example.com',name:'Bob Park'};
+            console.log(JSON.stringify(notifyText({type:'replied',pin:5,by:S,excerpt:'가'.repeat(79)+'😀나'}).body.toWellFormed()));
+            """)
+        self.assertEqual(json.loads(run_node(js)), "Bob Park님 답글: " + "가" * 79 + "😀")
+
     def test_cursor_prevents_refire_across_reloads_and_tabs(self):
         js = self.harness(r"""
             const S={login:'s@example.com',name:'S'};
@@ -6308,6 +6361,7 @@ class ViewerFunctions2(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 extract_js_fn("arcLoc"),

@@ -200,7 +200,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){width:var(--control-h-lg);min-width:var(--control-h-lg)}
   /* To keep an archive row flat, [원래 요청] is drawn at 28px and only its hit area is widened to 44px via ::after */
   button.arc-orig-t{min-height:var(--hit);min-width:var(--hit);padding:0 var(--space-1);font-size:var(--text-base)}   /* the box itself is 44px (QA: used to be 58x28) */
-  .arc-reply{min-height:var(--hit);display:flex;align-items:center}
+  .arc-reply{min-height:var(--hit);line-height:var(--hit)}   /* centred by its line, not as a flex box, which would cut the words without the ellipsis (list.css) */
   .q-hint,.q-hint button{font-size:var(--text-base)}   /* the suggestion button is also 44px (the global button rule); the text is bumped up a step */
   /* [변경 보기] phone/folded-layout QA (2026-09-25): commit selection was 18px, [빌드 경고 보기] was 16px tall */
   #revision-file-row select{min-height:var(--control-h-touch)}
@@ -214,7 +214,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   #revision-info{min-width:var(--hit)}
   #revision-warning summary{line-height:var(--control-h-touch)}
   #revision-pin .rp-request summary{line-height:var(--control-h-touch)}
-  .arc-reply.open{display:block;padding:var(--space-2) 0}
+  .arc-reply.open{line-height:inherit;padding:var(--space-2) 0}
   .th-n{min-height:var(--hit);min-width:var(--hit);justify-content:center}
   .thread :is(button.msg-more,button.th-more){padding-left:var(--space-1);padding-right:var(--space-1);text-align:left}   /* 44px wide at least: a short label stays on the posts' left edge */
   /* The panel handle and the outline handle are .hit: their 6-8px bars answer 44px (they answered 25 and 24px). The box lies on
@@ -611,9 +611,10 @@ body.band-short #bar1 #btn-rv{order:6}
 body.lay-mid.side-open #right{width:var(--side-w,clamp(300px,38vw,360px))!important}
 body.lay-mid.side-open #right{padding-right:env(safe-area-inset-right)}   /* a landscape phone's right notch: #c-copy and [핀 저장] sat in it (diagnosis P9) */
 /* Collapsed panel: #right remains an invisible frame, floating only the status chips (#bar2) and the re-place-location banner (#banner) at the bottom-right just above the action row.
-   The frame itself never receives input, so it never blocks the PDF behind it. */
+   The frame itself never receives input, so it never blocks the PDF behind it. It stands over a page verdict line it would
+   cover (--cards-up, verdict/view-floating-line.ts liftCards), here and in the wide band (side-panel.css). */
 body.lay-mid:not(.side-open) #right{position:fixed;left:auto;top:auto;right:max(var(--space-3),env(safe-area-inset-right));
-  bottom:calc(var(--mbar-h) + var(--kb,0px) + var(--space-2));width:auto!important;height:auto;max-width:calc(100vw - 2 * var(--space-3));
+  bottom:calc(var(--mbar-h) + var(--kb,0px) + var(--space-2) + var(--cards-up,0px));width:auto!important;height:auto;max-width:calc(100vw - 2 * var(--space-3));
   display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-2);
   background:transparent;border:0;box-shadow:none;z-index:20;overflow:visible;pointer-events:none}
 body.lay-mid:not(.side-open) #right>:is(#bar2,#banner,#status-wide){pointer-events:auto;background:var(--sidebar);

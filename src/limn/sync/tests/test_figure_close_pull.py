@@ -24,6 +24,7 @@ from limn.builds import figure
 from limn.builds.artifacts import BuildAborted, BuildOk, BuildStarted, cur_pages, state_snapshot
 from limn.runtime.documents import Doc, RunPaths
 from limn.security.access import LOCAL_ACTOR
+from limn.sync.rules import Pulled
 from limn.sync.run import PullShare, SyncWatch, settle_command
 from limn.sync.service import SyncContext, SyncService
 
@@ -46,30 +47,45 @@ class RefreshWatched(unittest.TestCase):
         self.ms = Doc("ms", "본문", "tex", root, root / "main.tex", paths=paths)
         self.log = []
 
-    def service(self, enabled=True, budget=30.0, git=None, build_timeout=0.0, start_build=None, command_due=None):
+    def service(
+        self,
+        enabled=True,
+        budget=30.0,
+        git=None,
+        build_timeout=0.0,
+        start_build=None,
+        command_due=None,
+        publication=None,
+    ):
         """A sync service over the two documents with a refresh budget of `budget` seconds and a build timeout of
         `build_timeout`. Its git (by default one that answers 'not a repository'), its build starter (by default one that
-        logs) and its refresh log each call; the refresh logs the wait it was given. command_due says whether fig's
-        build command is due (by default never)."""
+        logs) and its refresh log each call; the refresh logs the wait it was given and answers `publication`.
+        command_due says whether fig's build command is due (by default never)."""
 
         def not_git(args, cwd, timeout=30.0):
             """Log the git subcommand and answer as outside a repository."""
             self.log.append(("git", args[2] if args[0] == "-C" else args[0]))
             return 128, "", "not a git repository"
 
-        self.share = PullShare()
+        def refresh(doc, wait):
+            """Log the refresh and answer as told."""
+            self.log.append(("refresh", doc.key, wait))
+            return publication
+
+        self.share, watch = PullShare(), SyncWatch()
         return SyncService(
             lambda: SyncContext(
                 manuscript=Path("/srv/paper"),
                 enabled=enabled,
                 docs=[self.ms, self.fig],
                 share=self.share,
-                watch=SyncWatch(),
+                watch=watch,
                 start_build=start_build or (lambda doc: self.log.append(("build", doc.key))),
                 last_failed=lambda doc: False,
                 built_head=lambda doc: "",
-                refresh_now=lambda doc, wait: self.log.append(("refresh", doc.key, wait)),
+                refresh_now=refresh,
                 git=git or not_git,
+                git_until=lambda stop, args, cwd, timeout, silence: None,
                 refresh_budget=budget,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),
@@ -293,6 +309,63 @@ class RefreshWatched(unittest.TestCase):
         self.assertEqual((out["state"], out["reason"]), ("error", "fetch_timeout"))
         self.assertTrue(all(entry[2] <= 0.6 for entry in self.log if entry[0] == "git"))
         self.assertEqual(self.kinds()[-1], "refresh")
+
+    def test_a_merge_that_outlasts_the_budget_does_not_keep_the_close_waiting(self):
+        """The checkout is still being written when the budget runs out: the close goes on at once, with nothing said
+        of the figure it shows, and git is not stopped. When the merge ends its round ends as any other: the pull
+        counts for a rebuild right after it, the build it calls for starts, and the status names the new commit."""
+        merging, written = threading.Event(), threading.Event()
+        self.addCleanup(written.set)
+
+        def slow_merge(args, cwd, timeout=30.0):
+            """Answer as up_to_date_git does, with a merge that lasts until `written` or its time is up, and moves
+            HEAD to bbbb... when it ends."""
+            if "merge" in args:
+                merging.set()
+                if not written.wait(timeout):
+                    return None, "", ""
+            elif written.is_set() and "HEAD" in args:
+                return 0, "b" * 40, ""
+            return self.up_to_date_git(args, cwd, timeout)
+
+        service = self.service(budget=0.6, git=slow_merge, publication="current")
+        start = time.monotonic()
+        out = service.refresh_watched("fig")
+        self.assertLess(time.monotonic() - start, 0.6 + 0.5)
+        self.assertTrue(merging.is_set())
+        self.assertEqual(out["publication"], "unknown")
+        self.assertNotIn("build", self.kinds())
+        written.set()
+        until = time.monotonic() + 10
+        while "build" not in self.kinds() and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertIn(("build", "ms"), self.log)
+        self.assertEqual(self.share.fresh(), Pulled("a" * 40, "b" * 40))
+        self.assertEqual(service.status()["head_after"], "b" * 40)
+
+    def test_a_round_that_breaks_after_the_close_went_on_is_reported(self):
+        """What a round raises when nobody waits for it any more is printed on stderr, once, and its locks are free."""
+        merging, written = threading.Event(), threading.Event()
+        self.addCleanup(written.set)
+
+        def breaking(args, cwd, timeout=30.0):
+            """Answer as up_to_date_git does, with a merge that raises once `written` is set."""
+            if "merge" in args:
+                merging.set()
+                written.wait(timeout)
+                raise RuntimeError("the runner broke")
+            return self.up_to_date_git(args, cwd, timeout)
+
+        service = self.service(budget=0.3, git=breaking)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            service.refresh_watched("fig")
+            self.assertTrue(merging.is_set())
+            written.set()
+            until = time.monotonic() + 10
+            while "the runner broke" not in said.getvalue() and time.monotonic() < until:
+                time.sleep(0.01)
+        self.assertEqual(said.getvalue().count("RuntimeError: the runner broke"), 1)
+        self.assertFalse(self.share.lock.locked() or self.ms.lock.locked())
 
     def test_a_rebuild_pulls_itself_after_a_close_ran_out_of_time(self):
         """A close whose budget ends in its pull says nothing about the checkout: a LaTeX rebuild right after it pulls

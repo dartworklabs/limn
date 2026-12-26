@@ -19,9 +19,10 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterable, Sequence
+from concurrent.futures import Future, wait
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, TypeAlias, TypeVar
+from typing import Protocol, TypeAlias, TypeVar, final
 
 from limn.sync.rules import (
     MAIN_TRACKING,
@@ -54,6 +55,18 @@ from limn.sync.rules import (
 PULL_SHARE_S = 20  # seconds - if another document already pulled within this window, reuse its result
 SYNC_EVERY_S = 60  # interval for checking remote main. Checked even when no browser is open.
 DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon (or at `every`, if sooner)
+# A pack no git has written to for this many seconds is given up (drop_given_up_packs). A git at work writes as its
+# line delivers, and stands still only while it resolves the deltas or waits for the disk.
+PACK_GIVEN_UP_S = 600
+# The most a merge may take, in seconds. It writes the checkout, which a filter (Git LFS) can make slow, and one stopped
+# half way leaves new files among old ones, which every later pull takes for somebody's work and stops at.
+MERGE_LIMIT_S = 600
+# The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
+# pull meanwhile must not take the pack it is receiving for one given up.
+FETCH_AHEAD_LIMIT_S = 600
+# How long that fetch may say nothing, in seconds. git reports every second in which something arrives, so this one hangs
+# on a line that is gone - a laptop on another network - and the watch would look at nothing until its time is up.
+FETCH_SILENCE_S = 60
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
@@ -64,10 +77,22 @@ Stamp: TypeAlias = Callable[[], str]
 
 class Git(Protocol):
     """The git runner (limn.platform.git.git): `git <args>` in cwd, stopped after timeout seconds -> (its exit status,
-    or None when it ran out of time or could not start, stdout, stderr). The watch leaves the timeout to the runner; a
-    close's refresh gives each call no more than what is left of its budget."""
+    or None when it ran out of time or could not start, stdout, stderr). A pull names a limit for the merge alone and
+    leaves the others to the runner; a close's refresh gives those no more than what is left of its budget (Within)."""
 
     def __call__(self, args: Sequence[str], cwd: Path | str, timeout: float = ...) -> tuple[int | None, str, str]:
+        """Run one git command."""
+        ...
+
+
+class GitUntil(Protocol):
+    """The runner of a git that may take minutes (limn.platform.git.git_until): `git <args>` in cwd until it ends, `stop`
+    is set, timeout seconds have passed or it has written nothing to stderr for `silence` seconds -> its exit status, or
+    None when it was stopped or could not start."""
+
+    def __call__(
+        self, stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float, silence: float
+    ) -> int | None:
         """Run one git command."""
         ...
 
@@ -99,6 +124,7 @@ def runs_command(D: SyncDoc) -> bool:
 
 
 Doc = TypeVar("Doc", bound=SyncDoc)
+Answer = TypeVar("Answer")
 
 
 def local_stamp() -> str:
@@ -112,19 +138,24 @@ def local_stamp() -> str:
 def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
-    Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
-    upstream (skipped:no_upstream) -> with main_only, check that main is checked out and tracks a remote's main
-    (skipped:not_main) -> check for a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge
-    (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
-    track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
-    that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
-    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
+    Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
+    (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
+    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check that the
+    remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
+    (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
+    (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
+    error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
+    ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
+    failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
+    nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
         return PullSkipped("not_git", None)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
+    drop_given_up_packs(git, root)
     rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
     failed = fetch_failure(rc, head)
     if failed is not None:
@@ -136,18 +167,80 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
         if not tracks_main(rc, tracking):
             return PullSkipped("not_main", head)
+    if fetched_no_upstream(git, root):
+        return PullSkipped("no_upstream", head)
     status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
     rc, porcelain, _ = git(["-C", root, *status], root)
     if rc != 0:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
+    if ref_locked(git, root):
+        return PullFailed("locked", head)
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root)
+    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
+
+
+def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
+    """Fetch what the pull's own fetch, which the build locks wait for, had no time for: with FETCH_AHEAD_LIMIT_S as long
+    as something arrives (FETCH_SILENCE_S), and under no lock. git writes the commits it receives as one pack
+    (fetch.unpackLimit): of a few objects it unpacks on the way, a large figure among them, it reports only the count.
+    True when it got through; the next pull then finds the commits in the repository. A build's or a
+    close's pull may run meanwhile: when both fetches bring the same commit, git lets one of them write the tracking
+    ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
+    from it (fetched_no_upstream)."""
+    fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules", "--no-write-fetch-head"]
+    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
+
+
+def fetched_no_upstream(git: Git, root: str) -> bool:
+    """Whether the remote no longer has the branch the checked out one follows, by what the fetch just made recorded:
+    FETCH_HEAD has a line `<commit>\\t<mark>\\t<where from>` for each branch it saw, whose mark is empty for the one to
+    merge and not-for-merge for any other. git keeps the tracking ref of a branch that was deleted or renamed there, so
+    `@{u}` goes on naming its last commit; pruning it is left to the person whose checkout it is. False when the record
+    cannot be read."""
+    _, out, _ = git(["-C", root, "rev-parse", "--git-path", "FETCH_HEAD"], root)
+    try:
+        record = (Path(root) / out.removesuffix("\n")).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return not any(line.split("\t")[1:2] == [""] for line in record.split("\n"))
+
+
+def drop_given_up_packs(git: Git, root: str) -> None:
+    """Remove what fetches that never finished had received into the repository at root. git keeps it beside its packs
+    (`rev-parse --git-path`, so a linked worktree's is its repository's), never goes on from it and removes it only in
+    a `git gc` two weeks later; a fetch that fails every minute would fill the disk.
+
+    A file says nothing of whose it is, and a person may be fetching here now. So only one nobody has written to for
+    PACK_GIVEN_UP_S goes. What cannot be looked at or removed stays."""
+    rc, out, _ = git(["-C", root, "rev-parse", "--git-path", "objects/pack"], root)
+    if rc != 0 or not out.strip():
+        return
+    for part in (Path(root) / out.removesuffix("\n")).glob("tmp_*"):
+        with contextlib.suppress(OSError):
+            if time.time() - part.stat().st_mtime > PACK_GIVEN_UP_S:
+                part.unlink()
+
+
+def ref_locked(git: Git, root: str) -> bool:
+    """Whether a lock on HEAD or on the branch's ref would stop a fast-forward of the repository at root half way. git
+    takes these two only once it has written the checkout, unlike index.lock, which stops it before (refused_merge);
+    one left by a git that was killed would leave the new files under the old commit. False when no fast-forward is
+    due (nothing new, or the histories parted): the merge then writes nothing and says so itself. A lock counts when git
+    cannot say which it is."""
+    _, branch, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
+    locks = ["--git-path", "HEAD.lock", "--git-path", branch.strip() + ".lock"]
+    rc, out, _ = git(["-C", root, "rev-parse", *locks], root)
+    if rc != 0 or not any((Path(root) / lock).exists() for lock in out.splitlines()):
+        return False
+    rc, out, _ = git(["-C", root, "rev-list", "--left-right", "--count", "HEAD...@{u}"], root)
+    ours, _, theirs = out.strip().partition("\t")
+    return rc != 0 or (ours == "0" and theirs != "0")
 
 
 def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
@@ -171,26 +264,76 @@ def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> Pull
     return PullFailed("merge_failed", head)
 
 
-def within(git: Git, deadline: float, ticks: Clock) -> Git:
-    """git with every call given at most what is left before deadline (a ticks() reading) as its timeout, so a hung
-    fetch cannot outlast a close's refresh budget. A call made when nothing is left is not run and reads as one that
-    ran out of time: (None, "", "")."""
+@final
+class Within:
+    """git for a round that has to answer by deadline (a ticks() reading). It tells two kinds of call apart by whether
+    the call names a limit of its own.
 
-    def bounded(args: Sequence[str], cwd: Path | str, timeout: float | None = None) -> tuple[int | None, str, str]:
-        """Run git within what is left of the budget (and within timeout when one is given)."""
-        left = deadline - ticks()
-        if left <= 0:
-            return None, "", ""
-        return git(args, cwd, timeout=left if timeout is None else min(timeout, left))
+    One that names none may be cut short: it gets what is left before the deadline, so a hung fetch cannot outlast a
+    close's refresh budget. One that names its limit must not be stopped half way (the merge): it gets that limit
+    whole, and from then on (`begun`) the deadline stops no call, so that what the merge did is read too. Whoever has
+    to answer by the deadline then leaves the round to itself (answer_by). A call made when nothing is left and nothing
+    was begun is not run and reads as one that ran out of time: (None, "", "")."""
 
-    return bounded
+    def __init__(self, git: Git, deadline: float, ticks: Clock) -> None:
+        """Nothing that must not be stopped was begun yet."""
+        self.begun = False
+        self._git, self._deadline, self._ticks = git, deadline, ticks
+
+    def left(self) -> float:
+        """The seconds until the deadline, 0 once it has passed."""
+        return max(0.0, self._deadline - self._ticks())
+
+    def __call__(
+        self, args: Sequence[str], cwd: Path | str, timeout: float | None = None
+    ) -> tuple[int | None, str, str]:
+        """Run git within what is left, or within the limit the call names."""
+        if not self.begun:
+            left = self.left()
+            if left <= 0:
+                return None, "", ""
+            if timeout is None:
+                return self._git(args, cwd, timeout=left)
+            self.begun = True
+        return self._git(args, cwd) if timeout is None else self._git(args, cwd, timeout=timeout)
+
+
+def answer_by(round_: Callable[[], Answer], git: Within) -> Answer | None:
+    """What round_, a round whose git is `git`, answers, or None when git's deadline passes while its merge is at work.
+    The round then goes on in its own thread with the locks it holds, and ends as any other: it starts the builds its
+    pull calls for and records its status. An error of the round is raised here, or printed on stderr when nobody
+    waits for it any more."""
+    answer: Future[Answer] = Future()
+
+    def run() -> None:
+        """The round, with its answer or its error kept."""
+        try:
+            answer.set_result(round_())
+        except BaseException as error:  # noqa: BLE001 - raised or printed by whoever has the answer
+            answer.set_exception(error)
+
+    threading.Thread(target=run, daemon=True).start()
+    # Past the deadline every call but those after a begun merge ends at once, and so does the round.
+    while not wait([answer], timeout=max(0.05, git.left())).done:
+        if git.begun and git.left() <= 0:
+            answer.add_done_callback(_print_error)
+            return None
+    return answer.result()
+
+
+def _print_error(answer: "Future[Answer]") -> None:
+    """Print on stderr what a round nobody waits for any more raised, if it did."""
+    error = answer.exception()
+    if error is not None:
+        traceback.print_exception(type(error), error, error.__traceback__, file=sys.stderr)
 
 
 class PullShare:
     """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull while it is fresh
     enough to stand for a new one. Its age is measured on the system's clock, which goes on while the computer sleeps;
-    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. Owned by the
-    composition root; held_checkout and SyncWatch.once share it."""
+    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. A pull that began
+    before somebody asked for a rebuild (ask) never stands for that rebuild's: the commit they mean may have been
+    pushed in between. Owned by the composition root; held_checkout and SyncWatch.once share it."""
 
     def __init__(self, clock: Clock = time.time) -> None:
         """No pull yet: the next shared pull runs."""
@@ -198,14 +341,24 @@ class PullShare:
         self.clock: Clock = clock
         self.at = 0.0
         self.last: PullOutcome | None = None
+        self.asks: object = object()  # a new object for every ask, so that no two are ever taken for one another
+        self.answers: object = None  # the ask that had been made when the last pull began
 
-    def remember(self, outcome: PullOutcome) -> None:
-        """Record a pull that just ran; the caller holds the lock."""
-        self.at, self.last = self.clock(), outcome
+    def ask(self) -> None:
+        """Somebody asks for a rebuild now: only a pull that begins from here on is shared (fresh). Takes no lock, so
+        a request never waits here for a running pull."""
+        self.asks = object()
+
+    def remember(self, outcome: PullOutcome, asks: object) -> None:
+        """Record a pull that just ran; asks is self.asks as read before it began. The caller holds the lock."""
+        self.at, self.last, self.answers = self.clock(), outcome, asks
 
     def fresh(self) -> PullOutcome | None:
-        """The last pull when it is less than PULL_SHARE_S old, else None. A pull that seems to come from the future
-        (the clock was set back) has no known age and is not fresh. The caller holds the lock."""
+        """The last pull when it is less than PULL_SHARE_S old and nobody asked for a rebuild since it began, else
+        None. A pull that seems to come from the future (the clock was set back) has no known age and is not fresh.
+        The caller holds the lock."""
+        if self.answers is not self.asks:
+            return None
         return self.last if 0 <= self.clock() - self.at < PULL_SHARE_S else None
 
 
@@ -228,8 +381,9 @@ def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome
         if last is not None:
             yield dict(pull_record(last), shared=True)
             return
+        asks = share.asks
         outcome = run()
-        share.remember(outcome)
+        share.remember(outcome, asks)
         yield pull_record(outcome)
 
 
@@ -336,16 +490,18 @@ class SyncWatch:
         *,
         command_due: Callable[[Doc], bool] = lambda D: False,
         last_failed: Callable[[Doc], bool] = lambda D: False,
+        worth_building: Callable[[Doc], bool] = lambda D: True,
     ) -> Json:
         """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
-        built from source the pull left behind (needs_rebuild), a figure document with a build command whose command is
+        built from source the pull left behind (needs_rebuild) unless its input is the one whose build failed already
+        (worth_building, asked only of a document that is behind; by default every one is worth it), a figure document with a build command whose command is
         due (needs_figure_build with command_due: its last run was for another commit than the one checked out after the
         pull; by default none is), whether this pull moved HEAD or found nothing new. Also run on a --no-build startup.
 
         A round that found nothing new and started nothing is "current" only when no rebuildable document is still
         behind the commit with its last build failed (last_failed; by default none has) - the rule an "updating" status
-        settles by (status, rules.settled). Otherwise it stays ("error", build_failed): a figure document whose command
-        failed for this commit is not due again, so without this the next round would report the failure gone.
+        settles by (status, rules.settled). Otherwise it stays ("error", build_failed): a document whose build failed for
+        this commit is not built again, so without this the next round would report the failure gone.
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
@@ -381,9 +537,10 @@ class SyncWatch:
                 return out
             held.append(lock)
         try:
+            asks = share.asks
             outcome = run()
             if concerns_builds(outcome, in_budget=deadline is not None):
-                share.remember(outcome)
+                share.remember(outcome, asks)
         finally:
             for lock in reversed(held):
                 lock.release()
@@ -396,7 +553,7 @@ class SyncWatch:
             head = out.get("head_after") or ""
             for D in source_docs:
                 due = (
-                    needs_rebuild(outcome, head, built_head(D))
+                    needs_rebuild(outcome, head, built_head(D)) and worth_building(D)
                     if D.builds_from_source
                     else needs_figure_build(outcome, command_due(D))
                 )
@@ -414,13 +571,24 @@ class SyncWatch:
                         self.record.update(done)
         return out
 
-    def watch(self, stop: threading.Event, every: float, once: Callable[[], Json], stamp: Stamp) -> None:
+    def watch(
+        self,
+        stop: threading.Event,
+        every: float,
+        once: Callable[[], Json],
+        stamp: Stamp,
+        ahead: Callable[[], bool] = lambda: False,
+    ) -> None:
         """The watch thread's body: a round right away, then one every `every` seconds (a deferred round retries within
-        DEFERRED_RETRY_S) until `stop` is set. A round that crashes is printed to stderr and recorded as
-        ("error", unexpected); the thread goes on."""
+        DEFERRED_RETRY_S) until `stop` is set. A round whose fetch ran out of time is followed by `ahead`, the long
+        fetch without the locks (fetch_ahead; by default there is none), and at once by another round when that got
+        through; meanwhile the status stays as the round left it. A round that crashes is printed to stderr and recorded
+        as ("error", unexpected); the thread goes on."""
         while not stop.is_set():
             try:
                 result = once()
+                if result.get("reason") == "fetch_timeout" and ahead():
+                    result = once()
             except Exception:  # noqa: BLE001 — the next round will retry
                 traceback.print_exc(file=sys.stderr)
                 with self.lock:

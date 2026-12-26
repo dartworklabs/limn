@@ -77,10 +77,12 @@ async function readHistory(pin: Pin, current: () => boolean) {
   }
   const folder = track.path.slice(0, track.path.lastIndexOf('/') + 1);
   for (const file of patch.files || []) {
-    if (!file.old_path) continue;
-    track.renames.set(file.old_path, file.path);
-    if (folder && file.old_path.startsWith(folder) && file.path.startsWith(folder))
-      track.renames.set(file.old_path.slice(folder.length), file.path.slice(folder.length));
+    if (!file.old_path?.startsWith(track.root) || !file.path.startsWith(track.root)) continue;
+    const from = file.old_path.slice(track.root.length),
+      to = file.path.slice(track.root.length);
+    track.renames.set(from, to);
+    if (folder && from.startsWith(folder) && to.startsWith(folder))
+      track.renames.set(from.slice(folder.length), to.slice(folder.length));
   }
   // The range diff can consist entirely of earlier insertions. The close itself
   // can still identify the block by its label, even if two wrappers are identical.
@@ -117,7 +119,7 @@ async function readHistory(pin: Pin, current: () => boolean) {
   if (
     track.path !== pin.rel_path &&
     pin.rel_path &&
-    !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
+    !patch.files?.some((file) => file.old_path === track.root + pin.rel_path && file.path === track.root + track.path)
   )
     return null;
   if (

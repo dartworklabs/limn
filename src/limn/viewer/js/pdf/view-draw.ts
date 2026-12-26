@@ -9,6 +9,7 @@ import {
   VECTOR_KEEP_MARGIN,
   VECTOR_PIXEL_CAP,
   forgetVectorDocument,
+  releasePageData,
   setVectorFailed,
   advanceVectorGeneration,
   setVectorDocument,
@@ -18,8 +19,10 @@ import {
   setVectorCurrent,
   setVectorFirstDrawn,
 } from './state-vector.ts';
+import { outlineUnread } from './view-outline.ts';
 import { readMarkedPage } from './view-quote.ts';
-import { dismissReference, readReferences, releaseReferences } from './view-reference.ts';
+import { dismissReference } from './view-reference.ts';
+import { readReferences, releaseReferences } from './view-reference-links.ts';
 import { searchOffer } from './flow.ts';
 import { $, $$ } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.
@@ -29,7 +32,8 @@ function closeVectorDocument(doc: PdfDocument | null) {
     doc.loadingTask.destroy();
   } catch (error) {}
 }
-// Gives up on vector drawing for the document on screen: the pages stay PNG, and #vec-chip says why.
+// Gives up on vector drawing for the document on screen: the pages stay PNG, #vec-chip says why, and an outline that was
+// still to be read says that it was not (outlineUnread).
 function failVector(message: string, cause?: unknown) {
   setVectorFailed(message);
   advanceVectorGeneration();
@@ -38,8 +42,9 @@ function failVector(message: string, cause?: unknown) {
   forgetVectorDocument(VECTOR_PDF.doc);
   closeVectorDocument(VECTOR_PDF.doc);
   setVectorDocument(null);
-  // No PDF to read: no search.
+  // No PDF to read: no search, and no outline.
   searchOffer();
+  outlineUnread();
   const chip = $('#vec-chip');
   chip.hidden = false;
   chip.dataset.tip = translateTemplate(
@@ -57,7 +62,7 @@ function failVector(message: string, cause?: unknown) {
 function pageDrawState(pageNumber: number) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -69,6 +74,7 @@ function dropCanvas(canvas: HTMLCanvasElement | null) {
   canvas.height = 0;
   canvas.remove();
 }
+// Takes a page's canvases down, with what PDF.js keeps of the page (releasePageData): the PNG under them shows again.
 function releasePageCanvases(pageNumber: number) {
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.n === pageNumber) cancelVectorDraw();
   const pageState = VECTOR_PDF.st.get(pageNumber);
@@ -76,6 +82,7 @@ function releasePageCanvases(pageNumber: number) {
   dropCanvas(pageState.base);
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
+  if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
@@ -116,16 +123,37 @@ function observeVectorPages() {
   setVectorObserver(io);
   $$('.pg').forEach((pageElement) => io.observe(pageElement));
 }
+const ZOOM_REST = 150; // ms without a change of size before the pages are drawn at the new one
+// The performance.now() before which no page is drawn (invalidateVectorDraws); 0 when nothing holds drawing back.
+let heldUntil = 0;
+// Draws what is missing after ms, or once the size has rested (ZOOM_REST) if that is later; replaces the timer set
+// before it.
 function scheduleVectorDraw(ms: number) {
   clearTimeout(VECTOR_PDF.timer);
-  setVectorTimer(setTimeout(pumpDrawJobs, ms || 0));
+  setVectorTimer(
+    setTimeout(
+      () => {
+        heldUntil = 0;
+        void pumpDrawJobs();
+      },
+      Math.max(ms, heldUntil - performance.now()),
+    ),
+  );
 }
-// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn shortly after.
-// Meanwhile, the old canvas is shown stretched.
+// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn once the size
+// has rested. Meanwhile, the old canvas is shown stretched. A pump at work stops too: it would start the next page at
+// a size the zoom's next step discards, once every frame of a pinch.
 function invalidateVectorDraws() {
   if (!VECTOR_PDF.doc) return;
   cancelVectorDraw();
-  scheduleVectorDraw(150);
+  heldUntil = performance.now() + ZOOM_REST;
+  scheduleVectorDraw(ZOOM_REST);
+}
+// Draws the document or the build just put up. Its pages have no canvas to show stretched, so they wait neither for the
+// width they were given with it nor for a zoom of the pages before them to rest.
+function drawOpenedDocument() {
+  heldUntil = 0;
+  scheduleVectorDraw(0);
 }
 // Backing pixels per CSS pixel: the device pixel ratio times the browser's pinch scale.
 function backingScale() {
@@ -231,12 +259,13 @@ function nextDrawJob() {
   }
   return null;
 }
-// Runs the draw jobs one after another until none is left; one pump at a time.
+// Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
+// next pump); one pump at a time.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 400 && !heldUntil; i++) {
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -261,9 +290,11 @@ async function runDrawJob(job: { n: number; kind: string }) {
     if (gen === VECTOR_PDF.gen) failVector('쪽을 읽지 못했습니다', error);
     return;
   }
-  if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
+  if (heldUntil || gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement))
+    return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
+  pageDrawState(pageNumber).page = page;
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -401,6 +432,7 @@ export {
   watchVectorViewport,
   cancelVectorDraw,
   closeVectorDocument,
+  drawOpenedDocument,
   failVector,
   invalidateVectorDraws,
   observeVectorPages,

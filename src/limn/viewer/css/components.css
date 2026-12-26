@@ -115,7 +115,9 @@ input.n{width:58px;text-align:center}
 .pg>canvas.vb{left:0;top:0;width:100%;height:100%}
 .pg.drawn>img{visibility:hidden}
 /* The page number: in the page's top-left corner, or - where a wider page leaves room left of a page centred under it
-   (pageNoSides) - outside it, level with its top: in the corner it covered the start of a narrow figure's title. */
+   (pageNoSides) - outside it, level with its top: in the corner it covered the start of a narrow figure's title. A page
+   whose verdict line or summary names it ('7쪽 · PL18', .pv-fig-id, .pv-sum-id) needs none: the badge lay over the figure. */
+.pgw:has(>:is(.pv,.pv-sum)) .no{display:none}
 .pg.no-out .no{top:0;left:auto;right:calc(100% + var(--space-2))}
 .pg .no{position:absolute;top:var(--space-2);left:var(--space-2);color:var(--muted-foreground);font-size:var(--text-xs);background:var(--card);
   padding:1px var(--space-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);line-height:1.5}
@@ -130,10 +132,14 @@ input.n{width:58px;text-align:center}
   background:var(--primary);color:var(--primary-foreground)}
 .sel i .ic{width:14px;height:14px}
 .sel.in i{left:0;top:0}
-.mark{position:absolute;border:2px solid var(--status-open);background:color-mix(in srgb,var(--status-open) 8%,transparent);pointer-events:none}
-.mark.st{border-color:var(--warning);background:color-mix(in srgb,var(--status-warning) 8%,transparent)}
-.mark.est{border-style:dashed}
-.mark.hi{border-width:3px}
+/* A mark's frame is drawn on the edge of its box, half outside it. In tightly set text the boxes of two neighbouring lines
+   meet (docs/handbook/domain.md §줄 핀의 상자), and both frames are then one line in the blank between; drawn inside their
+   boxes they were a double line over the letters. The clear border under it keeps the place of what stands in a mark. */
+.mark{--frame:2px;position:absolute;border:var(--frame) solid transparent;outline:var(--frame) solid var(--status-open);outline-offset:calc(var(--frame) / -2);
+  background:color-mix(in srgb,var(--status-open) 8%,transparent);pointer-events:none}
+.mark.st{outline-color:var(--warning);background:color-mix(in srgb,var(--status-warning) 8%,transparent)}
+.mark.est{outline-style:dashed}
+.mark.hi{--frame:3px}
 /* The pin whose badge is being dragged to a new place (pdf/input-selection.ts): its marks stand back while the hand
    carries the probe, so the place it is leaving reads as the place it is leaving. */
 .mark.moving{opacity:.4}
@@ -146,7 +152,7 @@ body.fig-doc .mark{background:none}
 .review-unplaced button{padding-inline:var(--space-2);font-variant-numeric:tabular-nums}
 body.pv-beside .review-unplaced{grid-column:2}
 body.marks-off .mark,body.marks-off .review-unplaced{visibility:hidden}
-body.marks-off :is(.mark,.md-badges)>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
+body.marks-off :is(.mark,.qmark,.md-badges)>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
 /* A mark's number: a small badge on the mark's top-left corner (docs/handbook/viewer.md §모바일 레이아웃), so the words before and
    above the mark stay readable. --badge-over: how far the badge comes in over the mark; the rest of it hangs outside. The number is trimmed to
    its cap height (text-box), which the button centres in the circle: as a line box the digit stood 0.5-0.75px over the middle. */
@@ -167,14 +173,14 @@ body.marks-off :is(.mark,.md-badges)>.nt-chip{visibility:visible}   /* an undo k
    has it start at the mark's own left edge: further out, it would be clipped. */
 .mark.in button.mark-jump{left:-2px;right:auto}
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
-.mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
+.mark.rv{outline-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
 /* A quote is ink on a line. Expanding it shows the source range with its usual outline. */
 .mark.quoted,.sel.quoted{
   --quote-color:var(--status-open);
-  border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
-.mark.range-only{--range-color:var(--status-open);border:1px dashed color-mix(in srgb,var(--range-color) 70%,transparent);background:transparent}
+  border:0;outline:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
+.mark.range-only{--range-color:var(--status-open);outline:0;border:1px dashed color-mix(in srgb,var(--range-color) 70%,transparent);background:transparent}
 .mark.range-only.rv{--range-color:var(--status-review)}
-.mark.sentence{border:0;border-bottom:2px dotted var(--status-review);background:color-mix(in srgb,var(--status-review) 7%,transparent)}
+.mark.sentence{border:0;outline:0;border-bottom:2px dotted var(--status-review);background:color-mix(in srgb,var(--status-review) 7%,transparent)}
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
 .sel.quoted{--quote-color:var(--primary)}
@@ -208,13 +214,29 @@ pre.nowrap{white-space:pre}
    shows: --pv-pad-b, measured by stickReadingLine, takes it back. --pv-inset is what covers the PDF area's bottom (the sheet's bar or
    the open sheet, and the status line over it); the line floats --pv-gap above it. Above the page's marks, under a save
    chip on a mark (z-index 4) and every panel, sheet and bar; --pv-inset-r keeps it left of what lies over the area's right
-   side - a panel laid over it, the closed panel's status box (sizePageLines makes it no wider than the room right of its page's
+   side - a panel laid over it, the closed panel's cards (sizePageLines makes it no wider than the room right of its page's
    left edge, so it starts where its page does). A mouse's words, [판정 취소] and the '#N' link answer 32px (--pv-ctl,
-   --control-h-md) and stand 8px apart, so the row is 32px and never a target row of 24-28px. */
+   --control-h-md) and stand 8px apart, so the row is 32px and never a target row of 24-28px. The next page is 32px off
+   (--pv-off), four times the 8px to its own: twice as far read as standing between the two figures. */
 .pv{position:sticky;left:0;right:var(--pv-inset-r,0px);z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);
-  margin:calc(-1 * var(--space-2)) auto var(--space-4);min-height:var(--pv-ctl);font-size:var(--text-sm);color:var(--muted-foreground);user-select:none;
-  --pv-ctl:var(--control-h-md);--pv-ring:var(--space-2);--pv-gap:var(--space-2);--pv-blur:8px;overflow-anchor:none}
-.pv.reading{bottom:calc(var(--pv-inset,0px) + var(--pv-gap) - var(--pv-pad-b,0px) + var(--pv-kb-over,0px))}   /* --pv-kb-over: a keyboard over the page, stickReadingLine */
+  --pv-off:calc(2 * var(--space-4));margin:calc(-1 * var(--space-2) - var(--pv-err-up,0px)) auto var(--pv-off);min-height:var(--pv-ctl);font-size:var(--text-sm);color:var(--muted-foreground);user-select:none;
+  --pv-ctl:var(--control-h-md);--pv-row:var(--pv-ctl);--pv-ring:var(--space-2);--pv-gap:var(--space-2);--pv-blur:8px;overflow-anchor:none}
+.pv.reading{bottom:calc(var(--pv-inset,0px) + var(--pv-gap) - var(--pv-low,0px) - var(--pv-pad-b,0px) + var(--pv-kb-over,0px))}   /* --pv-kb-over: a keyboard over the page, stickReadingLine */
+/* A stacked line that floats stands at the PDF area's end - on a phone on the sheet's bar -, its words over its state. A state
+   of more rows than one (an earlier verdict's link, a long reason) would lift the words from under the finger as it came:
+   its rows after the first go under that end (--pv-low is their height, verdict/view-floating-line.ts sinkLaterRows), neither
+   seen nor focused there (.pv-low). The line keeps its height, and in its place under the page it shows them all.
+   So its first row holds what must be seen now (.pv-lean, leanFloatingLine): on a phone [판정 취소] steps out, and beside a
+   take-back's [되돌리기] or a save's words so do the reason, the earlier link and who made the verdict; a long name in
+   '처리 중(…)' is cut there rather than send them under. Never while the line is measured (#doc.pv-measure): its height is
+   that of all it says. */
+.pv.pv-lean>.pv-t .pv-low{visibility:hidden}
+body.band-phone #doc:not(.pv-measure) .pv.pv-lean>.pv-t .pv-cn,
+#doc:not(.pv-measure) .pv.pv-lean.pv-stack:has(>.pv-t>:is(.pv-undo,.pv-busy))>.pv-t>:is(.pv-rn,.pv-ra,.pv-au,.pv-at,.pv-early,.pv-sep:has(+.pv-au)){display:none}
+#doc:not(.pv-measure) .pv.pv-lean.pv-stack:has(>.pv-t>:is(.pv-undo,.pv-busy))>.pv-t{flex-wrap:nowrap;white-space:nowrap;
+  padding-bottom:calc(var(--pv-t-h,0px) - var(--pv-row))}   /* one row, at the top of the height kept (--pv-t-h), not in its middle */
+#doc:not(.pv-measure) .pv.pv-lean.pv-stack>.pv-t:has(>:is(.pv-undo,.pv-busy))>:is(.pv-undo,.pv-cancel){flex:none}   /* on touch a button's least width is its press area, less than its word */
+#doc:not(.pv-measure) .pv.pv-lean.pv-stack>.pv-t:has(>:is(.pv-undo,.pv-busy))>.pv-st{flex:0 1 auto;min-width:2em;overflow-x:clip;text-overflow:ellipsis}
 /* Floating over its page (.stuck, verdict/flow-line.ts stickReadingLine): the PDF area's own background carried --pv-ring past the line on every
    side by a spread shadow (the line's box and the place of its words do not move), a 1px separator on its top edge (the
    strong border: --border is the PDF area's own grey in the light theme) and a
@@ -241,12 +263,27 @@ body.lay-narrow{--pv-inset:var(--sheet-h,0px)}
    figure's title (.pv-fig-t) is cut first, down to the identifier before it ('7쪽 · PL18', .pv-fig-id, never cut), and
    grows last; then the reason (.pv-note, also as the button that opens its popover), an armed word's words (.pv-arm)
    and a save's words (.pv-busy, down to nothing: below) shrink, cut to fit; the state's own words, [이유 추가], [판정 취소],
-   the earlier verdicts' link (.pv-early: short, and its count alone on a tight line - below) and the buttons never do. The failure line is a row of its own under it (a save chip's place: notices.css;
-   the reason popover's: verdict-reason.css, above the line). What gives way is clipped across only (overflow-x: clip):
-   the '#N' link's and the text actions' areas reach over and under. The reason's and [이유 추가]'s own spans are
-   display: contents (verdict-reason.css), so their parts are the row's items too. */
+   the earlier verdicts' link and the buttons never do. What such a row does not hold steps out part by part before the
+   line stacks (ROW_STEPS: below). The failure line is a row of its own under it (a save
+   chip's place: notices.css; the reason popover's: verdict-reason.css, above the line). What gives way is clipped across
+   only (overflow-x: clip): the '#N' link's and the text actions' areas reach over and under. The reason's and
+   [이유 추가]'s own spans are display: contents (verdict-reason.css), so their parts are the row's items too. */
 .pv:not(.pv-stack)>.pv-fig{flex:1 1 0;min-width:var(--pv-fig-min,0px);max-width:max-content;overflow:hidden}
-.pv.pv-tight:not(.pv-stack)>.pv-t .pv-note{min-width:0}   /* the wide band's last cuts before a second row (fitPageLines) */
+.pv:not(.pv-stack)>.pv-fig>.pv-fig-t{max-width:max(0px,calc((100% - var(--pv-fig-min,0px) - 2em) * 999))}   /* two letters' room or nothing: the room a row leaves drew '7쪽 .' */
+/* The steps a row takes before it stacks, one after another as far as it must (fitPageLines, ROW_STEPS), with a mouse in this
+   order: the earlier link its count alone (.pv-tight); who has the verdict and when it was made out - '처리 중(Agent B)' reads
+   '처리 중' - (.pv-names-out); the reason's words out, its check left and on the person's own the pencil (.pv-note-bare), who
+   made the verdict cut from here on; that link out (.pv-early-out); '처리 대기' out (.pv-wait-out); the reason out, its dot
+   with it (.pv-note-out). On touch '처리 대기' goes first and the reason's words go before the link's. A reason cut to less
+   than its icons lay over the state before it, and a letter cut in two read as dirt: its words are two letters at least (the
+   least width of the reason, below) or none. */
+.pv.pv-wait-out:not(.pv-stack)>.pv-t>:is(.pv-wait,.pv-sep:has(+.pv-wait)){display:none}
+.pv.pv-names-out:not(.pv-stack)>.pv-t :is(.pv-who,.pv-at){display:none}
+.pv.pv-tight.pv-note-bare:not(.pv-stack)>.pv-t>.pv-au{flex:0 1 auto;min-width:2em;overflow-x:clip;text-overflow:ellipsis}
+.pv.pv-note-bare:not(.pv-stack)>.pv-t .pv-note{flex:none;min-width:0}
+.pv.pv-note-bare:not(.pv-stack)>.pv-t .pv-note>.pv-note-t{display:none}
+.pv.pv-note-bare:not(.pv-stack)>.pv-t .pv-note>.ic{margin-left:0}
+.pv.pv-note-out:not(.pv-stack)>.pv-t>.pv-rn{display:none}
 /* The earlier link on a tight line is its count alone, '+2' (data-n): its words ('이전 2건', '+2 earlier') step out - its name
    and its tooltip say it whole (verdict/flow-line.ts pageLineHtml). Cut to fit instead (2em at least), it read '1 ea…' on a 620px
    English line (1280 x 800, panel open, three-digit pin numbers), and at 5em that line stacked. The count has no padding
@@ -277,7 +314,8 @@ body.lay-narrow{--pv-inset:var(--sheet-h,0px)}
 .pv:has(>.pv-t>.pv-undo)>.pv-t .pv-ra:has(>.pv-add){display:none}
 .pv:not(.pv-stack)>.pv-t{flex:1000 1 0;min-width:0;max-width:max-content;flex-wrap:nowrap;overflow-x:clip;overflow-y:visible}
 .pv:not(.pv-stack)>.pv-t>*,.pv:not(.pv-stack)>.pv-t>:is(.pv-rn,.pv-ra)>*{flex:none;white-space:nowrap}
-.pv:not(.pv-stack)>.pv-t .pv-note{flex:0 100 auto;min-width:3em;max-width:none}
+.pv:not(.pv-stack)>.pv-t .pv-note{flex:0 100 auto;min-width:calc(3em + var(--space-1));max-width:none}
+.pv:not(.pv-stack)>.pv-t button.pv-note{min-width:calc(4em + var(--space-6) + 2px)}   /* the check, two letters and the pencil, with the button's own gaps, padding and border */
 .pv:not(.pv-stack)>.pv-t .pv-busy{flex:0 50 auto;min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}
 .pv:not(.pv-stack)>.pv-t .pv-early{min-width:var(--control-h-sm);text-align:center}
 /* While a save on the line is out its rows are held (verdict/flow-line.ts holdsRows) and nothing fits the line again, so what the
@@ -287,68 +325,74 @@ body.lay-narrow{--pv-inset:var(--sheet-h,0px)}
    keeps the gap the words take in every row it lets stand (measureStateNeed). Held at 6em beside the next save's state, they
    pushed [판정 취소] past the row's end, where it was clipped (#308). */
 .pv:has(>.pv-t>.pv-busy)>.pv-t :is(.pv-early,.pv-ea){display:none}
-/* While a confirm word waits for its second press its line says how long ('4초 안에 한 번 더 누르면 저장', .pv-arm) in full: what
-   does not bear on that press gives way to it - the reason and the earlier link to nothing (it keeps a focus it has), [이유
-   추가] and [판정 취소] step out - and it is cut last. The words stay where they are (the line keeps its rows, verdict/flow-line.ts holdsRows). */
+/* While a confirm word waits for its second press its line says how long ('4초 안에 한 번 더 누르면 저장', .pv-arm), right after
+   the verdict that stands, and all else steps out for it: cut to slivers instead, the reason and the earlier link ran into
+   the sentence on a 620px row, and on a phone the sentence went to a second row, under the bar while the line floats. A
+   focus on one of them moves to the control before it (keepFocusOnLine). The words stay where they are (the line keeps its
+   rows, verdict/flow-line.ts holdsRows). In the panel the state, the reason and the link have rows of their own and stay. */
 .pv:not(.pv-stack)>.pv-t .pv-arm{flex:0 1 auto;min-width:6em;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}
-.pv:has(>.pv-t :is(.pv-arm,.pv-busy))>.pv-t .pv-note{min-width:0}
-.pv:not(.pv-stack):has(>.pv-t .pv-arm)>.pv-t .pv-early{flex:0 50 auto;min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:clip}
-.pv:has(>.pv-t .pv-arm)>.pv-t :is(.pv-ra,.pv-cn,.pv-ea){display:none}
+.pgw>.pv.pv-stack>.pv-t>.pv-arm{flex:1 1 6em;min-width:0;max-width:max-content;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis;white-space:nowrap}
+.pv:has(>.pv-t>.pv-busy)>.pv-t .pv-note{min-width:0;overflow-x:clip;overflow-y:visible}
+.pv:has(>.pv-t>.pv-arm)>.pv-t :is(.pv-ra,.pv-cn,.pv-ea),.pgw>.pv:has(>.pv-t>.pv-arm)>.pv-t>:is(.pv-sep,.pv-st,.pv-au,.pv-at,.pv-rn,.pv-busy,.pv-undo,.pv-early){display:none}
 .pv:not(.pv-stack)>.pv-t{margin-right:auto}
+.pv:not(.pv-stack)>.pv-t button:focus-visible{outline-offset:-2px}   /* inside its box: the row's end clips a ring around its last control */
 .pv:not(.pv-stack)>.vd-btns{flex:none}
 .pv>.vd-btns{order:2}
 .pv>.pv-err{order:4}
-/* The floating line names the figure its words decide before its state: its identifier ('7쪽 · PL18', never cut) and its
-   title ('[후보] 다섯 쌍의 …', cut to fit) - verdict/flow-line.ts pageLineName; on a row its least width is that identifier's
-   (--pv-fig-min, fitPageLines). A verdict's reason (its note's first line) ends the state, cut to fit too. */
+/* Every line names the figure its words decide before its state: its identifier ('7쪽 · PL18', never cut), and the reading
+   line - the one that floats - its title too ('[후보] 다섯 쌍의 …', cut to fit) - verdict/flow-line.ts pageLineName; on a row its
+   least width is that identifier's (--pv-fig-min, fitPageLines). The reading line's name is the text's colour at 600; a
+   resting line's is quiet, the line's muted text at the text's own weight: buttons between two figures say whose they are,
+   and the page being read still stands out. fitPageLines measures every line as the reading line (#doc.pv-measure), so a
+   line stacks or not whichever page is read. A verdict's reason (its note's first line) ends the state, cut to fit too. */
 .pv .pv-fig{display:flex;flex:0 1 auto;max-width:min(45%,28em);white-space:nowrap;color:var(--foreground);font-weight:600}
+.pgw>.pv:not(.reading)>.pv-fig{color:var(--muted-foreground);font-weight:400}
+#doc.pv-measure .pv>.pv-fig{font-weight:600}
 .pv .pv-fig-id{flex:none}
 .pv .pv-fig-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}
 .pv .pv-note{min-width:0;max-width:min(40%,24em);overflow-x:clip;overflow-y:visible;text-overflow:ellipsis;white-space:nowrap;color:var(--foreground)}
-/* Where the buttons stand on a row of their own (.pv-stack: a phone, a folded cover), the figure's name does too, close
-   over the state (4px; the touch rows' 20px is for the '#N' link's 44px hit and the buttons under it) - the floating line is
-   as short as its 44px targets allow. */
-.pv.pv-stack .pv-fig{flex-basis:100%;max-width:100%}
+/* A stacked line (.pv-stack: a phone, a folded cover, a page zoomed out) is three rows: its words right under the page they
+   decide, then the figure's name, then the state. With the words last, as a row reads, they stood 95px under their own figure and
+   16px over the next one on a phone, and were pressed as that figure's. First, they also stay in their place whatever the
+   state under them says: an earlier verdict's link that wraps its state to a second row took the words 60px down from
+   under the finger. The name stands close over the state; its own row carries no target, so it keeps the words' 44px areas
+   off the '#N' link's. The parts' order in the page is the same (view-line-fit.ts orderLineParts): Tab and a screen reader
+   follow what is seen. */
+.pv.pv-stack>.vd-btns{order:-1;margin-bottom:var(--space-1)}
+.pv.pv-stack .pv-fig{flex-basis:100%;max-width:100%;margin-bottom:calc(-1 * var(--space-1))}
 .pv.pv-stack .pv-fig-sep{display:none}
-/* Every other stacked line keeps that row too, and names its page there quietly: its identifier alone ('6쪽 · PL17', the head
-   of the reading line's name, which a resting line's hidden name holds), in the line's muted text at the text's own weight -
-   the reading line's name is the foreground at 600, its title after it. The row is kept because the reading line's name came
-   and went with the reading page: the line a reading page left shrank by the row (131 -> 108px on a phone) and moved the page
-   being read - and the scroll that made up for it ended a jump's glide and trapped a slow scroll at a page's end (verdict/flow-line.ts
-   stickReadingLine). Kept empty, it stood 44px between a phone's page and the state under it and the line looked loose, as far from
-   its own page as from the next (#308); laid after the words instead, the state and the words moved a row whenever the
-   reading page changed. Same font size, same row: the line's height and its words' places are the reading line's whichever
-   page is read. A row line has no such row: the name stands in it on the reading line and nowhere else. fitPageLines measures
-   every line as the reading line (#doc.pv-measure: the hidden identifier and its separator take their room, unseen), so a
-   line stacks or not whichever page is read. */
-#doc.pv-measure .pv>:is(.pv-fig,.pv-fig-sep)[hidden]{display:flex!important;visibility:hidden;min-height:1lh}   /* over frame.css [hidden]; one text line high */
-/* So does the [이유 추가] a line with the person's own open verdict and no reason holds hidden while it is neither the reading
-   line nor the last save's (verdict/flow-reason.ts inlineReason): the reading line shows it, and a line with an earlier link
-   near its bar stacked only while it was read. Not where the line steps it out anyway (a take-back's [되돌리기]). */
-#doc.pv-measure .pv:not(:has(>.pv-t>.pv-undo))>.pv-t>.pv-ra[hidden]{display:contents!important;visibility:hidden}
-/* So does a key save's line (.pv-kw, verdict/flow-line.ts fitPageLines) fit its way to the reason as the wider of its two looks (--pv-add-w:
-   measureStateNeed draws both): it says 'Enter 이유 쓰기' while it is read and [이유 추가] at rest (verdict/flow-reason.ts
-   inlineReason) - 40px wider in Korean, 15px in English - and its rows were fitted on the one it showed. */
+/* The touch state's row is 44px tall with its text in the middle: the name goes 8px into the empty top of it. */
+@media (pointer:coarse){.pv.pv-stack .pv-fig{margin-bottom:calc(-1 * var(--space-3))}}
+/* A key save's line (.pv-kw, verdict/flow-line.ts fitPageLines) is fitted with its way to the reason as the wider of its two looks
+   (--pv-add-w: measureStateNeed draws both): it says 'Enter 이유 쓰기' while it is read and [이유 추가] at rest
+   (verdict/flow-reason.ts inlineReason) - 40px wider in Korean, 15px in English - and its rows were fitted on the one it showed. */
 #doc.pv-measure .pv.pv-kw .pv-ra>.pv-add{min-width:var(--pv-add-w,0px)}
-.pv.pv-stack>.pv-fig[hidden]{display:flex!important;min-height:1lh;color:var(--muted-foreground);font-weight:400}
-@media (pointer:coarse){.pv.pv-stack .pv-fig{margin-bottom:calc(var(--space-1) - var(--space-5))}}
 /* While the reason is typed on a touch screen (body.pv-typing: a text field in a page line has the focus, verdict/flow-line.ts) the
    keyboard leaves little of the page: the line drops its figure's name and its save chip folds to its [되돌리기] - and the
-   status button in the sheet steps aside as it does for a panel field (responsive.css) - so the plot keeps what is left. */
+   status button in the sheet steps aside as it does for a panel field (responsive.css) - so the plot keeps what is left. It is
+   fitted with the name all the same (#doc.pv-measure, fitPageLines): without it a stacked line had room to be one row, and its
+   words went across the screen as the field opened and back as it closed. */
 /* The reason popover's side (verdict/flow-line.ts placePopover): under its line where the room above is too short and the room below holds
    it, and never taller than the room it has (it scrolls). Never a scroll anchor: a line is sticky, and an anchor that moves
    with the scroll turns a change inside it into a jump of the page. */
 .pv.pv-pop-below>.pv-pop{top:calc(100% + var(--space-2));bottom:auto}
 /* Room to read a page's end under its open reason popover (verdict/flow-line.ts placePopoverRoom, #345): an empty box after the line, as tall
    as what the popover covers of the page, that a sticky line may come down into; its negative margin gives the height back,
-   so no page moves when it comes or goes. The line's top edge is sticky where it stands (its inline top). Beside the pages
-   the blocks are grids and hold no line: never there. */
+   so no page moves when it comes or goes. The line's top edge is sticky where it stands (--pv-hold; --pv-err-up starts it
+   higher, below). Beside the pages the blocks are grids and hold no line: never there. */
+.pgw.pv-roomy>.pv{top:calc(var(--pv-hold) - var(--pv-err-up,0px))}
 body:not(.pv-beside) #doc .pgw.pv-roomy::after{content:'';display:block;height:var(--pv-room,0px);margin-bottom:calc(-1 * var(--pv-room,0px))}
 .pv>.pv-pop{max-height:var(--pv-pop-max,none);overflow-y:auto}
-@media (pointer:coarse){body.pv-typing .pv.reading>:is(.pv-fig,.pv-fig-sep){display:none}
+@media (pointer:coarse){body.pv-typing #doc:not(.pv-measure) .pv.reading>:is(.pv-fig,.pv-fig-sep){display:none}
   body.pv-typing .pv>.nt-chip :is(.nt-ic,.nt-t){display:none}}
-/* A failed save of this line, said under it (LINE_SAVE_ERROR) as well as on the status line. */
+/* A failed save of this line, said on it (LINE_SAVE_ERROR) as well as on the status line: under a row, and in a stacked line
+   right under the words that were pressed - after the state it lay under a phone's bar with the state's later rows. */
 .pv .pv-err{flex-basis:100%;color:var(--destructive);font-size:var(--text-sm)}
+.pv.pv-stack>.pv-err{order:-1}
+/* The words stay under the finger for a second try: where the line has no room left for that row under them - it floats at the
+   area's foot, or its place is just over it -, the row stands over them and the line starts higher by it (--pv-err-up,
+   verdict/view-floating-line.ts placeSaveError). */
+.pgw>.pv.pv-err-up>.pv-err{order:-2}
 .pv-t{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1);flex:1 1 auto;min-width:0}
 /* One order for every state: '판정 #4 채택 · 처리 대기'. The number is the viewer's link (.pin-ref, cards.css), the word bold. */
 .pv .pv-s{color:var(--foreground)}
@@ -371,6 +415,20 @@ body:not(.pv-beside) #doc .pgw.pv-roomy::after{content:'';display:block;height:v
 .pv .vd-b.vd-confirm:not(:first-child){margin-left:var(--space-2)}
 .pv .vd-b.vd-confirm:not(:first-child)::before{content:'';position:absolute;inset-block:calc(var(--space-1) + 1px - var(--vd-inset));left:calc(-1 * var(--space-2) - var(--vd-inset));width:1px;background:var(--border-strong);pointer-events:none}
 @media not all and (pointer:coarse){.pv .vd-btns button{height:var(--pv-ctl);min-height:var(--pv-ctl)}}
+/* Waiting for its second press the confirm word is wider ('삭제 확정') and must stay under the finger. Words that stand in one row
+   (.pv-words-row: fitPageLines and fitPanel) stay in it, each giving up side padding and half the gap for that; the armed word
+   went to a row of its own, and the second press at the same spot took the word before it. */
+.pv.pv-stack.pv-words-row>.vd-btns:has(>.armed){flex-wrap:nowrap;column-gap:var(--space-1)}
+.pv.pv-stack.pv-words-row>.vd-btns:has(>.armed)>.vd-b{padding-inline:calc(var(--space-1) + 1px - var(--vd-inset))}
+/* Where the words stand in two rows or more (.wrapped) no word can give way for it, so the waiting word keeps its own width: its
+   label goes on two small lines ('교체안 / 확정') over the word it is at rest, which is not seen and gives the width. Wider, it
+   went to another row, the word before it stretched into its place, and the second press at the same spot saved that one. */
+.pv>.vd-btns.wrapped>.armed>.lbl{display:grid;flex:1 1 auto;font-weight:400}
+.pv>.vd-btns.wrapped>.armed>.lbl::after{content:attr(data-rest);height:0;visibility:hidden}
+.pv>.vd-btns.wrapped>.armed .vd-arm{justify-self:center;width:max-content;min-width:min-content;max-width:100%;margin-inline:-20em;   /* asks for no width of its own */
+  white-space:normal;word-break:keep-all;text-align:center;font-weight:600;font-size:var(--text-xs);line-height:1.1;text-box:trim-both cap alphabetic}
+/* The last word of a page line takes what its row has free after it, up to a label in one line: 'Confirm' is wider than a word of 44px. */
+.pgw>.pv>.vd-btns.wrapped>.armed:last-child{flex-grow:1;max-width:calc(2.5 * var(--hit))}
 /* The '#N' link and the text actions answer --pv-ctl with a mouse, as the words do: a 14px link and a 24px [판정 취소] were
    hard to hit on a floating line. The link's area is its ::after (no box of its own: it is a word in the state). */
 @media not all and (pointer:coarse){.pv .pv-ref{position:relative}
@@ -383,27 +441,31 @@ body:not(.pv-beside) #doc .pgw.pv-roomy::after{content:'';display:block;height:v
 @media (hover:hover){.pv button.pv-early:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--primary);text-decoration:underline}}
 /* [판정 취소]: a text action that takes a verdict back, not a way to somewhere - muted destructive text (the danger hue
    leaning to the line's own text, so it never outshouts the state or reads as the blue links), the line's weight, and the
-   link's underline only on hover and :focus-visible. A phone's floating line holds it back (.pv-lean, verdict/flow-line.ts leanFloatingLine). */
+   link's underline only on hover and :focus-visible. A phone's floating line holds it back (.pv-lean, above). */
 /* The dot before [판정 취소] stands 4px further off on each side: [판정 취소] 16px and more from the reason's button before it. */
 .pv .pv-t>.pv-sep.pv-cn{margin-inline:var(--space-1)}
+/* Where a stacked line's state wraps, the dot between two parts sets nothing off (markLooseDots, verdict/view-line.ts): at the
+   end of a row it is not seen, its room kept so that nothing rises into it, and at the start of the next it is gone. */
+.pv.pv-stack>.pv-t .pv-sep.pv-dot-end{visibility:hidden}
+.pv.pv-stack>.pv-t .pv-sep.pv-dot-lead{display:none}
 .pv button.pv-cancel{--pv-cancel-fg:color-mix(in srgb,var(--destructive) 78%,var(--foreground));color:var(--pv-cancel-fg);font-weight:inherit;
   padding-inline:var(--space-1);text-decoration:none;text-underline-offset:3px}
 .pv button.pv-cancel:focus-visible{background:transparent;text-decoration:underline}
 @media (hover:hover){.pv button.pv-cancel:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--pv-cancel-fg);text-decoration:underline}}
-body.band-phone .pv.pv-lean .pv-cn{visibility:hidden}   /* its place kept: the line's rows are the same floating or in place */
-/* A stacked line puts its state on a row of its own and its buttons on the next, at its start, filling the row - or sharing
-   it with a save chip at its end (notices.css). */
-.pv.pv-stack>.pv-t{flex-basis:100%;min-height:max(var(--pv-ctl),var(--pv-t-h,0px))}   /* --pv-t-h: the reading line's state rows (verdict/flow-line.ts fitPageLines) */
-.pv.pv-stack.pv-t-kept>.pv-t{align-content:flex-start}   /* kept taller than its state: the rows at the top, under the identifier */
-/* The state's row is as tall from the start as a text action makes it ([이유 추가], [판정 취소]: 32px with a mouse, 44px on
-   touch): a line in its place grows downward, and a phone's first verdict moved its words 25px down under the finger. */
-@media (pointer:coarse){.pv.pv-stack>.pv-t{min-height:max(var(--hit),var(--pv-t-h,0px))}
-  .pv{min-height:var(--hit)}}   /* a row too: the words (36px) sat 4px higher before a press brought a 44px text action */
+/* A stacked line's state has rows of its own, from its top, one right under the other. The first is a control high whatever
+   stands in it (--pv-row, held by an empty ::before: 32px with a mouse, 44px on touch, as [이유 추가] and [판정 취소] make it). So
+   a first verdict moves no page, a row of words alone stands as clear of the name over it as one with a button, and on
+   touch the '#N' link (.hit) keeps its whole 44px off an earlier link wrapped under it. All the rows are at least the
+   reading line's (--pv-t-h, verdict/flow-line.ts fitPageLines), also while a confirm word waits or a save is out: the line
+   keeps its height. */
+.pv.pv-stack>.pv-t{flex-basis:100%;min-height:var(--pv-t-h,0px);align-content:flex-start}
+.pv.pv-stack>.pv-t::before{content:'';flex:none;width:0;height:var(--pv-row);margin-inline-end:calc(-1 * var(--space-1))}
+@media (pointer:coarse){.pv{--pv-row:var(--hit)}}
+/* So is a row line's: on touch its words (36px) sat 4px higher before a press brought a 44px text action, and over a failed save's row. */
+.pv:not(.pv-stack)>.pv-t{min-height:var(--pv-row)}
+/* The words have the first row to themselves: the name after them asks for all of its own. Not by a basis of 100% here: WebKit
+   then read words just moved to the front (orderLineParts) without their 44px minimum, and the next fit took the line for a row. */
 .pv.pv-stack>.vd-btns{flex:1 1 auto}
-/* On touch the words' row and the buttons' row stand 20px apart, and the earlier link wrapped under the words 16px, so
-   the '#N' link (.hit) and the targets under it each answer a whole 44px - 4px (0px) apart the buttons (the earlier link)
-   took the lower 13px of the link's. */
-@media (pointer:coarse){.pv.pv-stack{row-gap:var(--space-5)} .pv .pv-t{row-gap:var(--space-4)}}
 .pv.flash{animation:pinflash 1.2s ease-in-out 1}
 /* A line far from the view is left for the browser to skip (.pv-far, verdict/view-far-lines.ts sortFarLines; #322): not laid out or painted
    until it comes near, at the height it is drawn at (--pv-h: the line has no padding or border, so its box is its content

@@ -131,6 +131,24 @@ class ReviewOnMark(BrowserBase):
         self.assertFalse(page.evaluate("SIDE_OPEN"))
         self.assertEqual(original, page.locator(".mark.rv").evaluate_all("marks=>marks.map(m=>m.style.top)"))
 
+    def test_the_review_stays_beside_its_mark_through_a_zoom_that_scrolls_nothing(self):
+        """A page that fits in the area scrolls nowhere as it is zoomed out: the mark moves up and the review goes with
+        it. It stood where the mark had been, 88px below it."""
+        page = self.open(0, init=NO_COACH, viewport={"width": 1440, "height": 900})
+        page.evaluate("()=>{setSide(false);setScale(1.3,false);document.querySelector('#left').scrollTop=0;}")
+        settle(page)
+        page.click(self.badge)
+        gap = f"""()=>{{const mark=document.querySelector('{self.badge}').closest('.mark').getBoundingClientRect(),
+            box=document.querySelector('.mark-review').getBoundingClientRect();
+            return [Math.round(box.top-mark.bottom),Math.round(mark.top),document.querySelector('#left').scrollTop];}}"""
+        gap_before, top, _ = page.evaluate(gap)
+        page.keyboard.press("Control+-")
+        settle(page)
+        gap_after, moved, scrolled = page.evaluate(gap)
+        self.assertEqual(scrolled, 0)
+        self.assertLess(moved, top - 20)
+        self.assertAlmostEqual(gap_after, gap_before, delta=1)
+
     def test_open_sidebar_does_not_replace_the_review_or_lose_its_draft(self):
         page = self.open(0, init=NO_COACH)
         page.set_default_timeout(4000)

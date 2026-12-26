@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from limn.security.access import roles_of
 from limn.security.people_store import (
     LastOwner,
     MemberChange,
@@ -79,6 +80,60 @@ class PureMemberEdits(unittest.TestCase):
         self.assertEqual(hit["login"], "b@example.com")
         self.assertEqual(change, MemberChange("member_removed", {"login": "b@example.com", "previous_role": "editor"}))
         self.assertEqual([x["login"] for x in rows], ["a@example.com"])
+
+
+class SeveralRowsOfOneLogin(unittest.TestCase):
+    """A people.json edited by hand may hold two rows of one login. The last decides what the person may do
+    (limn.security.access.roles_of), so an edit of the first alone would change nothing."""
+
+    def test_removing_a_member_takes_every_row(self):
+        """No row is left to admit them, and the record names the role they had."""
+        rows = rows_of(("a@example.com", "owner"), ("b@example.com", "viewer"), ("b@example.com", "editor"))
+        hit, change = remove_member(rows, "b@example.com")
+        self.assertEqual(rows, rows_of(("a@example.com", "owner")))
+        self.assertEqual(hit["role"], "editor")
+        self.assertEqual(change, MemberChange("member_removed", {"login": "b@example.com", "previous_role": "editor"}))
+
+    def test_a_role_is_set_in_every_row(self):
+        """The role they get is the one given, whichever row is read; the record compares it with the one they had."""
+        rows = rows_of(("a@example.com", "owner"), ("b@example.com", "viewer"), ("b@example.com", None))
+        hit, change = set_member_role(rows, "b@example.com", "viewer")
+        self.assertEqual((roles_of(rows)["b@example.com"], hit["role"]), ("viewer", "viewer"))
+        self.assertEqual([x["role"] for x in rows], ["owner", "viewer", "viewer"])
+        self.assertEqual(
+            change,
+            MemberChange("member_role", {"login": "b@example.com", "role": "viewer", "previous_role": "editor"}),
+        )
+
+    def test_the_last_owner_is_counted_by_person_and_by_the_row_that_decides(self):
+        """Two rows of one owner are one owner, and an owner row that a later row overrules is none."""
+        twice = [("a@example.com", "owner"), ("a@example.com", "owner"), ("b@example.com", "editor")]
+        overruled = [("a@example.com", "owner"), ("b@example.com", "owner"), ("b@example.com", "viewer")]
+        for pairs in (twice, overruled):
+            with self.subTest(pairs=pairs):
+                rows = rows_of(*pairs)
+                with self.assertRaises(LastOwner):
+                    remove_member(rows, "a@example.com")
+                with self.assertRaises(LastOwner):
+                    set_member_role(rows, "a@example.com", "viewer")
+                self.assertEqual(rows, rows_of(*pairs))
+
+    def test_a_step_that_leaves_only_an_overruled_owner_row_is_refused(self):
+        """The transaction's own check reads the file as the server does."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = rows_of(("a@example.com", "owner"), ("b@example.com", "owner"), ("b@example.com", "viewer"))
+            path = Path(tmp) / "people.json"
+            path.write_text(json.dumps({"version": 1, "people": rows}), encoding="utf-8")
+            before = path.read_bytes()
+
+            def drop_first(read):
+                """Take a@example.com's row away behind the edits' back."""
+                del read[0]
+                return None, []
+
+            with self.assertRaises(LastOwner):
+                people_transaction(Path(tmp), drop_first, lambda action, details: None)
+            self.assertEqual(path.read_bytes(), before)
 
 
 class LastOwnerRule(unittest.TestCase):

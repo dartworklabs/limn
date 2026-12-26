@@ -1,9 +1,9 @@
 import { COMPARISON_PDF } from './state-pdf.ts';
 import { translateTemplate } from '../platform/i18n.ts';
-import { ZOOM_STEP } from '../pdf/view-pages.ts';
-import { VECTOR_PIXEL_CAP } from '../pdf/state-vector.ts';
+import { drawnWidths } from '../pdf/rules-page-widths.ts';
+import { VECTOR_PIXEL_CAP, releasePageData } from '../pdf/state-vector.ts';
 import { canvasBackingTarget } from '../pdf/view-draw.ts';
-import { wheelFactor } from '../pdf/input-zoom.ts';
+import { ZOOM_STEP, wheelFactor } from '../pdf/rules-zoom-step.ts';
 import { $ } from '../platform/dom.ts';
 import { DIFF_FORMAT } from '../app/rules-tables.ts';
 import { REVISION_VIEW, revisionCurrent } from './state.ts';
@@ -20,6 +20,7 @@ type RevisionPage = {
   base: PdfViewport;
   canvas: HTMLCanvasElement | null;
   task: PdfRenderTask | null;
+  read: boolean; // PDF.js holds what it read to draw the page (releasePageData)
 };
 type RevisionAnchor = { el: HTMLElement; fx: number; fy: number; x: number; y: number };
 interface RevisionZoomState {
@@ -90,6 +91,14 @@ function dropRevisionPage(item: RevisionPage) {
     item.canvas = null;
   }
   delete item.el.dataset.state;
+}
+
+/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
+ * from what is kept. */
+function releaseRevisionPage(item: RevisionPage) {
+  dropRevisionPage(item);
+  if (item.read) releasePageData(item.page);
+  item.read = false;
 }
 
 /** Invalidate asynchronous work and retained gesture anchors for a document visit. */
@@ -166,8 +175,9 @@ function redrawRevisionPages() {
   scheduleRevisionPaint();
 }
 
-/** Resize pages in proportion to their paper widths and restore the anchor. During a pinch the existing bitmaps
- * scale with the pages so the browser can keep delivering events to the canvases the fingers landed on. */
+/** Resize pages in proportion to the widths they are drawn from (drawnWidths: a comparison is always of a manuscript,
+ * never of a figure document) and restore the anchor. During a pinch the existing bitmaps scale with the pages so the
+ * browser can keep delivering events to the canvases the fingers landed on. */
 function layoutRevisionPdf(anchor: RevisionAnchor | null) {
   if (!revisionPdfActive()) return;
   const box = $('#revision-pdf'),
@@ -177,10 +187,14 @@ function layoutRevisionPdf(anchor: RevisionAnchor | null) {
   REVISION_ZOOM.height = box.clientHeight;
   const width = fit * REVISION_ZOOM.ratio,
     group = box.firstElementChild,
-    widest = Math.max(...REVISION_ZOOM.pages.map((item) => item.base.width));
+    widths = drawnWidths(
+      REVISION_ZOOM.pages.map((item) => ({ pt_w: item.base.width, pt_h: item.base.height })),
+      false,
+    ),
+    widest = Math.max(...widths);
   if (group instanceof HTMLElement) group.style.width = width + 'px';
-  for (const item of REVISION_ZOOM.pages) {
-    const pageWidth = (width * item.base.width) / widest;
+  for (const [index, item] of REVISION_ZOOM.pages.entries()) {
+    const pageWidth = (width * widths[index]) / widest;
     item.el.style.width = pageWidth + 'px';
     item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
   }
@@ -218,7 +232,7 @@ async function mountRevisionPdf(pdf: PdfDocument, seq: number, docKey: string | 
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
-    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null });
+    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }
   const group = document.createElement('div');
   group.className = 'revision-pages';
@@ -235,7 +249,7 @@ async function mountRevisionPdf(pdf: PdfDocument, seq: number, docKey: string | 
   scheduleRevisionPaint();
 }
 
-/** Coalesce scroll/layout updates and release canvases outside a viewport margin. */
+/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
 function scheduleRevisionPaint() {
   if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
   REVISION_ZOOM.frame = requestAnimationFrame(() => {
@@ -261,7 +275,7 @@ async function paintRevisionPdf() {
     const near = REVISION_ZOOM.pages.filter((item) => {
       const pageRect = item.el.getBoundingClientRect();
       const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
-      if (!keep) dropRevisionPage(item);
+      if (!keep) releaseRevisionPage(item);
       return keep;
     });
     near.sort(
@@ -287,6 +301,7 @@ async function paintRevisionPdf() {
       const canvasContext = canvas.getContext('2d');
       // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
       if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
+      item.read = true;
       const task = item.page.render({
         canvasContext,
         viewport,

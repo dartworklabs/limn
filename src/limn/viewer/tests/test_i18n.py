@@ -191,6 +191,13 @@ class MessageTable(unittest.TestCase):
         self.assertGreater(len(used), 150)
         self.assertEqual(sorted(k for k in used if k not in UI_EN), [])
 
+    def test_every_named_request_has_a_translation(self):
+        """A failed request is said by the name its caller gives it (what: '핀 읽기'), which api() translates where
+        composed_keys() cannot see it: every such name has an English entry."""
+        names = {m.group(2) for m in re.finditer(r"\bwhat:\s*(['\"])((?:\\.|(?!\1)[^\\])*)\1", HTML)}
+        self.assertGreater(len(names), 20)
+        self.assertEqual(sorted(n for n in names if HANGUL.search(n) and n not in UI_EN), [])
+
     def test_every_tooltip_text_has_a_translation(self):
         """The tooltip table TIP_TEXT (platform/i18n.ts) reaches the screen through translate(TIP_TEXT.x), which composed_keys() cannot see: every text
         in it has an English entry, so a new tooltip is never left in Korean."""
@@ -423,6 +430,45 @@ class ComposedMessages(unittest.TestCase):
                 "없는 키 1",
             ],
         )
+
+    def test_english_says_one_as_one(self):
+        """A count of 1 takes the singular in what the status line, the outline, a card and the access screen say: '1
+        offline pin', not '1 offline pins'. 2 keeps the plural."""
+        cases = [
+            ("오프라인 핀 {n}개 · 연결되면 반영합니다", {}, "offline pin"),
+            ("오프라인 핀 {n}개 · {h}개는 확인이 필요합니다", {"h": 1}, "offline pin"),
+            ("오프라인 핀 {n}개를 아직 보내지 못했습니다 — 연결되면 다시 보냅니다", {}, "offline pin"),
+            (
+                "오프라인 핀 {n}개는 반영하지 못했습니다 — 쌓인 핀 목록에서 까닭을 보고 다시 찍거나 버리세요",
+                {},
+                "offline pin",
+            ),
+            ("결과 {n}개", {}, "result"),
+            ("화면에서 관리 중 · 멤버 {n}명", {}, "member"),
+            (
+                "목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            (
+                "생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            ("#{id} 줄 {delta} 이동", {"id": 4, "delta": "+1"}, "line"),
+            ("줄 {delta} 이동", {"delta": "-1"}, "line"),
+            ("HTML {lines}줄 · 그리지 않습니다", {"lines": 1}, "line"),
+            ("문서 {n}개", {}, "document"),
+            ("파일 {n}개", {}, "file"),
+        ]
+        calls = [[key, {**values, "n": n}] for key, values, _ in cases for n in (1, 2)]
+        out = self.run_js("en", "%s.map(([key,values])=>translateTemplate(key,values))" % json.dumps(calls))
+        for (key, _, noun), one, two in zip(cases, out[::2], out[1::2], strict=True):
+            plural = {"entry": "entries"}.get(noun, noun + "s")
+            with self.subTest(key=key):
+                self.assertRegex(one, r"\b%s\b" % noun)
+                self.assertNotRegex(one, r"\b1 (?:\w+ ){0,2}%s\b" % plural)
+                self.assertRegex(two, r"\b%s\b" % plural)
 
 
 def pick_warning_sentences():
@@ -769,6 +815,16 @@ class EnglishChrome(ChromiumTestCase):
         )
         self.assert_english(page, "user text that reads like UI words", USER_TEXT + ("그림", "완료", "검토 대기"))
 
+    def test_a_card_that_moved_by_one_line_says_line(self):
+        """The badge of a pin whose lines the server moved: '+1' and '-1' are one line, '+2' two."""
+        page = self.open("en", viewport={"width": 1400, "height": 850})
+        said = page.evaluate(
+            """() => ['+1', '-1', '+2'].map(delta => {const box = document.createElement('div');
+              setHtml(box, card({...OPEN_ALL[0], sync: 'moved ' + delta}));
+              return [...box.querySelectorAll('.tags .badge')].map(badge => badge.textContent).find(text => /Moved/.test(text));})"""
+        )
+        self.assertEqual(said, ["Moved +1 line", "Moved -1 line", "Moved +2 lines"])
+
     def test_desktop_chrome_is_english(self):
         page = self.open("en", viewport={"width": 1400, "height": 850})
         self.assert_english(page, "desktop list")
@@ -932,3 +988,59 @@ class EnglishChrome(ChromiumTestCase):
                 self.assertEqual(
                     page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )
+
+
+class HelpSaysWhereThingsAre(unittest.TestCase):
+    """What the help dialog says about the tools window and about closing a pin, in both languages."""
+
+    #: Control in the tools window: its Korean and its English name in the help text.
+    TOOLS = {
+        'data-act="theme"': ("테마", "Theme"),
+        'data-act="lang"': ("언어", "language"),
+        'id="m-notify"': ("알림", "notifications"),
+        'id="update-check"': ("업데이트 확인", "Check for updates"),
+        'data-act="zoom-out"': ("배율", "zoom"),
+        'id="m-marks"': ("핀 표시", "pin marks"),
+        'id="m-split"': ("나란히 보기", "Side by side"),
+        'data-act="reload"': ("핀 다시 읽기", "Reload pins"),
+        'id="m-trash"': ("휴지통", "Trash"),
+        'id="m-rebuild"': ("재빌드", "rebuilding"),
+        'id="m-download"': ("내려받기", "downloading"),
+    }
+    #: Tools group: its Korean and its English name, as the window's own tabs and the help text write them.
+    GROUPS = {"view": ("[보기]", "[View]"), "pins": ("[핀]", "[Pin]"), "document": ("[문서]", "[Document]")}
+
+    def row(self, term):
+        """The Korean text of the help table row whose first cell is `term`."""
+        found = re.search(rf"<tr><td>(?:<kbd>)?{term}(?:</kbd>)?</td><td>(.*?)</td>", HTML)
+        self.assertIsNotNone(found, term)
+        return found[1]
+
+    def test_the_settings_row_puts_each_tool_in_the_group_that_holds_it(self):
+        """Every tool the row names stands behind the name of its own group; settings come first, unnamed."""
+        korean = self.row("설정")
+        for language, text in enumerate((korean, UI_EN[korean])):
+            heads = {"settings": 0}
+            for group, names in self.GROUPS.items():
+                self.assertIn(names[language], text)
+                heads[group] = text.index(names[language])
+            for control, names in self.TOOLS.items():
+                tag = next(line for line in HTML.splitlines() if "data-tools=" in line and control in line)
+                before = tag[: tag.index(control)]
+                group = re.findall(r'data-tools="(\w+)"', before + tag[tag.index(control) :].split(">")[0])[-1]
+                with self.subTest(language=language, control=control):
+                    self.assertIn(names[language], text)
+                    at = text.index(names[language])
+                    self.assertEqual(max((h, g) for g, h in heads.items() if h <= at)[1], group)
+
+    def test_the_first_step_reads_as_a_sentence_in_english(self):
+        """The bold "drag" follows the English of the words before it, so those words may not hold the verb."""
+        found = re.search(r'<li><span class="kbd-only">([^<]+)<b>([^<]+)</b>([^<]+)</span>', HTML)
+        words = [UI_EN.get(part.strip(), part.strip()) for part in found.groups()]
+        self.assertEqual(" ".join(words[:2]), "To pick the spot to fix on the PDF, drag")
+
+    def test_a_person_who_closes_a_pin_need_not_be_on_the_tailnet(self):
+        """Any person's [완료] is final, with every --auth mode, so the glossary does not name the tailnet."""
+        korean = self.row("검토 대기")
+        self.assertNotIn("테일넷", korean)
+        self.assertNotIn("tailnet", UI_EN[korean])

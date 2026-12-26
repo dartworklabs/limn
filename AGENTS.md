@@ -40,7 +40,7 @@ uv run pytest -q -rs
 bash src/limn/administration/tests/test_instances.sh
 uv run ruff check
 uv run ruff format --check
-uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
 uv run python tools/check_boundaries.py
 uv run python tools/check_fitness.py
 uv run python tools/check_types.py

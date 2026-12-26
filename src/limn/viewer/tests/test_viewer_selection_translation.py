@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlparse
 
 from limn.runtime.documents import Doc
-from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, gate_text, put_build, search_pdf
 
 from helpers import add_pin, ps, records
 from helpers_access import actor
@@ -180,7 +180,7 @@ class SelectionTranslation(BrowserBase):
                     page, held = self.png_view()
                 else:
                     page = self.view()
-                    page.evaluate(TEXT_GATE)
+                    gate_text(page)
                 panel = self.unmapped_drag(page, wait_for_text=False)
                 translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
                 expect(translate).to_be_hidden()
@@ -207,7 +207,7 @@ class SelectionTranslation(BrowserBase):
         from playwright.sync_api import expect
 
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
         quote = page.locator("#c-quote .q-t")
         expect(quote).to_have_text("Line 5")
@@ -246,7 +246,7 @@ class SelectionTranslation(BrowserBase):
         )
         page.set_default_timeout(4000)
         page.wait_for_function(PDF_READY)
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         select = page.locator("#btn-select")
         select.tap()
         expect(select).to_have_attribute("aria-pressed", "true")
@@ -319,7 +319,7 @@ class SelectionTranslation(BrowserBase):
         from playwright.sync_api import expect
 
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         if with_badge:
             # Badge placement can read page text as soon as the mark appears. Gate that read too.
             pin = {"file": str(self.main), "page": 1, "lo": 12, "hi": 13, "frac": [0.6, 0.3, 0.2, 0.05]}
@@ -663,7 +663,7 @@ class OfflineSelectionTranslation(LiveBase):
         tab.wait_for(PDF_READY)
         tab.cut_off()
         tab.wait_for("!navigator.onLine")
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         (left, top), (right, bottom) = PASSAGE_ENDPOINTS
         paper = page.locator("#p1").bounding_box()
         page.mouse.move(paper["x"] + paper["width"] * left / 612, paper["y"] + paper["height"] * top / 792)
@@ -740,8 +740,9 @@ class OfflineSelectionTranslation(LiveBase):
         expect(box).to_be_visible()
         expect(box.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
 
-    def test_pdf_tap_over_words_does_not_offer_offline_translation(self):
-        """A selection-mode tap still marks a location for a pin; it does not select a passage for translation."""
+    def test_pdf_tap_over_words_offers_the_paragraph_it_picked_for_offline_translation(self):
+        """A selection-mode tap on a printed paragraph picks all of it, as a drag over it does: the quote is its words,
+        and they can be translated with the connection gone."""
         from playwright.sync_api import expect
 
         tab = self.open_live("/?lang=en", init=translator_script(), **VIEWPORTS["phone 390x844"])
@@ -754,4 +755,6 @@ class OfflineSelectionTranslation(LiveBase):
         paper = page.locator("#p1").bounding_box()
         page.touchscreen.tap(paper["x"] + paper["width"] * 110 / 612, paper["y"] + paper["height"] * 80 / 792)
         self.assertEqual(tab.composer()["quote"], PDF_WORDS)
-        expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)
+        page.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        page.wait_for_function("translationTest.input.length>0")
+        self.assertEqual(page.evaluate("translationTest.input"), [PDF_WORDS])

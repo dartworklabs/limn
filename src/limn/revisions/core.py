@@ -24,8 +24,12 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias,
 
 from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
 from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
+from limn.platform.line_diff import changed_stretches
+from limn.platform.paragraph_parts import Unreadable
+from limn.platform.text import same_name, split_lines, split_lines_with_ends
 from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
+from limn.revisions.paragraph_service import ParagraphsAt, Unread, paragraphs_at, unread_json
 from limn.revisions.scope import (
     REVISION_DIFF_MAX as scope_REVISION_DIFF_MAX,
     Block as scope_Block,
@@ -42,7 +46,9 @@ from limn.revisions.scope import (
     pin_scope,
     scope_meta,
     scope_payload,
+    scoped_patch,
 )
+from limn.revisions.side_service import FileAt, FileTooLarge, NotAFile, NotRead, NotThere, file_at
 from limn.runtime.documents import Doc, RunPaths
 
 if TYPE_CHECKING:
@@ -60,7 +66,8 @@ SCOPE_SECONDS_MAX = 60  # reading one commit's files for scoping, all git calls 
 # v2: latexdiff marks inside the document's own text commands (issue #162). v3: a bibliography builds in the sandbox, and
 # a cached failure of a pin's comparison, which a POST does not retry, goes with it. v4: a snapshot leaves out every file
 # under a dot-named part (limn.revisions.execution.parse_ls_tree_row), so a PDF an older snapshot built is never served.
-REVISION_CACHE_VERSION = "latex-pdf-v4"
+# v5: an \input latexdiff finds no file for is left to TeX, so a pin's cached diff_failed over one goes.
+REVISION_CACHE_VERSION = "latex-pdf-v5"
 REVISION_FILES_MAX = 4000
 REVISION_TREE_MAX = 256 * 1024 * 1024
 REVISION_FILE_MAX = 64 * 1024 * 1024
@@ -114,6 +121,12 @@ class RevisionDoc(Protocol):
         """Whether latexmk builds it (limn.runtime.documents.Doc.builds_from_source): only such a document has a
         comparison PDF; a figure document's changes are its pages overlaid in the viewer, a Markdown or text document's
         its source diff alone."""
+        ...
+
+    @property
+    def numbers_paragraphs(self) -> bool:
+        """Whether its lines are the paragraphs of a HWP or Word file (limn.runtime.documents.Doc.numbers_paragraphs): its
+        changes are compared through them (paragraph_change), and it has no comparison PDF though a build draws it."""
         ...
 
     @property
@@ -762,7 +775,9 @@ def registered_repo(folder: Path) -> Path | None:
     rc, top, _ = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     if rc != 0 or not top.strip():
         return None
-    return Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
+    found = Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
+    # git on macOS spells the path composed; the documents' files are named below the folder as startup resolved it.
+    return next((at for at in (start, *start.parents) if same_name(str(at), str(found))), found)
 
 
 def registered_file(D: RevisionDoc, f: Path) -> Path | None:
@@ -1375,9 +1390,10 @@ def revision_diff(
     the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read; DiffFailed
     also says that git could not tell whether commit is one. files are a figure or Markdown document's history files,
     which scope both the list and the diff (revision_scope); None for a LaTeX document, whose list and diff leave out
-    apart (revision_scope)."""
+    apart (revision_scope). A HWP or Word document's diff is of its paragraphs (paragraph_change), with what
+    paragraph_answer adds."""
     if base is not None:
-        return range_diff(D, commit, base, files, image_window or ctx.windows, apart)
+        return range_diff(D, commit, base, files, image_window or ctx.windows, apart, cache=ctx.cache)
     window = revision_window(D, files, image_window or ctx.windows, apart)
     if isinstance(window, NoHistory):
         return window
@@ -1388,6 +1404,8 @@ def revision_diff(
         return DiffFailed()
     if not readable:
         return CommitNotRecent()
+    if D.numbers_paragraphs:
+        return _paragraph_diff(D, repo, paths, rows, commit, pin, ctx)
     cmd = [
         "-C",
         str(repo),
@@ -1408,15 +1426,17 @@ def revision_diff(
     out: Json = {"id": commit, "diff": read[0].decode("utf-8", errors="replace"), "truncated": read[1]}
     if pin is not None:
         base = revision_first_parent(repo, commit)
-        if base:
-            sc = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx)
-        else:
-            projection = ctx.pins(pin, D.key, lambda path: _repo_rel(D, repo, path))
-            sc = PinNotInDoc() if projection is None else PinScope(projection.id, "commit", "none", 0, 0)
+        sc = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx) if base else _unscoped(D, repo, pin, ctx)
         if isinstance(sc, PinNotInDoc):
             return sc
         out["scope"] = scope_payload(sc)
     return out
+
+
+def _unscoped(D: RevisionDoc, repo: Path, pin: int, ctx: RevisionContext) -> PinScope | PinNotInDoc:
+    """The scope of a pin of document D in a commit whose files cannot be told apart for it: the whole commit."""
+    projection = ctx.pins(pin, D.key, lambda path: _repo_rel(D, repo, path))
+    return PinNotInDoc() if projection is None else PinScope(projection.id, "commit", "none", 0, 0)
 
 
 def pin_diff(
@@ -1455,6 +1475,8 @@ def range_diff(
     files: Sequence[Path] | None = None,
     windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
+    *,
+    cache: ScopeCache,
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff with base: the cumulative diff of the manuscript from the range's old side to commit
     (range_ends: base, or the merge base for a base on another line), renames paired (-M, ranges only), cut like a
@@ -1462,7 +1484,8 @@ def range_diff(
     number of the document's commits in the range), commit_ids (those commits in ancestry order, at most
     REVISION_HISTORY_MAX - what the viewer paints) and files ([{path, old_path?, add, del}], complete even when diff is cut). An
     empty range (base == commit) answers an empty diff, commits 0 and no commit ids or files. files and apart scope
-    the range as they scope the history (revision_scope)."""
+    the range as they scope the history (revision_scope). A HWP or Word document's range is one of its paragraphs
+    (paragraph_change), read in one of cache's slots; add and del then count paragraphs."""
     found = range_ends(D, commit, base, files, windows, apart)
     if not isinstance(found, tuple):
         return found
@@ -1472,6 +1495,32 @@ def range_diff(
         tail["merge_base"] = ends.merge_base
     if ends.old == commit:
         return {"id": commit, "diff": "", "truncated": False, **tail, "commits": 0, "commit_ids": [], "files": []}
+    if D.numbers_paragraphs:
+        found = _paragraph_range(repo, paths, ends.old, commit, cache)
+    else:
+        found = _file_range(repo, paths, ends.old, commit)
+    if not isinstance(found, dict):
+        return found
+    span = "%s..%s" % (ends.old, commit)
+    rc, count, _ = git(["rev-list", "--count", span, "--"] + paths, repo)
+    rc_ids, listed, _ = git(
+        ["rev-list", "--topo-order", "--max-count=%d" % REVISION_HISTORY_MAX, span, "--"] + paths, repo
+    )
+    ids = listed.split()
+    if rc != 0 or rc_ids != 0 or not count.strip().isdigit() or not all(map(REVISION_ID_RE.fullmatch, ids)):
+        return DiffUnavailable()
+    match windows:
+        case WindowCache() | None:
+            extra = 0
+        case ImageWindow():
+            ids, extra = windows.range_ids(repo, span, ids)
+            if windows.images.limited:
+                tail["images_limited"] = True
+    return {"id": commit, **found, **tail, "commits": int(count.strip()) + extra, "commit_ids": ids}
+
+
+def _file_range(repo: Path, paths: Sequence[str], old: str, commit: str) -> Json | DiffFailed | DiffUnavailable:
+    """The diff, truncated and files of range_diff's answer as git compares the two commits."""
     cmd = [
         "-C",
         str(repo),
@@ -1481,44 +1530,179 @@ def range_diff(
         "--no-textconv",
         "-M",
         "--unified=3",
-        ends.old,
+        old,
         commit,
+        "--",
+        *paths,
     ]
-    read = _read_capped(cmd + ["--"] + paths, repo)
+    read = _read_capped(cmd, repo)
     if not isinstance(read, tuple):
         return read
-    span = "%s..%s" % (ends.old, commit)
-    rc, count, _ = git(["rev-list", "--count", span, "--"] + paths, repo)
-    rc_ids, listed, _ = git(
-        ["rev-list", "--topo-order", "--max-count=%d" % REVISION_HISTORY_MAX, span, "--"] + paths, repo
-    )
-    ids = listed.split()
-    stat = git_exec(
-        ["diff", "--numstat", "-z", "-M", "--no-ext-diff", ends.old, commit, "--"] + paths,
+    stat = _read_git(
+        ["diff", "--numstat", "-z", "-M", "--no-ext-diff", old, commit, "--", *paths],
         repo,
         GIT_TIMEOUT,
         RANGE_FILES_MAX,
     )
-    if rc != 0 or rc_ids != 0 or not count.strip().isdigit() or not all(map(REVISION_ID_RE.fullmatch, ids)):
+    if stat is None:
         return DiffUnavailable()
-    if isinstance(stat, StepFailed) or stat[0] != 0:
+    return {"diff": read[0].decode("utf-8", errors="replace"), "truncated": read[1], "files": parse_numstat(stat)}
+
+
+# ---------------------------------------------------------------- the paragraphs of a HWP or Word document
+
+
+@dataclass(frozen=True)
+class Compared:
+    """A document's two versions as one FileChange whose lines are its paragraphs. It has no blocks when both sides hold
+    the same content, and one side has no path when the document is not there."""
+
+    file: FileChange
+
+
+@dataclass(frozen=True)
+class OnlyFormat:
+    """The two contents differ and their paragraphs do not: the change is in the formatting, the pictures, the shape of a
+    table or whatever else the paragraphs do not hold. file has no blocks."""
+
+    file: FileChange
+
+
+@dataclass(frozen=True)
+class SidesUnread:
+    """The paragraphs of at least one side cannot be read, so nothing is compared. None for a side that can."""
+
+    old: Unread | None
+    new: Unread | None
+
+
+ParagraphChange: TypeAlias = Compared | OnlyFormat | SidesUnread
+
+
+def paragraph_change(repo: Path, rel: str, old: str | None, new: str) -> ParagraphChange:
+    """What happened to the HWP or Word document rel (repository-relative) between the commits old (None: before the
+    first commit) and new. Git holds a binary file, so both contents are read from it and compared by their paragraphs."""
+    before = NotThere() if old is None else paragraphs_at(_read_git, repo, old, rel)
+    after = paragraphs_at(_read_git, repo, new, rel)
+    match before:
+        case ParagraphsAt() | NotThere():
+            match after:
+                case ParagraphsAt() | NotThere():
+                    return _compared(rel, before, after)
+                case NotAFile() | NotRead() | FileTooLarge() | Unreadable() as why:
+                    return SidesUnread(None, why)
+        case NotAFile() | NotRead() | FileTooLarge() | Unreadable() as why:
+            match after:
+                case ParagraphsAt() | NotThere():
+                    return SidesUnread(why, None)
+                case NotAFile() | NotRead() | FileTooLarge() | Unreadable() as also:
+                    return SidesUnread(why, also)
+
+
+def _compared(rel: str, before: ParagraphsAt | NotThere, after: ParagraphsAt | NotThere) -> Compared | OnlyFormat:
+    """The two versions of the document rel compared. Pure."""
+    old_path, old_mode, old_oid, old = _place(rel, before)
+    new_path, new_mode, new_oid, new = _place(rel, after)
+    blocks = tuple(scope_Block(*stretch) for stretch in changed_stretches(old, new))
+    file = FileChange(old_path, new_path, old, new, blocks, False, (old_mode, new_mode))
+    return OnlyFormat(file) if old_oid and new_oid and old_oid != new_oid and not blocks else Compared(file)
+
+
+def _place(rel: str, side: ParagraphsAt | NotThere) -> tuple[str | None, str, str, tuple[bytes, ...]]:
+    """(path, mode, content id, lines) of one side as FileChange has them for a file that is there or is not. Pure."""
+    match side:
+        case ParagraphsAt(mode, oid, lines):
+            return rel, mode, oid, lines
+        case NotThere():
+            return None, "", "", ()
+
+
+def paragraph_answer(change: ParagraphChange) -> Json:
+    """The diff and truncated of GET /api/revision-diff for a HWP or Word document: a patch in git's own form whose line N
+    is paragraph N, cut like any other. When there is none to show, one more field says why: format_only (true) when the
+    paragraphs are the same and the document is not, or unread ({old?, new?}, each {reason, ...}) naming the sides whose
+    paragraphs could not be read. Pure."""
+    match change:
+        case OnlyFormat():
+            return {"diff": "", "truncated": False, "format_only": True}
+        case SidesUnread(old, new):
+            unread = {side: unread_json(why) for side, why in (("old", old), ("new", new)) if why is not None}
+            return {"diff": "", "truncated": False, "unread": unread}
+        case Compared(file):
+            blocks = {(0, index) for index in range(len(file.blocks))}
+            differs = blocks or file.old_path != file.new_path or file.modes[0] != file.modes[1]
+            patch = scoped_patch([file], blocks, bool(blocks))[0].encode() if differs else b""
+            cut = patch[:scope_REVISION_DIFF_MAX].decode("utf-8", errors="ignore")
+            return {"diff": cut, "truncated": len(patch) > scope_REVISION_DIFF_MAX}
+
+
+def _read_paragraph_change(
+    repo: Path, paths: Sequence[str], old: str | None, new: str, cache: ScopeCache
+) -> ParagraphChange | NoHistory | DiffUnavailable:
+    """paragraph_change for the one document the history pathspec paths names, within one of cache's slots: a document may
+    be large, and both versions are in memory at once. DiffUnavailable when no slot came free in time."""
+    rel = _literal_path(paths)
+    if rel is None:
+        return NoHistory()
+    with cache.slot() as got:
+        return paragraph_change(repo, rel, old, new) if got else DiffUnavailable()
+
+
+def _paragraph_diff(
+    D: RevisionDoc,
+    repo: Path,
+    paths: Sequence[str],
+    rows: Sequence[Json],
+    commit: str,
+    pin: int | None,
+    ctx: RevisionContext,
+) -> Json | NoHistory | DiffUnavailable | PinNotInDoc:
+    """revision_diff for a HWP or Word document: commit, already checked against its history, against its first parent."""
+    parents = _parents(repo, commit)
+    if parents is None:
         return DiffUnavailable()
-    match windows:
-        case WindowCache() | None:
-            extra = 0
-        case ImageWindow():
-            ids, extra = windows.range_ids(repo, span, ids)
-            if windows.images.limited:
-                tail["images_limited"] = True
-    return {
-        "id": commit,
-        "diff": read[0].decode("utf-8", errors="replace"),
-        "truncated": read[1],
-        **tail,
-        "commits": int(count.strip()) + extra,
-        "commit_ids": ids,
-        "files": parse_numstat(stat[1]),
-    }
+    base = parents[0] if parents else None
+    match _read_paragraph_change(repo, paths, base, commit, ctx.cache):
+        case NoHistory() | DiffUnavailable() as refused:
+            return refused
+        case Compared() | OnlyFormat() | SidesUnread() as change:
+            out: Json = {"id": commit, **paragraph_answer(change)}
+    if pin is None:
+        return out
+    match change:
+        case Compared(file) | OnlyFormat(file) if base is not None:
+            scope = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx, [file])
+        case Compared() | OnlyFormat() | SidesUnread():
+            scope = _unscoped(D, repo, pin, ctx)
+    match scope:
+        case PinNotInDoc():
+            return scope
+        case PinScope():
+            return {**out, "scope": scope_payload(scope)}
+
+
+def _paragraph_range(
+    repo: Path, paths: Sequence[str], old: str, commit: str, cache: ScopeCache
+) -> Json | NoHistory | DiffUnavailable:
+    """The diff, truncated and files of range_diff's answer for a HWP or Word document, with what paragraph_answer adds.
+    The one row of files counts the paragraphs taken out and put in, or has null for both when a side cannot be read;
+    there is no row when the document is the same on both sides."""
+    match _read_paragraph_change(repo, paths, old, commit, cache):
+        case NoHistory() | DiffUnavailable() as refused:
+            return refused
+        case SidesUnread() as change:
+            files: list[Json] = [{"path": _literal_path(paths), "add": None, "del": None}]
+        case OnlyFormat(file) as change:
+            files = [{"path": file.new_path, "add": 0, "del": 0}]
+        case Compared(file) as change:
+            row = {
+                "path": file.new_path or file.old_path,
+                "add": sum(block.new_n for block in file.blocks),
+                "del": sum(block.old_n for block in file.blocks),
+            }
+            same = file.old_path == file.new_path and not file.blocks and file.modes[0] == file.modes[1]
+            files = [] if same else [row]
+    return {**paragraph_answer(change), "files": files}
 
 
 # ---------------------------------------------------------------- both sides of a browser-drawn document (the rendered compare)
@@ -1527,7 +1711,6 @@ def range_diff(
 # (limn.documents.source.SOURCE_MAX_BYTES, ADR-0025 D7), so a side the viewer could not draw as the current source is never
 # read either. tests/contracts keep the two equal.
 REVISION_SOURCE_MAX = 1_048_576
-_SIDE_MODES = ("100644", "100755")  # a regular file; a symlink (120000) or a submodule (160000) has no lines
 
 
 def _side_text(repo: Path, sha: str, rel: str) -> str | Json | None:
@@ -1536,37 +1719,17 @@ def _side_text(repo: Path, sha: str, rel: str) -> str | Json | None:
     the size git reports), source_not_utf8, not_a_file (a symlink or a submodule at that path), source_unreadable (git
     could not read it - in a partial clone, a blob that is not here; HTTP reads never fetch it, limn.platform.git).
 
-    Three bounded git reads: `ls-tree` names the entry (its mode, type and object; the one entry whose name is exactly
-    rel), `cat-file -s` its size, then `cat-file blob` at most REVISION_SOURCE_MAX bytes of it. rel goes to ls-tree as
-    the history names it, a ':(literal)' pathspec - bare, a name such as ':plan.md' or ':(glob)*.md' would read as
-    pathspec magic - and still only the entry of exactly that name is taken (a folder of that name is listed as its
-    own entry, a tree, and is not_a_file).
-    sha is a full SHA-1 the caller checked against the history window. Writes nothing."""
-    ran = git_exec(["ls-tree", "-z", "--full-tree", sha, "--", ":(literal)" + rel], repo, GIT_TIMEOUT, 64 * 1024)
-    if isinstance(ran, StepFailed) or ran[0] != 0:
-        return {"reason": "source_unreadable"}
-    entry = None
-    for item in ran[1].split(b"\0"):
-        meta, _, name = item.partition(b"\t")
-        if name.decode("utf-8", errors="replace") == rel:
-            entry = meta.decode("ascii", errors="replace").split()
-    if entry is None:
-        return None
-    if len(entry) != 3 or entry[0] not in _SIDE_MODES or entry[1] != "blob" or not REVISION_ID_RE.fullmatch(entry[2]):
-        return {"reason": "not_a_file"}
-    oid = entry[2]
-    rc, size, _ = git(["cat-file", "-s", oid], repo)
-    if rc != 0 or not size.strip().isdigit():
-        return {"reason": "source_unreadable"}
-    if int(size.strip()) > REVISION_SOURCE_MAX:
-        return {"reason": "source_too_large", "bytes": int(size.strip()), "limit": REVISION_SOURCE_MAX}
-    ran = git_exec(["cat-file", "blob", oid], repo, GIT_TIMEOUT, REVISION_SOURCE_MAX + 4096)
-    if isinstance(ran, StepFailed) or ran[0] != 0:
-        return {"reason": "source_unreadable"}
-    try:
-        return ran[1].decode("utf-8")
-    except UnicodeDecodeError:
-        return {"reason": "source_not_utf8"}
+    Read by file_at within REVISION_SOURCE_MAX bytes. sha is a full SHA-1 the caller checked against the history window."""
+    match file_at(_read_git, repo, sha, rel, REVISION_SOURCE_MAX):
+        case NotThere():
+            return None
+        case NotAFile() | NotRead() | FileTooLarge() as why:
+            return {**unread_json(why)}
+        case FileAt(_, _, raw):
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return {"reason": "source_not_utf8"}
 
 
 def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWindow | None) -> Json | None:
@@ -1577,7 +1740,7 @@ def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWind
             return result
         case str() as text:
             starts = git_line_starts(text)
-            side: Json = {"lines": text.splitlines(), **({"git_line_starts": starts} if starts else {})}
+            side: Json = {"lines": split_lines(text), **({"git_line_starts": starts} if starts else {})}
             match windows:
                 case WindowCache() | None:
                     pass
@@ -1588,15 +1751,15 @@ def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWind
 
 def git_line_starts(text: str) -> list[list[int]]:
     """Where git's lines of text (counted on "\\n" alone, as a hunk header counts them) start among its screen lines (the
-    lines str.splitlines() gives, as every side and GET /api/source number them): the pairs [git line, screen line], 1-based,
+    lines split_lines() gives, as every side and GET /api/source number them): the pairs [git line, screen line], 1-based,
     at which the difference between the two numbers changes - from git line g0 on, git line g starts on screen line
-    s0 + (g - g0) - the first always [1, 1]. [] when the two agree on every line (no form feed, lone CR, U+2028 or other line
-    end git does not split on). A git line ends on the screen line before the next git line starts; so the last git line
+    s0 + (g - g0) - the first always [1, 1]. [] when the two agree on every line (no lone CR, the one line end git does
+    not split on). A git line ends on the screen line before the next git line starts; so the last git line
     ends too, the line after it - git's line count + 1 - starts after the last screen line (screen line count + 1), which
     is a pair of its own when the last git line holds more than one screen line, with a final newline or without. Pure."""
     pairs: list[list[int]] = []
     git_line, starts_git_line, screen = 1, True, 0
-    for screen, piece in enumerate(text.splitlines(keepends=True), 1):
+    for screen, piece in enumerate(split_lines_with_ends(text), 1):
         if starts_git_line and (not pairs or screen - git_line != pairs[-1][1] - pairs[-1][0]):
             pairs.append([git_line, screen])
         starts_git_line = piece.endswith("\n")  # LF or CRLF: git's line ends here too
@@ -1970,6 +2133,7 @@ def revision_pin_scope(
     pid: int,
     rows: Sequence[Json],
     ctx: RevisionContext,
+    read: list[FileChange] | None = None,
 ) -> PinScope | PinNotInDoc:
     """How pin pid of document D sees commit head (compared with its first parent base).
     rows are the document's history window (revision_window); recorded changes count only on the commit the pin's
@@ -1979,7 +2143,7 @@ def revision_pin_scope(
     file nor its recorded ranges; a path the rule cannot place is dropped and the pin's hunks are inferred as before.
     Unless the same pin facts were decided for this commit and path range before (ctx.cache), reads the commit's files
     within one of the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit"
-    and not stored."""
+    and not stored. read are the commit's files when the caller has them already (a HWP or Word document's paragraphs)."""
     projected = ctx.pins(pid, D.key, lambda path: _repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
@@ -1993,8 +2157,10 @@ def revision_pin_scope(
     hit = ctx.cache.get(key)
     if hit is not None:
         return hit
-    with ctx.cache.slot() as got:
-        files = revision_changes(repo, base, head, paths) if got else None
+    files = read
+    if files is None:
+        with ctx.cache.slot() as got:
+            files = revision_changes(repo, base, head, paths) if got else None
     out = pin_scope(files, projected, [c for c in changes if c.path])
     if files is not None:
         ctx.cache.put(key, out)
@@ -2004,11 +2170,17 @@ def revision_pin_scope(
 def revision_first_parent(repo: Path, commit: str) -> str | None:
     """The full SHA-1 of commit's first parent, "" for a root commit, None when git cannot tell (the source diff shows the
     whole commit for a pin in both cases)."""
-    rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
-    parents = out.strip().split()
-    if rc != 0:
+    parents = _parents(repo, commit)
+    if parents is None:
         return None
-    return parents[1] if len(parents) >= 2 and REVISION_ID_RE.fullmatch(parents[1]) else ""
+    return parents[0] if parents else ""
+
+
+def _parents(repo: Path, commit: str) -> list[str] | None:
+    """The full SHA-1s of commit's parents, first to last ([] for a root commit), or None when git cannot tell."""
+    rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
+    named = out.split()
+    return named[1:] if rc == 0 and named and all(map(REVISION_ID_RE.fullmatch, named)) else None
 
 
 # ---------------------------------------------------------------- comparison PDFs - independent from the current manuscript build
@@ -2029,12 +2201,12 @@ def revision_spec(
     a range's must be in the window itself; a malformed one was refused by the request parser), a merge outside the
     window or a range's merge base whose folder holds text the history does not (folder_in_history), a build root outside the repository, a first
     commit, and a pin D does not have. A document not built from LaTeX source has no comparison PDF - a figure
-    document's changes are its pages overlaid in the viewer - and is refused as a document without history is
+    document's changes are its pages overlaid in the viewer, a HWP or Word document's its paragraphs - and is refused as a document without history is
     (CommitNotRecent), before any git call. The window is the document's history as GET /api/revisions lists it: without
     the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document).
     DiffFailed when git cannot list the history, or tell whether a merge outside the window is the document's or what a
     commit's parent is: a read that failed says nothing about the commit, and the next request asks again."""
-    if not D.builds_from_source:
+    if not D.builds_from_source or D.numbers_paragraphs:
         return CommitNotRecent()
     window = revision_window(D, None, ctx.windows, apart)
     if isinstance(window, NoHistory):

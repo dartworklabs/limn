@@ -62,7 +62,8 @@ from urllib.parse import parse_qs, urlparse
 
 from limn.administration import serve_documents as startup_documents
 
-from helpers import blank_png, ps, req, set_config
+from helpers import add_pin, blank_png, ps, req, set_config
+from helpers_access import ALICE, actor
 from helpers_browser import BrowserBase, booted, settle, watch_idle
 from helpers_csp import add_test_style
 from helpers_figure import BUILD1, viewer_build
@@ -266,7 +267,7 @@ class AssetsBase(BrowserBase):
 
     def open_md(self, **kw):
         """The viewer on the first document, drawn, its tree images done."""
-        page = self.open(0, **kw)
+        page = self.open(kw.pop("n_open", 0), **kw)
         page.wait_for_function(DRAWN, timeout=20000)
         page.wait_for_function(PICS_DONE, timeout=10000)
         settle(page)
@@ -1358,6 +1359,15 @@ class InputEndsAGlide(AssetsBase):
         page.keyboard.press("ArrowDown")
         self.ends_where_seen(page, dest, 45, 30)
 
+    def test_a_scroll_key_on_a_bars_button_ends_the_moving_scroll_too(self):
+        """ArrowDown with the focus on the button of the manuscript's view, which the viewer gives to the pages
+        (js/layout/input-scroll-keys.ts): the same rest. The jump went on before, to the heading or a step past it."""
+        page, dest = self.glide()
+        page.evaluate("document.querySelector('#view-manuscript').focus({preventScroll:true})")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "view-manuscript")
+        page.keyboard.press("ArrowDown")
+        self.ends_where_seen(page, dest, 45, 30)
+
     def test_a_press_on_the_pane_ends_the_moving_scroll_there(self):
         """A mouse press on the document area beside the column - no scroll of its own, and nothing there to pick: the pane
         comes to rest where the press found it, to the pixel. Same mutation -> Firefox's scroll goes on to the heading,
@@ -1642,6 +1652,177 @@ class LinksUnderTheBackLayer(AssetsBase):
         self.assertEqual(
             page.evaluate("[DOC,MARKDOWN_VIEW.shown,location.hash.replace(/^.*doc=/,'')]"), ["gd", "gd", "gd"]
         )
+
+    def test_a_link_followed_as_the_sheet_closes_keeps_the_way_back(self):
+        """The sheet's own entry leaves the history a moment after the sheet has closed (history.back() ends later). A
+        link followed in that moment still has an entry above nt's: back returns to nt, whatever opened and closed
+        since."""
+        page = self.open(0, init=NO_CLOSE_WATCHER, **PHONE)
+        until(page, DRAWN, 20)
+        page.locator("#btn-side").tap()
+        until(page, "SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        settle(page)
+        page.evaluate("()=>{setSide(false);document.querySelector('#md a.md-doclink').click()}")
+        until(page, "DOC==='gd'&&!BACK_SKIP&&" + DRAWN, 10)
+        settle(page)
+        self.assertEqual(page.evaluate("[location.hash.replace(/^.*doc=/,''),!!history.state]"), ["gd", False])
+        page.locator("#btn-side").tap()
+        until(page, "SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        page.go_back()
+        until(page, "!SIDE_OPEN&&!BACK")
+        settle(page)
+        self.assertEqual(page.evaluate("DOC"), "gd")
+        page.go_back()
+        until(page, "DOC==='nt'&&" + DRAWN, 10)
+
+
+class ListReadLate(AssetsBase):
+    """The page's first read of the document list fails and the document's own does not."""
+
+    def setUp(self):
+        """How many of the next list reads go unanswered, and the document whose first read does."""
+        self.lost_lists = 0
+        self.lost_meta: str | None = None
+        super().setUp()
+
+    def route(self, route):
+        """Drop a read of the document list while self.lost_lists says so, and one read of self.lost_meta's meta."""
+        asked = urlparse(route.request.url)
+        if self.lost_lists and asked.path == "/api/docs":
+            self.lost_lists -= 1
+            return route.abort()
+        if asked.path == "/api/meta" and parse_qs(asked.query).get("doc", [""]) == [self.lost_meta]:
+            self.lost_meta = None
+            return route.abort()
+        return super().route(route)
+
+    def lists_read(self):
+        """How many document list reads went through."""
+        return sum(path.startswith("/api/docs") for path in self.asked)
+
+    def test_a_first_list_read_that_fails_is_asked_again(self):
+        """The tabs stand and the document's links to the others are links. The page took the missing list for an instance
+        of one document until it was reloaded: no tabs, and every link said its document was not registered."""
+        self.lost_lists = 1
+        page = self.open_md()
+        self.assertEqual(self.lists_read(), 1)
+        self.assertEqual(
+            page.evaluate("[...document.querySelectorAll('#doc-links [data-doc]')].map(a=>a.dataset.doc)"),
+            ["nt", "gd", "ms"],
+        )
+        self.assertEqual(page.evaluate("document.querySelector('#md a.md-doclink').dataset.doc"), "gd")
+
+    def test_the_document_the_address_names_is_the_one_that_opens(self):
+        """An address that names the second document opens it, not the first one the server answers with."""
+        self.lost_lists = 1
+        page = self.open_md(init="history.replaceState(null,'','#doc=gd')")
+        self.assertEqual(
+            page.evaluate("[DOC,META.doc,MARKDOWN_VIEW.shown,location.hash]"), ["gd", "gd", "gd", "#doc=gd"]
+        )
+
+    def test_when_the_named_document_cannot_be_read_then_the_first_one_stays(self):
+        """The list comes at the second try and the named document's own read then fails: the page keeps the document it
+        had, with its tabs, instead of stopping with nothing on it."""
+        self.lost_lists, self.lost_meta = 1, "gd"
+        page = self.open_md(init="history.replaceState(null,'','#doc=gd')")
+        self.assertEqual(page.evaluate("[DOC,META.doc,MARKDOWN_VIEW.shown,DOCS.length]"), ["nt", "nt", "nt", 3])
+
+    def test_a_list_that_cannot_be_read_leaves_the_document_readable(self):
+        """Neither read answers: the document still opens, alone."""
+        self.lost_lists = 2
+        page = self.open_md()
+        self.assertEqual(page.evaluate("[MARKDOWN_VIEW.shown,DOCS.length]"), ["nt", 0])
+
+
+class FailedOpening(AssetsBase):
+    """A document that did not open: its meta never came, because the connection was gone."""
+
+    RETRY = "[data-act=notice-act]:has-text('다시 시도')"
+
+    def fail_opening(self, page, act: str) -> None:
+        """Do act on nt while gd's meta cannot be read, until the message with [다시 시도] stands."""
+        page.route("**/api/meta?doc=gd*", lambda route: route.abort())
+        page.evaluate("()=>{%s}" % act)
+        page.locator(self.RETRY).first.wait_for()
+        page.unroute("**/api/meta?doc=gd*")
+        settle(page)
+        self.assertEqual(page.evaluate("DOC"), "nt")
+
+    def test_the_address_goes_on_naming_the_document_on_screen(self):
+        """gd was asked for by a link, then by the browser's forward: neither opened it, so the address says nt, which a
+        reload shows again."""
+        for before, act in (
+            ("0", "document.querySelector('#md a.md-doclink').click()"),
+            (
+                "history.pushState(null,'',location.pathname+location.search+'#doc=gd');history.back()",
+                "history.forward()",
+            ),
+        ):
+            with self.subTest(act=act):
+                page = self.open_md()
+                page.evaluate("()=>{%s}" % before)
+                until(page, "location.hash==='#doc=nt'")
+                self.fail_opening(page, act)
+                self.assertEqual(page.evaluate("location.hash"), "#doc=nt")
+
+    def test_retry_goes_where_the_press_was_going(self):
+        """[다시 시도] is the press again, not the document alone: the link's heading, or the pin that was to be shown,
+        edited or opened from its notification, or whose change was to be read."""
+        guide = str(self.src / "docs" / "guide.md")
+        pin = add_pin({"doc": "gd", "file": guide, "lo": 121, "hi": 121, "note": "안내의 핀"}, actor(ALICE)).record[
+            "id"
+        ]
+        for act, arrived in (
+            (
+                "document.querySelector('#md a.md-doclink').click()",
+                "document.querySelector('#section-current').textContent==='설치'",
+            ),
+            ("jumpPin(%d)" % pin, "document.querySelector('#left').scrollTop>500"),
+            ("openEdit(%d)" % pin, "!!EDITOR.current&&EDITOR.current.id===%d" % pin),
+            ("openPinFromLink('gd',%d)" % pin, "OPEN_CARDS.has(%d)" % pin),
+            ("showChange(%d)" % pin, "!!REVISION_VIEW.target&&REVISION_VIEW.target.id===%d" % pin),
+        ):
+            with self.subTest(act=act):
+                page = self.open_md(n_open=1)
+                self.fail_opening(page, act)
+                page.locator(self.RETRY).first.click()
+                until(page, "DOC==='gd'", 10)
+                until(page, arrived, 5)
+
+    def test_retry_goes_on_placing_the_edited_pin_again(self):
+        """An edit card with a changed note follows the person to nt. [위치 다시 잡기] there opens the pin's document
+        first; when that failed, [다시 시도] opens it and asks for the new place."""
+        guide = str(self.src / "docs" / "guide.md")
+        pin = add_pin({"doc": "gd", "file": guide, "lo": 3, "hi": 3, "note": "안내의 핀"}, actor(ALICE)).record["id"]
+        page = self.open_md(n_open=1)
+        page.evaluate("id=>{openEdit(id)}", pin)
+        until(page, "!!EDITOR.current", 10)
+        page.fill(".pin.editing .e-note", "고친 메모")
+        page.evaluate("()=>{switchDoc('nt')}")
+        until(page, "DOC==='nt'&&" + DRAWN, 10)
+        page.evaluate("()=>{META_BY.delete('gd')}")
+        self.fail_opening(page, "startRepick()")
+        page.locator(self.RETRY).first.click()
+        until(page, "DOC==='gd'", 10)
+        until(page, "!!REPICK&&REPICK.id===%d" % pin, 5)
+
+    def test_retry_goes_on_taking_a_queued_pin_back(self):
+        """[다시 찍기] on a queued pin of gd opens gd first; when that failed, [다시 시도] opens it and puts the note in
+        the composer. A record that has left the queue since is not taken back a second time."""
+        record = """{v:1,label:'Demo',doc:'gd',build:'x',page:1,frac:[.2,.2,.5,.05],pt:{w:612,h:792},rect:null,quote:'q',
+          note:'쌓인 메모',kind_req:'fix',assignee:'agent',mentions:[],at:new Date().toISOString(),held:true,why:'',sent:false,
+          place:null,lines:null,idem:offlineKey()}"""
+        for since, note in (("0", "쌓인 메모"), ("await offDel(OFFUI.all[0].id);await offlineSync()", "")):
+            with self.subTest(since=since):
+                page = self.open_md()
+                page.evaluate("async()=>{await offAdd(%s);await offlineSync();}" % record)
+                self.fail_opening(page, "offUiRedo(OFFUI.all[0],document.body)")
+                page.evaluate("async()=>{%s}" % since)
+                page.locator(self.RETRY).first.click()
+                if note:
+                    until(page, "DOC==='gd'&&document.querySelector('#note').value!==''", 10)
+                settle(page)
+                self.assertEqual(page.input_value("#note"), note)
 
 
 def listen(test, handler) -> int:

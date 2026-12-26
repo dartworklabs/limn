@@ -6,7 +6,8 @@ Every call goes through limn.platform.git.read_git - the read-only environment n
 run reads outside any read scope - with literal pathspecs, core.quotepath off (a file named with spaces or Hangul is
 listed under its own name) and paths relative to the repository's top, so a manuscript in a folder of the repository
 or a linked worktree is read right. One Budget bounds a whole computation: each call may take what is left of it, and
-none starts when nothing is left. A failure is a LagError value, never an exception: a folder git does not take as a
+none starts when nothing is left. Line numbers are git's here: LF alone ends a line, so output is split on it and a CR
+stays where git wrote it (read_git). A failure is a LagError value, never an exception: a folder git does not take as a
 repository (or no git at all) is no_git, a git that fails is git_failed, the budget spent is timeout. Never writes.
 """
 
@@ -15,9 +16,10 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from limn.pins.pairing.block_rules import may_bound_block
 from limn.pins.pairing.model import (
     Base,
     Changed,
@@ -29,9 +31,11 @@ from limn.pins.pairing.model import (
     LineNo,
     Rank,
     Since,
+    SourceLine,
     Worktree,
 )
 from limn.platform.git import read_git
+from limn.platform.text import name_among, same_name, split_lines
 
 BASES_MAX = 256  # base commits one pair's list measures the source from; past them the list is too_much_history
 GIT_SECONDS = 20.0  # seconds of git one pair's list may take in all
@@ -80,11 +84,16 @@ class Repository:
         """A manuscript file's path below the top."""
         return self.prefix + file
 
-    def file(self, path: str) -> FileRel | None:
-        """A path below the top as a manuscript file, None when it is outside the manuscript root."""
-        if not path.startswith(self.prefix):
+    def file(self, path: str, asked: Iterable[FileRel] = ()) -> FileRel | None:
+        """A path below the top as git names it, as a manuscript file: under the name asked has it by, since git on macOS
+        spells every path composed whatever the disk has (limn.platform.text.name_among), and under git's own when asked
+        has none. None when it is outside the manuscript root."""
+        depth = self.prefix.count("/")
+        parts = path.split("/")
+        if len(parts) <= depth or not same_name("/".join([*parts[:depth], ""]) if depth else "", self.prefix):
             return None
-        return FileRel(path[len(self.prefix) :])
+        own = "/".join(parts[depth:])
+        return FileRel(name_among(own, asked) or own)
 
 
 def _run(cwd: Path, args: Sequence[str], budget: Budget) -> tuple[int, str] | LagError:
@@ -101,7 +110,8 @@ def _run(cwd: Path, args: Sequence[str], budget: Budget) -> tuple[int, str] | La
 
 def repository(root: Path, budget: Budget) -> Repository | LagError:
     """The repository that holds the manuscript root: no_git when git does not take root as inside a working tree
-    (no repository, a bare one, one git refuses to read), or the root is not below the top git names."""
+    (no repository, a bare one, one git refuses to read), or the root is not below the top git names. top is spelled as
+    the root is: git on macOS answers it composed."""
     got = _run(
         root, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], budget
     )
@@ -114,10 +124,11 @@ def repository(root: Path, budget: Budget) -> Repository | LagError:
     if code != 0 or len(names) < 3:
         return "no_git"
     top, git_dir, common_dir = Path(names[0]), Path(names[1]), Path(names[2])
-    try:
-        below = root.resolve().relative_to(top.resolve()).as_posix()
-    except ValueError:
+    real, named = root.resolve(), top.resolve()
+    top = next((at for at in (real, *real.parents) if same_name(str(at), str(named))), None)
+    if top is None:
         return "no_git"
+    below = real.relative_to(top).as_posix()
     head = head_names(top, budget)
     match head:
         case str() as error:
@@ -151,9 +162,9 @@ def head_names(top: Path, budget: Budget) -> tuple[CommitId | None, str | None] 
             return "git_failed"
 
 
-def _names(repo: Repository, out: str) -> frozenset[FileRel]:
-    """The manuscript files of a NUL-separated list of paths below the top."""
-    found = (repo.file(path) for path in out.split("\0") if path)
+def _names(repo: Repository, out: str, asked: Sequence[FileRel]) -> frozenset[FileRel]:
+    """The manuscript files of a NUL-separated list of paths below the top, git's answer about the files asked."""
+    found = (repo.file(path, asked) for path in out.split("\0") if path)
     return frozenset(file for file in found if file is not None)
 
 
@@ -166,7 +177,7 @@ def tracked(repo: Repository, files: Sequence[FileRel], budget: Budget) -> froze
         case str() as error:
             return error
         case (0, out):
-            return _names(repo, out)
+            return _names(repo, out, files)
         case (_code, _out):
             return "git_failed"
 
@@ -182,7 +193,7 @@ def in_head(repo: Repository, files: Sequence[FileRel], budget: Budget) -> froze
         case str() as error:
             return error
         case (0, out):
-            return _names(repo, out)
+            return _names(repo, out, files)
         case (_code, _out):
             return "git_failed"
 
@@ -235,8 +246,18 @@ def order(repo: Repository, budget: Budget) -> Mapping[CommitId, Rank] | LagErro
 
 
 def _code(line: str) -> str:
-    """A line as TeX reads it for whether it changed: without its comment (from a % no backslash escapes) and without
-    the white space around."""
+    """git's line for whether it changed: the text (_text) of each line split_lines ends in it, as the blocks are
+    numbered - a comment ends at a lone CR, for TeX too - joined with a space, those with none left out."""
+    return " ".join(text for text in map(_text, split_lines(line)) if text)
+
+
+def _text_lines(line: str) -> int:
+    """How many lines with text (_text) git's line holds, by the line ends split_lines knows."""
+    return sum(1 for own in split_lines(line) if _text(own))
+
+
+def _text(line: str) -> str:
+    """A line as TeX reads it: without its comment (from a % no backslash escapes) and the white space around."""
     slashes = 0
     for i, char in enumerate(line):
         if char == "%" and slashes % 2 == 0:
@@ -275,6 +296,7 @@ class _Found:
     lines: set[tuple[FileRel, LineNo]]
     removed_after: set[tuple[FileRel, LineNo]]
     removed_in_text: set[tuple[FileRel, LineNo]]
+    removed_running: set[tuple[FileRel, LineNo]]
     hunks: list[Hunk]
 
 
@@ -288,7 +310,11 @@ def _hunk(
     cannot be told: the removal stands after every line from the one before the hunk to its last. Only when no text
     line took their place or the hunk lost text lines or blank lines does it also stand right at the two ends, and
     only when no blank line went with them (the first or last sentence of a paragraph went): marking the ends of
-    every rewritten line would list the block beside each edited first or last line."""
+    every rewritten line would list the block beside each edited first or last line. Text lines are counted as the
+    blocks are numbered (_text_lines): a sentence may share git's line with the next paragraph, which keeps the line.
+    Lines that went without a blank line or a command that may make a block among them were running text
+    (removed_running). All of them are asked, not those at the ends alone: git may show the same removal shifted by lines
+    that repeat, and the lines it then names are the same ones in another order."""
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
@@ -297,13 +323,17 @@ def _hunk(
     for i, code in enumerate(came):
         if code:
             found.lines.add((file, LineNo(start + i)))
-    text_gone, text_came = sum(1 for c in gone if c), sum(1 for c in came if c)
+    text_gone, text_came = (sum(map(_text_lines, side)) for side in (removed, added))
     blank_gone = sum(1 for line in removed if not line.strip())
     blank_came = sum(1 for line in added if not line.strip())
     if text_gone == 0:
         return
     first, last = (start, start) if count == 0 else (start - 1, start + count - 1)
-    found.removed_after.update((file, LineNo(k)) for k in range(first, last + 1))
+    after = {(file, LineNo(k)) for k in range(first, last + 1)}
+    found.removed_after.update(after)
+    own = [part for line in removed for part in split_lines(line) or [""]]
+    if all(part.strip() and not may_bound_block(SourceLine(_text(part))) for part in own):
+        found.removed_running.update(after)
     lost = text_came == 0 or text_gone > text_came or blank_gone > blank_came
     if lost and blank_gone == 0:
         found.removed_in_text.update(((file, LineNo(first)), (file, LineNo(last))))
@@ -364,9 +394,9 @@ class _HunkReader:
         self.removed, self.added = [], []
 
 
-def _read_diff(repo: Repository, out: str) -> Changed:
-    """The changes a `diff -U0` output names, by the newer version's lines of the manuscript files."""
-    found = _Found(set(), set(), set(), [])
+def _read_diff(repo: Repository, out: str, files: Sequence[FileRel]) -> Changed:
+    """The changes a `diff -U0` output of files names, by the newer version's lines of the manuscript files."""
+    found = _Found(set(), set(), set(), set(), [])
     file: FileRel | None = None
     hunk: _HunkReader | None = None
     for line in out.split("\n"):
@@ -377,7 +407,7 @@ def _read_diff(repo: Repository, out: str) -> Changed:
             file = None
         elif line.startswith("+++ "):
             name = _unquote(line[4:].rstrip("\t"))
-            file = None if name == "/dev/null" or not name.startswith("b/") else repo.file(name[2:])
+            file = None if name == "/dev/null" or not name.startswith("b/") else repo.file(name[2:], files)
         elif (header := _HUNK.match(line)) is not None:
             hunk = _HunkReader(
                 found,
@@ -392,6 +422,7 @@ def _read_diff(repo: Repository, out: str) -> Changed:
         frozenset(found.removed_after),
         frozenset(found.removed_in_text),
         hunks=tuple(found.hunks),
+        removed_running=frozenset(found.removed_running),
     )
 
 
@@ -408,14 +439,14 @@ _DIFF = (
 )
 
 
-def _diff(repo: Repository, revisions: Sequence[str], asked: Sequence[str], budget: Budget) -> Changed | LagError:
-    """`git diff -U0 <revisions> -- <asked>` read as Changed."""
-    got = _run(repo.top, [*_DIFF, "-U0", *revisions, "--", *asked], budget)
+def _diff(repo: Repository, revisions: Sequence[str], files: Sequence[FileRel], budget: Budget) -> Changed | LagError:
+    """`git diff -U0 <revisions> -- <files>` read as Changed."""
+    got = _run(repo.top, [*_DIFF, "-U0", *revisions, "--", *map(repo.path, files)], budget)
     match got:
         case str() as error:
             return error
         case (0, out):
-            return _read_diff(repo, out)
+            return _read_diff(repo, out, files)
         case (_code, _out):
             return "git_failed"
 
@@ -428,7 +459,7 @@ def uncommitted(
     new = frozenset(untracked)
     if repo.head is None:
         return Changed(frozenset(), frozenset(), frozenset(), frozenset(files))
-    asked = [repo.path(f) for f in files if f not in new]
+    asked = [f for f in files if f not in new]
     if not asked:
         return Changed(frozenset(), frozenset(), frozenset(), new)
     read = _diff(repo, ["HEAD"], asked, budget)
@@ -436,7 +467,7 @@ def uncommitted(
         case str() as error:
             return error
         case Changed():
-            return Changed(read.lines, read.removed_after, read.removed_in_text, new, read.hunks)
+            return replace(read, whole=new)
 
 
 def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], budget: Budget) -> Changed | LagError:
@@ -444,7 +475,36 @@ def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], 
     no edit of the working tree moves, so it can be kept while HEAD stays (lag_service)."""
     if repo.head is None or not files:
         return Changed(frozenset(), frozenset(), frozenset())
-    return _diff(repo, [base, repo.head], [repo.path(f) for f in files], budget)
+    return _diff(repo, [base, repo.head], files, budget)
+
+
+def edits_since(
+    repo: Repository, base: CommitId, file: FileRel, budget: Budget
+) -> tuple[tuple[CommitId, CommitId], ...] | LagError:
+    """The commits of HEAD's history made on top of base that changed file, newest first, each with the commit whose file
+    it changed: the one before it that changed file too, or base. A commit of a branch that left before base is not one:
+    history does not say which of the two came first. Merges are left out, as is a file's life under another name."""
+    if repo.head is None:
+        return ()
+    asked = [
+        "rev-list",
+        "--topo-order",
+        "--no-merges",
+        "--ancestry-path",
+        "--parents",
+        "%s..%s" % (base, repo.head),
+        "--",
+        repo.path(file),
+    ]
+    got = _run(repo.top, asked, budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            named = [line.split() for line in out.splitlines()]
+            return tuple((CommitId(n[0]), CommitId(n[1]) if len(n) > 1 else base) for n in named if n)
+        case (_code, _out):
+            return "git_failed"
 
 
 def commit_facts(repo: Repository, commits: Iterable[CommitId], budget: Budget) -> Mapping[CommitId, Since] | LagError:

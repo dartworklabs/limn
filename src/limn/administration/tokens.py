@@ -1,13 +1,14 @@
 """The `limn token` command and saved-token transaction."""
 
 import argparse
+import shlex
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
-from limn.administration.targets import CliError, cli_audit, missing_note, split_target
+from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
 
 
 @contextmanager
@@ -55,10 +56,11 @@ def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
     print(
         "limn: created token %s (name %s) in %s" % (entry["id"], entry["name"], state / "tokens.json"), file=sys.stderr
     )
+    quoted = shlex.quote(str(path))
     print(
         "limn: saved it to %s (mode 0600)%s. Agents on this machine send it with\n"
         '        curl -H "Authorization: Bearer $(cat %s)" <base>/pins.md\n'
-        "      A running server accepts it on the next request." % (path, "" if ns.print else ", not printed", path),
+        "      A running server accepts it on the next request." % (path, "" if ns.print else ", not printed", quoted),
         file=sys.stderr,
     )
     if previous:
@@ -171,4 +173,4 @@ def cmd_token(argv: Sequence[str]) -> int:
         if note:
             print(note)
         return 0
-    raise CliError("limn token create|path|list|revoke <instance> ... (unknown subcommand: '%s')" % sub)
+    return unknown_command("token", sub, "create, path, list or revoke")

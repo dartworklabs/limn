@@ -12,7 +12,9 @@ from limn.web.reply import Reply
 
 class GetRequest(NamedTuple):
     """A guarded GET with its selected document, request-local identity facts and its If-None-Match header (None
-    without one): a route whose answer carries an ETag may tell a 304 before it reads what it would send."""
+    without one): a route whose answer carries an ETag may tell a 304 before it reads what it would send. arrived is
+    when every check had passed and before it queued for a computation slot (time.monotonic_ns()): an answer whose
+    computation began later may be shared with it (limn.platform.sharing). Without one no answer is late enough."""
 
     path: str
     query: Query
@@ -21,6 +23,7 @@ class GetRequest(NamedTuple):
     principal: access.Principal
     host_raw: str
     if_none_match: str | None = None
+    arrived: int = 2**63 - 1
 
 
 GetRoute: TypeAlias = Callable[[GetRequest], Reply | None]

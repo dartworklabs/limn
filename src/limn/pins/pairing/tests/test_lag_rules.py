@@ -508,6 +508,19 @@ def test_compose_puts_a_removal_where_lines_were_added_on_both_sides_of_them():
     assert at(compose(changed(removed=[6]), worktree(hunk(4, 2, 4, 1))).removed_after) == [5]
 
 
+def test_compose_keeps_running_text_removed_only_where_its_place_is_sure():
+    """A paragraph leaves the list for lines it lost (lost_lines), so a removal beside lines the working tree put in,
+    which may be the next block's, is left out; one the edits only moved is carried like the others."""
+    committed = Changed(frozenset(), frozenset(), frozenset(), removed_running=frozenset({(KR, LineNo(5))}))
+    for edit, want in (
+        (hunk(2, 2, 1, 0), [3]),
+        (hunk(8, 1, 8, 3), [5]),
+        (hunk(4, 2, 4, 1), []),
+        (hunk(5, 0, 6, 2), []),
+    ):
+        assert at(compose(committed, worktree(edit)).removed_running) == want, edit
+
+
 def _old_carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:
     """The plain per-line definition the one walk of compose must agree with."""
     offset = 0

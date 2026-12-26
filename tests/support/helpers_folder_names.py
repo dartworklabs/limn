@@ -1,17 +1,32 @@
-"""One folder under two names, for the tests of the rule that tells the state folder by the folder itself.
+"""One folder under two names, for the tests of the rule that tells the state folder by the folder itself, and two files
+whose names differ only in how Unicode spells them.
 
 macOS opens a folder under any letter case and any composition of its accents; most Linux disks do not. another_name
 gives a test the second name on both: the disk's own where the disk has one, else a copy of the folder that the rule
-is told is the same folder.
+is told is the same folder. two_spellings is for the tests that need the opposite, a disk that keeps the two apart.
 """
 
 import contextlib
 import shutil
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from limn.platform import files
+
+
+def two_spellings(folder: Path) -> None:
+    """Skip the test where folder's disk takes a composed name and the same name taken apart for one file, as macOS's
+    does: two files of the two spellings cannot stand there."""
+    composed, apart = (folder / unicodedata.normalize(form, "probe-\u00e9") for form in ("NFC", "NFD"))
+    composed.touch()
+    one = apart.exists()
+    composed.unlink()
+    if one:
+        pytest.skip("this disk takes the two spellings of a name for one file")
 
 
 @contextlib.contextmanager

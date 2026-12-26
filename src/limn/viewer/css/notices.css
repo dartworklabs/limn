@@ -23,13 +23,15 @@
   .nt-acts button::after{content:'';position:absolute;left:50%;top:50%;width:max(100%,var(--hit));height:var(--hit);transform:translate(-50%,-50%)}}
 
 /* A banner (errors and conflicts, bannerNote): a tinted box on top of its panel or section - the list, the review section,
-   the Trash - or right above the composer's save row. Its icon keeps to the title's line; its buttons centre on the text. */
-.nt-banner{margin:var(--space-2) 0;padding:var(--space-2) var(--space-1) var(--space-2) var(--space-3);border-radius:var(--radius-lg);align-items:flex-start;
+   the Trash - or right above the composer's save row. Its icon keeps to the title's line; its buttons centre on the text, or stand
+   under it where they would leave the words less than eleven letters a line (a long action in a narrow panel). */
+.nt-banner{flex-wrap:wrap;margin:var(--space-2) 0;padding:var(--space-2) var(--space-1) var(--space-2) var(--space-3);border-radius:var(--radius-lg);align-items:flex-start;
   border:1px solid color-mix(in srgb,var(--primary) 35%,transparent);background:color-mix(in srgb,var(--primary) 8%,var(--sidebar))}
 .nt-banner.nk-err{border-color:color-mix(in srgb,var(--destructive) 45%,transparent);background:color-mix(in srgb,var(--destructive) 9%,var(--sidebar))}
 .nt-banner.nk-warn{border-color:color-mix(in srgb,var(--warning) 45%,transparent);background:color-mix(in srgb,var(--warning) 10%,var(--sidebar))}
 .nt-banner.nk-ok{border-color:color-mix(in srgb,var(--success) 40%,transparent);background:color-mix(in srgb,var(--success) 8%,var(--sidebar))}
-.nt-banner .nt-acts{align-self:center}
+.nt-banner .nt-t{flex-basis:11em;padding-right:var(--space-2)}   /* clear of the edge where it has the row to itself */
+.nt-banner .nt-acts{align-self:center;margin-left:auto}
 #c-actions>.nt-banner{grid-column:1/-1;margin:0}   /* the save row's grid: one row across both buttons, right above them */
 #c-actions .nt-acts button{min-height:0;font-size:var(--text-sm)}   /* not the save row's own 36px / 44px buttons */
 @media (pointer:coarse){#c-actions .nt-acts button{font-size:var(--text-base)}}
@@ -45,22 +47,22 @@
 .nt-note{margin:var(--space-2) 0 0;padding:var(--space-1) var(--space-1) var(--space-1) var(--space-2);border-radius:var(--radius);
   background:color-mix(in srgb,var(--success) 10%,transparent)}
 
-/* A save's or an append's undo on the new pin's mark ('저장됨 [되돌리기]'): a small chip just above the mark's box, on the PDF
+/* A save's or an append's undo on the new pin's mark ('저장됨 [되돌리기]'), and a kept pin's on its dotted one: a small chip just above the mark's box, on the PDF
    where the pin was picked, or on its number badge in a Markdown document's gutter - so it is there with the phone's sheet folded. The mark lets presses through (pointer-events:none);
    the chip takes its own, and platform/notices.ts keeps a press on it from starting a selection. */
-:is(.mark,.md-badges):has(>.nt-chip){z-index:4}
-:is(.mark,.md-badges,#sel-mode)>.nt-chip{position:absolute;left:0;bottom:calc(100% + var(--space-1));box-sizing:border-box;height:calc(var(--control-h-sm) + 2 * var(--space-1));width:max-content;max-width:min(320px,80vw);
+:is(.mark,.qmark,.md-badges):has(>.nt-chip){z-index:4}
+:is(.mark,.qmark,.md-badges,#sel-mode)>.nt-chip{position:absolute;left:0;bottom:calc(100% + var(--space-1));box-sizing:border-box;height:calc(var(--control-h-sm) + 2 * var(--space-1));width:max-content;max-width:min(320px,80vw);
   padding:0 var(--space-1) 0 var(--space-2);gap:var(--space-1);border-radius:var(--radius-lg);background:var(--popover);color:var(--popover-foreground);
   border:1px solid color-mix(in srgb,var(--success) 45%,var(--border));box-shadow:var(--shadow-sm);font-size:var(--text-sm);line-height:16px;white-space:nowrap;
   pointer-events:auto;cursor:default}
 .md-badges>.nt-chip.nt-under{bottom:auto;top:calc(100% + var(--space-1))}   /* a Markdown document's first lines: no room over the badge */
 #sel-mode>.nt-chip{bottom:auto;max-width:calc(100% - var(--space-4))}
-:is(.mark,.md-badges,#sel-mode)>.nt-chip .nt-ic{height:16px}
-:is(.mark,.md-badges,#sel-mode)>.nt-chip .nt-ti{font-weight:600}
+:is(.mark,.qmark,.md-badges,#sel-mode)>.nt-chip .nt-ic{height:16px}
+:is(.mark,.qmark,.md-badges,#sel-mode)>.nt-chip .nt-ti{font-weight:600}
 /* Where its room is narrow (chipInRoom sets max-width) the words give way, never [되돌리기]. */
-:is(.mark,.md-badges,.pv,#sel-mode)>.nt-chip .nt-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (pointer:coarse){:is(.mark,.md-badges,#sel-mode)>.nt-chip{height:var(--ctl-touch);padding:0 var(--space-1) 0 var(--space-3)}
-  :is(.mark,.md-badges,#sel-mode)>.nt-chip .nt-acts button{height:calc(var(--ctl-touch) - 2 * var(--space-1))}}
+:is(.mark,.qmark,.md-badges,.pv,#sel-mode)>.nt-chip .nt-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (pointer:coarse){:is(.mark,.qmark,.md-badges,#sel-mode)>.nt-chip{height:var(--ctl-touch);padding:0 var(--space-1) 0 var(--space-3)}
+  :is(.mark,.qmark,.md-badges,#sel-mode)>.nt-chip .nt-acts button{height:calc(var(--ctl-touch) - 2 * var(--space-1))}}
 /* A page verdict's save (verdict/flow-line.ts): the same chip laid over its line - never in its flow (it added a row on a phone and moved
    the words under a waiting finger) and never over any part of it (placeLineChips finds the room; --pv-chip-r, --pv-chip-y).
    Its words fold where the room is short (.pv-chip-short), then its icon (.pv-chip-bare); with no room for [되돌리기] the undo

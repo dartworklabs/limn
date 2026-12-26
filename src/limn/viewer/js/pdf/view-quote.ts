@@ -7,7 +7,7 @@ import { isFrac, isPiece } from './rules-geometry.ts';
 import { searchFold } from '../platform/text-fold.ts';
 import { readTextPage, searchFind, searchPattern, searchPieceBox } from './flow.ts';
 import { readGlyphPage } from './flow-glyphs.ts';
-import { passageChoices, type Passage } from './view-passage.ts';
+import { passageChoices, passageInside, passageText, type Passage } from './view-passage.ts';
 import type { SearchPage } from './flow.ts';
 
 type TextSelection = Pick<Pin, 'lo' | 'hi' | 'kind' | 'via' | 'quote' | 'frac' | 'pdf_build' | 'el'> & {
@@ -69,6 +69,11 @@ interface PageRead {
 // with a large image, which PDF.js decodes again: that page answers with estimated positions until they arrive.
 const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap<PdfDocument, Map<number, PageRead>>();
+
+// A page's text, or null when it does not come within 300ms: a hand is waiting, and the text layer is optional.
+function inTime(ready: Promise<SearchPage | null>): Promise<SearchPage | null> {
+  return Promise.race([ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))]);
+}
 
 function dragPage(number: number): PageRead | null {
   const doc = VECTOR_PDF.doc,
@@ -145,13 +150,21 @@ function passageQuote(passage: Passage) {
 function dragChoice(selection: ComposerSelection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
+/** The text a stroke follows, or the text it last followed (held) where it has left the text. */
+function followedText(
+  page: SearchPage,
+  frac: number[],
+  downhill: boolean,
+  last?: Stroke,
+): Pick<DragChoice, 'text' | 'held'> {
+  const text = passageText(page, frac, downhill);
+  if (text || !last) return { text };
+  const held = passageText(page, last.frac, last.downhill);
+  return held ? { text: held, held: { text: last, area: { frac, downhill } } } : { text };
+}
 function initialChoice(page: SearchPage, frac: number[], downhill: boolean, last?: Stroke): DragChoice {
-  const { text, inside } = passageChoices(page, frac, downhill);
-  if (!text && last) {
-    const held = passageChoices(page, last.frac, last.downhill).text;
-    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
-  }
-  return { text, inside, mode: text ? 'text' : 'area' };
+  const followed = followedText(page, frac, downhill, last);
+  return { ...followed, inside: passageInside(page, frac), mode: followed.text ? 'text' : 'area' };
 }
 function selectMode(choice: DragChoice, mode: string | undefined) {
   if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
@@ -189,10 +202,7 @@ async function prepareDrag(selection: PagePick, downhill: boolean, restore = fal
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page = restore
-    ? await read.settled
-    : read.page ||
-      (await Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))]));
+  const page = restore ? await read.settled : read.page || (await inTime(read.ready));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
   let choice: DragChoice | null;
   if (restore) {
@@ -418,7 +428,9 @@ export {
   pinQuotePieces,
   readMarkedPage,
   dragPage,
+  inTime,
   prepareDrag,
+  followedText,
   initialChoice,
   selectMode,
   dragChoice,

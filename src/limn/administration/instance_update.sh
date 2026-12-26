@@ -8,10 +8,22 @@
 #
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
-#   1  an error before any restart: bad arguments, no remote tag, the install failed, the unit file could not be written
+#   1  an error before any restart: bad arguments, another update is running, no remote tag, the install failed, the unit file
+#      could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
+
+# "$PYTHON" -I -c "$WITHOUT_LOCKS" <command...> — runs the command without the lock files that this process has open (from
+# update_journal_store.manual_update_lock). A lock lasts as long as any process has its file open, and a git that asked for a
+# password may leave a daemon that keeps it for minutes (git credential-cache): the next update would be refused all that time.
+WITHOUT_LOCKS='import os, sys
+os.closerange(3, 256)
+try:
+    os.execvp(sys.argv[1], sys.argv[1:])
+except OSError as e:
+    print("limn: %s: %s" % (sys.argv[1], e.strerror), file=sys.stderr)
+    sys.exit(127)'
 
 # auto_ready <name> <MainPID> [version] — use the installed package, including during offline recovery.
 # Verify this exact connection before reading readiness material. Other addresses can share the port.
@@ -29,19 +41,21 @@ sys.exit(probe_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), version, pr
         "$_PKG_ROOT" "$1" "$2" "$C_PORT" "${@:3}"
 }
 
-latest_tag() { # the highest v* tag on the remote. Prints nothing on failure.
+# latest_tag — the highest v* tag on the remote. Prints nothing on failure. sort -V puts v1.0.0-rc1 after v1.0.0, but whatever
+# follows a ~ before it, and no tag has a ~ in its name: one marks where a pre-release's version ends while the tags are sorted.
+latest_tag() {
     local url=${REPO#git+}
     command -v git > /dev/null 2>&1 || return 0
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-        with_timeout 30 git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
-        | awk '{ sub("refs/tags/", "", $2); print $2 }' | sort -V | tail -1
+        with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
+        | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
 cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --ref) ref=${2:-}; shift 2 ;;
-            --from) from=${2:-}; shift 2 ;;
+            --ref) (($# >= 2)) || die "$1 needs a value"; ref=$2; shift 2 ;;
+            --from) (($# >= 2)) || die "$1 needs a value"; from=$2; shift 2 ;;
             --force) force=1; shift ;;
             --no-restart) restart=0; shift ;;
             --dry-run | -n) dry=1; shift ;;
@@ -82,11 +96,16 @@ cmd_update() {
         return 0
     fi
     say "installing: ${cmd[*]}"
-    "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
+    "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"
-    [[ -f "$UNIT_TEMPLATE" ]] && ensure_unit
+    # Installed under another Python version, the package is in another folder now. Asked from /, so that no folder named limn where
+    # the command runs is imported instead.
+    [[ -f "$UNIT_TEMPLATE" ]] || UNIT_TEMPLATE=$(cd / && "$PYTHON" -c 'import os, limn
+print(os.path.join(os.path.dirname(limn.__file__), "administration", "systemd", "limn@.service"))' 2> /dev/null)
+    # A version from before this layout has its template elsewhere: its unit is the one that is there, and the restarts go on.
+    if [[ -f "$UNIT_TEMPLATE" ]]; then ensure_unit; else warn "the installed limn has no unit template here, so the unit file stays as it is"; fi
     [[ ${#active[@]} -gt 0 ]] || {
         say "no running instances"
         return 0

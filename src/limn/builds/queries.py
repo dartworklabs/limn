@@ -18,8 +18,12 @@ from limn.builds.contracts import (
     ElementFollower,
     ElementPosition,
     ElementSelection,
+    EntryMarkComputation,
+    EntryMarks,
     Frac,
+    LineBoxes,
     LinesHold,
+    LineVia,
     MarkBinding,
     MarkBoxes,
     MarkComputation,
@@ -28,9 +32,9 @@ from limn.builds.contracts import (
     PinBuildQueries,
     PositionHistory,
     Publication,
+    References,
     RevisionBuildQueries,
     SelectionUnavailable,
-    TypstBoxes,
 )
 from limn.builds.figure_map import (
     FigureMap,
@@ -44,7 +48,7 @@ from limn.builds.figure_map import (
     pick_element,
 )
 from limn.builds.values import Json
-from limn.platform.files import PATH_MAX_CHARS, dot_named
+from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
 from limn.platform.text import PageNumber, SourceLine
 from limn.platform.values import is_num
 from limn.runtime.documents import Doc
@@ -166,12 +170,17 @@ def no_marks(
     _pdf: Path,
     _pages: Sequence[tuple[float, float]],
     _names: Sequence[str],
-    _typst_boxes: TypstBoxes | None,
+    _line_boxes: LineBoxes | None,
 ) -> MarkBinding:
     """The forward pass of a run whose composition root injected none (the standalone query bindings and the tests of
     other slices): no range is read back into the build's lines, so no answer carries a mark, nothing is kept and no
     process is run."""
     return (lambda _lo, _hi: None, lambda _lo, _hi: ())
+
+
+def no_entry_marks(_references: References, _pdf: Path, _pages: Sequence[tuple[float, float]]) -> EntryMarks:
+    """The EntryMarkComputation of a caller that supplies none: no entry prints anywhere."""
+    return lambda _lines, _lo: None
 
 
 def own_marks() -> Callable[[], artifacts.RangeBoxCache]:
@@ -207,6 +216,7 @@ class BuildQueries:
     pages: Callable[[], artifacts.PageFolderCache] = field(default_factory=own_pages)
 
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
+    compute_entry_marks: EntryMarkComputation = no_entry_marks
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -317,7 +327,7 @@ class BuildQueries:
         )
         b = artifacts.state_snapshot(doc)
         running = b["state"] == "running"
-        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
+        spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         return Publication(
             name,
             pages,
@@ -330,6 +340,8 @@ class BuildQueries:
             sources.names,
             spans.hit if spans else None,
             spans.boxes if spans else None,
+            line_via_of(doc),
+            lambda: built_source.references_of(doc, pages),
         )
 
     def position(self, doc: Doc) -> PositionHistory:
@@ -402,8 +414,9 @@ class BuildQueries:
         pdf = artifacts.cur_pdf(doc, pages)
         cache, compute = self.marks(), self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
-        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
+        spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
+        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi)
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
             """The file as it is today and the computation bound to that file's two line lists, read once for this
@@ -412,8 +425,7 @@ class BuildQueries:
             built = sources.lines(Path(file))
             if key is None or built is None:
                 return None
-            raw = built_source.read_below(doc.src, key, built_source.FILE_MAX_BYTES)
-            now = None if raw is None else built_source.text_lines(raw)
+            now = built_source.lines_below(doc.src, key)
             return (
                 None
                 if now is None
@@ -436,7 +448,10 @@ class BuildQueries:
             """The run's answer for one range: nothing unless the caller's check holds for the file's lines as this
             answer read them - the same lines the range is measured on, so the check and the mark never see two
             versions of the file - then the lines of the build that range is, then the cache's answer for those
-            lines, computed only where it has none."""
+            lines, computed only where it has none. TeX reads no line of a .bib, so a range there is an entry's or
+            nothing's."""
+            if file.lower().endswith(".bib"):
+                return entries(file, lo, hi, holds)
             if file not in askers:
                 askers[file] = bind(file)
             bound = askers[file]
@@ -450,6 +465,36 @@ class BuildQueries:
                 return ()
             key = (str(doc.dir), pages.name, file, dpi, found[0], found[1])
             return cache.answer(key, lambda: pieces(lo, hi))
+
+        return answer
+
+    def _entry_boxes(
+        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int
+    ) -> MarkBoxes:
+        """boxes for the entries of a .bib: where the entry that starts on line lo prints on the build of page folder
+        pages. The bibliography is read on the first range asked for, a .bib once, and an answer is kept under the
+        entry's key: the build is what it is computed from, and the file as it is today only says which key."""
+        cache, compute = self.marks(), self.compute_entry_marks
+        askers: list[EntryMarks | None] = []
+        read: dict[str, Sequence[str] | None] = {}
+
+        def answer(file: str, lo: int, _hi: int, holds: LinesHold) -> MarkPieces:
+            """The pieces of the entry on line lo, none unless holds takes the file's lines."""
+            if not askers:
+                references = built_source.references_of(doc, pages)
+                askers.append(None if references is None else compute(references, pdf, sizes))
+            ask = askers[0]
+            if ask is None:
+                return ()
+            if file not in read:
+                key = built_source.source_key(doc.src, Path(file))
+                read[file] = None if key is None else built_source.lines_below(doc.src, key)
+            now = read[file]
+            found = ask(now, lo) if now is not None and holds(now) else None
+            if found is None:
+                return ()
+            entry, pieces = found
+            return cache.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces)
 
         return answer
 
@@ -471,8 +516,9 @@ class BuildQueries:
           map copy through the run's cache, and no file the map names; nothing here resolves a symlink.
         - A document the browser draws (a Markdown or text document): its own file alone, so another document's file in the
           same folder - a LaTeX main beside it - never enters its history, nor its file a LaTeX document's.
+        - A HWP or Word document: its own file alone, for the same reason.
         - Any other document: None."""
-        if doc.renders_in_browser:
+        if doc.renders_in_browser or doc.numbers_paragraphs:
             return (doc.main,)
         if not doc.has_element_map:
             return None
@@ -559,8 +605,17 @@ def pin_build_queries() -> PinBuildQueries:
     return BuildQueries(lambda: cache).pins()
 
 
+def line_via_of(doc: Doc) -> LineVia:
+    """What writes the document's line map, for a document that has one."""
+    match doc.kind:
+        case "hwp" | "word" as kind:
+            return kind
+        case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
+            return "typst"
+
+
 @dataclass(frozen=True)
-class TypstGeometry:
+class LineMapGeometry:
     """Lazy, request-local queries bound to a specific page folder."""
 
     root: Path
@@ -569,7 +624,7 @@ class TypstGeometry:
     @cached_property
     def marks(self) -> list[typst_parse.Mark]:
         """Unreadable geometry cannot supply line numbers or marks."""
-        raw = built_source.read_below(self.pages, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
+        raw = read_below(self.pages, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
         if raw is None:
             return []
         try:
