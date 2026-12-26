@@ -355,6 +355,37 @@ class LinkedSourceCopy(unittest.TestCase):
                             (dest / name).write_text("written by the build", encoding="utf-8")
                     self.assertEqual({n: (repo / n).read_text(encoding="utf-8") for n in tree(repo)}, before)
 
+    def test_a_link_inside_the_manuscript_stays_a_link_with_and_without_rsync(self):
+        """A file read by two names is one file in the copy too, so a place on its page is found by either name. A folder's
+        link to the folder it stands in is no endless copy. What a link outside leads to is still copied without rsync."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            paper = repo / "paper"
+            for name in ("shared/intro.tex", "paper/body.tex", "paper/parts/one.tex", "paper/diff/old.tex"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(name, encoding="utf-8")
+            inside = {"alias.tex": "body.tex", "parts/up.tex": "../body.tex", "same": "parts", "parts/loop": "../parts"}
+            others = {
+                "old.tex": "diff/old.tex",
+                "outside.tex": "../shared/intro.tex",
+                "whole.tex": str(paper / "body.tex"),
+            }
+            for name, text in (inside | others).items():
+                (paper / name).symlink_to(text)
+            for how, rsync in (("rsync", shutil.which("rsync")), ("copytree", None)):
+                if how == "rsync" and rsync is None:
+                    continue
+                dest = Path(tmp) / how / "build"
+                dest.mkdir(parents=True)
+                with self.subTest(how=how), mock.patch.object(shutil, "which", return_value=rsync):
+                    for _ in range(2):
+                        manuscript_copy_service.copy_manuscript(paper, dest, Path(tmp) / "state")
+                        self.assertEqual({name: os.readlink(dest / name) for name in inside}, inside)
+                    if how == "copytree":
+                        for name in others:
+                            self.assertFalse((dest / name).is_symlink(), name)
+                            self.assertEqual((dest / name).read_text(), (paper / name).read_text())
+
 
 class StateFolderBuild(Base):
     """compile_tex hands the run's state folder to the copy: a build of an instance whose --state-dir lies inside the
