@@ -217,8 +217,13 @@ def _left(asked: Sequence[tuple[TracedWord, Sequence[SourceLine]]], best: _Piece
 
 def _is_next(above: SourceLine, below: SourceLine, source: Sequence[str]) -> bool:
     """Whether two lines of source are one, or no line between them prints anything (_BARE)."""
-    lines = source[above : below - 1]
-    return above <= below and all(_BARE.fullmatch(line) for line in lines)
+    return above <= below and sets_nothing(source, above + 1, below - 1)
+
+
+def sets_nothing(source: Sequence[str], lo: int, hi: int) -> bool:
+    """Whether lines lo..hi (1-based, inclusive) of source set nothing themselves: each is blank, a comment, or one end of an
+    environment or of a display. TeX names such a line for all it had read whole by then, each row of an align."""
+    return all(_BARE.fullmatch(line) for line in source[lo - 1 : hi])
 
 
 def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:

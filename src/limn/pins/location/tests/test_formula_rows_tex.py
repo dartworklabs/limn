@@ -62,3 +62,13 @@ class RowsOfADisplay(Base):
             for line, answer in self.answers(rows_of_signs(), box):
                 with self.subTest(shape=shape, line=line):
                     self.assertEqual((answer["raw_lo"], answer["raw_hi"], answer["warn"]), (line, line, ""))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_drag_on_what_a_macro_prints_in_a_row_is_not_on_the_end_of_the_display(self):
+        """SyncTeX names the \\end{align} for the row, which is the text of no macro: the row calls it."""
+        head = ["\\documentclass{article}", "\\usepackage{amsmath}", "\\newcommand{\\mean}{\\Omega\\Psi}"]
+        rows = ["\\mean &= %d \\\\" % (1000 + k) for k in range(1, ROWS)] + ["\\mean &= %d" % (1000 + ROWS)]
+        body = ["\\begin{document}", "The walls.", "\\begin{align*}", *rows, "\\end{align*}", "\\end{document}", ""]
+        for line, answer in self.answers("\n".join([*head, *body]), (-32.0, 0.0, -14.0, 9.0)):
+            with self.subTest(line=line):
+                self.assertEqual((answer["raw_lo"], answer["raw_hi"], answer["warn"]), (line, line, ""))
