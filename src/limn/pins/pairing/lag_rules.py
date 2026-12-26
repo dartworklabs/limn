@@ -48,6 +48,7 @@ from limn.pins.pairing.model import (
     Alignment,
     Base,
     Block,
+    BlockIndex,
     Bundle,
     Changed,
     CommitId,
@@ -66,6 +67,7 @@ from limn.platform.text import FreeText
 
 ROWS_HEAD = 80  # characters of a row's first source block a reader sees of it (source.head)
 _END_RE = re.compile(r"\\end\s*\{")  # what closes an environment on a line that may hold text before it
+_NONE: frozenset[BlockIndex] = frozenset()
 _WORKTREE_AGE = -1  # the working tree is newer than HEAD (rank 0)
 
 
@@ -422,16 +424,20 @@ def _block_touched(block: Block, changed: Changed) -> bool:
 
 
 def _touched(
-    alignment: Alignment, ask: _Ask, changed: Changed, removed: Mapping[Base, frozenset[tuple[int, int]]]
+    alignment: Alignment,
+    ask: _Ask,
+    changed: Changed,
+    removed: Mapping[Base, frozenset[tuple[int, int]]],
+    kept: frozenset[BlockIndex],
 ) -> bool:
-    """Whether changed changes the source side of ask's bundle: a block of it, or for an empty side the gap where it
-    stands. removed is what the lines removed since each base a gap is measured from were read between
+    """Whether changed changes the source side of ask's bundle: a block of it that is not one of kept (LagFacts.kept),
+    or for an empty side the gap where it stands. removed is what the lines removed since each base a gap is measured from were read between
     (_Removals.places): a place that leaves room for the stretch between the gap's neighbours may be in it, so a
     removal beside an include line, read before or after the included file, counts for a gap in either."""
     gap = ask.gap
     if gap is not None:
         return any(before < gap.after and after > gap.last for before, after in removed[ask.base])
-    return any(_block_touched(alignment.source[i], changed) for i in alignment.bundles[ask.at].source)
+    return any(i not in kept and _block_touched(alignment.source[i], changed) for i in alignment.bundles[ask.at].source)
 
 
 def _head(block: Block) -> FreeText:
@@ -466,7 +472,24 @@ def _listed(alignment: Alignment, facts: LagFacts) -> list[_Ask]:
     since: dict[Base, Changed] = {**facts.since_base, Worktree(): facts.uncommitted_source}
     removals = _Removals(alignment.source)
     removed = {base: removals.places(since[base]) for base in {ask.base for ask in asks if ask.gap is not None}}
-    return [ask for ask in asks if _touched(alignment, ask, since[ask.base], removed)]
+    return [ask for ask in asks if _touched(alignment, ask, since[ask.base], removed, facts.kept.get(ask.base, _NONE))]
+
+
+def changed_sources(alignment: Alignment, facts: LagFacts) -> Mapping[Base, frozenset[BlockIndex]]:
+    """The source blocks the listed rows are listed for, by the base each was changed since: the ones to compare with
+    what the base said (LagFacts.kept)."""
+    since: dict[Base, Changed] = {**facts.since_base, Worktree(): facts.uncommitted_source}
+    found: dict[Base, set[BlockIndex]] = {}
+    for ask in _listed(alignment, facts):
+        for i in alignment.bundles[ask.at].source:
+            if _block_touched(alignment.source[i], since[ask.base]):
+                found.setdefault(ask.base, set()).add(i)
+    return {base: frozenset(blocks) for base, blocks in found.items()}
+
+
+def newest_base(block: Block, lines: Sequence[Base], rank: Mapping[CommitId, Rank]) -> Base:
+    """The commit block was last changed in, from the base of each line of its file (lines)."""
+    return _block_base(block, lines, rank)
 
 
 def lag_rows(alignment: Alignment, facts: LagFacts) -> tuple[LagRow, ...]:

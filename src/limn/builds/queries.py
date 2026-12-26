@@ -211,8 +211,7 @@ class ShownBuild:
 @dataclass(frozen=True)
 class BuildQueries:
     """Build-owned implementation of purpose-specific query bindings for one run. pages is the run's memory of what
-    the page folders on screen hold (artifacts.PageFolderCache): the document summaries read it, and page_rows where the
-    build asked about is the one on screen."""
+    the page folders on screen hold (artifacts.PageFolderCache)."""
 
     maps: Callable[[], artifacts.BuildMapCache]
     marks: Callable[[], artifacts.RangeBoxCache] = field(default_factory=own_marks)
@@ -409,14 +408,6 @@ class BuildQueries:
                 found.append(BuiltVersion(lines, artifacts.build_ref_mtime(doc, pages.name)))
         return tuple(found)
 
-    def page_rows(self, doc: Doc, pages: Path, dpi: int) -> list[Json]:
-        """The pages of page folder `pages` of doc as artifacts.page_sizes gives them. Of the build on screen, which is
-        never a slimmed one, they come from the run's memory: a drag and a list of pins ask about it, and opening
-        each page image of a book for them takes longer than the rest of their work."""
-        if pages == artifacts.cur_pages(doc):
-            return self.pages().pages(doc, pages).rows(dpi)
-        return artifacts.page_sizes(pages, dpi)
-
     def boxes(self, doc: Doc, dpi: int, by: float | None = None) -> MarkBoxes | None:
         """Where a line range of document doc prints on the build it has on screen, or None when nothing could print.
 
@@ -444,7 +435,7 @@ class BuildQueries:
         if not doc.builds_from_source:
             return None
         pages = artifacts.cur_pages(doc)
-        sizes = tuple((page["pt_w"], page["pt_h"]) for page in self.page_rows(doc, pages, dpi))
+        sizes = tuple(self.pages().sizes(doc, pages, dpi))
         if not sizes:
             return None
         pdf = artifacts.cur_pdf(doc, pages)
@@ -627,7 +618,14 @@ class BuildQueries:
         """Bind checked manuscript and published-page parsing without exposing marker layout."""
         from limn.builds.document_facts import DocumentFacts
 
-        return DocumentFacts(doc, root, state, dpi, lambda d, b: self.maps().get(d, b), self.page_rows)
+        return DocumentFacts(
+            doc,
+            root,
+            state,
+            dpi,
+            lambda d, b: self.maps().get(d, b),
+            lambda d, pdir, at: self.pages().sizes(d, pdir, at),
+        )
 
 
 def document_build_queries() -> DocumentBuildQueries:

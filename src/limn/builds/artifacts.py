@@ -764,8 +764,13 @@ class FolderPages:
         """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
         earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
         of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
+        sizes = self.points(dpi)
+        return [{"name": page[0], "pt_w": w, "pt_h": h} for page, (w, h) in zip(self.sized, sizes, strict=True)]
+
+    def points(self, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) of each sized page in points, at the dpi rows takes."""
         at = self.dpi or dpi
-        return [{"name": name, "pt_w": w * 72.0 / at, "pt_h": h * 72.0 / at} for name, w, h in self.sized]
+        return [(w * 72.0 / at, h * 72.0 / at) for _name, w, h in self.sized]
 
 
 def read_folder_pages(pdir: Path) -> FolderPages:
@@ -830,9 +835,9 @@ class PageFolderCache:
     - pages.cur still names that build after the read. A page swap during the read may be deleting the folder being
       read (engine.commit_pages), and half a listing must not be kept as the folder's.
 
-    Only the build queries ask it, and only about the build on screen: its summaries, and a pick, a pin's page check and
-    the marks of a list (BuildQueries.page_rows). Any other build a request names may be a slimmed held folder and is
-    read from the disk (page_sizes).
+    It is asked about the build on screen only: by the build queries' summaries, and by whatever resolves a request
+    against that build's page sizes (sizes: a pick, a pin's page check, the marks of a range, a pair place). Another
+    build named by a request may be a slimmed held folder and is read from the disk (page_sizes).
 
     What the product does not do it does not see: page images deleted or replaced by hand inside a published folder
     are answered as they were first read until the next build or restart - as a browser that holds those URLs shows
@@ -881,6 +886,14 @@ class PageFolderCache:
         if valid_build_name(pdir.name) and pdir.name != "pages":
             return self.pages(doc, pdir).count
         return count_folder_pages(pdir)
+
+    def sizes(self, doc: BuildDoc, pdir: Path, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) in points of each page of pdir, a page directory of doc: from this memory (pages) while
+        pdir is the one on screen and holds its images, else read from the disk (page_sizes). One request can ask it
+        many times."""
+        if cur_pages(doc) != pdir or is_slimmed(pdir):
+            return [(page["pt_w"], page["pt_h"]) for page in page_sizes(pdir, dpi)]
+        return self.pages(doc, pdir).points(dpi)
 
     def held(self) -> int:
         """How many page rows the cache holds now, summed over its folders: at most max_rows."""
