@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { trackPatch } from '../../src/limn/viewer/js/pins/rules-history.ts';
 import { inlinePairs } from '../../src/limn/viewer/js/pins/rules-inline-change.ts';
-import { recordedReviewEdit } from '../../src/limn/viewer/js/pins/rules-review-groups.ts';
+import { recordedReviewEdit, reviewCandidateKey } from '../../src/limn/viewer/js/pins/rules-review-groups.ts';
 import { commonSubsequence } from '../../src/limn/viewer/js/revisions/rules-sequence.ts';
 import { holds, pulled } from './viewer_rules.mjs';
 
@@ -265,4 +265,37 @@ test('of two versions of a page every block shows once, and a moved one names bo
       for (const { a, b } of of('eq', 'from')) assert.equal(left[a].key, right[b].key);
     },
   );
+});
+test('only a pin closed with one exact range of a commit is offered in a group, apart per document, commit and range', () => {
+  const pin = {
+      close_ref: 'abc1234',
+      done_at: '2026-01-02T03:04:05Z',
+      changes_at: '2026-01-02T03:04:05Z',
+      changes: [{ file: 'main.tex', lo: 3, hi: 5 }],
+    },
+    [change] = pin.changes,
+    key = (other, doc = 'paper') => reviewCandidateKey({ ...pin, ...other }, doc);
+  assert.equal(key({}), key({ note: 'another pin of the same edit' }));
+  const apart = [
+    key({}),
+    key({}, 'letter'),
+    key({ close_ref: 'def5678' }),
+    ...[{ file: 'other.tex' }, { lo: 4 }, { hi: 6 }].map((part) => key({ changes: [{ ...change, ...part }] })),
+  ];
+  assert.ok(apart.every((one) => typeof one === 'string'));
+  assert.equal(new Set(apart).size, apart.length);
+  const REFUSED = [
+    { changes: undefined },
+    { changes: [] },
+    { changes: [change, change] },
+    { done_at: undefined, changes_at: undefined },
+    { changes_at: '2026-01-01T00:00:00Z' },
+    { close_ref: undefined },
+    { close_ref: ' ' },
+    ...[{ file: '' }, { lo: 0 }, { lo: 3.5 }, { hi: undefined }, { lo: 6 }].map((part) => ({
+      changes: [{ ...change, ...part }],
+    })),
+  ];
+  for (const other of REFUSED) assert.equal(key(other), null, JSON.stringify(other));
+  assert.notEqual(key({ changes: [{ ...change, lo: 5 }] }), null);
 });
