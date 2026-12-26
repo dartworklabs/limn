@@ -392,6 +392,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         history_files=builds.revisions.history_files,
         overlay=builds.revisions.overlay,
         history_apart=builds.revisions.history_apart,
+        asked_engine=builds.asked_engine,
     )
     viewer = assemble_viewer(settings, lambda: resources().viewer)
 

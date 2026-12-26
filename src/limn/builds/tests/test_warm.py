@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, run as build_run, warm
+from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
@@ -463,7 +463,7 @@ class RcFiles(unittest.TestCase):
 
 
 class EngineLine(unittest.TestCase):
-    """engine.magic_pdf_mode and latexmk_args: an editor's engine line in the main file chooses the engine when no
+    """engine_ask_parse.magic_pdf_mode and engine.latexmk_args: an editor's engine line in the main file chooses the engine when no
     latexmkrc does."""
 
     def test_the_engine_line_spellings_editors_write(self):
@@ -483,11 +483,11 @@ class EngineLine(unittest.TestCase):
             ("% !TEX program = xelatex\n% !TEX program = lualatex\n", 5),
             ("% !TEX encoding = UTF-8\n", None),
             ("\\documentclass{article} % !TEX program = xelatex\n", None),
-            ("\n" * build_engine.MAGIC_LINES + "% !TEX program = xelatex\n", None),
+            ("\n" * engine_ask_parse.MAGIC_LINES + "% !TEX program = xelatex\n", None),
         )
         for text, mode in cases:
             with self.subTest(text=text):
-                self.assertEqual(build_engine.magic_pdf_mode(text), mode)
+                self.assertEqual(engine_ask_parse.magic_pdf_mode(text), mode)
 
     def test_the_switches_follow_the_engine_line(self):
         """No latexmkrc: -pdfxe or -pdflua for an XeLaTeX or LuaLaTeX line, -pdf otherwise. With a project rc, the -e

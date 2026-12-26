@@ -554,11 +554,12 @@ class ManuscriptRevisions(Base):
         files |= {"main.tex": b"text\n", "big.dat": b"\0big" * 1024}
         head = self.commit_files(files)
         dest = self.repo / "snapshot"
+        spec = revision_spec(self.latest)
         with (
             mock.patch.object(revision_execution, "SNAPSHOT_READ_MAX", 4096),
             mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as asked,
         ):
-            self.assertIsNone(revision_execution.revision_snapshot(revision_spec(self.latest), head, dest))
+            self.assertIsNone(revision_execution.revision_snapshot(spec, head, dest))
         self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, files)
         self.assertLessEqual(asked.call_count, 5)  # the list of files, and the files in at most four reads
 
@@ -2978,6 +2979,13 @@ class ComparisonStatusRules(unittest.TestCase):
             + [("base", "b" * 40), ("head", "c" * 40), ("engine", "pdflatex")]
             + list(self.META.items()),
         )
+
+    def test_a_finished_pdf_is_answered_with_the_engine_that_set_it(self):
+        """engine is xelatex for a PDF XeLaTeX set. A stored value that names no engine of a comparison is not passed on."""
+        for stored, engine in (("xelatex", "xelatex"), ("pdflatex", "pdflatex"), (None, "pdflatex"), ("x", "pdflatex")):
+            with self.subTest(stored=stored):
+                ready = revision_jobs.ReadyComparison({"state": "ready", "engine": stored})
+                self.assertEqual(revision_jobs.status_body(ready, self.SPEC)["engine"], engine)
 
     def test_a_miss_and_a_running_job_have_their_own_bodies(self):
         """A miss is "idle" with the spec's identity; a running job's stored fields get only the request's pin

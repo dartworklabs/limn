@@ -32,7 +32,8 @@ from limn.builds.contracts import (
     PinBuildQueries,
     RevisionBuildQueries,
 )
-from limn.builds.engine import Checkout
+from limn.builds.engine import Checkout, asked_engine
+from limn.builds.engine_ask_parse import EngineName
 from limn.builds.figure import LocalPublication
 from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
@@ -141,6 +142,9 @@ class BuildSubsystem:
     # root (BuildQueries.source_reads). The composition root hands it to the document selector, which tells LaTeX
     # documents on one folder apart by it (limn.runtime.documents.BuildReads).
     source_reads: Callable[[Doc], frozenset[str]] = lambda doc: frozenset()
+    # Which TeX engine a manuscript asks for by the text of its main file and of its latexmkrc (engine.asked_engine).
+    # The composition root hands it to the comparison of two commits, which declares its shape as AskedEngine.
+    asked_engine: Callable[[str, str], EngineName | None] = asked_engine
 
 
 def assemble_builds(

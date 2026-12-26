@@ -19,7 +19,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
 from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
@@ -27,6 +27,7 @@ from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
 from limn.platform.line_diff import changed_stretches
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.text import same_name, split_lines, split_lines_with_ends
+from limn.revisions.engine_service import AskedEngine, EngineName, engine_of_commit, no_engine_asked
 from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
 from limn.revisions.paragraph_service import ParagraphsAt, Unread, paragraphs_at, unread_json
@@ -69,7 +70,10 @@ SCOPE_SECONDS_MAX = 60  # reading one commit's files for scoping, all git calls 
 # v5: an \input latexdiff finds no file for is left to TeX, so a pin's cached diff_failed over one goes.
 # v6: no mark is printed as text in a program listing, and a change without a mark is named.
 # v7: a manuscript with errors or missing \include files of its own is compared, which a pin's cached failure would hide.
-REVISION_CACHE_VERSION = "latex-pdf-v7"
+# v8: a manuscript that needs XeLaTeX is compared with it, which a pin's cached failure would hide.
+REVISION_CACHE_VERSION = "latex-pdf-v8"
+# The engines a comparison may be made with. LuaLaTeX is none: it runs the manuscript's Lua (docs/adr/0118).
+ComparisonEngine: TypeAlias = Literal["pdflatex", "xelatex"]
 REVISION_FILES_MAX = 4000
 REVISION_TREE_MAX = 256 * 1024 * 1024
 REVISION_FILE_MAX = 64 * 1024 * 1024
@@ -297,15 +301,28 @@ class StepFailed:
     kind: FailureKind
 
 
-BuildFailure: TypeAlias = StepFailed | ScopeRefusal
+@dataclass(frozen=True)
+class FontsMissing:
+    """The comparison lacks letters because the manuscript names fonts the sandbox has not (fonts, as it names them)."""
+
+    fonts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LuaNeeded:
+    """The manuscript is set with LuaLaTeX and no engine of a comparison (ComparisonEngine) can set it."""
+
+
+BuildFailure: TypeAlias = StepFailed | FontsMissing | LuaNeeded | ScopeRefusal
 
 
 @dataclass(frozen=True)
 class ComparisonBuilt:
     """A comparison build succeeded: its PDF is jobdir/revision.pdf, and warnings are what its "ready" status shows
-    (the fixed notes first, then the final engine log's warning lines)."""
+    (the fixed notes first, then the final engine log's warning lines). engine is what set it."""
 
     warnings: list[str]
+    engine: ComparisonEngine = "pdflatex"
 
 
 class ScopeCache:
@@ -521,6 +538,7 @@ class RevisionContext:
     # The build owner's answer for a LaTeX document: the files in its folder that are another LaTeX document's alone
     # (revision_scope leaves them out of its history); none for any other document.
     history_apart: Callable[[Doc], tuple[Path, ...]] = no_history_apart
+    asked_engine: AskedEngine = no_engine_asked  # the build owner's reading of which engine a manuscript asks for
 
 
 class RevisionSpec(NamedTuple):
@@ -546,6 +564,7 @@ class RevisionSpec(NamedTuple):
     tree_source: str = "."
     # Names of the state folder relative to repo (state_folders): a snapshot leaves out what is in it, as the build does.
     left_out: StateNames = NO_STATE_NAMES
+    asked_engine: EngineName | None = None  # what the new side asks for (asked_engine); None: it does not say
 
 
 # ---------------------------------------------------------------- history and the source diff
@@ -2195,7 +2214,9 @@ def revision_spec(
     if not listed and not folder_in_history(repo, source, rows, commit, ctx.windows, left_out):
         return CommitNotRecent()
     if base is not None:
-        return range_spec(repo, source, main, paths, rows, commit, base, tree_source, left_out, ctx.windows)
+        return range_spec(
+            repo, source, main, paths, rows, commit, base, tree_source, left_out, ctx.windows, ctx.asked_engine
+        )
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     parents = out.strip().split()
     if rc != 0 or len(parents) < 2 or not REVISION_ID_RE.fullmatch(parents[1]):
@@ -2212,10 +2233,52 @@ def revision_spec(
         if sc.mode == "pin":
             blocks = sc.blocks  # keyed by the block set, not the pin: pins on the same fix share it
             extra = ["blocks", [list(b) for b in blocks]]
-    key = comparison_key(repo, source, main, base, commit, extra, left_out)
+    # A pin's new side is the old one with the pin's blocks in it, so it has the old side's preamble.
+    asked = asked_engine(repo, source, main, base if blocks else commit, rows, ctx.asked_engine, ctx.windows)
+    key = comparison_key(repo, source, main, base, commit, extra, left_out, asked)
     return RevisionSpec(
-        repo, source, main, base, commit, key, paths, blocks, pin, meta, tree_source=tree_source, left_out=left_out
+        repo,
+        source,
+        main,
+        base,
+        commit,
+        key,
+        paths,
+        blocks,
+        pin,
+        meta,
+        tree_source=tree_source,
+        left_out=left_out,
+        asked_engine=asked,
     )
+
+
+def asked_engine(
+    repo: Path,
+    source: str,
+    main: Path,
+    sha: str,
+    rows: Sequence[Json],
+    asked: AskedEngine,
+    windows: WindowCache | None,
+) -> EngineName | None:
+    """The engine the manuscript of commit sha asks for (limn.revisions.engine_service.engine_of_commit), kept with the
+    history window rows, as a status poll asks every second. None when it does not say or git cannot tell."""
+    path = PurePosixPath(source, main.as_posix())
+
+    def read(_head: str) -> str | None:
+        """The answer as text for the cache, "" for none; None when git failed."""
+        match engine_of_commit(_read_git, repo, sha, path, asked):
+            case NotRead():
+                return None
+            case None:
+                return ""
+            case str() as found:
+                return found
+
+    known = windows.answer(rows, ("engine", path.as_posix(), sha), read) if windows is not None else read("HEAD")
+    names: tuple[EngineName, ...] = ("pdflatex", "xelatex", "lualatex")
+    return next((name for name in names if name == known), None)
 
 
 def comparison_key(
@@ -2226,12 +2289,15 @@ def comparison_key(
     head: str,
     extra: Sequence[object] = (),
     left_out: StateNames = NO_STATE_NAMES,
+    asked: EngineName | None = None,
 ) -> str:
     """The cache identity of a comparison: the SHA-256 of [REVISION_CACHE_VERSION, repo, source, main, base, head,
-    engine] and, for a pin's subset, its block set (extra), and for a state folder inside the manuscript the names its
-    snapshots leave out (left_out), so a PDF built with a file of it is never served. A range keys the same way with its old side as base, so a
-    range starting at head's first parent is the single commit's comparison. Pure."""
-    identity: list[Any] = [REVISION_CACHE_VERSION, str(repo), source, main.as_posix(), base, head, "pdflatex", *extra]
+    the engine the new side asks for, pdfLaTeX when it does not say] and, for a pin's subset, its block set (extra), and
+    for a state folder inside the manuscript the names its snapshots leave out (left_out), so a PDF built with a file of
+    it is never served. A range keys the same way with its old side as base, so a range starting at head's first parent
+    is the single commit's comparison. Pure."""
+    engine = asked or "pdflatex"
+    identity: list[Any] = [REVISION_CACHE_VERSION, str(repo), source, main.as_posix(), base, head, engine, *extra]
     if left_out.names:
         identity += ["without", list(left_out.names), left_out.any_case]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -2248,6 +2314,7 @@ def range_spec(
     tree_source: str = ".",
     left_out: StateNames = NO_STATE_NAMES,
     windows: WindowCache | None = None,
+    engine_asked: AskedEngine = no_engine_asked,
 ) -> RevisionSpec | CommitNotRecent | DiffFailed | RangeRefusal:
     """The comparison of the range base..commit (issue #188), its ends being the source diff's (window_range). A merge
     base that no request may name is refused, too, when its folder holds text the history does not (folder_in_history):
@@ -2267,7 +2334,8 @@ def range_spec(
     if ends.old == commit:
         return EmptyRange()
     first: list[str] = next((row["parents"][:1] for row in rows if row["id"] == commit), [])
-    key = comparison_key(repo, source, main, ends.old, commit, left_out=left_out)
+    asked = asked_engine(repo, source, main, commit, rows, engine_asked, windows)
+    key = comparison_key(repo, source, main, ends.old, commit, left_out=left_out, asked=asked)
     return RevisionSpec(
         repo,
         source,
@@ -2280,6 +2348,7 @@ def range_spec(
         ranged=first != [ends.old],
         tree_source=tree_source,
         left_out=left_out,
+        asked_engine=asked,
     )
 
 
