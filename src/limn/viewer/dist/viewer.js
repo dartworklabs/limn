@@ -8833,10 +8833,7 @@ function processNextBuild() {
   BUILD.lastSeq = -1;
 }
 function resetBuildForDoc() {
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  }
+  stopBuildTimer();
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
@@ -8857,12 +8854,27 @@ function resetBuildForDoc() {
   else pollBuild();
 }
 function pollBuild() {
+  stopBuildTimer();
   if (document.hidden) return Promise.resolve();
   if (BUILD.inflight) return BUILD.inflight;
   BUILD.inflight = pollBuildOnce().finally(() => {
     BUILD.inflight = null;
   });
   return BUILD.inflight;
+}
+function stopBuildTimer() {
+  if (BUILD.timer) clearTimeout(BUILD.timer);
+  BUILD.timer = null;
+}
+const BUILD_POLL_MIN_MS = 250,
+  BUILD_POLL_MAX_MS = 1000;
+function buildPollGap(build) {
+  if (build.phase === 'render') return BUILD_POLL_MIN_MS;
+  return Math.min(BUILD_POLL_MAX_MS, Math.max(BUILD_POLL_MIN_MS, (build.elapsed_s || 0) * 50));
+}
+function pollBuildIn(gap) {
+  stopBuildTimer();
+  BUILD.timer = setTimeout(pollBuild, gap);
 }
 async function pollBuildOnce() {
   let build;
@@ -8877,11 +8889,12 @@ async function pollBuildOnce() {
         wait: API_WAIT.READ,
       })
     ).data;
-  } catch (error) {
+  } catch (error) {}
+  if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+  if (!build) {
+    if (SHOWN_BUILD.cur) pollBuildIn(BUILD_POLL_MAX_MS);
     return;
   }
-  if (!build) return;
-  if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
     if (BUILD.asked && !SHOWN_BUILD.cur && LAYOUT === LAYOUT_MODE.WIDE) quietNote('재빌드 중');
@@ -8890,17 +8903,13 @@ async function pollBuildOnce() {
     chip.hidden = false;
     chip.textContent = buildChipText(build);
     $('#btn-rebuild').ariaDisabled = 'true';
-    if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
+    pollBuildIn(buildPollGap(build));
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
   $('#btn-rebuild').ariaDisabled = null;
-  if (BUILD.timer) {
-    clearInterval(BUILD.timer);
-    BUILD.timer = null;
-  }
   const seq = typeof build.seq === 'number' ? build.seq : 0;
   const booted = BUILD.booted;
   BUILD.booted = true;
@@ -26831,6 +26840,10 @@ let LAST_PINS_REVISION = null,
   LIGHT_TIMER = undefined,
   LIGHT_INFLIGHT = null;
 const EDIT_POLL_MS = 60_000;
+const LIGHT_MS = 5000,
+  LIVE_MS = 1500,
+  LIVE_FOR_MS = 120_000;
+let liveUntil = -Infinity;
 let lastDraftInput = -Infinity,
   lastEditPoll = -Infinity;
 
@@ -26855,8 +26868,13 @@ let restUntil = 0;
 function restAfter(took) {
   restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
 }
+function pollLightLater() {
+  const now = performance.now();
+  LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
+}
 function pollInTurn() {
-  if (performance.now() >= restUntil) void pollLight();
+  if (performance.now() < restUntil) pollLightLater();
+  else void pollLight().finally(pollLightLater);
 }
 let NOTIFY_HIDDEN_TIMER = undefined,
   NOTIFY_HIDDEN_INFLIGHT = null;
@@ -26945,6 +26963,11 @@ async function pollLightOnce(editing = false) {
   retryLag();
   const sig = meta.src_sig || meta.src_mtime;
   const needsPins = LAST_PINS_REVISION === null || meta.pins_rev !== LAST_PINS_REVISION || sig !== LAST_SRC_MTIME;
+  if (
+    (LAST_SRC_MTIME !== null && sig !== LAST_SRC_MTIME) ||
+    (BUILD.lastSeq !== null && typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq)
+  )
+    liveUntil = performance.now() + LIVE_FOR_MS;
   if (sig !== LAST_SRC_MTIME || meta.building || (meta.sync && meta.sync.state === SYNC_STATE.UPDATING))
     expectUpdate(sig !== LAST_SRC_MTIME);
   const applied = !needsPins || (await documentPins().load());
@@ -27019,8 +27042,8 @@ function noteOtherDocs(list) {
   return pairMoved;
 }
 function startLightPolling() {
-  clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollInTurn, 5000);
+  clearTimeout(LIGHT_TIMER);
+  pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();

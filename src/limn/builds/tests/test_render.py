@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_render.py
 """
 
 import os
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -30,6 +31,7 @@ from limn.builds import (
     png_parse,
 )
 from limn.builds.values import PagesDrawn, PagesNotRendered
+from limn.runtime.documents import DrawnMemo
 
 from helpers import needs_tex
 from helpers_crash import Flushes
@@ -45,6 +47,7 @@ class RenderDoc:
     bstate_lock: threading.Lock = field(default_factory=threading.Lock)
     builds_lock: threading.Lock = field(default_factory=threading.Lock)
     holds_lock: threading.Lock = field(default_factory=threading.Lock)
+    drawn: DrawnMemo = field(default_factory=DrawnMemo)
 
 
 def rect_pdf(pages: int, size: tuple[int, int] = (200, 300)) -> bytes:
@@ -76,6 +79,12 @@ def rect_pdf(pages: int, size: tuple[int, int] = (200, 300)) -> bytes:
     out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
     out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
     return bytes(out)
+
+
+def edited(pdf: bytes, page: int) -> bytes:
+    """A rect_pdf whose page `page` has a thicker diagonal; every byte stays where it is."""
+    parts = pdf.split(b" RG 3 w ")
+    return b" RG 3 w ".join(parts[:page]) + b" RG 5 w " + b" RG 3 w ".join(parts[page:])
 
 
 def png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -220,8 +229,8 @@ done
 """
 
 
-class RenderWithStandIns(unittest.TestCase):
-    """render_pages' contract with stand-in poppler tools: names, order, the pool bound and every failure."""
+class StandIns(unittest.TestCase):
+    """A document whose PDF is counted and drawn by stand-ins for the poppler tools."""
 
     def setUp(self):
         """A state folder, a fake PDF and the stand-ins first on PATH."""
@@ -260,6 +269,15 @@ class RenderWithStandIns(unittest.TestCase):
         """render_pages of the fake PDF at 72 dpi with the stand-ins in the given modes."""
         with mock.patch.dict(os.environ, env):
             return page_publication_service.render_pages(self.D, self.pdf, [], 72, workers)
+
+    def asked(self) -> list[tuple[int, int]]:
+        """The first and last page of every pdftoppm that ran, by its first page."""
+        lines = Path(os.environ["LIMN_TEST_ASKED"]).read_text(encoding="utf-8").splitlines()
+        return sorted((int(first), int(last)) for first, last in map(str.split, lines))
+
+
+class RenderWithStandIns(StandIns):
+    """render_pages' contract with stand-in poppler tools: names, order, the pool bound and every failure."""
 
     def test_pages_are_named_as_pdftoppm_names_them(self):
         """Nine pages are page-1..page-9 and ten are page-01..page-10 - zero-padded to the page count's digits, as
@@ -385,11 +403,6 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertIn("page 2", why or "")
         self.assertEqual(seen, [PagesDrawn(0, 5), PagesDrawn(1, 5)])
 
-    def asked(self) -> list[tuple[int, int]]:
-        """The first and last page of every pdftoppm that ran, by its first page."""
-        lines = Path(os.environ["LIMN_TEST_ASKED"]).read_text(encoding="utf-8").splitlines()
-        return sorted((int(first), int(last)) for first, last in map(str.split, lines))
-
     def test_a_long_pdf_is_drawn_a_few_pages_to_a_process(self):
         """In a book the start of a pdftoppm costs more than a page, so past RUN_FROM pages four neighbours share one.
         The pages, their names and the count are what they are with a process each."""
@@ -420,11 +433,14 @@ class RenderWithStandIns(unittest.TestCase):
                 self.assertEqual(self.asked(), [(page, page) for page in range(1, 7)])
 
     def test_a_run_is_of_pages_shown_alike(self):
-        """pdftoppm crops all pages of one call or none, so a cropped page starts a run and the page behind it too."""
+        """pdftoppm crops all pages of one call or none, so a cropped page starts a run and the page behind it too.
+        A page that is not asked for ends one."""
         report = b"".join(b"Page %d MediaBox: 0 0 100 100\n" % page for page in range(1, 8))
         with mock.patch.object(page_drawing_service, "RUN_FROM", 1):
-            runs = page_drawing_service.page_runs(7, report, {3, 4}, 72)
+            runs = page_drawing_service.page_runs(range(1, 8), 7, report, {3, 4}, 72)
+            apart = page_drawing_service.page_runs([1, 2, 5, 7], 7, report, frozenset(), 72)
         self.assertEqual(runs, [range(1, 3), range(3, 5), range(5, 8)])
+        self.assertEqual(apart, [range(1, 3), range(5, 6), range(7, 8)])
 
     def test_a_page_that_fails_in_a_run_is_named_and_the_ones_before_it_are_drawn(self):
         """Page 7 of 10 cannot be drawn: its run is drawn again a page at a time, so the failure names page 7 and says
@@ -478,6 +494,70 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertFalse(stale.exists())
 
 
+class OnlyTheChangedPages(StandIns):
+    """A render after another draws the pages that show something else; the others keep the image they have."""
+
+    def after(self, first: bytes, second: bytes, pages: int, dpi: int = 72) -> tuple[Path, Path, list[tuple[int, int]]]:
+        """The page folders of a render of first and then of second, a PDF of `pages`, and what was drawn for that."""
+        self.pdf.write_bytes(first)
+        old = self.render(LIMN_TEST_PAGES="10")
+        Path(os.environ["LIMN_TEST_ASKED"]).unlink()
+        self.pdf.write_bytes(second)
+        with mock.patch.dict(os.environ, {"LIMN_TEST_PAGES": str(pages)}):
+            new = page_publication_service.render_pages(self.D, self.pdf, [], dpi)
+        assert isinstance(old, Path) and isinstance(new, Path)
+        drawn = self.asked() if Path(os.environ["LIMN_TEST_ASKED"]).exists() else []
+        return old, new, drawn
+
+    def test_one_edited_page_is_one_page_drawn(self):
+        """The count starts with the pages that need no drawing, and the folder holds every page under its name."""
+        seen: list[object] = []
+        with mock.patch.object(document_store, "state_update", lambda _doc, **told: seen.append(told.get("drawn"))):
+            old, new, drawn = self.after(rect_pdf(10), edited(rect_pdf(10), 7), 10)
+        self.assertEqual(drawn, [(7, 7)])
+        self.assertEqual(seen[-2:], [PagesDrawn(9, 10), PagesDrawn(10, 10)])
+        self.assertEqual(sorted(p.name for p in new.glob("page-*")), ["page-%02d.png" % n for n in range(1, 11)])
+        self.assertEqual((new / "page-03.png").read_bytes(), (old / "page-03.png").read_bytes())
+
+    def test_a_page_taken_out_leaves_nothing_to_draw(self):
+        """Pages are told by what they show, not by their number, and take the names of the new page count."""
+        _old, new, drawn = self.after(rect_pdf(10), rect_pdf(9), 9)
+        self.assertEqual(drawn, [])
+        self.assertEqual(sorted(p.name for p in new.glob("page-*")), ["page-%d.png" % n for n in range(1, 10)])
+
+    def test_the_last_builds_images_outlive_its_folder_and_a_lost_one_is_drawn(self):
+        """The old folder goes with the next build but one; an image that is gone from it is drawn."""
+        old, new, _drawn = self.after(rect_pdf(10), rect_pdf(10), 10)
+        kept = (new / "page-01.png").read_bytes()
+        for image in old.iterdir():
+            image.unlink()
+        self.assertEqual((new / "page-01.png").read_bytes(), kept)
+        (new / "page-04.png").unlink()
+        Path(os.environ["LIMN_TEST_ASKED"]).unlink(missing_ok=True)
+        self.assertIsInstance(self.render(LIMN_TEST_PAGES="10"), Path)
+        self.assertEqual(self.asked(), [(4, 4)])
+
+    def test_every_page_is_drawn_at_another_size_with_another_tool_and_after_forgetting(self):
+        """An image is only good for the dpi and the program it was drawn with."""
+        everything = [(n, n) for n in range(1, 11)]
+        self.assertEqual(self.after(rect_pdf(10), rect_pdf(10), 10, dpi=96)[2], everything)
+        for what in ("tool", "forgotten"):
+            with self.subTest(what):
+                Path(os.environ["LIMN_TEST_ASKED"]).unlink()
+                if what == "tool":
+                    tool = Path(shutil.which("pdftoppm") or "")
+                    tool.write_text(tool.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+                else:
+                    self.D.drawn.forget()
+                self.assertIsInstance(self.render(LIMN_TEST_PAGES="10"), Path)
+                self.assertEqual(self.asked(), everything)
+
+    def test_every_page_is_drawn_where_the_disk_gives_no_second_name(self):
+        """Without hard links a render is what it was before."""
+        with mock.patch.object(os, "link", side_effect=OSError("not here")):
+            self.assertEqual(len(self.after(rect_pdf(10), rect_pdf(10), 10)[2]), 10)
+
+
 class RenderWithPoppler(unittest.TestCase):
     """render_pages against the real `pdftoppm -png` on a ten-page PDF: the same names, sizes and pixels."""
 
@@ -509,6 +589,17 @@ class RenderWithPoppler(unittest.TestCase):
                     decode_rgb_png((out / name).read_bytes()), decode_rgb_png((self.ref / name).read_bytes())
                 )
         self.assertEqual((out / "main.pdf").read_bytes(), self.pdf.read_bytes())
+
+    @needs_tex("pdftoppm", "pdfinfo")
+    def test_after_an_edit_the_pages_are_those_of_a_render_from_nothing(self):
+        """The folder made with the images of the last render is the one made without them, byte for byte."""
+        page_publication_service.render_pages(self.D, self.pdf, [], 72)
+        self.pdf.write_bytes(edited(rect_pdf(10), 4))
+        after = page_publication_service.render_pages(self.D, self.pdf, [], 72)
+        fresh = page_publication_service.render_pages(RenderDoc(dir=self.ref), self.pdf, [], 72)
+        assert isinstance(after, Path) and isinstance(fresh, Path)
+        for name in ["page-%02d.png" % n for n in range(1, 11)]:
+            self.assertEqual((after / name).read_bytes(), (fresh / name).read_bytes(), name)
 
     @needs_tex("pdftoppm", "pdfinfo")
     def test_pages_drawn_together_are_the_ones_drawn_alone(self):

@@ -11,11 +11,14 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
 """
 
 import json
+import os
 import shutil
+import time
 import unittest
 from urllib.parse import parse_qs, urlparse
 
 from limn.administration import serve_documents as startup_documents
+from limn.builds.source_mtime_store import expire_src_mtime
 
 from helpers import JS_UPDATE_STUBS, extract_js_fn, js_seams_wired, ps, run_node
 from helpers_browser import BrowserBase, settle, until
@@ -150,6 +153,88 @@ class BuiltDocuments(BrowserBase):
     def said(self, page):
         """The status line's messages."""
         return page.evaluate("LINE.map(n=>n.title+' '+n.desc)")
+
+
+class LooksWhileSomethingMoves(BuiltDocuments):
+    """How often the page asks after a build that runs and after a manuscript that is being written, counted in requests
+    over a stopped clock: often enough that an end is not waited for, and no more than before where nothing moves."""
+
+    def setUp(self):
+        """The two documents, and the page's requests by path."""
+        super().setUp()
+        self.asked = []
+
+    def route(self, route):
+        """Note the path of each request."""
+        self.asked.append(urlparse(route.request.url).path)
+        return super().route(route)
+
+    def view(self):
+        """The viewer on ms with its own light-poll timer, on a clock that only a test moves."""
+        page = self.open(0)
+        until(page, "DOC==='ms'&&LIGHT_INFLIGHT===null&&BUILD.inflight===null")
+        page.clock.install()
+        page.evaluate("clearTimeout(LIGHT_TIMER);pollLightLater()")
+        return page
+
+    def looks(self, page, path, seconds):
+        """The requests of path in so many seconds of the page's clock, each answered before the clock goes on."""
+        before = self.asked.count(path)
+        for _ in range(seconds * 8):
+            page.clock.run_for(125)
+            until(page, "LIGHT_INFLIGHT===null&&BUILD.inflight===null")
+        return self.asked.count(path) - before
+
+    def runs(self, phase, elapsed):
+        """The server says that ms's build is in phase and has run for so many seconds."""
+        with self.ms.bstate_lock:
+            self.ms.bstate.update(
+                state="running", phase=phase, start_ts=time.time() - elapsed, seq=4, last={"state": "ok"}
+            )
+
+    def test_a_running_build_is_asked_after_more_often_while_it_is_short_or_near_its_end(self):
+        """Four looks a second at a build of a moment, one at a build of a minute, four again once its pages are drawn;
+        none after its end."""
+        page = self.view()
+        self.runs("latex", 0)
+        page.evaluate("()=>{void pollBuild();}")
+        until(page, "BUILD.timer!==null")
+        self.assertEqual(self.looks(page, "/api/build", 2), 8)
+        self.runs("latex", 60)
+        self.looks(page, "/api/build", 1)
+        self.assertEqual(self.looks(page, "/api/build", 4), 4)
+        self.runs("render", 65)
+        self.looks(page, "/api/build", 1)
+        self.assertEqual(self.looks(page, "/api/build", 2), 8)
+        self.count(self.ms, 4)
+        self.looks(page, "/api/build", 1)
+        self.assertEqual(self.looks(page, "/api/build", 10), 0)
+
+    def test_a_lost_look_at_a_running_build_is_made_again(self):
+        """A second later: nothing else would show the build's end but the light poll."""
+        page = self.view()
+        self.runs("latex", 0)
+        page.evaluate("()=>{void pollBuild();}")
+        until(page, "BUILD.timer!==null")
+        page.route("**/api/build?*", lambda route: route.abort("connectionreset"))
+        page.clock.run_for(250)
+        until(page, "BUILD.inflight===null&&BUILD.timer!==null")
+        page.unroute("**/api/build?*")
+        self.assertEqual(self.looks(page, "/api/build", 1), 1)
+
+    def test_the_light_poll_goes_out_more_often_for_two_minutes_after_a_save(self):
+        """Every five seconds where nothing moves; every second and a half and the usual ones once a save was seen, until
+        two minutes passed without another."""
+        page = self.view()
+        self.assertEqual(self.looks(page, "/api/meta", 15), 3)
+        os.utime(self.main, (time.time() + 60, time.time() + 60))
+        for doc in (self.ms, self.sup):  # sup lies in the same folder, so the save is one of its own too
+            expire_src_mtime(doc)
+        self.looks(page, "/api/meta", 5)
+        self.assertGreaterEqual(self.looks(page, "/api/meta", 15), 10)
+        page.clock.fast_forward(120_000)
+        until(page, "LIGHT_INFLIGHT===null")
+        self.assertEqual(self.looks(page, "/api/meta", 15), 3)
 
 
 class NewestBuildStays(BuiltDocuments):

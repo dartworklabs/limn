@@ -1,0 +1,213 @@
+"""Which pages of two PDFs show the same (limn.builds.pdf_page_parse): only what is drawn counts, and what is not
+surely known has no digest."""
+
+import random
+import re
+import unittest
+import zlib
+
+from limn.builds.pdf_page_parse import page_digests
+
+FONT = b"<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+F /FontDescriptor << /Type /FontDescriptor /FontFile %s >> >>"
+
+
+def pdf(objects: dict[int, bytes], root: int = 1, extra: bytes = b"") -> bytes:
+    """A PDF of the objects given by number, in the order given, with a plain table of places."""
+    out, places = b"%PDF-1.5\n", {}
+    for number, body in objects.items():
+        places[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    at = len(out)
+    out += b"xref\n0 1\n0000000000 65535 f \n"
+    for number, place in sorted(places.items()):
+        out += b"%d 1\n%010d 00000 n \n" % (number, place)
+    return out + b"trailer\n<< /Size %d /Root %d 0 R %s >>\nstartxref\n%d\n%%%%EOF\n" % (
+        max(objects) + 1,
+        root,
+        extra,
+        at,
+    )
+
+
+def packed(objects: dict[int, bytes], root: int = 1) -> bytes:
+    """The same as pdf, as TeX writes it: what is no stream lies in a stream of objects, and the places in another."""
+    loose = {number: body for number, body in objects.items() if b"stream" in body}
+    inside = [(number, body) for number, body in objects.items() if number not in loose]
+    group, places = max(objects) + 1, max(objects) + 2
+    head, bodies = b"", b""
+    for number, body in inside:
+        head += b"%d %d " % (number, len(bodies))
+        bodies += body + b" "
+    out, rows = b"%PDF-1.5\n", {number: (2, group, index) for index, (number, _) in enumerate(inside)}
+    held = stream(
+        zlib.compress(head + bodies), b"/Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (len(inside), len(head))
+    )
+    for number, body in [*loose.items(), (group, held)]:
+        rows[number] = (1, len(out), 0)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    rows[places], rows[0] = (1, len(out), 0), (0, 0, 0)
+    before, data = bytes(6), b""
+    for number in sorted(rows):
+        kind, where, last = rows[number]
+        row = bytes([kind]) + where.to_bytes(4, "big") + bytes([last])
+        data += b"\2" + bytes((a - b) % 256 for a, b in zip(row, before, strict=True))
+        before = row
+    index = b" ".join(b"%d 1" % number for number in sorted(rows))
+    about = b"/Type /XRef /W [1 4 1] /Index [%s] /Size %d /Root %d 0 R /Filter /FlateDecode" % (index, places + 1, root)
+    table = stream(zlib.compress(data), about + b" /DecodeParms << /Columns 6 /Predictor 12 >>")
+    return out + b"%d 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (places, table, rows[places][1])
+
+
+def stream(data: bytes, about: bytes = b"") -> bytes:
+    """A stream object of data."""
+    return b"<< /Length %d %s >>\nstream\n%s\nendstream" % (len(data), about, data)
+
+
+def paper(
+    *texts: bytes, notes: bytes = b"", font: bytes = b"5 0 R", more: dict[int, bytes] | None = None
+) -> dict[int, bytes]:
+    """The objects of a document with one page for each text, one font for all and its program in object 5. Every page
+    has `notes` in its list of links."""
+    pages = range(10, 10 + 2 * len(texts), 2)
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /MediaBox [0 0 200 300] /Resources << /Font << /F 4 0 R >> >> /Count %d /Kids [%s] >>"
+        % (len(texts), b" ".join(b"%d 0 R" % page for page in pages)),
+        4: FONT % font,
+        5: stream(b"letters"),
+    }
+    for page, text in zip(pages, texts, strict=True):
+        objects[page] = b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Annots [%s] >>" % (page + 1, notes)
+        objects[page + 1] = stream(text)
+    return {**objects, **(more or {})}
+
+
+def link(told: bytes) -> bytes:
+    """A link that says `told` besides its place."""
+    return b"<< /Type /Annot /Subtype /Link /Rect [1 2 3 4] /Border [0 0 1] %s >>" % told
+
+
+class TheSamePages(unittest.TestCase):
+    """What leaves a page's digest alone, and what changes it."""
+
+    def test_an_edited_page_changes_alone(self):
+        """In either way of writing a PDF; the pages beside it keep what they show, wherever they stand."""
+        for write in (pdf, packed):
+            with self.subTest(write.__name__):
+                before = page_digests(write(paper(b"one", b"two", b"three")))
+                after = page_digests(write(paper(b"one", b"new", b"2", b"three")))
+                self.assertNotIn(None, before)
+                self.assertEqual(len(set(before)), 3)
+                self.assertEqual((after[0], after[3]), (before[0], before[2]))
+                self.assertFalse({after[1], after[2]} & set(before))
+
+    def test_numbers_and_places_of_the_objects_do_not_count(self):
+        """An object written elsewhere under another number is the same object."""
+        plain = paper(b"one", b"two")
+        moved = {
+            number + 7: re.sub(rb"(\d+) 0 R", lambda m: b"%d 0 R" % (int(m[1]) + 7), body)
+            for number, body in reversed(plain.items())
+        }
+        self.assertEqual(page_digests(pdf(moved, root=8)), page_digests(pdf(plain)))
+        self.assertEqual(page_digests(packed(plain)), page_digests(pdf(plain)))
+
+    def test_where_a_link_leads_does_not_count_but_its_frame_does(self):
+        """Every edit moves the places links lead to; a frame in another colour is seen."""
+        there = page_digests(pdf(paper(b"one", b"two", notes=link(b"/Dest [10 0 R /XYZ 1 2 0] /StructParent 4"))))
+        elsewhere = page_digests(pdf(paper(b"one", b"two", notes=link(b"/A << /S /GoTo /D [12 0 R /Fit] >>"))))
+        framed = page_digests(pdf(paper(b"one", b"two", notes=link(b"/C [1 0 0]"))))
+        self.assertNotIn(None, there)
+        self.assertEqual(there, elsewhere)
+        self.assertFalse(set(there) & set(framed))
+
+    def test_the_letters_that_mark_a_font_held_in_part_do_not_count(self):
+        """XeTeX takes other ones at each run, in the font's name and in its packed program; the rest of the program
+        counts."""
+
+        def held(tag: bytes, letters: bytes) -> bytes:
+            about = b"<< /Type /FontDescriptor /FontName /%s+F /FontFile3 5 0 R >>" % tag
+            font = b"<< /Type /Font /Subtype /Type1 /BaseFont /%s+F /FontDescriptor %s >>" % (tag, about)
+            program = stream(zlib.compress(tag + b"+F" + letters), b"/Subtype /Type1C /Filter /FlateDecode")
+            return pdf(paper(b"one", more={4: font, 5: program}))
+
+        plain = page_digests(held(b"ABCDEF", b"letters"))
+        self.assertNotIn(None, plain)
+        self.assertEqual(page_digests(held(b"GHIJKL", b"letters")), plain)
+        self.assertNotEqual(page_digests(held(b"GHIJKL", b"others")), plain)
+
+    def test_everything_a_page_draws_with_counts(self):
+        """The program of a font, the paper and the turn it has from above, and the layers of the document."""
+        plain = page_digests(pdf(paper(b"one", b"two")))
+        tree = paper(b"one", b"two")
+        others = {
+            "font": paper(b"one", b"two", more={5: stream(b"other letters")}),
+            "paper": {**tree, 2: tree[2].replace(b"200", b"210")},
+            "turn": {**tree, 2: tree[2].replace(b"/Count", b"/Rotate 90 /Count")},
+            "layers": {**tree, 1: tree[1].replace(b"/Pages", b"/OCProperties << /D << /OFF [] >> >> /Pages")},
+        }
+        for what, objects in others.items():
+            with self.subTest(what):
+                got = page_digests(pdf(objects))
+                self.assertNotIn(None, got)
+                self.assertFalse(set(got) & set(plain))
+
+    def test_a_newer_version_of_an_object_counts(self):
+        """A PDF changed by adding to its end shows what was added."""
+        first = pdf(paper(b"one", b"two"))
+        at = len(first)
+        added = first + b"13 0 obj\n%s\nendobj\n" % stream(b"new")
+        begun = int(re.findall(rb"startxref\n(\d+)", first)[-1])
+        table = b"xref\n13 1\n%010d 00000 n \ntrailer\n<< /Size 14 /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n"
+        self.assertEqual(
+            page_digests(added + table % (at, begun, len(added))), page_digests(pdf(paper(b"one", b"new")))
+        )
+
+
+class PagesNotSureOf(unittest.TestCase):
+    """What has no digest, so that it is drawn."""
+
+    def test_a_page_with_something_the_file_does_not_settle_has_none(self):
+        """A font the machine must find, a note that is no link, a circle, and a page reached from a drawing; the page
+        beside it keeps its own."""
+        shown = {
+            "font": b"<< /Font << /G << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            "circle": b"<< /XObject 20 0 R >>",
+            "page": b"<< /Properties 12 0 R >>",
+        }
+        for what, resources in shown.items():
+            with self.subTest(what):
+                objects = paper(b"one", b"two", more={20: b"<< /X 21 0 R >>", 21: b"<< /Y 20 0 R >>"})
+                objects[10] = objects[10].replace(b"/Parent", b"/Resources %s /Parent" % resources)
+                got = page_digests(pdf(objects))
+                self.assertIsNone(got[0])
+                self.assertEqual(got[1], page_digests(pdf(paper(b"one", b"two")))[1])
+        form = page_digests(pdf(paper(b"one", notes=b"<< /Subtype /Widget /Rect [1 2 3 4] >>")))
+        self.assertEqual(form, (None,))
+
+    def test_a_file_that_is_not_plainly_told_has_none_at_all(self):
+        """Encrypted, no PDF, empty, or its pages in a circle."""
+        tree = paper(b"one")
+        for data in (
+            b"",
+            b"%PDF-1.4 stand-in",
+            pdf(tree, extra=b"/Encrypt << /V 1 >>"),
+            pdf({**tree, 2: tree[2].replace(b"[10 0 R]", b"[2 0 R]")}),
+        ):
+            self.assertEqual(page_digests(data), ())
+
+    def test_a_damaged_file_never_shows_a_page_it_does_not_hold(self):
+        """Whatever byte is changed, the answer is some digests or none, never an error; and a file cut short has no
+        page that the whole one lacks."""
+        rows = random.Random(1226)
+        for write in (pdf, packed):
+            whole = write(paper(b"one", b"two", notes=link(b"")))
+            for _ in range(600):
+                broken = bytearray(whole)
+                broken[rows.randrange(len(whole))] = rows.randrange(256)
+                self.assertIsInstance(page_digests(bytes(broken)), tuple)
+                cut = page_digests(whole[: rows.randrange(len(whole))])
+                self.assertLessEqual(set(cut) - {None}, set(page_digests(whole)))
+
+
+if __name__ == "__main__":
+    unittest.main()

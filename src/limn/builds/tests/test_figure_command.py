@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import build_history_store, document_store, figure, page_folder_store
+from limn.builds import build_history_store, document_store, figure, page_folder_store, page_publication_service
 from limn.builds.answer import BUILD_FAILURES, build_failure_log
 from limn.builds.service import BuildRequests
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
@@ -226,6 +226,18 @@ class Runs(CommandTree):
         self.assertIsInstance(forced, BuildOk)
         self.assertNotEqual(forced.build, first.build)
         self.assertEqual(document_store.state_snapshot(self.doc)["seq"], 2)
+
+    def test_a_forced_rebuild_draws_every_page_again(self):
+        """Whatever the last render drew, a forced one is given no image to take over; the next plain one is."""
+        self.first_build()
+        given: list[bool] = []
+        with mock.patch.object(
+            page_publication_service, "same_pages", lambda now, last, folders: given.append(last is not None) or []
+        ):
+            self.requests.build_all(self.doc, force=True)
+            self.stage(b"%PDF-1.4 another")
+            self.requests.build_all(self.doc)
+        self.assertEqual(given, [False, True])
 
     def test_a_command_that_is_no_longer_runnable_fails_figure_build_without_running(self):
         """The file lost its execute bit, or became a link out of the tree, after the instance started: checked again

@@ -27,6 +27,7 @@ from limn.builds import (
 from limn.builds.cold_recipe import cold_digest, resolve_styles
 from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.file_identity_queries import is_file_in, read_text, signature
+from limn.builds.good_byproducts_service import give_back, hold
 from limn.builds.latex_errors_queries import error_lines
 from limn.builds.latexmk_service import latexmk_args, latexmk_env, magic_mode, main_argument
 from limn.builds.manuscript_copy_service import ManuscriptCopyError, copied_signature, copy_manuscript
@@ -124,8 +125,9 @@ def compile_tex(
     The copy keeps the main file's LaTeX byproducts from the last build (limn.builds.warm), so latexmk runs only what
     changed. force (POST /api/rebuild?force=1) clears them first and never skips; so does a change of what latexmk does
     not track (warm.cold_digest: rc files, toolchain, side tools' styles) before latexmk runs. Every outcome but BuildOk
-    and BuildUnchanged, and a build that raises, clears them afterwards, so the next build is cold (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경
-    없는 재빌드).
+    and BuildUnchanged, and a build that raises, clears them afterwards. What the good build before it left is held for
+    the next build (limn.builds.good_byproducts_service); without it that one is cold (docs/handbook/build-sync.md
+    §따뜻한 LaTeX와 변경 없는 재빌드).
 
     A mistake can keep TeX busy for ever, and until its time is up nobody could build the corrected manuscript. So a
     latexmk that stands still for STILL_S makes way once the manuscript has been edited: the same build starts over with
@@ -152,17 +154,19 @@ def compile_tex(
             res = _compile(D, cfg, pull, force, attempted, patience_s)
         except BaseException:
             clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
+            D.good.take()
             raise
         finally:
             shutil.rmtree(D.dir / OUTPUTS_DIR, ignore_errors=True)
         match res:
             case _MadeWay():
                 clear_byproducts(D)
+                D.good.take()
                 patience_s *= 2
                 document_store.state_update(D, phase="copy")
                 continue
             case BuildOk() | BuildUnchanged():
-                pass
+                D.good.take()
             case BuildFailed():
                 read_outside(
                     build_reads(
@@ -396,7 +400,8 @@ def _compile(
         cur = document_store.cur_pages(D)
         stored = stored_recipe(cur)
         stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
-        attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
+        taken = copied_signature(D, cfg.state)  # before the copy: an edit during it is another input
+        attempted(taken)
         try:
             copy_manuscript(D.src, D.build, cfg.state, keep)
         except ManuscriptCopyError as e:
@@ -447,8 +452,17 @@ def _compile(
     # Only a copy that kept byproducts holds any: without them (the manuscript ships a file of a byproduct's name, a
     # main.bbl or main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's.
     # The same when the text prints a picture of the PDF's name: TeX would find the last build's PDF before it.
-    if not force and keep and (warm.goes_cold(stored, cold_now) or prints_its_own_name(D, stored_reads)):
-        clear_byproducts(D)
+    good = D.good.take()
+    if not force and keep:
+        if warm.goes_cold(stored, cold_now) or prints_its_own_name(D, stored_reads):
+            clear_byproducts(D)
+        elif good is None:
+            hold(D, keep, stored, taken)
+        elif good.taken != taken and not warm.goes_cold(
+            good.recipe, cold_digest(D, warm.stored_styles(good.recipe), magic)
+        ):
+            give_back(D, good.files, keep)
+            give_back(D, good.files, _kept(D))  # its chapters, which the main file's .aux names
 
     names = [D.main.stem + suffix for suffix in (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")]
     # What the outputs were before latexmk: the copy can hold the last build's (warm), so "written by this run" is a

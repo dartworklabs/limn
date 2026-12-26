@@ -276,30 +276,34 @@ class PollingPace(unittest.TestCase):
         """Skip without node."""
         node_or_skip(self)
 
-    def polls_in_a_minute(self, took, fails=0):
-        """How many polls go out in a minute of the five-second timer when each takes `took` ms and then `fails` are
-        counted as unanswered."""
+    def polls_in_a_minute(self, took, fails=0, live=False):
+        """How many polls go out in the minute after the timer was set when each takes `took` ms and then `fails` are
+        counted as unanswered; live: somebody is writing the manuscript."""
         script = [
             LINE,
             "const document={hidden:false}; let POLL_FAILS=0, polls=0, LIGHT_INFLIGHT=null, lastDraftInput=-Infinity,"
-            "lastEditPoll=-Infinity; const EDIT_POLL_MS=60000;",
+            "lastEditPoll=-Infinity, LIGHT_TIMER; const EDIT_POLL_MS=60000;",
             "async function pollLightOnce(){polls++; await new Promise(r=>setTimeout(r,%d)); POLL_FAILS=%d;}"
             % (took, fails),
-            *(js_const(name) for name in ("REST_SHARE", "restUntil")),
-            *(extract_js_fn(name) for name in ("restAfter", "pollLight", "pollInTurn")),
-            "(async()=>{for(let i=0;i<12;i++){await pass(5000); pollInTurn();} console.log(polls);})();",
+            *(js_const(name) for name in ("LIGHT_MS", "liveUntil", "REST_SHARE", "restUntil")),
+            *(extract_js_fn(name) for name in ("restAfter", "pollLight", "pollLightLater", "pollInTurn")),
+            "liveUntil=%s;" % ("Infinity" if live else "-Infinity"),
+            "(async()=>{pollLightLater(); await pass(60000); console.log(polls);})();",
         ]
         return json.loads(run_node("\n".join(script)))
 
     def test_a_poll_that_takes_long_is_followed_by_a_rest(self):
-        """On a good line a poll goes out at every turn. One that takes three seconds goes out at every other: it kept a
-        thin line busy more than half of the time."""
-        self.assertEqual(self.polls_in_a_minute(200), 12)
+        """On a good line a poll goes out five seconds after the answer to the last, or a second and a half where somebody
+        writes. One that takes three seconds is followed by seven of rest, whoever writes: it kept a thin line busy more
+        than a third of the time."""
+        self.assertEqual(self.polls_in_a_minute(200), 11)
+        self.assertEqual(self.polls_in_a_minute(200, live=True), 35)
         self.assertEqual(self.polls_in_a_minute(3000), 6)
+        self.assertEqual(self.polls_in_a_minute(3000, live=True), 6)
 
     def test_a_lost_connection_is_asked_about_at_the_usual_pace(self):
-        """A poll that ended unanswered after its eight seconds is followed by the next one at the timer's next turn."""
-        self.assertEqual(self.polls_in_a_minute(8000, fails=1), 6)
+        """A poll that ended unanswered after its eight seconds is followed by the next one after the usual five."""
+        self.assertEqual(self.polls_in_a_minute(8000, fails=1), 5)
 
 
 class ListReadAgain(SearchBase):

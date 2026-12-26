@@ -5,15 +5,18 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Set as AbstractSet
+from collections.abc import Callable, Iterable, Sequence, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from itertools import repeat
 from pathlib import Path
 
 from limn.builds import png_parse
+from limn.builds.file_identity_queries import tool_token
+from limn.builds.pdf_page_parse import page_digests
 from limn.builds.values import PagesDrawn
 from limn.platform.pdf import page_report, paper_areas, special_pages
-from limn.platform.tool_route import run_tool
+from limn.platform.tool_route import route_of, run_tool
+from limn.runtime.documents import DrawnPages
 
 RENDER_WORKERS_MAX = 8  # pdftoppm processes one render runs at once, at most
 RENDER_TIMEOUT_S = 600  # one render's whole budget; each page gets what is left of it
@@ -23,6 +26,7 @@ RENDER_TIMEOUT_S = 600  # one render's whole budget; each page gets what is left
 RUN_FROM = 100
 RUN_PAGES = 4
 RUN_BYTES = 32 << 20  # what the images of one run may take in memory; a larger page is drawn on its own
+LOOKED_AT_MAX = 128 << 20  # a larger PDF is not read for what its pages show: every page of it is drawn
 PART_DIR_RE = re.compile(r"\.pages-.*\.part")  # a page folder being drawn: no client may ask for it (valid_build_name)
 
 
@@ -127,19 +131,55 @@ def draw_run(pdf: Path, run: range, dpi: int, deadline: float, cropped: bool) ->
     return png_parse.split_ppms(r.stdout, len(run)) if r.returncode == 0 else None
 
 
-def page_runs(n: int, report: bytes, cropped: AbstractSet[int], dpi: int) -> list[range]:
-    """Pages 1..n as the runs one pdftoppm draws each, in order: a page a run up to RUN_FROM pages; past that up to
-    RUN_PAGES neighbours that are all cropped or all not and whose images take RUN_BYTES together at the most. A page
-    whose size the report does not tell is a run of its own."""
+def drawn_now(pdf: Path, folder: str, dpi: int) -> DrawnPages:
+    """What a render of pdf at dpi into the page folder named `folder` is about to draw, and with what: the pdftoppm of
+    this moment, or the route it is sent through. A PDF past LOOKED_AT_MAX shows nothing that is known."""
+    shows = page_digests(pdf.read_bytes()) if pdf.stat().st_size <= LOOKED_AT_MAX else ()
+    return DrawnPages(folder, (dpi, tool_token("pdftoppm"), route_of("pdftoppm")), shows)
+
+
+def same_pages(now: DrawnPages, last: DrawnPages | None, folders: Path) -> list[Path | None]:
+    """For each page of the render `now`, the image that shows the same, drawn alike by the render `last` into its page
+    folder in `folders`; None for a page to be drawn. A page counts wherever it stood then."""
+    if last is None or last.drawn_by != now.drawn_by:
+        return [None] * len(now.shows)
+    width = len(str(len(last.shows)))
+    images = {
+        shown: folders / last.folder / ("page-%0*d.png" % (width, page)) for page, shown in enumerate(last.shows, 1)
+    }
+    return [None if shown is None else images.get(shown) for shown in now.shows]
+
+
+def _took_over(image: Path | None, dest: Path) -> bool:
+    """Whether dest is now a second name of image, a page image that nobody writes to any more. Not when there is none,
+    and not where the disk gives no file a second name."""
+    if image is None:
+        return False
+    try:
+        os.link(image, dest)
+    except OSError:
+        return False
+    return True
+
+
+def page_runs(pages: Iterable[int], n: int, report: bytes, cropped: AbstractSet[int], dpi: int) -> list[range]:
+    """`pages` of a PDF of n, in rising order, as the runs one pdftoppm draws each: a page a run up to RUN_FROM pages in
+    the PDF; past that up to RUN_PAGES neighbours that are all cropped or all not and whose images take RUN_BYTES
+    together at the most. A page whose size the report does not tell is a run of its own."""
     if n <= RUN_FROM:
-        return [range(page, page + 1) for page in range(1, n + 1)]
+        return [range(page, page + 1) for page in pages]
     areas = paper_areas(report)
     runs: list[range] = []
     held = 0.0
-    for page in range(1, n + 1):
+    for page in pages:
         size = areas[page] * (dpi / 72) ** 2 * 3 if page in areas else float(RUN_BYTES)
         run = runs[-1] if runs else range(0)
-        if 0 < len(run) < RUN_PAGES and held + size <= RUN_BYTES and (page in cropped) == (run[0] in cropped):
+        if (
+            page == run.stop
+            and len(run) < RUN_PAGES
+            and held + size <= RUN_BYTES
+            and (page in cropped) == (run[0] in cropped)
+        ):
             runs[-1], held = range(run.start, page + 1), held + size
         else:
             runs.append(range(page, page + 1))
@@ -154,16 +194,18 @@ def draw_pages(
     workers: int,
     on_drawn: Callable[[PagesDrawn], None] | None = None,
     on_report: Callable[[bytes], None] | None = None,
+    same: Sequence[Path | None] = (),
 ) -> str | None:
     """Draw every page of pdf into folder as page-<n>.png, n zero-padded to the page count's digits as
     `pdftoppm -png` names them, with at most `workers` pdftoppm processes at once, page 1 first. None when every page
     is written; otherwise the first failure's detail - the pages not yet started are not drawn. A process draws one page
-    or, in a long PDF, a few neighbours (page_runs); where such a run fails its pages are drawn one at a time.
+    or, in a long PDF, a few neighbours (page_runs); where such a run fails its pages are drawn one at a time. same names
+    for each page an image that shows it already (same_pages): such a page is not drawn, its image gets a second name.
 
-    on_drawn, when given, hears the count: PagesDrawn(0, n) once pdfinfo has counted n pages, then one more for each
-    page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
-    a page count gets none, and a failed page stops them short of n. on_report, when given, gets the pdfinfo report the
-    pages were counted in (page_report)."""
+    on_drawn, when given, hears the count: once pdfinfo has counted n pages PagesDrawn of those that need no drawing,
+    then one more for each page written, in the order pages finish. The calls are serialized, so the counts it hears
+    only grow; a PDF without a page count gets none, and a failed page stops them short of n. on_report, when given,
+    gets the pdfinfo report the pages were counted in (page_report)."""
     deadline = time.monotonic() + RENDER_TIMEOUT_S
     counted = count_pages(pdf, max(0.001, deadline - time.monotonic()))
     if isinstance(counted, str):
@@ -175,9 +217,12 @@ def draw_pages(
     width = len(str(n))
     stop = threading.Event()
     counting = threading.Lock()
-    drawn = 0
+    names = {page: folder / ("page-%0*d.png" % (width, page)) for page in range(1, n + 1)}
+    known = same if len(same) == n else [None] * n
+    missing = [page for page, image in enumerate(known, 1) if not _took_over(image, names[page])]
+    drawn = n - len(missing)
     if on_drawn is not None:
-        on_drawn(PagesDrawn(0, n))
+        on_drawn(PagesDrawn(drawn, n))
 
     def one(page: int, image: memoryview | None) -> str | None:
         """Keep one page's image, drawing it when there is none, unless another page already failed, and count it once
@@ -185,7 +230,7 @@ def draw_pages(
         nonlocal drawn
         if stop.is_set():
             return None
-        dest = folder / ("page-%0*d.png" % (width, page))
+        dest = names[page]
         if image is None:
             why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
         else:
@@ -210,6 +255,6 @@ def draw_pages(
         return None
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(several, run) for run in page_runs(n, report, cropped, dpi)]
+        futures = [pool.submit(several, run) for run in page_runs(missing, n, report, cropped, dpi)]
         failures = [why for why in (f.result() for f in futures) if why is not None]
     return failures[0] if failures else None
