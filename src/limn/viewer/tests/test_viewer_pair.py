@@ -644,6 +644,15 @@ class PairPlace(PairDocsBase):
         settle(page)
         self.assertLessEqual(abs(page.evaluate(stands, fraction) - depth), 2)
 
+    def boxes_after(self, page, ms):
+        """The flashing boxes there are `ms` after now on the page's own clock and in the frame after that, so a page that
+        stands still for a while has the boxes and this wait stand still together."""
+        return page.evaluate(
+            "(ms) => new Promise(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame("
+            "() => done((%s)()))), ms))" % FLASH_BOXES,
+            ms,
+        )
+
     def test_flash_boxes_come_and_go(self):
         """flashBoxes draws one flashing box per piece on its page, placed by the piece's fractions (a piece on a page not
         drawn draws nothing), a second call takes the first call's boxes away, and none is left 1.5s later."""
@@ -654,8 +663,7 @@ class PairPlace(PairDocsBase):
             % (json.dumps(SOURCE_BOX), FLASH_BOXES)
         )
         self.assertEqual(boxes, [{"page": "p1", "flash": True, "place": ["10%", "29%", "80%", "3%"]}])
-        page.wait_for_timeout(1500)
-        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+        self.assertEqual(self.boxes_after(page, 1500), [])
 
     def test_flash_boxes_go_with_reduced_motion_too(self):
         """With reduced motion no animation runs to end, and the box still stands only as long as the flash would."""
@@ -667,8 +675,7 @@ class PairPlace(PairDocsBase):
             SOURCE_BOX,
         )
         self.assertEqual(shown, [0])
-        page.wait_for_timeout(1500)
-        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+        self.assertEqual(self.boxes_after(page, 1500), [])
 
     def test_arrival_boxes_are_not_a_selection(self):
         """The flash is no selection (Review Focus 3): with its box on the page - and the select mode on - the composer
