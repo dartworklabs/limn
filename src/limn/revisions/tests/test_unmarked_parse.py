@@ -143,6 +143,15 @@ class UnmarkedText(unittest.TestCase):
 
     def test_a_torn_source_costs_one_pass(self):
         """Openers that never close, a repository's to write in any number, are read once and not once for each."""
-        for piece in ("\\a{word", "\\begin{tabular}", "$", "\\a[", "\\a<", "\\begin{frame}{word", "{", "\\DIFaddbegin \\a{"):
+        for piece in (
+            "\\a{word",
+            "\\begin{tabular}",
+            "$",
+            "\\a[",
+            "\\a<",
+            "\\begin{frame}{word",
+            "{",
+            "\\DIFaddbegin \\a{",
+        ):
             with self.subTest(piece=piece), within_cpu(10):
                 unmarked_text(("\\DIFaddbegin " + piece * 60000 + " \\DIFaddend").encode(), [b"code"])
