@@ -8884,24 +8884,6 @@
                 }
             }
         ],
-        "./src/limn/revisions/execution.py": [
-            {
-                "code": "reportUnknownMemberType",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 20,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUnknownVariableType",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 58,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/limn/revisions/http.py": [
             {
                 "code": "reportExplicitAny",
