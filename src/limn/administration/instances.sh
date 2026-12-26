@@ -65,7 +65,7 @@
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
 # no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
-# is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
+# is an extended notation (LaTeX and Typst) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.
 #
@@ -198,12 +198,18 @@ die() {
     printf 'limn: %s\n' "$*" >&2
     exit 1
 }
+# misuse <what is wrong> — the command line itself is wrong, as opposed to something that could not be done: exit status 2, as for
+# every command that Python reads. limn update answers 1 for it, as its table of exit codes says (instances.md).
+misuse() {
+    printf 'limn: %s\n' "$*" >&2
+    exit 2
+}
 say() { printf '%s\n' "$*"; }
 warn() { printf 'limn: warning: %s\n' "$*" >&2; }
 
 # need_value <the arguments still to read> — dies when the option they start with is the last one, without its value. `shift 2`
 # would then remove nothing, and the loop that reads the options would never end.
-need_value() { (($# >= 2)) || die "$1 needs a value"; }
+need_value() { (($# >= 2)) || misuse "$1 needs a value"; }
 
 unit_of() { printf 'limn@%s.service' "$1"; }
 
@@ -240,7 +246,7 @@ valid_name() {
     [[ "$1" != serve ]]
 }
 need_name() {
-    [[ -n "${1:-}" ]] || die "a name is required"
+    [[ -n "${1:-}" ]] || misuse "a name is required"
     valid_name "$1" || die "name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '$1'"
 }
 # No leading zero (bash reads 02000 as 1024, the server as 2000) and at most five digits (a longer number wraps around in (( ))).
@@ -488,30 +494,32 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
 
 # ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
 # uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
-# when tailscale takes longer to answer. Fails when it does not answer.
+# when tailscale takes longer to answer. Fails, without a line, when it does not answer or limn cannot read the answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
     ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
+rows, seen = [], set()
 try:
     d = json.load(sys.stdin) or {}
+    web = d.get("Web") or {}
+    fun = d.get("AllowFunnel") or {}
+    funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
+    for hp, cfg in web.items():
+        port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
+        h = (cfg or {}).get("Handlers") or {}
+        root = h.get("/") or {}
+        proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
+        uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
+        seen.add(port)
+        rows.append((port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-"))
+    for port in (d.get("TCP") or {}):
+        if port not in seen:
+            rows.append((port, "-", 1 if port in funnel_ports else 0, "-"))
 except Exception:
-    sys.exit(0)
-web = d.get("Web") or {}
-fun = d.get("AllowFunnel") or {}
-funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
-seen = set()
-for hp, cfg in web.items():
-    port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
-    h = (cfg or {}).get("Handlers") or {}
-    root = h.get("/") or {}
-    proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
-    uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
-    seen.add(port)
-    print(port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-")
-for port in (d.get("TCP") or {}):
-    if port not in seen:
-        print(port, "-", 1 if port in funnel_ports else 0, "-")
+    sys.exit(1)
+for row in rows:
+    print(*row)
 '
 }
 ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]
@@ -525,11 +533,12 @@ serve_state() {
         printf 'unknown, tailscale does not answer'
     fi
 }
-# ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
-# nothing, also when tailscale takes longer than <seconds> to answer.
-ts_other_account_to() {
-    ts_map "${2:-}" | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
-}
+# other_account_to <local port> — the uid of another account for which an entry of the ts_map on stdin leads to that local
+# port, whatever its tailnet port, or nothing.
+other_account_to() { awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'; }
+# ts_other_account_to <local port> [<seconds>] — other_account_to of what tailscale serves now, nothing also when it takes longer
+# than <seconds> to answer.
+ts_other_account_to() { ts_map "${2:-}" | other_account_to "$1"; }
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
     if command -v ss > /dev/null 2>&1; then
@@ -1110,9 +1119,12 @@ sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /de
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
 # Taking an entry down gets TS_CHANGE_S seconds; opening one gets as long as it takes, since tailscale may wait for a person.
+# An entry that is still there after tailscale ended without an error counts as a failure: tailscale asks before it takes down
+# one with more than one path, as limn-tailnet makes it, and does nothing without a yes. So does one that tailscale does not
+# say is gone. An entry that leads elsewhere by then is somebody else's, and this one is gone.
 TS_CHANGE_S=30
 change_serve() {
-    local what=$1 ts=$2 lp=$3 why also rc=0
+    local what=$1 ts=$2 lp=$3 why left also rc=0
     if [[ "$what" == on ]]; then
         # Its stdout is left out: limn reports the entry itself. But with certificates off, tailscale says there how to turn
         # them on, and then waits until somebody has, or ends as if it had published the address. The question has no time limit:
@@ -1125,8 +1137,16 @@ change_serve() {
         why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 >&3 3>&-) || rc=$?
         exec 3>&-
     else
-        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+        # Nobody sees its question, so nothing on stdin answers it: it would wait there until its time is up.
+        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null < /dev/null) || rc=$?
         [[ $rc -eq 0 || -n "$why" ]] || why="tailscale did not take tailnet :$ts down, and gave no reason (status $rc)"
+        if [[ $rc -eq 0 ]]; then
+            case "$(serve_state "$ts")" in
+                "http://127.0.0.1:$lp") rc=1 left="tailscale left tailnet :$ts open" ;;
+                unknown*) rc=1 left="tailscale does not say whether tailnet :$ts is down, so it may still be open" ;;
+            esac
+            [[ $rc -eq 0 ]] || why="$why${why:+$'\n'}$left — to take it down: tailscale serve --yes --https=$ts off"
+        fi
     fi
     if [[ $rc -eq 0 ]]; then
         [[ -z "$why" ]] || printf '%s\n' "$why" >&2 # what tailscale warns about while it does the change
@@ -1145,7 +1165,7 @@ change_serve() {
 
 # cmd_tailnet_setup — prints how an administrator installs limn-tailnet. It changes nothing and needs no root.
 cmd_tailnet_setup() {
-    [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
+    [[ $# -eq 0 ]] || misuse "usage: limn tailnet-setup"
     cat << SETUP
 # Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
 # account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
@@ -1165,11 +1185,17 @@ echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g roo
 SETUP
 }
 
-# serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
+# serve_on <name> <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else,
+# or when tailscale does not say whether it does.
 serve_on() {
-    local ts=$1 lp=$2 cur line note="" want="http://127.0.0.1:$2"
+    local ts=$2 lp=$3 map cur other line note="" want="http://127.0.0.1:$3"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
-    cur=$(ts_proxy_of "$ts")
+    # tailscale serve replaces what the port leads to, so limn asks for one only once it knows that nothing is there.
+    map=$(ts_map) || die "tailscale does not say what it serves (tailscale serve status), so tailnet :$ts, which may be somebody else's, is left as it is — once it answers, limn start opens it"
+    # Seen here first when tailscale did not answer refuse_taken_port.
+    other=$(other_account_to "$lp" <<< "$map")
+    [[ -z "$other" ]] || refuse_address_of "$other" "$1" "$lp"
+    cur=$(awk -v p="$ts" '$1 == p { print $2; exit }' <<< "$map")
     if [[ "$cur" == "$want" ]]; then
         note=" (already set)"
         # This is only a hint, so a tailscaled that does not answer must not hold up the start.
@@ -1212,8 +1238,11 @@ serve_off() {
         warn "tailnet :$ts is published for another account (uid $owner) — leaving it alone"
     elif [[ "$owner" == - ]] && loopback_taken "$lp"; then
         warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
+    elif change_serve off "$ts" "$lp"; then
+        say "tailscale serve :$ts unset"
     else
-        change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
+        warn "failed to unserve(:$ts)"
+        # It may be gone nevertheless: tailscale took it down, and only its answer came too late.
         [[ "$(serve_state "$ts")" != none ]] || say "tailscale serve :$ts unset"
     fi
 }
@@ -1357,7 +1386,7 @@ main() {
         run) cmd_run "$@" ;;
         -h | --help | help | "") usage ;;
         *)
-            usage >&2
+            printf 'limn: unknown command: %s (limn --help lists the commands)\n' "$c" >&2
             exit 2
             ;;
     esac

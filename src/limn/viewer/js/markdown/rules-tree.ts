@@ -108,5 +108,21 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. Only the codes of letters and of the printed characters markdown-it writes so (a
+// space, quotes, brackets, '\', '^', '|') are read: any other ('%23', '%25' or '%0A' in a file's name, a character that
+// hides or reorders text) stays, and an address with a scheme or a host is shown as it is asked.
+function shownAddress(raw: string) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  return raw
+    .replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+      try {
+        return decodeURIComponent(codes).replace(/[\p{C}\p{Z}]/gu, encodeURIComponent);
+      } catch (error) {
+        return codes;
+      }
+    })
+    .replace(/%(?:2[02]|3[CE]|5[B-E]|60|7[B-D])/gi, decodeURIComponent);
+}
 
-export { linkAction, assetUrl, imageSource };
+export { linkAction, assetUrl, imageSource, shownAddress };

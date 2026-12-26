@@ -19,7 +19,7 @@ from limn.pins.context import Event, Json, PinContext, load_pin, typed_actor
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin, TrashedPin, parse_pin
 from limn.pins.pages import page_fields_kept
 from limn.pins.retention import unexpired, without_live_shadows
-from limn.pins.store import pin_index
+from limn.pins.store import log_expired, pin_index
 from limn.pins.trash.rules import (
     AlreadyLive,
     NotInTrash,
@@ -31,18 +31,26 @@ from limn.pins.trash.rules import (
 )
 from limn.security.access import PostAuthority, require_authority
 
-# a long-running server also drops expired Trash entries during normal reads, at most this often
-TRASH_CHECK_EVERY_S = 3600
 
-
-def _live_trash(ctx: PinContext, entries: Sequence[TrashedPin], now: float | None = None) -> list[TrashedPin]:
-    """The entries unexpired at now, or - when now is None - at the clock read now."""
-    return unexpired(entries, ctx.trash_days, ctx.epoch() if now is None else now)
+def _live_trash(ctx: PinContext, entries: Sequence[TrashedPin]) -> list[TrashedPin]:
+    """The entries unexpired by the clock now."""
+    return unexpired(entries, ctx.trash_days, ctx.epoch())
 
 
 def _without(entries: Sequence[TrashedPin], pid: int) -> list[TrashedPin]:
     """The Trash entries that are not a copy of pin pid, in their order."""
     return [entry for entry in entries if entry.pin.core.id != pid]
+
+
+def _rewrite_trash(
+    ctx: PinContext, entries: Sequence[TrashedPin], bad: list[int], pid: int, dropped: Sequence[TrashedPin] = ()
+) -> None:
+    """Replace the Trash, read as (entries, bad), with its entries without the copies of pin pid and those past their
+    days, then dropped; log how many went for their age (log_expired). Callers hold the lock."""
+    others = _without(entries, pid)
+    keep = _live_trash(ctx, others)
+    ctx.store.write_dropped([*keep, *dropped], bad)
+    log_expired(len(others) - len(keep), ctx.trash_days)
 
 
 def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | PinNotFound | VerdictByAgent:
@@ -76,7 +84,7 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
         if not isinstance(result, TrashedPin):
             return
         old, bad = ctx.store.read_dropped()
-        ctx.store.write_dropped(_without(_live_trash(ctx, old), pid) + [result], bad)
+        _rewrite_trash(ctx, old, bad, pid, [result])
 
     with ctx.store.lock:
         out = ctx.store.transact(fn, before_write=write_trash)[1]
@@ -102,7 +110,7 @@ def restore_pin(
             if any(entry.pin.core.id == pid for entry in old):
                 ctx.store.write_dropped(_without(old, pid), bad)
             return result
-        ctx.store.write_dropped(_live_trash(ctx, _without(old, pid)), bad)
+        _rewrite_trash(ctx, old, bad, pid)
         return result
 
 
@@ -133,46 +141,6 @@ def _restore(
     return restored, True
 
 
-def purge_trash(ctx: PinContext, now: float | None = None) -> int:
-    """Prunes expired entries and copies of live pins. Returns the expired count (0 can also mean a failed write).
-    now defaults to the clock; a successful check restarts the hourly clock of maybe_purge_trash."""
-    checked_at = ctx.epoch() if now is None else now
-    with ctx.store.lock:
-        try:
-            pins, _ = ctx.store.read_pins()
-            entries, bad = ctx.store.read_dropped()
-            visible = without_live_shadows(entries, pins)
-            keep = _live_trash(ctx, visible, checked_at)
-            expired_count = len(visible) - len(keep)
-            shadow_count = len(entries) - len(visible)
-            if len(keep) != len(entries):
-                ctx.store.write_dropped(keep, bad)
-        except OSError as e:  # e.g. a read-only state dir: expiry and shadows stay hidden, startup continues
-            print("warning: could not purge the Trash: %s" % e, file=sys.stderr)
-            return 0
-        ctx.trash_checked[0] = checked_at
-    if expired_count:
-        print(
-            "trash: purged %d pin(s) deleted more than %d days ago" % (expired_count, ctx.trash_days),
-            file=sys.stderr,
-        )
-        sys.stderr.flush()
-    if shadow_count:
-        print("trash: reconciled %d live shadow(s)" % shadow_count, file=sys.stderr)
-        sys.stderr.flush()
-    return expired_count
-
-
-def maybe_purge_trash(ctx: PinContext) -> int:
-    """The lazy Trash cleanup on reads that already sync pins (GET /api/pins and /pins.md), never on the light poll.
-    A successful check waits TRASH_CHECK_EVERY_S before the next; a failed read or write retries on the next such
-    request. It rewrites the Trash only when entries expired or still-live pins have shadow copies."""
-    now = ctx.epoch()
-    if now - ctx.trash_checked[0] < TRASH_CHECK_EVERY_S:
-        return 0
-    return purge_trash(ctx, now)
-
-
 def purge_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | NotInTrash:
     """The owner's permanent delete from the Trash (POST /api/pins/{id}/purge; check_role refuses everyone else).
     Returns the purged entry, or NotInTrash (nothing written) if the pin is not in the Trash - an open or closed pin
@@ -186,7 +154,7 @@ def purge_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | N
         found = find_trashed(_live_trash(ctx, entries), pid)
         if isinstance(found, NotInTrash):
             return found
-        ctx.store.write_dropped(_live_trash(ctx, _without(entries, pid)), bad)
+        _rewrite_trash(ctx, entries, bad, pid)
         ctx.emit_events([{"type": "purged", "to": [], "pin": pid, "by": ctx.who(actor)}])
     ctx.audit("purged", ctx.who(actor), {"pin": pid})  # outside the lock: it flocks and fsyncs
     print("trash: pin #%d deleted permanently by %s" % (pid, actor.get("login")), file=sys.stderr)
@@ -252,11 +220,3 @@ class PinTrash:
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "clear", None)
         return clear_pins(ctx, actor)
-
-    def purge_trash(self, now: float | None = None) -> int:
-        """Prune expired Trash entries and live shadow copies."""
-        return purge_trash(self.context(), now)
-
-    def maybe_purge_trash(self) -> int:
-        """Prune at most hourly after a successful check."""
-        return maybe_purge_trash(self.context())

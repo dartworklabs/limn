@@ -4,8 +4,11 @@ The source is kr.tex, the translation en.tex. Commits c0, c1 and c2 are HEAD's h
 """
 
 import random
+import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
+from limn.pins.pairing import lag_rules
 from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
 from limn.pins.pairing.model import (
     Alignment,
@@ -389,6 +392,51 @@ def test_rows_are_in_the_sources_reading_order():
     ]
 
 
+def lines_run(call):
+    """How many lines of the pairing package run while call() does: a count of work that a busy machine does not change,
+    where a clock would (docs/handbook/verification.md §불안정한 테스트). Returns (count, call's result)."""
+    package = Path(lag_rules.__file__).parent
+    ours = {str(path) for path in package.glob("*.py")}
+    count = 0
+
+    def tracer(frame, event, _arg):
+        """Count the lines of a frame of the package, and leave every other frame untraced."""
+        nonlocal count
+        if frame.f_code.co_filename not in ours:
+            return None
+        count += event == "line"
+        return tracer
+
+    sys.settrace(tracer)
+    try:
+        result = call()
+    finally:
+        sys.settrace(None)
+    return count, result
+
+
+def test_the_work_of_the_list_grows_as_the_source_does():
+    """A source with every second paragraph rewritten since the translation, and one paragraph of the translation alone
+    after every tenth. A paragraph is looked up by its own lines and its place by its own bundle, never by going over
+    all the changed lines or all the bundles again: twice the paragraphs take about twice the work, not four times."""
+
+    def work(n):
+        """The lines run to list n paragraphs of the source, half of them changed."""
+        bundles: list[Bundle] = []
+        for k in range(n):
+            bundles.append(bundle("block", (k,), (len(bundles),)))
+            if k % 10 == 0:
+                bundles.append(bundle("block", (), (len(bundles),)))
+        lines = [line for k in range(0, n, 2) for line in (1 + 3 * k, 2 + 3 * k)]
+        alignment = align(paras(KR, n), paras(EN, len(bundles)), *bundles)
+        given = facts(blamed(*[C1] * len(bundles)), {C1: changed(*lines, removed=lines)})
+        count, rows = lines_run(lambda: lag_rows(alignment, given))
+        assert sum(row.why == "changed" for row in rows) == n // 2
+        return count
+
+    assert work(400) < 3 * work(200)
+
+
 def test_head_is_the_first_80_characters_of_the_first_source_block_and_absent_for_an_empty_source_side():
     long = "가" * 100
     source = (
@@ -458,6 +506,19 @@ def test_compose_puts_a_removal_where_lines_were_added_on_both_sides_of_them():
     assert at(compose(changed(removed=[3]), worktree(hunk(4, 2, 4, 1))).removed_after) == [3, 4]
     assert at(compose(changed(removed=[5]), worktree(hunk(4, 2, 4, 1))).removed_after) == [3, 4]
     assert at(compose(changed(removed=[6]), worktree(hunk(4, 2, 4, 1))).removed_after) == [5]
+
+
+def test_compose_keeps_running_text_removed_only_where_its_place_is_sure():
+    """A paragraph leaves the list for lines it lost (lost_lines), so a removal beside lines the working tree put in,
+    which may be the next block's, is left out; one the edits only moved is carried like the others."""
+    committed = Changed(frozenset(), frozenset(), frozenset(), removed_running=frozenset({(KR, LineNo(5))}))
+    for edit, want in (
+        (hunk(2, 2, 1, 0), [3]),
+        (hunk(8, 1, 8, 3), [5]),
+        (hunk(4, 2, 4, 1), []),
+        (hunk(5, 0, 6, 2), []),
+    ):
+        assert at(compose(committed, worktree(edit)).removed_running) == want, edit
 
 
 def _old_carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:

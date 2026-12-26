@@ -7,6 +7,7 @@ Math class refuses the bundle and holds the undrawn side of the same document (A
   stood - one that the worker cut at a source line end is put back together and drawn once, in the line it starts in,
   carrying the lines it covers; the formulas that are not drawn keep every character - one KaTeX refuses and one with a
   character that hides or reorders text (D2);
+- HeadingWithMath: a heading with a drawn formula is named by its source TeX, and found by a link;
 - Lines: the drawn document names every source line that has text, the display math is one block over its lines, and a
   formula over a line end covers both of them, so the drawing changed nothing a pin is saved by (D3);
 - Quote: a drag over a line with drawn math, a drag cutting into the middle of a drawn formula, a tap on a drawn display
@@ -17,6 +18,7 @@ Math class refuses the bundle and holds the undrawn side of the same document (A
 - Budget: three thousand formulas pass MARKDOWN_LIMITS.elements and the document falls back to the source-line view (D6);
 - Long: a formula whose TeX is at MARKDOWN_LIMITS.tex characters is drawn and one a character longer stays as its characters,
   line by line, while the formulas around it are drawn (ADR-0039);
+- SlowRenderer: a document saved and drawn again while the renderer loads has its math drawn once it is there;
 - Quiet: a document without math asks for neither the module nor the stylesheet (D1);
 - Compare: a render context that does not draw math draws none, whatever the document view did (D3);
 - DrawnFirefox, DrawnWebkit, QuoteFirefox: the same in the other two engines.
@@ -33,7 +35,7 @@ from limn.administration import serve_documents as startup_documents
 from limn.viewer import assemble
 
 from helpers import ps, req
-from helpers_browser import VIEWPORTS, BrowserBase, settle
+from helpers_browser import VIEWPORTS, BrowserBase, settle, until
 from helpers_figure import BUILD1, viewer_build
 
 DRAWN = "typeof MARKDOWN_VIEW!=='undefined'&&MARKDOWN_VIEW.shown===DOC&&!!document.querySelector('#md')&&!MARKDOWN_JOB"
@@ -217,6 +219,24 @@ class Drawn(MathBase):
         self.assertEqual(got["overflow"], "auto")
         self.assertEqual(got["mathml"], "none")
         self.assertTrue(got["fits"])
+
+
+class HeadingWithMath(MathBase):
+    """A heading that holds a formula, in the lists that name it."""
+
+    MD_TEXT = "# 노트\n\n[에너지로](#energy-emc2-law)\n\n" + "문단\n\n" * 60 + "## Energy $E=mc^2$ law\n\n본문\n"
+
+    def test_the_heading_is_named_by_its_source_tex_and_its_link_finds_it(self):
+        """The outline and the strip name the heading as its source writes it, the formula once and as TeX - not as the
+        glyphs, the MathML and the annotation KaTeX writes for one formula - and a link by GitHub's name for that heading
+        goes to it."""
+        page = self.open_md()
+        self.assertEqual(page.evaluate(BOXES)[0][0], "$E=mc^2$")
+        self.assertEqual(page.evaluate("OUTLINE_ENTRIES.map(e=>e.title)"), ["노트", "Energy $E=mc^2$ law"])
+        page.evaluate("document.querySelector('#md .md-anchor').click()")
+        page.wait_for_function(
+            "document.querySelector('#section-current').textContent==='Energy $E=mc^2$ law'", timeout=5000
+        )
 
 
 class Lines(MathBase):
@@ -455,6 +475,45 @@ class Quiet(MathBase):
         self.assertEqual(self.asked, [])
         self.assertEqual(page.evaluate("TEX_RENDERER.state"), "none")
         self.assertEqual(page.evaluate("document.querySelectorAll('#md .md-tex').length"), 0)
+
+
+class SlowRenderer(MathBase):
+    """The renderer still on its way when the document is drawn again (ADR-0036 D1)."""
+
+    ADDED_TEX = "$z_9$"
+    ADDED = "더한 줄의 %s 뒤." % ADDED_TEX
+
+    def setUp(self):
+        """The module's requests are held from the start (held; None: answered as they come)."""
+        super().setUp()
+        self.held = []
+
+    def route(self, route):
+        """Hold the KaTeX module while held is a list; everything else is answered."""
+        if "/vendor/katex/katex.mjs" in route.request.url and self.held is not None:
+            self.held.append(route)
+            return None
+        return super().route(route)
+
+    def test_a_document_saved_while_the_renderer_loads_has_its_math_drawn(self):
+        """The first draw waits for the module; the document is saved and drawn again before it comes. Once it is there
+        the newer text's formulas are drawn too, the added one with them, and the module was asked for once. Answered
+        before the load, the second draw kept every formula as its source characters until the next save."""
+        page = self.open(0)
+        until(page, lambda: page.wait_for_timeout(20) or self.held)
+        self.md.write_text(FIXTURE + "\n" + self.ADDED + "\n", encoding="utf-8")
+        page.evaluate("pollLightOnce()")
+        until(page, "MARKDOWN_VIEW.lines.includes(%s)" % json.dumps(self.ADDED))
+        settle(page)
+        held, self.held = self.held, None
+        for route in held:
+            self.forward(route)
+        page.wait_for_function(DRAWN, timeout=20000)
+        page.wait_for_function(SETTLED, timeout=20000)
+        settle(page)
+        self.assertIn(self.ADDED_TEX, [tex for tex, _, _ in page.evaluate(BOXES)])
+        self.assertEqual(page.evaluate(PLAIN + ".map(f=>f[1])"), [REFUSED_LINE, HIDDEN_LINE])
+        self.assertEqual(len(held), 1)
 
 
 class Narrow(MathBase):

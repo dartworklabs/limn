@@ -16,9 +16,30 @@ def passage():
     flow, selection, fold = helpers_js.module_texts(
         [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
     )
-    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+    constants = (
+        "PASSAGE_LIMIT",
+        "SEARCH_BREAK",
+        "SEARCH_CJK",
+        "SEARCH_EDGE_POINTS",
+        "SEARCH_GUTTER",
+        "SEARCH_NUMBER",
+        "SEARCH_PITCH",
+        "SLANT_MAX",
+    )
     source = [helpers_js.module_declaration(flow, name) for name in constants]
-    source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
+    source.extend(
+        helpers_js.module_declaration(selection, name)
+        for name in (
+            "LONE_LINE_MIN",
+            "PARAGRAPH_INDENT",
+            "PITCH_JOIN",
+            "PITCH_MAX",
+            "PRESS_REACH",
+            "PRESS_REACH_BETWEEN",
+            "passagePages",
+            "widestPitches",
+        )
+    )
     for module in (flow, selection, fold):
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
@@ -37,7 +58,8 @@ def passage():
     script = "\n".join(source)
 
     def select(expression):
-        return json.loads(run_node(script + "\nconsole.log(JSON.stringify(" + expression + "));"))
+        show = "\nPromise.resolve(" + expression + ").then(value => console.log(JSON.stringify(value)));"
+        return json.loads(run_node(script + show))
 
     return select
 
@@ -52,6 +74,49 @@ def test_drag_direction_determines_reading_order_but_not_the_rectangle(passage):
     assert forward["text"]["pieces"][0] == pytest.approx([0.2, 0.1, 0.4, 0.1])
     assert forward["text"]["pieces"][1] == pytest.approx([0.1, 0.22, 0.4, 0.1])
     assert forward["inside"]["pieces"][1] == pytest.approx([0.2, 0.22, 0.3, 0.1])
+
+
+def test_a_font_that_gives_no_height_is_selected_like_any_other(passage):
+    """LibreOffice may write an ascent and a descent of 0 for the fonts of a Word document. Their lines are read as a font
+    without heights is, not left out as lines of no height."""
+    flat, plain = passage("""[{ascent: 0, descent: 0}, {}].map(style => {
+      const items = [run('ABCDEFGHIJ', 10, 82), run('klmnopqrst', 10, 70)].map(item => ({...item, fontName: 'f'}));
+      return passageChoices({...page(...items), styles: {f: style}}, [.22, .14, .26, .14], true);
+    })""")
+    assert flat == plain
+    assert (flat["text"]["quote"], flat["inside"]["quote"]) == ("CDEFGHIJ klmnopqr", "CDEFGH mnopqr")
+
+
+def test_letters_slanted_for_want_of_an_italic_are_selected_as_upright_ones(passage):
+    """Word and LibreOffice slant an upright font that has no italic, as no Hangul font has. Such a line, or a word of it
+    in an upright line, is selected where the upright letters would stand; text skewed further is a drawing."""
+    upright, slanted, word, skewed = passage("""[[0, 0], [3.5, 3.5], [0, 3.5], [6, 6]].map(([one, other]) => {
+      const slant = (item, by) => ({...item, transform: [10, 0, by, 10, item.transform[4], item.transform[5]]});
+      const p = page(slant(run('ABCDE', 10, 82, false), one), slant(run('FGHIJ', 35, 82), other),
+                     slant(run('klmnopqrst', 10, 70), other));
+      return passageChoices(p, [.22, .14, .26, .14], true);
+    })""")
+    assert upright["text"]["quote"] == "CDEFGHIJ klmnopqr"
+    assert slanted == word == upright
+    assert skewed == {"text": None, "inside": None}
+    paragraphs = passage("""(() => {
+      const last = {...run('NOPQRS', 25, 58), transform: [10, 0, 3.5, 10, 25, 58]};
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), last);
+      return passageChoices(p, [.12, .14, .26, .24], true).text?.quote ?? null;
+    })()""")
+    assert paragraphs == "ABCDEFGHIJ klm NOP"
+
+
+def test_double_spaced_lines_are_one_text_on_a_page_set_that_way(passage):
+    """Word's double spacing of a Hangul font puts lines 2.6 em and more apart. A drag follows the text there, and a
+    single gap as wide on a page set closer still ends it."""
+    quotes = passage("""[[90, 64, 38, 12], [90, 78, 66, 40]].map(([one, two, three, four]) => {
+      const p = page(run('ABCDEFGHIJ', 10, one), run('KLMNOPQRST', 10, two), run('uvwxyzabcd', 10, three),
+                     run('efghijklmn', 10, four));
+      const top = (100 - three) / 100 - .03;
+      return passageChoices(p, [.12, top, .2, (three - four) / 100], true).text?.quote ?? null;
+    })""")
+    assert quotes == ["uvwxyzabcd efghi", None]
 
 
 def test_fragmented_runs_keep_case_ligatures_and_explicit_spaces(passage):
@@ -248,6 +313,66 @@ def test_paragraphs_of_a_numbered_manuscript_join_without_their_numbers(passage)
     assert result == ["ABCDEFGHIJ kl MNOPQRST", "kl MNOPQRST", None]
 
 
+def test_the_column_under_a_point_is_as_wide_as_its_widest_line(passage):
+    """On a page set in two columns a point names its column's edges, wherever down the page it is and however short the
+    line under it, and the page number between the columns belongs to neither; a title across both names none, nor does a
+    page set in one column."""
+    result = passage("""(() => {
+      const rows = [70, 60, 50, 40, 30];
+      const title = run('A TITLE ACROSS BOTH', 5, 90);
+      const two = page(title, ...rows.map(y => run(y === 50 ? 'AB' : 'ABCDEFGH', 5, y)),
+                       ...rows.map(y => run(y === 40 ? 'uvwxyzab' : 'uvw', 55, y)));
+      const one = page(title, ...rows.map(y => run('ABCDEFGHIJKLMNOP', 5, y)));
+      const numbered = page(...rows.flatMap(y => [run('ABCDEFGH', 5, y), run('uvwxyzab', 55, y)]), run('7', 47.5, 5));
+      return [[.1, .5], [.3, .98], [.9, .5], [.1, .1]].map(([x, y]) => columnAt(two, x, y))
+        .concat([columnAt(one, .1, .5), columnAt(numbered, .1, .5), columnAt(numbered, .9, .5)]);
+    })()""")
+    assert result[0] == result[1] == result[5] == pytest.approx([0.05, 0.45])
+    assert result[2] == result[6] == pytest.approx([0.55, 0.95])
+    assert result[3:5] == [None, None]
+
+
+def test_a_press_on_any_line_of_a_paragraph_is_a_drag_over_all_of_it(passage):
+    """The stroke runs from the paragraph's first letter to its last, the last line shorter than the first or not, and
+    stops at the next paragraph; a press in the white space over the paragraph or beside its short last line means it."""
+    quotes = passage("""(() => {
+      const p = page(run('ABCDEFGHIJKLMNOP', 5, 88), run('abcdefghijklmnop', 5, 76), run('qrs', 5, 64),
+                     run('ABCDEFGHIJKLMNOP', 5, 40), run('tuvwxyzabcdefghi', 5, 28));
+      return [[.2, .08], [.7, .2], [.07, .32], [.6, .34], [.3, .45], [.3, .68], [.3, .95]].map(([x, y]) => {
+        const stroke = paragraphStroke(p, x, y);
+        return stroke && passageText(p, stroke.frac, stroke.downhill).quote;
+      });
+    })()""")
+    first, second = "ABCDEFGHIJKLMNOP abcdefghijklmnop qrs", "ABCDEFGHIJKLMNOP tuvwxyzabcdefghi"
+    assert quotes == [first, first, first, first, second, second, None]
+
+
+def test_a_press_on_text_set_flush_left_takes_the_lines_its_words_wrapped_over(passage):
+    """A line ends short of the widest one where the next word did not fit there. A line with room for the next line's
+    first word was ended on purpose: it is a list's or a paragraph's end."""
+    quotes = passage("""(() => {
+      const wrapped = page(run('AB CDE FGHI', 5, 88), run('klmnop qr stuvw', 5, 76), run('xyz', 5, 64),
+                           run('Another one', 5, 52));
+      const list = page(run('AB CDE FG', 5, 88), run('klmnop qr stuvwxyz', 5, 76), run('xy', 5, 64));
+      return [[wrapped, .08], [wrapped, .32], [wrapped, .44], [list, .08]].map(([p, y]) => {
+        const stroke = paragraphStroke(p, .1, y);
+        return stroke && passageText(p, stroke.frac, stroke.downhill).quote;
+      });
+    })()""")
+    first = "AB CDE FGHI klmnop qr stuvw xyz"
+    assert quotes == [first, first, "Another one", "AB CDE FG"]
+
+
+def test_a_press_on_a_cell_or_a_short_label_is_no_paragraph(passage):
+    """A cell with others beside it and a line of a few letters keep the small box around the point, which the table's
+    or the figure's own source answers; a heading alone in its row is a paragraph."""
+    strokes = passage("""(() => {
+      const p = page(run('Room A', 5, 80, false), run('21.4 C', 60, 80), run('0.5', 40, 60), run('A heading here', 5, 30));
+      return [[.1, .18], [.7, .18], [.42, .38], [.2, .68]].map(([x, y]) => !!paragraphStroke(p, x, y));
+    })()""")
+    assert strokes == [False, False, False, True]
+
+
 def test_two_columns_of_indented_paragraphs_never_mix(passage):
     """Each column's paragraphs join without a word of the other, whichever column the PDF wrote first, and a drag from
     one column down into the other joins nothing."""
@@ -305,3 +430,48 @@ def test_the_next_column_s_numbers_do_not_cut_a_numbered_column(passage):
       return passageChoices(p, [.12, .14, .25, .12], true).text?.quote ?? null;
     })()""")
     assert result == "ABCDEFGH IJKLMN"
+
+
+def test_numbers_in_the_right_margin_stay_out_of_a_drag(passage):
+    """Some manuscripts have their numbers to the right of the text, where a wide one stands less than a font size from a
+    full line. A drag over the lines quotes the text alone, on into the next indented paragraph, and one down the numbers
+    quotes the numbers."""
+    result = passage("""(() => {
+      const number = (n, y) => ({...run(String(n), 90 - 3 * String(n).length, y), transform: [6, 0, 0, 6, 0, y].with(4, 90 - 3 * String(n).length),
+                                 width: 3 * String(n).length});
+      const p = page(run('ABCDEFGHIJK', 20, 82, false), number(118, 82), run('kl', 20, 70, false), number(119, 70),
+                     run('MNOPQRST', 35, 58, false), number(120, 58));
+      const quote = (...frac) => passageChoices(p, frac, true).text?.quote ?? null;
+      return [quote(.22, .14, .5, .24), quote(.22, .14, .05, .12), quote(.82, .16, .06, .12)];
+    })()""")
+    assert result == ["ABCDEFGHIJK kl MNOPQRST", "ABCDEFGHIJK kl", "118 119"]
+
+
+def test_the_letters_of_a_large_figure_leave_the_text_beside_it_selectable(passage):
+    """A plot of thousands of labels stands on many a page with ordinary text. A drag over that text follows it, and one
+    from the text into the labels follows none of them."""
+    result = passage("""(() => {
+      const labels = Array.from({length: 3000}, (_, i) => run('7', 10 + (i % 50) * 1.6, 50 - Math.floor(i / 50) * .8));
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('klmnopqrst', 10, 70), ...labels);
+      return [p.lines.length, ...[[.22, .14, .26, .14], [.22, .14, .26, .6]]
+        .map(frac => passageChoices(p, frac, true).text?.quote ?? null)];
+    })()""")
+    assert result == [3002, "CDEFGHIJ klmnopqr", None]
+
+
+def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
+    """A page of 8192 text items or 65536 letters is read for a drag, and one item or letter more is refused before its
+    lines are built. The search reads every page, whatever its size."""
+    result = passage("""(() => {
+      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 8, 9 * Math.floor(i / 90)));
+      const holding = items => ({getPage: async () => ({
+        getTextContent: async () => ({items, styles: {}}),
+        getViewport: () => ({transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100}),
+      })});
+      const read = (items, bounded) => readTextPage(holding(items), 1, bounded)
+        .then(page => page.lines.length, error => error.name);
+      const long = count => [run('a'.repeat(count), 10, 82)];
+      return Promise.all([read(labels(8192), true), read(labels(8193), true), read(labels(8193), false),
+        read(long(65536), true), read(long(65537), true), read(long(65537), false)]);
+    })()""")
+    assert result == [8192, "RangeError", 8193, 1, "RangeError", 1]

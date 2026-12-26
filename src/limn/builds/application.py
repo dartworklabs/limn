@@ -26,6 +26,7 @@ from limn.builds.artifacts import (
 )
 from limn.builds.contracts import (
     DocumentBuildQueries,
+    EntryMarkComputation,
     MarkBoxes,
     MarkComputation,
     PinBuildQueries,
@@ -33,7 +34,7 @@ from limn.builds.contracts import (
 )
 from limn.builds.engine import Checkout
 from limn.builds.figure import LocalPublication
-from limn.builds.queries import BuildQueries, no_marks
+from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
@@ -84,6 +85,10 @@ class BuildCommands:
     def command_due(self, doc: Doc) -> bool:
         """Whether doc is a figure document whose build command is due (BuildRequests.command_due)."""
         return self._requests.command_due(doc)
+
+    def worth_building(self, doc: Doc) -> bool:
+        """Whether a build of doc that nobody asked for may find anything new (BuildRequests.worth_building)."""
+        return self._requests.worth_building(doc)
 
     def initialize(self, doc: Doc, no_build: bool, wait: bool) -> BuildInitialization:
         """Restore and, when needed, build one document during startup. A failed build refuses the start only when
@@ -151,21 +156,24 @@ def assemble_builds(
     pages: PageFolderCache | Callable[[], PageFolderCache] | None = None,
     figure_shown: Callable[[], None] = lambda: None,
     marks: MarkComputation = no_marks,
+    entry_marks: EntryMarkComputation = no_entry_marks,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
+    rebuild_asked: Callable[[], None] = lambda: None,
 ) -> BuildSubsystem:
     """Assemble build reads, commands, routes, and startup without import-time adapters.
 
     marks is the forward SyncTeX pass itself, which the pin consumer owns and the composition root injects
     (limn.pins.location.resolve.range_boxes, the same binding POST /api/pick and GET /api/snippet use, so the three
-    paths cannot draw different boxes for the same lines). Without it no answer carries a mark. The cache the answers
-    are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
+    paths cannot draw different boxes for the same lines). Without it no answer carries a mark. entry_marks is the same
+    for an entry of a .bib, whose lines SyncTeX does not know (limn.pins.location.resolve.entry_marks). The cache the
+    answers are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
-    the queries keep one of their own."""
+    the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests)."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
     from limn.web.routes import PostDocRoute, RouteBundle
 
     commands = BuildCommands(
-        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry)
+        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry, rebuild_asked)
     )
     routes = RouteBundle(
         get=(lambda request: get(request.path, request.query, request.doc, header_text),),
@@ -190,6 +198,7 @@ def assemble_builds(
         lambda: owned_marks,
         marks,
         lambda: owned_pages() if callable(owned_pages) else owned_pages,
+        compute_entry_marks=entry_marks,
     )
     return BuildSubsystem(
         queries.documents(),

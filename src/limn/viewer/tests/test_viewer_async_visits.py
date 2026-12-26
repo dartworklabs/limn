@@ -163,6 +163,8 @@ class VisitLocalContinuations(unittest.TestCase):
                 function cancelSelection(){clears++;COMPOSE.current=null;}
                 function syncDraft(){drafts++;}
                 function savedDraftSnapshot(){return null;} function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+                function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+                function removeDraft(){} function isRestoredDraft(){return false;}
                 function restoreSelection(){restores++;}
                 function dropPin(){drops++;}
                 function focusRun(){return {away:()=>false,stop(){}};}   // a retry's own focus watch (platform/notices.ts)
@@ -269,8 +271,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 let finish,removed=0,cleared=0,said=0,loads=0;
                 function api(){return new Promise(resolve=>{finish=resolve;});}
                 function cancelSelection(){cleared++;COMPOSE.current=null;}
+                const META=null;
                 function syncDraft(){} function savedDraftSnapshot(){return null;}
                 function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+                function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+                function removeDraft(){} function isRestoredDraft(){return false;}
                 function undoNote(){said++;return null;}function settleChip(){}function translateTemplate(s){return s;}function translate(s){return s;}
                 function loadPins(){loads++;return Promise.resolve();}
                 function undoAppend(){} function mentionHints(){return [];}
@@ -296,6 +301,8 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("captureVisit"),
                 extract_js_fn("currentVisit"),
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map(),API_WAIT={SAVE:10000};",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -321,6 +328,8 @@ class VisitLocalContinuations(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map(),API_WAIT={SAVE:10000};",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -357,8 +366,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -393,8 +405,15 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
+                extract_js_fn("cardBaseline"),
+                extract_js_fn("takeStored"),
+                extract_js_fn("editDirty"),
+                extract_js_fn("isQuestion"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -427,8 +446,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -517,10 +539,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 self.assertEqual(json.loads(run_node(js)), [f"핀 #1 위치를 쪽 {expected_page} 영역 로 바꿨습니다"])
 
     def test_repick_reply_updates_the_same_editor_after_document_switch(self):
-        """A dirty editor kept across documents receives the relocation revision without reviving its banner."""
+        """A dirty editor kept across documents receives the relocation revision without reviving its banner, and after a
+        refusal the pin as it is stored (takeStored)."""
         for status, pin, expected_lo, expected_snips in (
             (200, {"id": 1, "rev": 2, "lo": 2, "hi": 3, "file": "a.tex"}, 2, 1),
-            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 1, 0),
+            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 4, 1),
         ):
             with self.subTest(status=status):
                 js = "\n".join(
@@ -541,6 +564,7 @@ class VisitLocalContinuations(unittest.TestCase):
                         function translateTemplate(s){return s;}function quietNote(){said++;}function bannerNote(){said++;}
                         function cancelRepick(){cancels++;REPICK=null;}
                         function editSnip(){snips++;}function loadPins(){loads++;return Promise.resolve();}
+                        function takeStored(card,pin){card.base_rev=pin.rev;card.lo=pin.lo;card.hi=pin.hi;}
                         function api(){return new Promise(resolve=>{finish=resolve;});}
                         (async()=>{
                           const pending=applyRepick();DOC='b';SWITCHSEQ++;cancelRepick();
@@ -574,9 +598,12 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("shownBuild"),
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
                 let DOC='a',SWITCHSEQ=1; const COMPOSE={current:{doc:'a',file:'a.tex',lo:1,hi:1,snippet:'old'}}; const EDITOR={current:null,saving:false};
                 let fire,finish,renders=0;
                 function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}
@@ -592,6 +619,47 @@ class VisitLocalContinuations(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), {"old": "old", "current": "new", "renders": 0})
 
+    def test_a_question_is_out_only_for_the_visit_that_will_take_its_answer(self):
+        """While a range's question is out its redraws leave the range alone (awaitsAnswer). After leaving the document and
+        coming back the answer will be dropped, so the range counts as not asked; and that dropped answer does not take
+        the mark off the question the new visit has sent since."""
+        js = "\n".join(
+            [
+                extract_js_fn("captureVisit"),
+                extract_js_fn("currentVisit"),
+                extract_js_fn("shownBuild"),
+                extract_js_fn("rangeRole"),
+                extract_js_fn("stillOwns"),
+                extract_js_fn("sameVersion"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
+                extract_js_fn("refetchSnip"),
+                """
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
+                let DOC='a',SWITCHSEQ=1; const EDITOR={current:null,saving:false};
+                const COMPOSE={current:{doc:'a',file:'a.tex',lo:1,hi:1,snippet:'old'}};
+                const answers=[]; let fire;
+                function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}function takeRangeBoxes(){}
+                function withDocQuery(path){return path;}function api(){return new Promise(resolve=>{answers.push(resolve);});}
+                (async()=>{
+                  const pick=COMPOSE.current, due=()=>awaitsAnswer(pick,'b1'), answer={data:{lo:1,hi:1,snippet:'new'}};
+                  const seen={before:due()};
+                  refetchSnip(pick,()=>{});const first=fire();seen.out=due();
+                  SWITCHSEQ+=2;seen.back=due();
+                  refetchSnip(pick,()=>{});const second=fire();seen.again=due();
+                  answers[0](answer);await first;seen.dropped=due();
+                  answers[1](answer);await second;seen.answered=due();
+                  console.log(JSON.stringify(seen));
+                })();
+                """,
+            ]
+        )
+        self.assertEqual(
+            json.loads(run_node(js)),
+            {"before": False, "out": True, "back": False, "again": True, "dropped": True, "answered": False},
+        )
+
     def test_nudged_snippet_updates_a_surviving_editor_after_document_switch(self):
         """A dirty edit card keeps its range snippet when the user switches documents during the read."""
         js = "\n".join(
@@ -602,9 +670,12 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
                 extract_js_fn("sameVersion"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
                 let DOC='a',SWITCHSEQ=1;
                 const COMPOSE={current:null};
                 const card={doc:'a',file:'a.tex',lo:2,hi:3,snippet:'old'};

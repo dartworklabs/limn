@@ -4,13 +4,14 @@ import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
-import { $, eventElement, findAll } from '../platform/dom.ts';
+import { $, SCROLL_KEYS, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
-import { isMarkdownDoc, docInfo } from '../documents/state.ts';
-import { topAnchor } from '../layout/flow.ts';
+import { isMarkdownDoc, noPdfYet, docInfo } from '../documents/state.ts';
+import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
+import { viewportPoint } from './rules-geometry.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
-import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
+import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
 // Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
 type OutlineEntry = {
@@ -75,6 +76,17 @@ function outlineForget() {
 // Whether OUTLINE_ENTRIES were read for the build on screen.
 function outlineOnScreen() {
   return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
 }
 // The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
 // after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
@@ -422,12 +434,19 @@ function outlineFollowLater() {
 function outlineCatchUp() {
   if (OUTLINE_FOLLOW_DUE) outlineFollow();
 }
-// Where a PDF outline destination sits on its page, as a fraction from the top (0 = top). An XYZ destination carries
-// the top edge in PDF points from the bottom; anything else (Fit, no top) counts as the top of the page.
-function destinationFraction(destination: PdfDestination, pageHeight: number) {
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination: PdfDestination) {
   const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  if (typeof top !== 'number' || !(pageHeight > 0)) return 0;
-  return Math.min(1, Math.max(0, 1 - top / pageHeight));
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination: PdfDestination, view: PdfViewport | null) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
 }
 // The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
 // page's two columns are two spots, not one.
@@ -540,7 +559,9 @@ function outlineIndexAt(entries: OutlineEntry[], page: number, frac: number) {
   return -1;
 }
 // An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
-// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
+// that page (`reached`); on the way there the strip follows the reading line. A jump on its way is no leaving: a pick of
+// the page being read has reached it at once, and the glide of the pick just before it, not yet out of that page, still
+// carries the pages past it and back (Firefox turns a glide around slowly). A pick whose scroll ends anywhere else is
 // let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
 // takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
 // when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
@@ -621,15 +642,14 @@ function updateSectionStrip() {
     pageMarkdown().updateStrip();
     return;
   }
-  const pdfArea = $('#left'),
-    anchor = topAnchor(readingDepth(pdfArea)),
-    page = anchor ? anchor.page : 1,
-    frac = anchor ? anchor.frac : 0;
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
   const pin = OUTLINE_PINNED;
   if (pin && pin.page === page) {
     pin.reached = true;
     clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached) OUTLINE_PINNED = null;
+  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
   const selected =
     OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
   if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
@@ -649,6 +669,11 @@ function updateSectionStrip() {
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
   drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
 }
 // The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
 // its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
@@ -820,7 +845,7 @@ $('#left').addEventListener(
   'scroll',
   () => {
     if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+    updateSectionStripSoon();
   },
   { passive: true },
 );
@@ -829,7 +854,6 @@ $('#left').addEventListener(
 for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
   $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
 // A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 window.addEventListener('keydown', (event) => {
   const focused = document.activeElement;
   if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
@@ -868,16 +892,17 @@ export {
   OUTLINE_ACTIVE_PAGE,
   OUTLINE_ENTRIES,
   OUTLINE_SELECTED,
-  SCROLL_KEYS,
   applyPdfOutline,
   OUTLINE_MAX_ENTRIES,
   OUTLINE_MAX_DEPTH,
   destinationFraction,
+  destinationTop,
   destinationLeft,
   mergeOutlineLabels,
   markOutline,
   outlineForget,
   outlineOnScreen,
+  outlineUnread,
   pickOutline,
   renderOutline,
   setOutlineBuild,
@@ -886,4 +911,5 @@ export {
   setOutlineEntries,
   setOutlineSelected,
   updateSectionStrip,
+  updateSectionStripSoon,
 };

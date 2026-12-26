@@ -552,6 +552,26 @@ class LongOutline(OutlineBase):
                 got = page.evaluate(LISTS)["#outline-items"]
                 self.assertEqual((got["rows"], got["note"] is not None), (rows, cut > 0))
 
+    def test_an_entry_stands_where_its_page_shows_it(self):
+        """A bookmark names a height from the PDF's origin. Where a page shows only its CropBox, the origin is cut off and
+        the page is lower; on a page turned by a quarter the bookmark's left edge is its height on the screen."""
+        tree = [("A", 0, []), ("B", 0, []), ("C", 0, [])]  # 560, 520 and 480 pt high, 20 pt from the left
+        cases = (
+            (b"/MediaBox [0 0 420 595]", [(595 - y) / 595 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /CropBox [10 95 410 575]", [(575 - y) / 480 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 100 420 595]", [(595 - y) / 495 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /Rotate 90", [20 / 420] * 3),
+        )
+        for attributes, expected in cases:
+            with self.subTest(attributes):
+                self.rv.main.write_bytes(outline_pdf(2, tree, attributes))
+                helpers_figure.viewer_build(self.rv, helpers_figure.BUILD1)
+                page = self.on("rv")
+                page.wait_for_function("OUTLINE_ENTRIES.length===3", timeout=30000)
+                got = page.evaluate("OUTLINE_ENTRIES.map(entry => entry.frac)")
+                for at, want in zip(got, expected, strict=True):
+                    self.assertAlmostEqual(at, want, places=4, msg=got)
+
     def test_the_strip_and_the_filter_stay_fast_at_the_cap(self):
         """With CAP entries the section strip's lookup, a section change and a filter keystroke each read a few fields an
         entry, counted, so a busy machine does not change the answer as it did a stopwatch's. The bounds are about twice the
@@ -807,10 +827,13 @@ class OutlineFollow(OutlineBase):
 
     def test_a_scrollbar_press_or_a_touch_on_the_panel_holds_the_list_too(self):
         """A press (the scroll bar's, a row's) and a touch count as the wheel does: the list waits, then the row comes in."""
-        for event in ("pointerdown", "touchstart"):
+        touch = "new TouchEvent('touchstart', {changedTouches: [new Touch({identifier: 1, target: panel})]})"
+        for event in ("new PointerEvent('pointerdown')", touch):
             with self.subTest(event=event):
                 page = self.long()
-                page.evaluate("t => document.querySelector('#outline').dispatchEvent(new Event(t))", event)
+                page.evaluate(
+                    "() => {const panel = document.querySelector('#outline'); panel.dispatchEvent(%s);}" % event
+                )
                 self.read_to(page, 2)
                 nothing_follows(page)
                 self.assertEqual(page.evaluate(FOLLOW)["top"], 0)
@@ -1586,6 +1609,24 @@ class OutlineFilter(OutlineBase):
             page.keyboard.press(key)
         self.assertEqual(page.evaluate(KEYS_STATE)["focus"], "outline-search")
         self.assertEqual(page.evaluate("OUTLINE_PINNED.index"), 1)
+
+    def test_a_second_choice_outlives_the_first_ones_glide(self):
+        """An entry of page 2 is chosen, and at once one of page 1, which is still being read. The first glide carries the
+        pages onto page 2 before the second brings them back: the second choice stays the one marked, all the way and at
+        rest. Left by hand after that, page 1 lets go of it."""
+        page = self.figures()
+        on_the_way = page.evaluate(
+            """() => {pickOutline(2); pickOutline(1);
+              document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40;
+              updateSectionStrip();
+              return {moving: jumpOnItsWay(), page: readingSpot().page, pinned: OUTLINE_PINNED && OUTLINE_PINNED.index};}"""
+        )
+        self.assertEqual(on_the_way, {"moving": True, "page": 2, "pinned": 1})
+        page.evaluate("pickOutline(1)")  # the test's own scroll ended the glide, as a hand on the pages does
+        page.wait_for_function("!jumpOnItsWay() && readingSpot().page === 1")
+        self.assertEqual(page.evaluate("OUTLINE_PINNED && OUTLINE_PINNED.index"), 1)
+        page.evaluate("document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40")
+        page.wait_for_function("OUTLINE_PINNED === null && OUTLINE_ACTIVE_PAGE === 2", timeout=6000)
 
     def test_enter_in_an_empty_filter_chooses_nothing_and_the_arrow_still_goes_to_the_list(self):
         """With nothing typed (or only spaces) the filter lists every entry and Enter in the field does nothing - it used to go

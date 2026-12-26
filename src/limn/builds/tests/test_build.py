@@ -13,21 +13,28 @@ import ast
 import contextlib
 import json
 import os
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tracemalloc
+import unicodedata
 import unittest
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest import mock
+
+from hypothesis import example, given, strategies as st
 
 from limn.builds import (
     artifacts as build,
     artifacts as limn_build,
     assemble_builds,
     engine as build_engine,
+    figure as build_figure,
     figure_map as figmap,
     run as build_run,
 )
@@ -64,6 +71,7 @@ from limn.web.errors import HTTPError
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req
 from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
+from helpers_process import process_gone
 
 BUILD_PY = Path(build.__file__)
 RUN_PY = Path(build_run.__file__)
@@ -122,7 +130,9 @@ class PlainDoc:
     mcache_watched: float = float("-inf")
     mcache_measuring: threading.Lock = field(default_factory=threading.Lock)
     builds_from_source: bool = True
+    has_line_map: bool = False
     uses_typst: bool = False
+    numbers_paragraphs: bool = False
     watches_files: bool = False
     renders_in_browser: bool = False
     apart: ApartPaths = NO_APART
@@ -219,13 +229,47 @@ class LatexErrors(unittest.TestCase):
         """Each '! ' line is an error; the first following 'l.<n>' is its line."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            build_engine.latex_errors(log),
+            build_engine.latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence."}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(build_engine.latex_errors("! e\n" * 9)), 5)
+        self.assertEqual(len(build_engine.latex_errors(["! e"] * 9)), 5)
+
+    def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
+        """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
+        log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
+        self.assertEqual(build_engine.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(next(log), "not even asked for")
+
+    def test_the_line_number_belongs_to_the_error_right_before_it(self):
+        """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
+        for between, line in ((38, 5), (39, None)):
+            log = ["! e", *[""] * between, "l.5 x"]
+            self.assertEqual(build_engine.latex_errors(log), [{"line": line, "msg": "e"}])
+
+    def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
+        """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
+        get past after its time limit: only an error's lines are decoded and looked at."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "main.log"
+            log.write_text("printed\n" * 5000 + "! e\nl.5 x\n" + "printed\n" * 5000, encoding="utf-8")
+            self.assertEqual(list(build_engine.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
+
+    @given(
+        st.lists(st.sampled_from([["! e"], ["l.7 x"], [""] * 25, [" ! no"], ["x! no"], ["é"], ["z" * 1024 + "! no"]])),
+        st.integers(1, 9),
+        st.booleans(),
+    )
+    @example([["! e"], [""] * 25, ["! e"], [""] * 25, ["l.7 x"]], 9, True)
+    def test_no_error_of_a_log_is_passed_over(self, parts, block, ended):
+        """The errors found in a log's file are those of all its lines, wherever a block of the search ends."""
+        lines = [line for part in parts for line in part]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_engine, "LOG_BLOCK", block):
+            log = Path(tmp) / "main.log"
+            log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
+            self.assertEqual(build_engine.latex_errors(build_engine.error_lines(log)), build_engine.latex_errors(lines))
 
 
 class CompileTimeout(unittest.TestCase):
@@ -255,6 +299,220 @@ class CompileTimeout(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 15)
             self.assertEqual((rc, timed_out), (None, True))
             self.assertIn("시간 초과", out)
+
+
+def peak_mb(work) -> tuple[object, float]:
+    """What work() returns and the most memory, in MiB, this process's Python objects took while it ran."""
+    tracemalloc.start()
+    try:
+        return work(), tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+class RunawayOutput(unittest.TestCase):
+    """A manuscript stuck in a printing loop writes many MB a second until the build's time runs out, to latexmk's output
+    and to TeX's log alike. The server, which serves every document, must not hold all of it."""
+
+    def setUp(self):
+        """A folder for the commands."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+
+    def run_code(self, code: str, timeout: int) -> tuple[tuple[int | None, str, bool], float]:
+        """run_logged's answer for a Python program, and the memory it took."""
+        return peak_mb(lambda: build_engine.run_logged([sys.executable, "-c", code], self.folder, timeout))
+
+    def test_the_two_ends_of_a_long_output_are_kept(self):
+        """Of 64 MB the first lines (the first errors) and the last lines (latexmk's own words) are kept, a line between
+        them says that the middle is gone, and the exit status stands."""
+        code = (
+            "import sys\nprint('! first error')\nfor _ in range(1024): sys.stdout.write(('x' * 63 + '\\n') * 1024)\n"
+            "print('last words')\nsys.exit(12)\n"
+        )
+        (rc, out, timed_out), peak = self.run_code(code, 60)
+        self.assertEqual((rc, timed_out), (12, False))
+        self.assertTrue(out.startswith("! first error\nxxx"))
+        self.assertTrue(out.endswith("xxx\nlast words\n"))
+        self.assertIn("줄였습니다", out)
+        self.assertLess(peak, 64)
+
+    def test_an_endless_output_ends_with_the_time_limit(self):
+        """A command that never stops printing is stopped at the time limit, its first lines kept."""
+        code = "print('! first error', flush=True)\nwhile True: print('x' * 63)\n"
+        (rc, out, timed_out), peak = self.run_code(code, 2)
+        self.assertEqual((rc, timed_out), (None, True))
+        self.assertTrue(out.startswith("! first error\n"))
+        self.assertIn("시간 초과 2초", out.splitlines()[-1])
+        self.assertLess(peak, 64)
+
+    def test_output_up_to_the_limit_is_kept_whole(self):
+        """The output of an ordinary build, line ends of other systems read as line feeds, has nothing cut."""
+        code = "import sys\nsys.stdout.buffer.write(('가나다' * 9 + '\\r\\n').encode() * 20000)\n"
+        (rc, out, _), _ = self.run_code(code, 60)
+        self.assertEqual((rc, out), (0, ("가나다" * 9 + "\n") * 20000))
+
+    def test_no_character_of_an_output_kept_whole_is_broken(self):
+        """Where the first half of what is kept ends in the middle of a character, nothing is dropped, so it reads whole."""
+        for lead in range(3):
+            code = "import sys\nsys.stdout.buffer.write(b'x' * %d + '가'.encode() * 1500000)\n" % lead
+            (_, out, _), _ = self.run_code(code, 60)
+            self.assertTrue(out == "x" * lead + "가" * 1500000, lead)
+
+    def build_with_log(self, script: str) -> tuple[object, float]:
+        """compile_tex's outcome when latexmk fails after the shell script `script` has written main.log, and the memory
+        it took."""
+        main = self.folder / "ms" / "main.tex"
+        main.parent.mkdir()
+        main.write_text("x", encoding="utf-8")
+        fake = self.folder / "bin" / "latexmk"
+        fake.parent.mkdir()
+        fake.write_text("#!/bin/sh\n" + script + "\nexit 12\n", encoding="utf-8")
+        fake.chmod(0o755)
+        D = PlainDoc(src=main.parent, main=main, dir=self.folder / "state" / "docs" / "a")
+        cfg = build.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
+        path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            return peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+
+    def test_the_first_errors_of_a_runaway_log_are_reported(self):
+        """TeX's log of such a run is as long: the build reports the errors at its start without holding all of it."""
+        res, peak = self.build_with_log(
+            "printf '! Undefined control sequence.\\nl.4 \\\\x\\n' > main.log\n"
+            "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null"
+        )
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence."}])
+        self.assertLess(peak, 64)
+
+    def test_an_error_anywhere_in_a_long_log_is_reported(self):
+        """The first errors of a long log may stand far from both of its ends: a build that lost them would pass for one
+        without errors. Text inside a line is no error, however long the line is."""
+        log = self.folder / "log"
+        filler = ("x" * 78 + "\n") * 70000
+        inside = "".join("x" * n + "! not at the start of a line\n" for n in (1, 512, 1024, 4096, 65536))
+        log.write_text(filler + inside + "! Missing $ inserted.\n<inserted text>\nl.7 a_b\n" + filler, encoding="utf-8")
+        res, _ = self.build_with_log("cp '%s' main.log" % log)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.errors, [{"line": 7, "msg": "Missing $ inserted."}])
+
+
+class ToolsEndWithTheServer(unittest.TestCase):
+    """latexmk and a figure's build command lead their own process group, which neither Ctrl+C nor a closed terminal
+    reaches. Left behind, one stuck in an endless loop runs on without the time limit, which was the server's to keep."""
+
+    def setUp(self):
+        """A manuscript, and a latexmk that notes its pid and then takes a minute."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.pid = self.folder / "pid"
+        (self.folder / "ms").mkdir()
+        (self.folder / "ms" / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+        fake = self.folder / "bin" / "latexmk"
+        fake.parent.mkdir()
+        fake.write_text("#!/bin/sh\necho $$ > '%s'\nexec sleep 60\n" % self.pid, encoding="utf-8")
+        fake.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ.get("PATH", ""))
+
+    def tool_of(self, code: str, *args: str) -> tuple[subprocess.Popen[bytes], int]:
+        """A Python program running code, and the pid of the tool it started."""
+        self.pid.unlink(missing_ok=True)
+        log = (self.folder / "log").open("wb")
+        self.addCleanup(log.close)
+        program = subprocess.Popen(
+            [sys.executable, "-c", code, *args], stdin=subprocess.PIPE, stdout=log, stderr=log, env=self.env
+        )
+        self.addCleanup(program.wait, 10)
+        self.addCleanup(program.kill)
+        self.addCleanup(program.stdin.close)
+        deadline = time.monotonic() + 30
+        while not (self.pid.exists() and self.pid.read_text().endswith("\n")):
+            self.assertIsNone(program.poll(), (self.folder / "log").read_text())
+            self.assertLess(time.monotonic(), deadline, "the tool did not start")
+            time.sleep(0.02)
+        tool = int(self.pid.read_text())
+        self.addCleanup(lambda: process_gone(tool, 0.1) or os.kill(tool, signal.SIGKILL))
+        return program, tool
+
+    def startup_tools_end(self, before: str) -> None:
+        """Assert that the tool of a startup build ends with a server that ran `before` first, however the server is told
+        to stop - and that it stops as it always did: by the signal, or by Ctrl+C's error."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = str(free.getsockname()[1])
+        args = ["--manuscript", str(self.folder / "ms"), "--state-dir", str(self.folder / "state"), "--port", port]
+        for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(name.name):
+                server, tool = self.tool_of(before + "from limn.server import main; main()", *args)
+                server.send_signal(name)
+                self.assertEqual(server.wait(20), -name)
+                self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    def test_the_tool_of_a_startup_build_ends_with_the_server(self):
+        """The startup build runs in the main thread, which is the one that answers the signal."""
+        self.startup_tools_end("")
+
+    def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
+        """A build someone asked for runs in a thread that ends with the program, wherever it is."""
+        server, tool = self.tool_of(
+            "import sys, threading\nfrom pathlib import Path\nfrom limn.builds.engine import run_logged\n"
+            "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
+            "build.start(); sys.stdin.read()",
+            str(self.folder),
+        )
+        server.stdin.close()
+        self.assertEqual(server.wait(20), 0)
+        self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    # A Popen that returns a second after the tool started, as it does on a machine that is short of processors.
+    SLOW_START = (
+        "import subprocess, time\n"
+        "class Slow(subprocess.Popen):\n"
+        "    def __init__(self, cmd, **options):\n"
+        "        super().__init__(cmd, **options)\n"
+        "        time.sleep(1 if cmd[0] == 'latexmk' else 0)\n"
+        "subprocess.Popen = Slow\n"
+    )
+
+    def test_a_tool_that_is_just_starting_ends_with_the_server(self):
+        """The signal can come when the tool runs and the server has not yet heard from Popen that it does."""
+        self.startup_tools_end(self.SLOW_START)
+
+    def test_a_tool_that_is_just_starting_in_the_background_ends_with_the_server(self):
+        """So can the end of the program, which does not wait for the thread that starts the tool."""
+        server, tool = self.tool_of(
+            self.SLOW_START + "import sys, threading\nfrom pathlib import Path\n"
+            "from limn.builds.engine import run_logged\n"
+            "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
+            "build.start(); sys.stdin.read()",
+            str(self.folder),
+        )
+        server.stdin.close()
+        self.assertEqual(server.wait(20), 0)
+        self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    def test_no_tool_starts_once_the_server_ends(self):
+        """A build that gets to its tool while the program is on its way out does not leave one behind."""
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import atexit, sys, threading, time\nfrom pathlib import Path\nending = threading.Event()\n"
+                "atexit.register(lambda: (ending.set(), time.sleep(1)))\n"  # runs after what limn registers below
+                "from limn.builds.engine import run_logged\n"
+                "def build():\n    ending.wait(); run_logged(['latexmk'], Path(sys.argv[1]), 60)\n"
+                "threading.Thread(target=build, daemon=True).start()",
+                str(self.folder),
+            ],
+            env=self.env,
+            timeout=30,
+            check=True,
+        )
+        if self.pid.exists():
+            os.kill(int(self.pid.read_text()), signal.SIGKILL)
+            self.fail("a tool started after the server had ended the others")
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):
@@ -706,20 +964,22 @@ class RebuildAnswer(unittest.TestCase):
         self.assertEqual(rebuild_started_answer(BuildBusy()), ({"state": "running", "busy": True}, 409))
 
     def test_a_view_only_document_is_refused_by_both_answers(self):
-        """ViewOnlyNoRebuild is 400 view_only_no_rebuild naming the document, synchronous or ?async=1."""
-        for answer in (lambda r: rebuild_answer(r, full=True), rebuild_started_answer):
-            with self.subTest(answer=answer), self.assertRaises(HTTPError) as e:
-                answer(ViewOnlyNoRebuild("rv"))
-            self.assertEqual(
-                (e.exception.code, e.exception.body),
-                (
-                    400,
-                    {
-                        "error": "재빌드하지 않는 문서(rv)입니다 — PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다.",
-                        "reason": "view_only_no_rebuild",
-                    },
-                ),
-            )
+        """ViewOnlyNoRebuild is 400 view_only_no_rebuild naming the document, synchronous or ?async=1, and says for each
+        kind what makes its pages follow: a Markdown document has no PDF to wait for."""
+        said = {
+            "pdf": "보기 전용 PDF라서 PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다.",
+            "figure": "빌드 명령이 없는 그림 문서라서 그림을 다시 렌더해 지도와 PDF가 바뀌면 저절로 가져옵니다.",
+            "markdown": "Markdown 문서라서 파일을 저장하면 화면이 저절로 다시 그립니다.",
+            "text": "텍스트 문서라서 파일을 저장하면 화면이 저절로 다시 그립니다.",
+        }
+        for kind, sentence in said.items():
+            for answer in (lambda r: rebuild_answer(r, full=True), rebuild_started_answer):
+                with self.subTest(kind=kind, answer=answer), self.assertRaises(HTTPError) as e:
+                    answer(ViewOnlyNoRebuild("rv", kind))
+                self.assertEqual(
+                    (e.exception.code, e.exception.body),
+                    (400, {"error": "재빌드하지 않는 문서(rv)입니다 — " + sentence, "reason": "view_only_no_rebuild"}),
+                )
 
     def test_failure_log_texts(self):
         """Each failure's log opens with its kind's text, the detail filled in."""
@@ -881,6 +1141,29 @@ class HistoryRestore(unittest.TestCase):
             self.assertEqual((status["elapsed_s"], status["last_s"]), (1.25, 1.25))
             self.assertEqual(status["pull"], pull)
 
+    def test_restart_counts_the_pages_of_the_build_on_screen(self):
+        """After a restart GET /api/build says how many pages the build on screen has, as it did when that build ended;
+        a failed last build made none, whatever stands on screen."""
+        for state_name, pages in (("ok", 2), ("ok_errors", 2), ("fail", 0)):
+            with self.subTest(state=state_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                state = root / "state"
+                shown = state / "pages-20250101000000"
+                shown.mkdir(parents=True)
+                for n in (1, 2):
+                    (shown / f"page-{n}.png").write_bytes(b"image")
+                (state / "pages.cur").write_text(shown.name, encoding="utf-8")
+                main = root / "main.tex"
+                main.write_text("text", encoding="utf-8")
+                doc = PlainDoc(root, main, state)
+                history = {"seq": 3, "builds": [{"build": shown.name, "seq": 3}], "last": {"state": state_name}}
+                (state / "builds.json").write_text(json.dumps(history), encoding="utf-8")
+
+                build.seed_builds(doc, state)
+
+                status = build.state_snapshot(doc)
+                self.assertEqual((status["state"], status["seq"], status.get("pages", 0)), (state_name, 3, pages))
+
     def test_malformed_last_fields_restore_as_safe_values(self):
         """Keep a valid terminal state and sequence while discarding invalid saved display fields."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -957,12 +1240,12 @@ class RebuildRules(unittest.TestCase):
         self.pdf = PlainDoc(root, root / "review.pdf", root / "state-pdf", builds_from_source=False, watches_files=True)
         for D in (self.tex, self.pdf):
             D.dir.mkdir()
-            D.key = "ms" if D.builds_from_source else "rv"
+            D.key, D.kind = ("ms", "tex") if D.builds_from_source else ("rv", "pdf")
 
     def test_a_view_only_document_is_never_rebuilt_on_request(self):
         """The run is called only for a LaTeX document; a view-only one comes back as ViewOnlyNoRebuild."""
         runs = []
-        self.assertEqual(build_run.request_rebuild(self.pdf, runs.append), ViewOnlyNoRebuild("rv"))
+        self.assertEqual(build_run.request_rebuild(self.pdf, runs.append), ViewOnlyNoRebuild("rv", "pdf"))
         self.assertEqual(runs, [])
         self.assertIsNone(build_run.request_rebuild(self.tex, runs.append))
         self.assertEqual(runs, [self.tex])
@@ -1105,6 +1388,21 @@ class FigureBuildFacts(unittest.TestCase):
         pdir.mkdir(parents=True, exist_ok=True)
         (pdir / build.FIGMAP_NAME).write_bytes(raw)
         return pdir
+
+    def test_a_map_names_its_files_in_either_spelling(self):
+        """A map written on macOS names its PDF and its scripts taken apart where the checkout has them composed (here
+        the other way round): both are the files the folder lists, and the script has the name a pin on it has."""
+        typed, listed = (unicodedata.normalize(form, "그림") for form in ("NFC", "NFD"))
+        (self.figs / "out" / (listed + ".pdf")).write_bytes(b"%PDF-1.4")
+        (self.figs / "src" / (listed + ".py")).write_text("plot()\n", encoding="utf-8")
+        self.assertEqual(
+            build.figure_pdf(self.doc, self.map_naming(typed + ".pdf")), self.figs / "out" / (listed + ".pdf")
+        )
+        src = figmap.SourceRef("src/%s.py" % typed, 1, 1)
+        element = figmap.MapElement("e1", None, (0.0, 0.0, 1.0, 1.0), src, None, None, None)
+        page = figmap.MapPage(1, "f", None, (element,))
+        named = build_figure.map_scripts(self.doc, self.doc.paths.state, figmap.FigureMap("x.pdf", "0" * 64, (page,)))
+        self.assertEqual(named, ["src/%s.py" % listed])
 
     def test_the_pdf_a_map_names_is_resolved_from_the_maps_folder_inside_the_document(self):
         """pdf is relative to the folder holding the map and may step up, but only to a path strictly inside figs/ and

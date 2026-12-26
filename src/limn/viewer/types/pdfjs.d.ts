@@ -65,13 +65,15 @@ interface PdfOutlineItem {
   items: PdfOutlineItem[];
 }
 
-// A page of a PDF document (PDFPageProxy).
+// A page of a PDF document (PDFPageProxy). It keeps the operators and the decoded images of what it has drawn or read
+// until cleanup(), which answers whether it could let them go now; while a render or a read runs they go when it ends.
 interface PdfPage {
-  getViewport(options: { scale: number }): PdfViewport;
+  getViewport(options: { scale: number; offsetX?: number; offsetY?: number }): PdfViewport;
   render(options: PdfRenderOptions): PdfRenderTask;
   getAnnotations(): Promise<unknown[]>;
   getTextContent(): Promise<PdfTextContent>;
   getOperatorList(): Promise<PdfOperatorList>;
+  cleanup(): boolean;
   commonObjs: PdfObjects;
 }
 

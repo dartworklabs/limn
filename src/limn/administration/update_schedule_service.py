@@ -231,20 +231,25 @@ def _run(state: Path, tools: Tools, version: str) -> None:
     print(read(state / "last"))
 
 
+def _misused(command: str, rest: Sequence[str]) -> str | None:
+    """What is wrong with the words of a command line, or None. _run and _viewer are for the systemd units."""
+    if command == "allow-viewer":
+        return None if len(rest) >= 3 else "allow-viewer needs INSTANCE, PROVIDER and LOGIN"
+    if command not in ("enable", "disable", "status", "check", "_run", "_viewer", "deny-viewer"):
+        return "unknown auto-update command: %s" % command
+    return "unknown argument: %s" % rest[0] if rest else None
+
+
 def cmd_auto_update(args: Sequence[str], binary: Path, version: str) -> int:
-    """Dispatch a single account-level operation. No command implies no action."""
+    """Dispatch a single account-level operation. No command implies no action. A command line that is written wrongly
+    says what is wrong and the usage on stderr, does nothing and gives 2."""
     known = ("enable", "disable", "status", "check", "allow-viewer", "deny-viewer")
     asks_help = not {"-h", "--help"}.isdisjoint(args)
     if not args or (asks_help and (args[0] in known or args[0] in ("-h", "--help"))):
         print(HELP)
         return 0
-    if (args[0] == "allow-viewer" and len(args) < 4) or (
-        args[0] != "allow-viewer"
-        and (
-            len(args) != 1 or args[0] not in ("enable", "disable", "status", "check", "_run", "_viewer", "deny-viewer")
-        )
-    ):
-        print(HELP, file=sys.stderr)
+    if (wrong := _misused(args[0], args[1:])) is not None:
+        print("limn: %s\n%s" % (wrong, HELP), file=sys.stderr)
         return 2
     if not sys.platform.startswith("linux"):
         raise RuntimeError("automatic updates require Linux and systemd --user")

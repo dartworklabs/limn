@@ -8,6 +8,7 @@ limn.security.people_store.known_people(). A note save notifies the people it ne
 Pure: no files, no clock, no HTTP, no server. Every fact (the people, the records, the time) comes in as an argument.
 """
 
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple, TypeAlias
@@ -65,16 +66,20 @@ def mention_hits(
 ) -> list[str]:
     """Every resolved '@name' occurrence in text, in order and with repeats (resolve_mentions() is its de-duplicated
     form). Counting occurrences is what tells a note edit that *adds* another '@Bob' apart from one that only
-    fixes a typo next to an existing '@Bob' (note_tags)."""
-    text = str(text or "")
+    fixes a typo next to an existing '@Bob' (note_tags). The text is read with its letters composed (NFC), as the
+    names of people come (limn.security.people_store.known_people): a tag may be written decomposed (macOS)."""
+    text = unicodedata.normalize("NFC", str(text or ""))
     if "@" not in text or not people:
         return []
-    low, toks, hint_set = text.lower(), mention_tokens(people), set(hints or ())
+    toks, hint_set = mention_tokens(people), set(hints or ())
+    # What one tag can need: the longest candidate and the character after it. Lower case never has fewer characters.
+    reach = max((len(tok) for tok, _ in toks), default=0) + 1
     found = []
     for i, ch in enumerate(text):
         if ch != "@" or (i > 0 and (text[i - 1].isalnum() or text[i - 1] in "._-")):
             continue
-        rest = low[i + 1 :]
+        # Cut first: a letter can lower-case to two, which would shift every index after it.
+        rest = text[i + 1 : i + 1 + reach].lower()
         for tok, logins in toks:
             if not rest.startswith(tok):
                 continue

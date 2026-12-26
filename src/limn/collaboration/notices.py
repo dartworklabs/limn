@@ -1,7 +1,7 @@
 """Bind events.jsonl and mention rules to one server run."""
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,8 +49,3 @@ class Notices:
         return events.events_since(
             rows, None if not me or is_agent_actor(actor) else me, cursor, {doc.key: doc.name for doc in self.docs()}
         )
-
-
-def _actor_record(actor: Mapping[str, Any]) -> Json:
-    """Return the stable actor fields stored in an event."""
-    return {"login": actor.get("login", "local"), "name": actor.get("name", "")}

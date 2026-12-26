@@ -18,7 +18,6 @@ slimmed and removed with the folder. A folder without one (a build of an older L
 record, and a pick against it uses the numbers as they are. See docs/handbook/build-sync.md §빌드가 읽은 원고 줄.
 """
 
-import io
 import json
 import os
 import stat
@@ -28,16 +27,22 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from limn.builds import warm
+from limn.builds.contracts import References
 from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
-from limn.platform.text import SyncTeXInputName
+from limn.platform.files import dot_named, read_below
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
+from limn.platform.paragraphs import paragraph_lines
+from limn.platform.text import BibliographyText, SyncTeXInputName, manuscript_text, split_lines
+from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
 _load_json: Callable[[bytes], object] = json.loads
-# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: a .bib is refused
-# (GeneratedFile) and a .bst is never TeX input.
+# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: an entry of a
+# .bib is found by its key and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
-# Never kept, even when a build's own line numbers name the file: a pick on a bibliography is refused
-# (limn.pins.location.resolve.GeneratedFile), so its lines are never carried.
+# Never kept, even when a build's own line numbers name the file: a pick on a bibliography finds its entry by key in the
+# .bib as it is now, or is refused (limn.pins.location.entry_service), so its lines are never carried.
 REFUSED_SUFFIXES = (".bib", ".bbl")
 FILE_MAX_BYTES = 4 * 1024 * 1024  # a source file larger than this is left out of the record
 TOTAL_MAX_BYTES = 16 * 1024 * 1024  # the bytes of source one record holds; files past it are left out
@@ -46,43 +51,24 @@ RECORD_MAX_BYTES = 2 * TOTAL_MAX_BYTES + 1024 * 1024
 
 
 def text_lines(raw: bytes) -> list[str] | None:
-    """The lines of a file's bytes as a pick reads the file itself (limn.platform.files.ManuscriptFile.snapshot: UTF-8,
-    universal newlines, str.splitlines), so the two lists compare line for line; None when the bytes are not UTF-8."""
+    """The lines of a file's bytes as a pick reads the file itself (limn.platform.files.ManuscriptFile.snapshot:
+    limn.platform.text.manuscript_text and split_lines), so the two lists compare line for line; None when the bytes are
+    no text."""
+    text = manuscript_text(raw)
+    return None if text is None else split_lines(text)
+
+
+def lines_below(root: Path, rel: str) -> list[str] | None:
+    """The lines of the file at rel below root as it is now, or None when it cannot be read as text. A HWP or Word
+    document answers its paragraphs, as it does where a pin reads it (limn.platform.files.ManuscriptFile)."""
+    if not holds_paragraphs(rel):
+        raw = read_below(root, rel, FILE_MAX_BYTES)
+        return None if raw is None else text_lines(raw)
+    raw = read_below(root, rel, FILE_LIMIT)
     try:
-        return io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read().splitlines()
-    except UnicodeDecodeError:
+        return None if raw is None else paragraph_lines(rel, raw)
+    except Unreadable:
         return None
-
-
-def read_below(root: Path, rel: str, limit: int) -> bytes | None:
-    """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
-
-    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
-    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
-    regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
-    tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
-    read error."""
-    parts = rel.split("/")
-    if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
-        return None
-    opened: list[int] = []
-    try:
-        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
-        for part in parts[:-1]:
-            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
-        opened.append(leaf)
-        found = os.fstat(leaf)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
-            return None
-        with os.fdopen(leaf, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
-    except OSError:
-        return None
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
-    return None if len(data) > limit else data
 
 
 def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> dict[str, list[str]]:
@@ -91,7 +77,7 @@ def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> di
     sources are files of the manuscript's source list: kept when they carry a suffix of LINE_SUFFIXES (any case).
     named are files the build's own line numbers name - SyncTeX's inputs, the scripts of a figure's map: kept whatever
     their suffix, except REFUSED_SUFFIXES. Either way a file is kept only when read_below reads it within
-    FILE_MAX_BYTES and it is UTF-8, while the bytes kept stay within TOTAL_MAX_BYTES. The sources are read first, in
+    FILE_MAX_BYTES and it is text, while the bytes kept stay within TOTAL_MAX_BYTES. The sources are read first, in
     name order, then the named files in name order, so a bulky named file (a drawing written as .pgf) cannot crowd the
     manuscript's own text out of the record. A name that is not UTF-8 (a file named in another encoding, which the
     file system hands over with surrogates) is left out: the record is written as UTF-8 and could not hold it. A file
@@ -255,3 +241,32 @@ class PublicationSources:
         if key is None:
             return ()
         return self.snapshot.inputs.by_key.get(self.snapshot.inputs.key(self.src, key), ())
+
+
+# ---------------------------------------------------------------- The bibliography a build printed
+
+BBL_MAX_BYTES = 4 * 1024 * 1024
+BIB_FILES_MAX = 64  # .bib files of one build a drag on an entry looks into
+
+
+def references_of(doc: Doc, pages: Path) -> References | None:
+    """The bibliography the build of page folder pages printed: its .bbl, bounded and read through no link, and the
+    .bib files its recipe says it read, below the manuscript and under no dot-named part. None for a document not
+    built from source and for a build that left no readable .bbl or no such file."""
+    if not doc.builds_from_source:
+        return None
+    name = doc.main.stem + ".bbl"
+    raw = read_below(pages, name, BBL_MAX_BYTES)
+    recipe = None if raw is None else read_below(pages, warm.RECIPE_NAME, BBL_MAX_BYTES)
+    if raw is None or recipe is None:
+        return None
+    try:
+        stored = _load_json(recipe)
+    except (ValueError, RecursionError):
+        return None
+    reads = warm.stored_reads(stored)
+    listed = sorted(rel for rel in (reads.inside if reads else ()) if rel.lower().endswith(".bib"))
+    files = tuple(doc.src / rel for rel in listed if not any(map(dot_named, Path(rel).parts)))
+    if not files or len(files) > BIB_FILES_MAX:
+        return None
+    return References(BibliographyText(raw.decode("utf-8", errors="replace")), doc.out / name, files)

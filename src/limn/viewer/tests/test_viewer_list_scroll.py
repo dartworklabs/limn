@@ -23,6 +23,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_list_scroll.py
 import json
 
 from limn.pins.lifecycle.rules import CloseRequest
+from limn.pins.model import parse_pin
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, edit_pin, ps, record_of
@@ -134,6 +135,37 @@ class ManyCardsWhileThePdfScrolls(BrowserBase):
             "a font added while the PDF area scrolled laid out %d objects; the cards hold %d nodes (layouts %s, long tasks %s ms)"
             % (max(laid), nodes, sorted(laid, reverse=True)[:8], long),
         )
+
+    def test_sorting_the_cards_reads_their_styles_once(self):
+        """Every card sorted anew, as after a first draw or a new width: the browser works the page's styles out a few
+        times, not once for each card that goes far."""
+        page = self.open(N_PINS)
+        self.skipping(page, "(%s)()>200" % SKIPPED, "the far cards are not skipped")
+        _, events = traced(
+            page,
+            "async () => {lazyAgain(); while ((%s)() < 200) await new Promise(requestAnimationFrame);}" % SKIPPED,
+            None,
+        )
+        styled = [e for e in events if e.get("name") == "UpdateLayoutTree"]
+        self.assertTrue(styled, "no style work in the trace")
+        self.assertLess(len(styled), N_PINS // 5)
+
+    def test_a_redraw_lays_out_the_cards_in_view_only(self):
+        """The list drawn again after a change elsewhere: a far card that is drawn from the same text stands at the
+        height it had, so the browser does not lay it out to learn it."""
+        page = self.open(N_PINS)
+        self.skipping(page, "(%s)()>200" % SKIPPED, "the far cards are not skipped")
+        nodes = page.evaluate(CARD_NODES)
+        _, events = traced(
+            page,
+            "async () => {drawPins(); for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);}",
+            None,
+        )
+        laid = laid_out(events)
+        self.assertTrue(laid, "no layout in the trace")
+        self.assertLess(max(laid), nodes // 3)
+        self.assertEqual(page.evaluate(HELD_IN_VIEW), [], "cards in view that the browser may skip")
+        self.assertEqual(page.evaluate(HEIGHTS), [], "cards that stand at another height than they are drawn at")
 
     def test_a_redraw_leaves_the_list_where_it_stands(self):
         """Down the list - on the phone in the sheet opened after the boot's draw - every card stands at the height it is
@@ -289,3 +321,98 @@ class ManyCardsWhileThePdfScrolls(BrowserBase):
         )
         self.assertEqual(drawn[:2], [True, longer])
         self.assertAlmostEqual(drawn[2], drawn[3], delta=0.01)
+
+
+# The same counts and measures over the done section's rows, archive rows or result rows, in place of the cards.
+DONE_ROWS = "#done-list>[data-id]"
+N_DONE = 300
+
+
+class ManyDoneRows(BrowserBase):
+    """Three hundred done pins in the open panel of a 1400x850 desktop, the done section shown."""
+
+    WHO = ALICE
+
+    def setUp(self):
+        """Three hundred pins Alice closed herself, with answers one to three lines long: one pin made and closed for each
+        of the answers, and the rest stored as copies of those under the ids that follow."""
+        super().setUp()
+        who = actor(ALICE)
+        store = ps.APP.pin_lifecycle.context().store
+        for i, note in enumerate(NOTES):
+            made = add_pin({"file": str(self.main), "lo": 3 + i, "hi": 4 + i, "page": 1 + i % 2, "note": note}, who)
+            pid = made.record["id"]
+            ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, who, "close", pid), CloseRequest(reply=note * 2))
+
+        def copies(pins):
+            """The closed pins again and again under new ids, till the list holds them all."""
+            for pid in range(len(pins) + 1, N_DONE + 1):
+                pins.append(parse_pin({**pins[pid % len(NOTES)].record, "id": pid}))
+            return None, True
+
+        store.transact(copies)
+
+    def done_page(self):
+        """The viewer with every done row drawn, once the browser skips the far ones."""
+        page = self.open(0, init=NO_COACH, **DESKTOP)
+        page.evaluate("setSide(true)")
+        page.click("#sheet-tabs [data-sec=done]")
+        page.wait_for_function("n => document.querySelectorAll('#done-list>[data-id]').length === n", arg=N_DONE)
+        settle(page)
+        return page
+
+    def of_rows(self, script):
+        """One of the module's card scripts, over the done rows."""
+        return script.replace(".pin.card", DONE_ROWS)
+
+    def assert_skips_far_rows_only(self, page, kind):
+        """The rows out of view are skipped at the heights they are drawn at, and none in view is; the list drawn again
+        styles and lays out the rows near the view, not every one."""
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout  # the module loads without Playwright
+
+        self.assertEqual(page.evaluate("document.querySelectorAll('#done-list>%s').length" % kind), N_DONE)
+        try:
+            page.wait_for_function("(%s)() > 200" % self.of_rows(SKIPPED), timeout=8000)
+        except PlaywrightTimeout:
+            self.fail("the far rows are not skipped")
+        nodes = page.evaluate(self.of_rows(CARD_NODES))
+        _, events = traced(
+            page,
+            "async () => {drawPins(); for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);}",
+            None,
+        )
+        laid = laid_out(events)
+        self.assertTrue(laid, "no layout in the trace")
+        self.assertLess(max(laid), nodes // 3)
+        self.assertEqual(page.evaluate(self.of_rows(HELD_IN_VIEW)), [], "rows in view that the browser may skip")
+        self.assertEqual(page.evaluate(self.of_rows(HEIGHTS)), [], "rows that stand at another height than drawn")
+
+    def test_a_redraw_lays_out_the_archive_rows_in_view_only(self):
+        """The done section as archive rows. Every one was styled and laid out again at each change anyone made."""
+        self.assert_skips_far_rows_only(self.done_page(), ".arc-row")
+
+    def test_a_redraw_lays_out_the_result_rows_in_view_only(self):
+        """The done section read as result rows, which hold each request and answer whole."""
+        page = self.done_page()
+        page.click("#done-read")
+        settle(page)
+        self.assert_skips_far_rows_only(page, ".rv-row")
+
+    def test_a_redraw_leaves_the_done_rows_where_they_stand(self):
+        """Down the done rows, a redraw keeps the row at the reading point in its place, and an answer opened there grows
+        its row alone."""
+        page = self.done_page()
+        page.evaluate("() => {const S = listScroller(); S.scrollTop = S.scrollHeight * 0.6;}")
+        at = self.of_rows(AT_READING_POINT)
+        page.wait_for_function("(%s)()[2]" % at, timeout=8000)
+        settle(page)
+        pid, top, _ = page.evaluate(at)
+        page.evaluate("drawPins()")
+        settle(page)
+        self.assertEqual(page.evaluate(at), [pid, top, True])
+        row = "#done-list>[data-id='%s']" % pid
+        page.click(row + " [data-act=arc-toggle][data-key='o:%s']" % pid)
+        page.wait_for_selector(row + " .arc-orig")
+        settle(page)
+        self.assertEqual(page.evaluate(at)[:2], [pid, top])
+        self.assertEqual(page.evaluate(self.of_rows(HEIGHTS)), [], "rows that stand at another height than drawn")

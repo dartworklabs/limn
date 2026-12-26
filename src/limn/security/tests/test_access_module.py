@@ -20,6 +20,7 @@ import threading
 import typing
 import unittest
 from email.message import Message
+from http.client import parse_headers
 from pathlib import Path, PurePath
 from unittest import mock
 
@@ -134,12 +135,25 @@ class ModuleBoundary(unittest.TestCase):
             {n for n in self.imported(PEOPLE_PY) if n.startswith("limn")},
             {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
         )
-        self.assertNotIn("limn.platform.files", self.imported(ACCESS_PY))
+        # access.py only reads: of the file helpers it takes the one that tells a missing file from one that is away.
+        names = {
+            alias.name
+            for node in ast.walk(ast.parse(ACCESS_PY.read_text(encoding="utf-8")))
+            if isinstance(node, ast.ImportFrom) and node.module == "limn.platform.files"
+            for alias in node.names
+        }
+        self.assertEqual(names, {"is_away"})
         # member_state.py is the CLI's thin face: the lock and the atomic write live in limn.security.people_store alone.
         self.assertNotIn("limn.platform.files", self.imported(Path(member_state.__file__)))
         self.assertIn("limn.security.people_store", self.imported(Path(member_state.__file__)))
         self.assertEqual(
-            {n for n in self.imported(Path(files.__file__)) if n.startswith("limn")}, {"limn.platform.effects"}
+            {n for n in self.imported(Path(files.__file__)) if n.startswith("limn")},
+            {
+                "limn.platform.effects",
+                "limn.platform.paragraph_parts",
+                "limn.platform.paragraphs",
+                "limn.platform.text",
+            },
         )
 
     def test_limn_member_writes_people_json_in_the_people_stores_format(self):
@@ -242,6 +256,71 @@ class Identify(RefusalCase):
             code=401,
             reason="bad_token",
         )  # revoked: its row is gone
+
+    def test_a_token_after_a_tab_is_still_a_token_and_never_falls_back_to_the_headers(self):
+        """Whatever blank follows `Bearer`, the header names a token: a wrong one is 401 beside a person's headers and
+        for a loopback request without any, and a known one is its agent."""
+        for blank in ("\t", "\t ", "\xa0"):
+            for beside in (ALICE, {}):
+                with self.subTest(blank=blank, beside=beside):
+                    self.refused(
+                        self.identify,
+                        {"Authorization": "Bearer" + blank + "limn_wrong", **beside},
+                        "127.0.0.1",
+                        Lookups([TOKEN_ROW]),
+                        code=401,
+                        reason="bad_token",
+                    )
+                    known = self.identify(
+                        {"Authorization": "Bearer" + blank + TOKEN, **beside}, lookups=Lookups([TOKEN_ROW])
+                    )
+                    self.assertEqual((known.via, known.actor["login"]), ("token", "agent:ci"))
+
+    def test_a_token_after_a_pasted_blank_is_refused_and_never_falls_back_to_the_headers(self):
+        """A no-break, ideographic or zero-width space pasted between `Bearer` and the token is sent as UTF-8 and read
+        as other characters, byte by byte. The header names a token all the same, one that no row holds: 401 beside a
+        person's headers and for a loopback request without any. So does a colon or an equals sign after `Bearer`."""
+        for between in ("\u00a0", "\u3000", "\u200b", " \u00a0", ": ", "="):
+            for beside in (b"", b"Tailscale-User-Login: alice@example.com\r\n"):
+                sent = b"Authorization: Bearer" + between.encode() + TOKEN.encode() + b"\r\n" + beside + b"\r\n"
+                with self.subTest(between=between, beside=beside):
+                    self.refused(
+                        access.identify,
+                        parse_headers(io.BytesIO(sent)),
+                        "127.0.0.1",
+                        settings(),
+                        Lookups([]).value(),
+                        code=401,
+                        reason="bad_token",
+                    )
+
+    def test_an_authorization_value_without_a_scheme_is_401_and_another_scheme_is_ignored(self):
+        """A value in quotes, or one that a pasted character stands before, names no scheme: it is not read as a request
+        without a token. An empty value, and a scheme that is not Bearer, leave the person's headers to say who it is."""
+        for value in ('"Bearer %s"' % TOKEN, "\u200bBearer %s" % TOKEN):
+            self.refused(self.identify, {"Authorization": value, **ALICE}, code=401, reason="bad_bearer")
+        for value in ("", "Basic YTpi", "Bearer-Custom x", 'Digest username="a"'):
+            self.assertEqual(self.identify({"Authorization": value, **ALICE}).via, "header", value)
+
+    def test_a_token_sent_in_any_way_but_bearer_is_401_and_not_the_person_or_the_local_agent(self):
+        """`Bearer` left out, joined to the token, in single quotes or behind another word: the agent that sent it is
+        told so, and is not taken for the person at that address or for the agent of this machine."""
+        with tempfile.TemporaryDirectory() as tmp:
+            _, issued = token_state.token_create(Path(tmp), "ci", lambda kind, fields: None)
+        for value in (
+            "%s",
+            "Bearer%s",
+            "Bearer%%20%s",
+            "'Bearer %s'",
+            "Token %s",
+            "token=%s",
+            "Authorization: Bearer %s",
+            "Bearer-%s",
+        ):
+            for who in (ALICE, {}):
+                with self.subTest(value=value, who=who):
+                    sent = {"Authorization": value % issued, **who}
+                    self.refused(self.identify, sent, code=401, reason="bad_bearer")
 
     def test_an_empty_or_repeated_bearer_header_is_401_not_no_token(self):
         """`Bearer` without a value, or two Bearer headers, are malformed - never read as an anonymous request."""
@@ -682,23 +761,23 @@ class Caches(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def test_a_missing_file_is_empty_without_loading_and_a_change_reloads(self):
-        """Missing -> empty (load not called); written -> loaded once; rewritten -> loaded again."""
+    def test_each_version_of_a_file_is_loaded_once_and_its_absence_is_one(self):
+        """The loader says what a missing file means; the file written, rewritten and deleted is loaded once each."""
         cache, p, loads = access.FileCache(), self.dir / "tokens.json", []
 
         def load():
             """Read the file, counting reads."""
             loads.append(1)
-            return p.read_text(encoding="utf-8")
+            return p.read_text(encoding="utf-8") if p.exists() else "nothing"
 
-        self.assertEqual(cache.get(p, load, "empty"), "empty")
+        self.assertEqual((cache.get(p, load), cache.get(p, load)), ("nothing", "nothing"))
         p.write_text("one", encoding="utf-8")
-        self.assertEqual((cache.get(p, load, "empty"), cache.get(p, load, "empty")), ("one", "one"))
+        self.assertEqual((cache.get(p, load), cache.get(p, load)), ("one", "one"))
         p.write_text("second", encoding="utf-8")
-        self.assertEqual(cache.get(p, load, "empty"), "second")
-        self.assertEqual(len(loads), 2)
+        self.assertEqual(cache.get(p, load), "second")
         p.unlink()
-        self.assertEqual(cache.get(p, load, "empty"), "empty")  # a revoked-by-deletion file accepts nothing
+        self.assertEqual(cache.get(p, load), "nothing")  # a revoked-by-deletion file accepts nothing
+        self.assertEqual(len(loads), 4)
 
     def test_a_mode_change_alone_reloads(self):
         """chmod changes neither mtime nor size, yet decides whether the file can be read: a file made readable
@@ -711,11 +790,11 @@ class Caches(unittest.TestCase):
             loads.append(1)
             return len(loads)
 
-        self.assertEqual(cache.get(p, load, 0), 1)
+        self.assertEqual(cache.get(p, load), 1)
         p.chmod(0o000)
-        self.assertEqual(cache.get(p, load, 0), 2)
+        self.assertEqual(cache.get(p, load), 2)
         p.chmod(0o600)
-        self.assertEqual(cache.get(p, load, 0), 3)
+        self.assertEqual(cache.get(p, load), 3)
 
     def test_the_key_includes_the_path_so_two_state_folders_never_share(self):
         """The same cache over another state folder's file loads that file, and switching back loads A's again -
@@ -729,16 +808,16 @@ class Caches(unittest.TestCase):
             """A loader that reads p's current text."""
             return lambda: p.read_text(encoding="utf-8")
 
-        self.assertEqual(cache.get(a, read(a), ""), "A")
-        self.assertEqual(cache.get(b, read(b), ""), "B")
-        self.assertEqual(cache.get(a, read(a), ""), "A")
+        self.assertEqual(cache.get(a, read(a)), "A")
+        self.assertEqual(cache.get(b, read(b)), "B")
+        self.assertEqual(cache.get(a, read(a)), "A")
         b.unlink()
-        self.assertEqual(cache.get(b, read(b), "none"), "none")
-        self.assertEqual(cache.get(a, read(a), "none"), "A")
+        self.assertEqual(cache.get(b, lambda: "none"), "none")
+        self.assertEqual(cache.get(a, read(a)), "A")
 
     def test_a_file_that_cannot_be_statted_still_loads_and_fails_closed(self):
-        """A stat error other than a missing file ("unreadable") never serves the old value or the empty default: it
-        calls load, and the token loader then accepts no token (and the role lookup would see no one)."""
+        """A file that cannot be stat'ed never serves the old value: it calls load each time, whatever load gave,
+        since nothing tells one version of it from the next. The token loader then accepts no token."""
         state = self.dir / "state"
         state.mkdir()
         (state / "tokens.json").write_text(
@@ -746,7 +825,7 @@ class Caches(unittest.TestCase):
         )
         cache = access.FileCache()
         path = state / "tokens.json"
-        self.assertEqual(len(cache.get(path, lambda: access.load_tokens(state), [])), 1)
+        self.assertEqual(len(cache.get(path, lambda: access.load_tokens(state))), 1)
         loads = []
 
         def load():
@@ -759,8 +838,8 @@ class Caches(unittest.TestCase):
             mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")),
             mock.patch("sys.stderr", io.StringIO()) as err,
         ):
-            self.assertEqual(cache.get(path, load, [{"stale": True}]), [])
-        self.assertEqual(loads, [1])
+            self.assertEqual((cache.get(path, load), cache.get(path, load)), ([], []))
+        self.assertEqual(loads, [1, 1])
         self.assertIn("no agent token is accepted", err.getvalue())
 
     def test_an_unreadable_token_file_accepts_no_token(self):

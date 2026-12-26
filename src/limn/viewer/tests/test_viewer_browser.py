@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -106,10 +107,6 @@ class SettleWaitsForPdfJs(BrowserBase):
     def test_settle_does_not_return_while_the_import_is_out(self):
         """With the module held the boot goes on to its end (booted), and settle() does not answer; with it let go it does,
         and the viewer has PDF.js."""
-        from playwright.sync_api import (
-            TimeoutError as PlaywrightTimeout,  # as helpers_browser: only where a browser runs
-        )
-
         held = []
         context = self.browser.new_context()
         self.addCleanup(context.close)
@@ -118,7 +115,7 @@ class SettleWaitsForPdfJs(BrowserBase):
         page.route("**/*", lambda r: held.append(r) if "/pdf.min.mjs" in r.request.url else self.route(r))
         page.goto("http://viewer.test/?lang=ko")
         page.wait_for_function(booted(0), timeout=20000)
-        with self.assertRaises(PlaywrightTimeout):
+        with self.assertRaisesRegex(AssertionError, '"pdfjs":true'):
             settle(page, timeout=1000)
         self.assertEqual(len(held), 1)
         self.route(held[0])
@@ -1546,6 +1543,90 @@ class ScopedViewer(RevisionPins):
         self.assertNotIn("blueberries", page.inner_text("#revision-diff"))
 
 
+class ChangedFiles(RevisionPins):
+    """What Git's history says of a closed pin's own file."""
+
+    def close(self, pid: int, ref: str, *changes: dict) -> None:
+        """Close pin pid as the agent does, with ref as its reference and the changes it records."""
+        ps.APP.pin_lifecycle.close_pin(
+            pid,
+            post_authority(ps.APP.pin_lifecycle.context().store, dict(LOCAL_ACTOR), "close", pid),
+            CloseRequest(reply="done", ref=ref, changes=changes),
+        )
+
+    def part(self, name: str) -> Path:
+        """A second manuscript file of twenty numbered lines, committed."""
+        path = self.main.parent / name
+        path.write_text("".join("Line %d.\n" % n for n in range(1, 21)), encoding="utf-8")
+        self.commit("add a part")
+        return path
+
+    def reword(self, path: Path, line: int) -> str:
+        """Commit path with that line reworded; the commit."""
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Line %d.\n" % line, "Line %d, reworded.\n" % line), encoding="utf-8")
+        return self.commit("reword line %d" % line)
+
+    def test_a_closed_pins_lines_are_followed_through_later_commits(self):
+        """What its number goes to: the place the lines have now. The manuscript is a folder of its repository, and git
+        writes a name that is not plain ASCII in quotes, each byte escaped."""
+        for name in ("plain.tex", "한글 장.tex"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                fixed = self.reword(path, 8)
+                change = lifecycle_input.CloseChange(str(path.resolve()), 8, 8).record()
+                self.close(pid, fixed[:8], change)
+                path.write_text("One.\nTwo.\nThree.\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+                self.commit("three lines above")
+                page = self._page = self.open(0, lang="ko", **DEVICES["desktop"])
+                place = page.evaluate("id=>historyLines(findAnyPin(id)).then(at=>at&&[at.lo,at.hi])", pid)
+                self.assertEqual(place, [11, 11])
+
+    def test_the_commit_that_changed_a_pins_lines_is_found_in_a_file_with_any_name(self):
+        """[View changes] of a pin closed without a commit: the change of its lines, not the newest change of another
+        file, and the file under its own name."""
+        for name in ("plain.tex", "한글 장.tex"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                changed = self.reword(path, 8)
+                self.write(NEW.replace("Filler two.", "Filler two, again."))
+                self.commit("another file, later")
+                self.close(pid, "-")
+                page = self.open_change("desktop", "ko", pid)
+                self.assertEqual(page.evaluate("[REVISION_VIEW.commit,REVISION_VIEW.target.via]"), [changed, "lines"])
+                self.assertEqual(page.inner_text("#revision-diff .rd-file .rd-code"), "ms/" + name)
+                self.assertIn("reworded", page.inner_text("#revision-diff .rd-add"))
+
+    def test_a_line_of_another_file_is_never_marked_as_the_pins(self):
+        """The commit a reference names may leave the pin's file alone: a macro changed for it, say."""
+        path = self.part("macros.tex")
+        pid = add_pin({"file": str(self.main), "lo": 8, "hi": 8, "page": 1, "note": "main"}, A).record["id"]
+        self.close(pid, self.reword(path, 8)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        self.assertIn("reworded", page.inner_text("#revision-diff"))
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
+
+    def test_a_change_beside_the_pins_lines_is_not_called_theirs(self):
+        """The commit a reference names changed a line four below the pin's, so near that the diff ends one line short of
+        them: none is marked, and the guide line says that the change is beside them."""
+        path = self.part("part.tex")
+        pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+        self.close(pid, self.reword(path, 12)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        page.wait_for_function(
+            "document.querySelector('#revision-pin').innerText.includes('핀 범위 줄 자체는 바뀌지 않았고')"
+        )
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
+
+
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).
 REVIEW_SCREENS = {
     "phone": {"viewport": {"width": 411, "height": 908}, "is_mobile": True, "has_touch": True},
@@ -2584,16 +2665,17 @@ class FigureDocuments(BrowserBase):
 
     def test_a_figure_documents_mark_is_a_frame_with_no_tint_over_the_figure(self):
         """A figure is judged by its colours, so the mark of a pin on a figure document paints nothing over what it
-        marks: its background is transparent and its 2px frame and badge stay. On the manuscript the same mark keeps
-        its tint (test_viewer_marks_hide reads it there)."""
+        marks: its background is transparent and its 2px frame and badge stay. The frame runs on the edge of the box, half
+        of it outside, so that two marks that meet share one line. On the manuscript the same mark keeps its tint
+        (test_viewer_marks_hide reads it there)."""
         page = self.open_fig()
         pid = self.saved_cell_pin(page, "7월 칸 색 고치기")
         got = page.evaluate(
             """s=>{const m=document.querySelector(s),c=getComputedStyle(m);
-            return [c.backgroundColor,c.borderTopWidth,c.borderTopStyle,getComputedStyle(m.querySelector('.mark-jump')).visibility];}""",
+            return [c.backgroundColor,c.outlineWidth,c.outlineStyle,c.outlineOffset,getComputedStyle(m.querySelector('.mark-jump')).visibility];}""",
             '.mark[data-pin="%d"]' % pid,
         )
-        self.assertEqual(got, ["rgba(0, 0, 0, 0)", "2px", "solid", "visible"])
+        self.assertEqual(got, ["rgba(0, 0, 0, 0)", "2px", "solid", "-1px", "visible"])
         self.assertTrue(page.evaluate("document.body.classList.contains('fig-doc')"))
         # the mark of a pin awaiting review (blue) and of a lost element (warning) are frames too
         for state in ("rv", "st"):

@@ -125,6 +125,25 @@ class PageScaleLogic(ScaleLogic, unittest.TestCase):
         )
         self.assertEqual(got, [522, 1152, 0, 252])
 
+    def test_a_page_on_its_side_is_drawn_from_an_upright_pages_width(self):
+        """drawnWidths(pages, figure): in a manuscript at least half of whose pages are upright a page wider than it is
+        tall takes the widest upright page's width - a turned A4 page, an A3 foldout - and a narrower one keeps its own.
+        Nothing is capped in a figure document, among slides (mostly wide pages), or for an upright page wider than the
+        others."""
+        got = self.run_js(
+            ["drawnWidths"],
+            "(P=>[drawnWidths(P([595,842],[595,842],[595,842],[842,595],[1191,842],[400,300]),false),"
+            "drawnWidths(P([595,842],[842,595]),false),"
+            "drawnWidths(P([595,842],[595,842],[842,595]),true),"
+            "drawnWidths(P([960,540],[960,540],[595,842]),false),"
+            "drawnWidths(P([700,990],[595,842],[842,595]),false),"
+            "drawnWidths([],false)])((...sizes)=>sizes.map(([pt_w,pt_h])=>({pt_w,pt_h})))",
+        )
+        self.assertEqual(
+            got,
+            [[595, 595, 595, 595, 595, 400], [595, 595], [595, 595, 842], [960, 960, 595], [700, 595, 700], []],
+        )
+
     def test_a_kept_view_gives_its_scale_or_the_width_an_older_release_kept(self):
         """viewScale(v, m): the view's k; a view kept before scales (a page width w) over the widest page m; else 0."""
         got = self.run_js(
@@ -146,11 +165,15 @@ class ActualSize(BrowserBase):
         self.addCleanup(ps.APP.set_docs, None)
 
     def size_figure(self, *sizes):
-        """Give the figure's build on screen page images of these pixel sizes (150 dpi: a 1100px page is 528pt). Call
-        it before the viewer opens: a published page folder is never written again, and a run reports the pages it
-        first read of one (limn.builds.artifacts.PageFolderCache) - a poll of any document reads every document's
-        page count."""
-        d = self.fig.dir / helpers_figure.BUILD1
+        """Give the figure's build on screen page images of these pixel sizes (size_pages)."""
+        self.size_pages(self.fig, *sizes)
+
+    def size_pages(self, doc, *sizes, build=helpers_figure.BUILD1):
+        """Give a build of document doc page images of these pixel sizes (150 dpi: a 1100px page is 528pt). Call it
+        before the viewer opens or before the build is published: a published page folder is never written again, and a
+        run reports the pages it first read of one (limn.builds.artifacts.PageFolderCache) - a poll of any document
+        reads every document's page count."""
+        d = doc.dir / build
         for old in d.glob("page-*.png"):
             old.unlink()
         for i, (w, h) in enumerate(sizes, 1):
@@ -308,6 +331,41 @@ class ActualSize(BrowserBase):
                     page.evaluate("Math.round(document.querySelector('#p1').getBoundingClientRect().width)"),
                     page.evaluate("fitWidth()"),
                 )
+
+    def test_a_manuscripts_upright_pages_fill_the_width_beside_a_page_on_its_side(self):
+        """A manuscript with one page on its side: on a phone the upright pages were drawn at three quarters of the
+        screen, since the page on its side was the one fitted to it. Every page fills the PDF area now, on the desktop
+        too ([↔]), and [100%] shows the upright pages at print size (612pt -> 816px); nothing scrolls sideways."""
+        self.size_pages(self.ms, (1275, 1650), (1650, 1275), (1275, 1650))
+        side = "(()=>{const L=document.querySelector('#left');return L.scrollWidth-L.clientWidth;})()"
+        for band, device in (("phone", PHONE), ("desktop", DESKTOP)):
+            with self.subTest(band=band):
+                page = self.on("ms", **device)
+                if band == "desktop":
+                    page.click("#btn-actual")
+                    self.assertEqual([p["w"] for p in page.evaluate(PAGES)], [816, 816, 816])
+                    page.click("#btn-fit")
+                fit = page.evaluate("fitWidth()")
+                self.assertEqual([p["w"] for p in page.evaluate(PAGES)], [fit, fit, fit])
+                self.assertEqual(page.evaluate(side), 0)
+                shape = page.evaluate("(r=>r.width/r.height)(document.querySelector('#p2').getBoundingClientRect())")
+                self.assertAlmostEqual(shape, 1650 / 1275, places=2)
+
+    def test_a_page_turned_on_its_side_by_a_new_build_keeps_the_width(self):
+        """A build with the same page count whose second page is turned on its side: the page takes the upright page's
+        width at the scale on screen, and the upright one keeps its own."""
+        page = self.on("ms", **PHONE)
+        fit = page.evaluate("fitWidth()")
+        self.assertEqual([p["w"] for p in page.evaluate(PAGES)], [fit, fit])
+        scale = page.evaluate("PAGE_SCALE")
+        helpers_figure.viewer_build(self.ms, helpers_figure.BUILD2)
+        self.size_pages(self.ms, (1275, 1650), (1650, 1275), build=helpers_figure.BUILD2)
+        page.evaluate("async()=>await refreshDoc()")
+        settle(page)
+        self.assertEqual(page.evaluate("META.pages_build"), helpers_figure.BUILD2)
+        self.assertEqual(page.evaluate("META.pages[1].pt_w"), 792)
+        self.assertEqual([p["w"] for p in page.evaluate(PAGES)], [fit, fit])
+        self.assertAlmostEqual(page.evaluate("PAGE_SCALE"), scale, places=9)
 
     def test_a_page_smaller_than_160px_reaches_its_print_size(self):
         """A 72pt page (one inch) is 96px at print size, under the 160px floor of the limits: [100%] still shows it at

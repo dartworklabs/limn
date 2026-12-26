@@ -111,7 +111,7 @@ def _read(D: BuildDoc, now: datetime) -> tuple[dict[str, Hold], bool]:
         return {}, True
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}, True
     if not isinstance(data, dict):
         return {}, True

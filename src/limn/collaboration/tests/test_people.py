@@ -8,13 +8,16 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_people.py
 """
 
 import ast
+import contextlib
 import io
 import json
 import os
+import socket
 import stat
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -235,6 +238,16 @@ class Write(unittest.TestCase):
         record(self.book, {"login": "a@example.com", "name": "A"}, 0.0, "owner", "editor")
         self.assertEqual(self.rows()[0]["role"], "viewer")
 
+    def test_a_clock_set_back_does_not_stop_the_record(self):
+        """A record from a time that has not come yet - the clock ran ahead and was put right - says nothing about the
+        last ten minutes: the next change is written, at its own time, and the one after it waits as ever."""
+        actor = {"login": "a@example.com", "name": "A"}
+        ahead, right = 100_000.0, 1_000.0
+        self.assertTrue(record(self.book, actor, ahead, None, "editor"))
+        self.assertTrue(record(self.book, actor, right, None, "editor"))
+        self.assertEqual(self.rows()[0]["last_seen"], datetime.fromtimestamp(right).strftime("%Y-%m-%d %H:%M:%S"))
+        self.assertFalse(record(self.book, actor, right + 1, None, "editor"))
+
     def test_a_failed_write_returns_false_and_is_not_memoised(self):
         """people.json that cannot be replaced (a directory) is a warning and False; the next call tries again."""
         self.book.path.mkdir()
@@ -418,6 +431,32 @@ class PeopleOnTheServer(Base):
         with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
             ps.APP.notices.emit_events([{"type": "mention", "pin": 1, "to": ["x"]}])
         self.assertFalse(ps.APP.C.events_file.exists())
+
+    def add_request(self):
+        """The bytes of Bob's request for a new pin on main.tex."""
+        body = json.dumps({"file": str(self.main), "lo": 4, "hi": 5}).encode()
+        return req("POST", "/api/pin", body, {**self.HS, "Content-Type": "application/json"})
+
+    def test_a_person_is_recorded_although_their_connection_dropped_before_the_answer(self):
+        """The pin is saved whether or not its author is still there to read so - a phone that left the network - and
+        with it the person: every POST that changed something counts in the member list (docs/handbook/api.md)."""
+        client, server = socket.socketpair()
+        with server:
+            client.sendall(self.add_request())
+            client.close()
+            ps.Handler(server, ("127.0.0.1", 0), None)
+        self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+        self.assertEqual([p["login"] for p in ps.APP.people_directory.load()], [self.S["login"]])
+
+    def test_a_failure_to_record_a_person_never_sends_a_second_answer(self):
+        """people.json holds a name no file can hold as UTF-8, so it cannot be written again. The pin was saved and
+        answered: a 500 after that answer would be read as the answer to the connection's next request."""
+        odd = {"login": "odd@example.com", "name": "\ud800"}
+        ps.APP.C.people_file.write_text(json.dumps({"version": 1, "people": [odd]}), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            out = self.talk(self.add_request())
+        self.assertEqual((split_resp(out)[0], out.count(b"HTTP/1.1 ")), (200, 1), out)
+        self.assertIn("UnicodeEncodeError", err.getvalue())
 
     def test_reads_do_not_register_people_and_api_merges_pin_actors(self):
         """ADR-0027: only stored people and pin actors become candidates."""

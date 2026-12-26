@@ -1,12 +1,17 @@
-"""Bounded, build-local Typst frame geometry. All coordinates are page fractions."""
+"""The line map of a build: where each source line is printed, in page fractions, bounded and bound to that build.
+
+The Typst helper writes one with its pages, and a HWP or Word build makes one from the layout of its document, where a
+line is a paragraph (limn.builds.office_parse). The names of the files are those of the first use."""
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple, TypeGuard
 
 from limn.builds.source_parse import is_object
 from limn.platform.values import is_finite_num, is_int
 
+MAPPED_SUFFIXES = (".typ", ".hwp", ".hwpx", ".docx")
 MAP_NAME = "typst.json"
 MAP_LIMIT = 32 * 1024 * 1024
 INPUT_NAME = "typst-inputs.json"
@@ -22,10 +27,11 @@ class Mark(NamedTuple):
 
 
 def valid_name(name: object) -> TypeGuard[str]:
-    """Only relative, visible snapshot names may cross the helper boundary."""
+    """Only relative, visible snapshot names may cross the helper boundary. The helper reads names as UTF-8 and stops on
+    any other, so a name with raw bytes, which os.fsdecode gives as lone surrogates, is not one either."""
     return (
         isinstance(name, str)
-        and not any(c in name for c in "\0\r\n\\")
+        and not any(c in "\0\r\n\\" or "\ud800" <= c <= "\udfff" for c in name)
         and all(part and not part.startswith(".") for part in name.split("/"))
     )
 
@@ -66,6 +72,38 @@ def _fraction(value: object) -> TypeGuard[float]:
     return is_finite_num(value) and 0 <= value <= 1
 
 
+# What the Typst compiler also ends a line at; LF, CRLF and a lone CR never stand inside a line of Limn's.
+_TYPST_ONLY_ENDS = re.compile("[\x0b\x0c\x85\u2028\u2029]")
+
+
+def in_source_lines(data: dict[str, object], files: Mapping[str, Sequence[str]]) -> dict[str, object]:
+    """The helper's map with each mark's line numbered as every reader of a manuscript numbers it.
+
+    Typst also ends a line at a vertical tab, a form feed, U+0085, U+2028 and U+2029, which stand inside a line
+    of files (the sources' lines, limn.platform.text.split_lines), so its numbers run ahead past one. A row this cannot
+    read is left as it is for parse to refuse, and so is a line past the file's last."""
+    marks = data.get("marks")
+    odd = {name: lines for name, lines in files.items() if any(map(_TYPST_ONLY_ENDS.search, lines))}
+    if not odd or not _array(marks):
+        return data
+    to_ours = {
+        name: [n for n, line in enumerate(lines, 1) for _ in range(1 + len(_TYPST_ONLY_ENDS.findall(line)))]
+        for name, lines in odd.items()
+    }
+    return {**data, "marks": [_renumbered(row, to_ours) for row in marks]}
+
+
+def _renumbered(row: object, to_ours: Mapping[str, Sequence[int]]) -> object:
+    """One mark of the map with its line replaced by to_ours[file][line - 1]; anything else as it came."""
+    if not _array(row) or len(row) != 7:
+        return row
+    name, line, *rest = row
+    ours = to_ours.get(name) if isinstance(name, str) else None
+    if ours is None or not is_int(line) or not 1 <= line <= len(ours):
+        return row
+    return [name, ours[line - 1], *rest]
+
+
 def parse(data: dict[str, object], files: Mapping[str, Sequence[str]] | None = None) -> tuple[int, list[Mark]]:
     """Reject a whole map if even one position cannot refer to the publication."""
     pages, marks = data.get("pages"), data.get("marks")
@@ -78,7 +116,7 @@ def parse(data: dict[str, object], files: Mapping[str, Sequence[str]] | None = N
         name, line, page, x, y, w, h = row
         if not (
             valid_name(name)
-            and name.lower().endswith(".typ")
+            and name.lower().endswith(MAPPED_SUFFIXES)
             and is_int(line)
             and line > 0
             and (files is None or line <= len(files.get(name, ())))

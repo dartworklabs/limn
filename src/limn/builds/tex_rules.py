@@ -1,7 +1,8 @@
 """Where a run's LaTeX tools come from: this machine or a container (docs/handbook/build-sync.md §컨테이너의 TeX)."""
 
+import re
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from typing import Literal, NewType, TypeAlias
 
 # --tex: auto takes the container only on a machine without latexmk; host never does; docker always does.
 TexMode: TypeAlias = Literal["auto", "host", "docker"]
@@ -64,3 +65,23 @@ def choose_tools(mode: TexMode, machine: Machine) -> TexChoice:
     if machine.managed and not machine.image_present:
         return ImageNotMade()
     return ContainerTools()
+
+
+TexOutput = NewType("TexOutput", str)  # what one run of latexmk printed
+Lacking = NewType("Lacking", str)  # the file or the font by whose name LaTeX says that it is not there
+
+# How LaTeX, babel, BibTeX and fontspec name a file or a font they do not find. A file a manuscript brings itself, such
+# as a figure or a chapter, is not one of these: no image has it.
+LACKING = re.compile(
+    r"^! LaTeX Error: File `([^'\n]+\.(?:sty|cls|clo|ldf|fd))' not found"
+    r"|^\(babel\).* language definition file (\S+\.ldf)$"
+    r"|^I couldn't open style file (\S+\.bst)$"
+    r"|^\(fontspec\) +The font \"([^\"\n]+)\" cannot be found",
+    re.MULTILINE,
+)
+
+
+def first_lacking(output: TexOutput) -> Lacking | None:
+    """The first package, class, style or font a run did not find; None when it found them all."""
+    found = LACKING.search(output)
+    return Lacking(next(filter(None, found.groups()))) if found else None

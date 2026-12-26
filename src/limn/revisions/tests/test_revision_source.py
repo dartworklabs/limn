@@ -2,7 +2,7 @@
 viewer draws and compares (docs/superpowers/specs/2026-11-05-markdown-rendered-compare.md).
 
 A LaTeX main and a Markdown document sit in one folder of a real temporary repository. The Markdown file has a form feed
-on line 3, so a side is numbered as GET /api/source numbers the current source (str.splitlines()), not as git counts.
+on line 3, so a side is numbered as GET /api/source numbers the current source (split_lines), not as git counts.
 Each side is read only for a commit of the document's history window, under the range's rules, and nothing is written.
 
 Run: uv run pytest -q src/limn/revisions/tests/test_revision_source.py
@@ -16,13 +16,14 @@ import unittest
 from limn.administration.serve_documents import make_docs
 from limn.documents.source import SOURCE_MAX_BYTES
 from limn.platform.git import run_git
+from limn.platform.text import split_lines
 from limn.revisions.core import REVISION_SOURCE_MAX, git_line_starts
 from limn.runtime.documents import Doc
 
 from helpers import ps
 from helpers_access import CAROL, AccessBase, member_add
 
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n"
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 
 
 class RevisionSource(AccessBase):
@@ -81,33 +82,34 @@ class RevisionSource(AccessBase):
 
     def test_the_two_sides_of_a_commit_numbered_as_the_current_source(self):
         """The commit's first parent and the commit: each side's lines are split as GET /api/source splits them (the
-        form feed ends line 3), the path is the file's repository path, and base is the parent."""
+        lone CR ends line 3), the path is the file's repository path, and base is the parent."""
         code, body = self.sides(self.c["markdown edit"])
         self.assertEqual(code, 200, body)
         self.assertEqual(
             (body["id"], body["base"], body["path"]), (self.c["markdown edit"], self.c["initial"], "plan.md")
         )
-        self.assertEqual(body["old"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["old"]["lines"], split_lines(PLAN))
         self.assertEqual(body["new"]["lines"][6], "Beta line, reworded.")
-        self.assertEqual(body["new"]["lines"][2:4], ["Intro.", "After a form feed."])
+        self.assertEqual(body["new"]["lines"][2:4], ["Intro.", "After a lone CR."])
         self.assertNotIn("merge_base", body)
 
     def test_a_side_says_where_gits_lines_start_when_the_two_count_apart(self):
-        """A hunk counts git's lines (LF only), a side the screen's: the form feed on line 3 makes git's line 4 the
-        screen's 5, said as git_line_starts [[1, 1], [4, 5]]; a U+2028 more on line 6 adds [6, 8]. A side whose line ends
-        are all LF carries no map."""
+        """A hunk counts git's lines (LF only), a side the screen's: the lone CR on line 3 makes git's line 4 the
+        screen's 5, said as git_line_starts [[1, 1], [4, 5]]; one more on line 6 adds [6, 8]. A side whose line ends
+        are all LF carries no map, with a form feed or U+2028 in its text too: neither ends a line for git or here."""
         code, body = self.sides(self.c["markdown edit"])
         self.assertEqual(code, 200, body)
         self.assertEqual((body["old"]["git_line_starts"], body["new"]["git_line_starts"]), ([[1, 1], [4, 5]],) * 2)
-        self.md.write_text(PLAN.replace("Alpha line.", "Alpha\u2028line."), encoding="utf-8")
-        sep = self.commit("line separator", "plan.md")
+        self.md.write_text(PLAN.replace("Alpha line.", "Alpha\rline."), encoding="utf-8")
+        sep = self.commit("one more lone CR", "plan.md")
         code, body = self.sides(sep)
         self.assertEqual(body["new"]["git_line_starts"], [[1, 1], [4, 5], [6, 8]])
         self.assertEqual(body["new"]["lines"][5:7], ["Alpha", "line."])
-        self.md.write_text("# Plain\n\nNo other line end.\n", encoding="utf-8")
+        self.md.write_text("# Plain\n\nA\x0cform feed and\u2028a separator.\nLast.\n", encoding="utf-8")
         plain = self.commit("plain", "plan.md")
         code, body = self.sides(plain)
         self.assertNotIn("git_line_starts", body["new"])
+        self.assertEqual(body["new"]["lines"], ["# Plain", "", "A\x0cform feed and\u2028a separator.", "Last."])
 
     def test_a_root_commit_has_no_old_side_and_a_deletion_no_new_side(self):
         """The commit that added the file has no parent: base and old are null. A commit that deletes the file is in its
@@ -116,7 +118,7 @@ class RevisionSource(AccessBase):
         self.assertEqual(code, 200, body)
         self.assertIsNone(body["base"])
         self.assertIsNone(body["old"])
-        self.assertEqual(body["new"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["new"]["lines"], split_lines(PLAN))
         self.md.unlink()
         gone = self.commit("deleted", "plan.md")
         code, body = self.sides(gone)
@@ -130,7 +132,7 @@ class RevisionSource(AccessBase):
         code, body = self.sides(self.c["markdown edit"], base=self.c["initial"])
         self.assertEqual(code, 200, body)
         self.assertEqual(body["base"], self.c["initial"])
-        self.assertEqual(body["old"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["old"]["lines"], split_lines(PLAN))
         self.git("checkout", "--quiet", "-b", "side", self.c["initial"])
         self.md.write_text(PLAN.replace("# Plan", "# Plan, side"), encoding="utf-8")
         side = self.commit("side", "plan.md")
@@ -142,6 +144,59 @@ class RevisionSource(AccessBase):
         code, body = self.sides(self.c["markdown edit"], base=self.c["markdown edit"])
         self.assertEqual(code, 200, body)
         self.assertEqual(body["old"], body["new"])
+
+    def test_a_range_has_no_sides_when_both_its_lines_dropped_the_text_of_their_merge_base(self):
+        """Main's edit is in no row of the history: two branches merged it and kept their own text. It is the merge base
+        of what they wrote afterwards, and is not read as the old side."""
+        text = PLAN + "\nGamma line.\n\nDelta line.\n\nEpsilon line.\n\nZeta line.\n"  # edits far enough apart to merge
+        self.md.write_text(text, encoding="utf-8")
+        self.commit("a longer plan", "plan.md")
+        start = self.git("rev-parse", "HEAD")
+        self.md.write_text(text.replace("Intro.", "SECRET-ON-MAIN"), encoding="utf-8")
+        dropped = self.commit("main edit", "plan.md")
+        ends = []
+        for name, line in (("one", "Gamma line."), ("two", "Zeta line.")):
+            self.git("checkout", "--quiet", "-b", name, start)
+            self.git("merge", "--quiet", "--no-ff", "-s", "ours", "-m", "keep the text of " + name, dropped)
+            self.md.write_text(text.replace(line, line + " Again."), encoding="utf-8")
+            ends.append(self.commit(name, "plan.md"))
+        self.git("merge", "--quiet", "--no-ff", "-m", "merge one", "one")
+        self.git("checkout", "--quiet", "-B", "main")
+        rows = [row["id"] for row in self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]]
+        self.assertTrue(set(ends).issubset(rows))
+        self.assertNotIn(dropped, rows)
+        self.assertEqual(self.git("merge-base", *ends), dropped)
+        for query in ("", "&images=1"):
+            code, body = self.sides(ends[1], base=ends[0] + query)
+            self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"), body)
+
+    def test_a_range_from_a_merge_base_without_the_document_has_no_old_side(self):
+        """Main deleted the plan and two branches merged that, each keeping its own: where they parted there is no text
+        to give, so the range has its new side alone."""
+        text = PLAN + "\nGamma line.\n\nDelta line.\n\nEpsilon line.\n\nZeta line.\n"
+        self.md.write_text(text, encoding="utf-8")
+        start = self.commit("a longer plan", "plan.md")
+        self.md.unlink()
+        gone = self.commit("delete the plan", "plan.md")
+        ends = []
+        for name, line in (("one", "Gamma line."), ("two", "Zeta line.")):
+            self.git("checkout", "--quiet", "-b", name, start)
+            self.git("merge", "--quiet", "--no-ff", "-s", "ours", "-m", "keep the plan of " + name, gone)
+            self.md.write_text(text.replace(line, line + " Again."), encoding="utf-8")
+            ends.append(self.commit(name, "plan.md"))
+        self.git("checkout", "--quiet", "-B", "both")
+        # Both added the file as their merge base sees it, so the lines are joined by hand.
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", "one")
+        both = text.replace("Gamma line.", "Gamma line. Again.").replace("Zeta line.", "Zeta line. Again.")
+        self.md.write_text(both, encoding="utf-8")
+        self.commit("merge one", "plan.md")
+        self.git("checkout", "--quiet", "-B", "main")
+        rows = [row["id"] for row in self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]]
+        self.assertTrue(set(ends).issubset(rows))
+        self.assertNotIn(gone, rows)
+        code, body = self.sides(ends[1], base=ends[0])
+        self.assertEqual((code, body.get("merge_base"), body.get("old")), (200, gone, None), body)
+        self.assertIn("Zeta line. Again.", body["new"]["lines"])
 
     def test_a_merge_the_list_leaves_out_has_its_first_parent_as_the_old_side(self):
         """A branch merged while main left the file alone: the list names only its commit, the merge still has two sides."""
@@ -245,7 +300,7 @@ class RevisionSource(AccessBase):
             self.assertEqual(body[side], {"reason": "not_a_file"})
             self.assertNotIn(WITHHELD, json.dumps(body))
         code, body = self.sides(again)
-        self.assertEqual(body["new"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["new"]["lines"], split_lines(PLAN))
 
     def test_a_file_whose_name_reads_as_pathspec_magic_has_its_sides(self):
         """A document file named ':plan.md' or ':(glob)*.md' (a name git would read as pathspec magic) has its two sides
@@ -262,7 +317,7 @@ class RevisionSource(AccessBase):
                 code, body = self.sides(edit, doc="mg")
                 self.assertEqual(code, 200, body)
                 self.assertEqual(body["path"], name)
-                self.assertEqual(body["old"], {"lines": PLAN.splitlines(), "git_line_starts": [[1, 1], [4, 5]]})
+                self.assertEqual(body["old"], {"lines": split_lines(PLAN), "git_line_starts": [[1, 1], [4, 5]]})
                 self.assertEqual(body["new"]["lines"][5], "Alpha line, magic.")
 
     def test_a_read_writes_nothing(self):
@@ -350,7 +405,7 @@ class RegisteredSides(AccessBase):
         self.assert_own_sides([link, self.first])
         code, body = self.sides(link)
         self.assertIsNone(body["new"])
-        self.assertEqual(body["old"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["old"]["lines"], split_lines(PLAN))
 
     def test_a_folder_linked_to_another_folder_reads_the_registered_path(self):
         """notes -> other (a plain folder whose plan.md is committed): the same - never other/plan.md."""
@@ -367,7 +422,7 @@ class RegisteredSides(AccessBase):
         self.assert_own_sides([link, self.first])
         code, body = self.sides(link)
         self.assertEqual(body["new"], {"reason": "not_a_file"})
-        self.assertEqual(body["old"]["lines"], PLAN.splitlines())
+        self.assertEqual(body["old"]["lines"], split_lines(PLAN))
 
     def test_a_file_renamed_in_its_history_has_no_old_side_before_the_rename(self):
         """notes/plan.md removed, then draft.md renamed to it: the rename commit's old side has no file at the registered
@@ -394,20 +449,21 @@ class GitLineStartsAtTheEnd(unittest.TestCase):
 
     def test_the_last_git_line_ends_on_the_last_screen_line(self):
         cases = {
-            # git: first / (empty) / A\f\fB - the screen: first / (empty) / A / (empty) / B
-            "first\n\nA\x0c\x0cB\n": [[1, 1], [4, 6]],
-            "first\n\nA\x0c\x0cB": [[1, 1], [4, 6]],
-            "A\u2028B\n": [[1, 1], [2, 3]],
-            "A\u2028B": [[1, 1], [2, 3]],
-            "Intro.\nA\u2028B\u2028C": [[1, 1], [3, 5]],
-            # a form feed before the final newline: git's one line, the screen's two
-            "A\x0c\n": [[1, 1], [2, 3]],
+            # git: first / (empty) / A\r\rB - the screen: first / (empty) / A / (empty) / B
+            "first\n\nA\r\rB\n": [[1, 1], [4, 6]],
+            "first\n\nA\r\rB": [[1, 1], [4, 6]],
+            "A\rB\n": [[1, 1], [2, 3]],
+            "A\rB": [[1, 1], [2, 3]],
+            "Intro.\nA\rB\rC": [[1, 1], [3, 5]],
+            # a blank screen line before the final newline: git's one line, the screen's two
+            "A\r\r\n": [[1, 1], [2, 3]],
             # the two agree to the end: no pair for it, and no map at all when nothing else differs
-            "A\nB\x0c": [],
+            "A\nB\r": [],
+            "A\x0cB\nC\u2028D\x85\n": [],
             "A\n": [],
             "": [],
-            # a form feed earlier and plain lines after it: the end needs no pair of its own
-            "A\x0cB\nC\n": [[1, 1], [2, 3]],
+            # a lone CR earlier and plain lines after it: the end needs no pair of its own
+            "A\rB\nC\n": [[1, 1], [2, 3]],
         }
         for text, want in cases.items():
             with self.subTest(text=text):

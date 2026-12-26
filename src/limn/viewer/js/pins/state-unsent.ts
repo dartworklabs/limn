@@ -28,6 +28,28 @@ const SENDING: Set<string> = new Set();
 // reply is recognised whatever became of its stored copy: another tab sent or dropped it, or the browser refuses storage.
 const KNOWN: Map<string, UnsentReply> = new Map();
 
+/** A reply to pin `id` between [보내기] and the end of its sending. `send` ends its undo and sends it at once. `sent`
+ * gives the pin's revision after the reply, or null where the server did not say that it took it. */
+interface WaitingReply {
+  readonly id: number;
+  readonly send: () => void;
+  readonly sent: Promise<number | null>;
+}
+// In the order in which they were written.
+const WAITING_REPLIES: Set<WaitingReply> = new Set();
+/**
+ * Send the replies to pin `id` that wait behind their undo, and wait for each one that is on its way: what this person
+ * does to the pin next comes after what they wrote. Answers the revision that `seen` has become by these replies. A
+ * change by someone else is not counted, so that a write based on the answer is still refused for it.
+ */
+async function sendWaitingReplies(id: number, seen: number): Promise<number> {
+  let revision = seen;
+  for (const reply of Array.from(WAITING_REPLIES).filter((waiting) => waiting.id === id)) {
+    reply.send();
+    if ((await reply.sent) === revision + 1) revision++;
+  }
+  return revision;
+}
 /** The stored value as an unsent reply, or null for anything else. */
 function unsentReply(stored: unknown): UnsentReply | null {
   if (!isRecord(stored)) return null;
@@ -167,12 +189,14 @@ window.addEventListener('pagehide', () => {
   );
 });
 export {
+  WAITING_REPLIES,
   forgetReply,
   holdReply,
   keepReply,
   keptReply,
   releaseReply,
   replyArrived,
+  sendWaitingReplies,
   sentBefore,
   settledReplies,
   storedText,
@@ -180,4 +204,4 @@ export {
   unsentReplies,
   writerLogin,
 };
-export type { UnsentReply };
+export type { UnsentReply, WaitingReply };

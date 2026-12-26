@@ -10,8 +10,12 @@ cmd_run() {
     [[ -f "$SERVER" ]] || die "limn server not found: $SERVER — reinstall limn"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     [[ -z "$C_DOCS" || -z "$C_MAIN" ]] || die "config error: MAIN and DOCS cannot be used together: $C_FILE"
-    [[ -z "$C_MAIN" || -f "$C_MANUSCRIPT/$C_MAIN" ]] || die "MAIN file does not exist: $C_MANUSCRIPT/$C_MAIN"
-    [[ -z "$C_MAIN" ]] || main_check_dot "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_MANUSCRIPT/$C_MAIN"
+    if [[ -n "$C_MAIN" ]]; then
+        local main_file
+        main_file=$(listed_file "$C_MANUSCRIPT/$C_MAIN")
+        [[ -f "$main_file" ]] || die "MAIN file does not exist: $C_MANUSCRIPT/$C_MAIN"
+        main_check_dot "$(cd "$C_MANUSCRIPT" && pwd -P)" "$main_file"
+    fi
     valid_port "${C_PORT:-x}" || die "PORT is missing or invalid: '$C_PORT' (never left to auto-pick — the advertised address would break)"
     [[ -z "$C_ACCENT" || "$C_ACCENT" =~ ^#[0-9a-fA-F]{6}$ ]] || die "ACCENT must be in #rrggbb format: '$C_ACCENT'"
     valid_ui_lang "$C_UI_LANG" || die "UI_LANG must be ko or en (or left out — the browser's language decides): '$C_UI_LANG'"
@@ -109,25 +113,29 @@ stop_unit() {
 }
 
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
-# its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
-# off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
-# pauses. Neither concerns an instance that BIND puts on another address than 127.0.0.1.
+# its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). Neither concerns an
+# instance that BIND puts on another address than 127.0.0.1.
 refuse_taken_port() {
-    local other why off="its unit is off"
+    local other
     case "${C_BIND:-127.0.0.1}" in
         127.0.0.1 | localhost | 0.0.0.0 | ::) ;;
         *) return 0 ;;
     esac
     if loopback_taken "$C_PORT"; then
-        why="another account's server is on local port $C_PORT, so '$1' cannot run there"
-    else
-        other=$(ts_other_account_to "$C_PORT" "${2:-}")
-        [[ -n "$other" ]] || return 0
-        why="the tailnet address of another account (uid $other) leads to local port $C_PORT and would show '$1'"
+        refuse_pair "$1" "another account's server is on local port $C_PORT, so '$1' cannot run there"
     fi
+    other=$(ts_other_account_to "$C_PORT" "${2:-}")
+    [[ -z "$other" ]] || refuse_address_of "$other" "$1" "$C_PORT"
+}
+# refuse_address_of <uid> <name> <local port> — refuse_pair, because that account's tailnet address leads to the port.
+refuse_address_of() { refuse_pair "$2" "the tailnet address of another account (uid $1) leads to local port $3 and would show '$2'"; }
+# refuse_pair <name> <why> — turns the instance's unit off and stops, for that reason. Left on, the unit would try again and
+# again, and get the port, and with it the other account's address, as soon as the other server pauses.
+refuse_pair() {
+    local off="its unit is off"
     stop_unit "$1" || off="its unit could not be turned off (limn stop $1)"
     # Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
-    die "$why; $off — to get another port pair, limn remove $1 and limn add it again"
+    die "$2; $off — to get another port pair, limn remove $1 and limn add it again"
 }
 
 start_instance() { # start_instance <name> <serve 0|1>
@@ -150,9 +158,9 @@ start_instance() { # start_instance <name> <serve 0|1>
     if [[ "$serve" == 1 ]]; then
         serve_allowed_for "$C_AUTH" || die "$(serve_refusal "$C_AUTH") — start it with --no-serve"
         valid_port "${C_TS_PORT:-x}" || die "TS_PORT is not set — start with --no-serve or add it to the config"
-        # Again, however long tailscale takes: serve_on waits for it too, and would take that address for this instance's.
+        # Again, however long tailscale takes: serve_on waits for it too, and looks at this instance's tailnet port alone.
         refuse_taken_port "$n"
-        serve_on "$C_TS_PORT" "$C_PORT"
+        serve_on "$n" "$C_TS_PORT" "$C_PORT"
     fi
 }
 
@@ -192,10 +200,10 @@ cmd_add() {
             --extra) need_value "$@"; extra_args=$2; shift 2 ;;
             --no-serve) serve=0; shift ;;
             --no-start) start=0; serve=0; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
+    [[ -n "$manuscript" ]] || misuse "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
     [[ -z "$port" ]] || valid_port "$port" || die "--port must be a port number from 1024 to 65535: $port"
@@ -208,10 +216,14 @@ cmd_add() {
         validate_doc_specs "$manuscript" "${docs[@]}"
     elif [[ -n "$main" ]]; then
         [[ "$stage" == auto ]] || die "--stage is only used for auto-detection without --doc/--main"
-        [[ "$main" != *.[mM][dD] ]] || die "--main takes the LaTeX main (.tex) — a Markdown document is added with --doc <key>=<name>:$main"
-        ! main_is_figure_map "$main" || die "--main takes the LaTeX main (.tex) — a figure document is added with --doc <key>=<name>:$main"
-        ! main_is_text_doc "$main" || die "--main takes the LaTeX main (.tex) — a text document is added with --doc <key>=<name>:$main"
-        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "main .tex is not at the top of the manuscript dir: $manuscript/$main"
+        [[ "$main" != *.[mM][dD] ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a Markdown document is added with --doc <key>=<name>:$main"
+        ! main_is_figure_map "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a figure document is added with --doc <key>=<name>:$main"
+        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a HWP or Word document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .pdf ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a PDF document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .doc ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — save the old Word format (.doc) as .docx in Word, and add that with --doc <key>=<name>:<path>"
+        ! main_is_text_doc "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a text document is added with --doc <key>=<name>:$main"
+        [[ "$main" == */* ]] || main=$(basename "$(listed_file "$manuscript/$main")")
+        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "the main file is not at the top of the manuscript dir: $manuscript/$main"
         main_check_dot "$manuscript" "$manuscript/$main"
     elif detect_docs_layout "$manuscript" "$stage"; then
         docs=("${DETECTED_DOCS[@]}")
@@ -220,7 +232,7 @@ cmd_add() {
         local d
         for d in "${docs[@]}"; do say "  $d"; done
     else
-        main=$(detect_main "$manuscript") || die "automatic main .tex detection failed"
+        main=$(detect_main "$manuscript") || die "automatic main file detection failed"
         main_check_dot "$manuscript" "$manuscript/$main"
     fi
     [[ -z "$accent" || "$accent" =~ ^#[0-9a-fA-F]{6}$ ]] || die "--accent must be in #rrggbb format: $accent"
@@ -329,7 +341,7 @@ cmd_start() {
         case "$1" in
             --no-serve) serve=0; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
@@ -358,7 +370,7 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     # A unit left behind when its config was deleted by hand can still be stopped.
     load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
@@ -368,7 +380,7 @@ cmd_stop() {
 cmd_remove() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
     stop_unit "$n" || rc=$?

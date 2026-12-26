@@ -18,8 +18,9 @@ after text without a blank line is a block of its own here, so the two languages
 
 from __future__ import annotations
 
+import bisect
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from limn.pins.pairing.model import (
     Block,
@@ -65,6 +66,18 @@ INPUT_COMMAND_RE = re.compile(r"\\(?:input|include)(?![A-Za-z@])[ \t]*\{[^{}]*\}
 _OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}")
 # Closing commands: what stands before a wrapper's \end on its last line, these taken away, is that line's body text.
 _CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
+
+# Every command that may begin or end a block: an environment, a heading, a list item, a file read.
+_BLOCK_COMMAND_RE = re.compile(
+    r"\\(?:begin|end|part|chapter|(?:sub)*section|(?:sub)?paragraph|item|input|include)(?![A-Za-z@])"
+)
+
+
+def may_bound_block(line: SourceLine) -> bool:
+    """Whether line, as TeX reads it, may begin or end a block of its own, wherever in the line the command stands. Text
+    next to a line for which this is False, with no blank line between them, is in that line's block or is itself such
+    a line."""
+    return _BLOCK_COMMAND_RE.search(line) is not None
 
 
 def bare(name: EnvName) -> EnvName:
@@ -230,15 +243,38 @@ def blocks_of(
     return tuple(splitter.out)
 
 
-def overlapping(blocks: Sequence[Block], span: Span) -> tuple[BlockIndex, ...]:
-    """The blocks of blocks that share at least one text line with span, by index, in order. A blank or comment line is
+class BlockLines:
+    """A document's blocks by the lines they stand on, for overlapping: made once for a document, so that placing many
+    pins reads the blocks beside each and not the whole document for every one. blocks are in reading order, where the
+    blocks of one file stand in the order of their lines and share none (blocks_of), whatever stands between them."""
+
+    def __init__(self, blocks: Sequence[Block]) -> None:
+        """Index blocks by file."""
+        self.blocks: Sequence[Block] = blocks
+        self._indices: dict[FileRel, list[BlockIndex]] = {}
+        self._ends: dict[FileRel, list[LineNo]] = {}
+        for i, block in enumerate(blocks):
+            self._indices.setdefault(block.file, []).append(BlockIndex(i))
+            self._ends.setdefault(block.file, []).append(block.hi)
+
+    def reached(self, span: Span) -> Iterator[tuple[BlockIndex, Block]]:
+        """The blocks whose first to last line meet span's lines, in order, with their indices."""
+        indices = self._indices.get(span.file, [])
+        for at in range(bisect.bisect_left(self._ends.get(span.file, []), span.lo), len(indices)):
+            block = self.blocks[indices[at]]
+            if block.lo > span.hi:
+                return
+            yield indices[at], block
+
+
+def overlapping(by_line: BlockLines, span: Span) -> tuple[BlockIndex, ...]:
+    """The blocks of by_line that share at least one text line with span, by index, in order. A blank or comment line is
     in no block (spec §3), also one a paragraph keeps whole or one inside an environment, so a span of such lines
     alone overlaps none."""
     return tuple(
-        BlockIndex(i)
-        for i, b in enumerate(blocks)
-        if b.file == span.file
-        and any(_is_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
+        i
+        for i, b in by_line.reached(span)
+        if any(_is_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
     )
 
 

@@ -16,13 +16,32 @@ from unittest import mock
 
 from limn.pins.pairing import git_queries, lag_service, reading_service, service as service_module
 from limn.pins.pairing.block_rules import FLOAT_ENVS
-from limn.pins.pairing.service import LAG_EVERY, PairDocs, PairService
+from limn.pins.pairing.service import FAILED_FOR, LAG_EVERY, PairDocs, PairService
 from limn.pins.pairing.tests.cases import PARSER
-from limn.pins.pairing.tests.test_lag_git import Repo, en, kr
+from limn.pins.pairing.tests.test_lag_git import KR_BLOCKS, Repo, en, kr, summary
+from limn.platform.text import split_lines
 from limn.runtime.documents import Doc, PairDecl, RunPaths
 
 NEWER_B2 = "둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓰고 하나를 더한다."
 NEWER_B3 = "셋째 문단은 \\cite{k3} 의 새 결과다."
+# The line end Limn counts and git does not.
+OTHER_ENDS = ("\r",)
+# Characters some programs end a line at, and neither Limn nor git: each with a lone CR and the three lines more that
+# with_comment gives with that one.
+MORE_LINES = {"\r": 3, "\v": 0, "\f": 0, "\x85": 0, "\u2028": 0}
+
+
+def with_comment(text: str, end: str) -> str:
+    """text with one more line for git above its first heading - four for Limn when end is a lone CR: comments, end
+    between two of them."""
+    return text.replace("\\section", "%" + end.join(["note"] + ["%note"] * 3) + "\n\\section", 1)
+
+
+def one_line(text: str, end: str) -> str:
+    """text with the prose paragraphs below its first heading on one line for git: two of end between them instead of a
+    blank line."""
+    head, _, rest = text.partition("\n\n첫")
+    return head + "\n\n첫" + rest.replace("\n\n", end * 2)
 
 
 @unittest.skipUnless(shutil.which("git"), "git not available")
@@ -107,6 +126,82 @@ class LagMemory(unittest.TestCase):
         self.assertEqual((lag.state, [r.why for r in lag.rows]), ("ready", ["changed"]))
         self.assertEqual(self.ran("blame"), 2)
 
+    def listed(self, *versions: tuple[str | None, str | None]) -> list[tuple[str, str, int | None, int | None]]:
+        """The lag list's rows (summary) once versions - each a source and a translation text, None for no change - are
+        written and committed in turn in a repository of their own."""
+        self.repo.git("checkout", "-q", "--orphan", "v%d" % self.repo.seconds)
+        for source, translation in versions:
+            self.repo.write(source, translation)
+            self.repo.commit()
+        self.later()
+        self.service.refresh()
+        lag = self.service.lag(self.pair)
+        self.assertEqual(lag.state, "ready", lag.error)
+        return summary(lag.rows)
+
+    def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_source(self):
+        """A source whose comment holds line ends only Limn counts, or characters no one of the two counts: the
+        paragraph edited is the one listed, on Limn's lines, and a paragraph removed stands where it stood."""
+        for end, more in MORE_LINES.items():
+            old = with_comment(kr(), end)
+            with self.subTest(end=end, change="edited"):
+                got = self.listed((old, en()), (with_comment(kr(b2=NEWER_B2), end), None))
+                self.assertEqual(got, [("changed", "block", 9 + more, 8)])
+            with self.subTest(end=end, change="removed"):
+                got = self.listed((old, en()), (with_comment(kr(b2=""), end), None))
+                self.assertEqual(got, [("source_removed", "group", None, 8)])
+                after = self.service.lag(self.pair).rows[0].source.after
+                self.assertEqual(after and after.line, 7 + more)
+
+    def test_a_paragraph_removed_from_the_middle_of_a_line_of_gits_is_listed(self):
+        """Paragraphs that only line ends git does not count set apart are one line to git, rewritten when one of them
+        goes. Which one went is not in git's answer, so the one the translation alone still has must not be missed."""
+        for end in OTHER_ENDS:
+            with self.subTest(end=end):
+                whole, without = (one_line(kr(b2=b2), end) for b2 in (KR_BLOCKS[2], ""))
+                got = self.listed((whole, en()), (without, None))
+                self.assertIn(("source_removed", "group", None, 8), got)
+
+    def test_a_sentence_removed_beside_another_paragraph_on_a_line_of_gits_is_listed(self):
+        """The last sentence of one paragraph shares a line of git's with the next paragraph, or the first with the one
+        before. Without it that line is still one line to git, yet the paragraph lost a sentence and is listed, as it
+        is when every line ends in LF."""
+        kept, gone, other = (
+            "첫 문장은 \\cite{p1} 을 따른다.",
+            "다음 문장은 값을 더한다.",
+            "다른 문단은 \\cite{q1} 의 결과다.",
+        )
+        ours, theirs = "One follows \\cite{p1}. It adds a value.", "Another is the result of \\cite{q1}."
+        for end in ("\n", *OTHER_ENDS):
+            for name, whole, without, pair in (
+                ("last", f"{kept}\n{gone}{end}{end}{other}", f"{kept}\n{end}{end}{other}", (ours, theirs)),
+                ("first", f"{other}{end}{end}{gone}\n{kept}", f"{other}{end}{end}\n{kept}", (theirs, ours)),
+            ):
+                with self.subTest(end=end, sentence=name):
+                    before, after = (kr(b2=text) for text in (whole, without))
+                    got = self.listed((before, en(b2="\n\n".join(pair))), (after, None))
+                    self.assertIn(("changed", "block", split_lines(after).index(kept) + 1), [row[:3] for row in got])
+
+    def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_translation(self):
+        """A translation whose comment holds line ends only Limn counts, or characters no one of the two counts: once
+        one of two late paragraphs is translated again, the other alone is listed."""
+        for end, more in MORE_LINES.items():
+            with self.subTest(end=end):
+                newer = en(b3="The third is the new result of \\cite{k3}.")
+                got = self.listed(
+                    (kr(), with_comment(en(), end)),
+                    (kr(b2=NEWER_B2, b3=NEWER_B3), None),
+                    (None, with_comment(newer, end)),
+                )
+                self.assertEqual(got, [("changed", "block", 8, 9 + more)])
+
+    def test_text_after_a_comment_that_a_lone_cr_ends_is_text(self):
+        """A lone CR ends a comment, for TeX and for Limn's blocks: an edit of the text behind it is listed although git
+        gives both as one line that opens with a %."""
+        old, new = (kr(b3="%% note\r%s" % text) for text in ("셋째 문단은 \\cite{k3} 의 결과다.", NEWER_B3))
+        got = self.listed((old, en()), (new, None))
+        self.assertEqual(got, [("changed", "block", 11, 10)])
+
     def test_an_unlinked_pair_is_off_and_runs_no_git(self):
         (self.state / "pairs.json").write_text(
             '{"format": "limn-pairs/1", "links": {"ms=en": {"linked": false}}}', encoding="utf-8"
@@ -152,6 +247,25 @@ class LagMemory(unittest.TestCase):
         lag = self.service.lag(self.pair)
         self.assertEqual((lag.state, lag.error, lag.rows), ("unavailable", "pair_too_large", ()))
         self.assertEqual(self.calls, [])
+
+    def test_a_pair_too_large_stays_unavailable_between_passes_and_through_asks(self):
+        """Nothing of a pair too large to align is being computed again: once FAILED_FOR is past, and after an ask that
+        tried it again, pins.md still says its list is unavailable - never that its places are pending - and pair_rev is
+        the same, so the viewer has nothing to fetch."""
+        with mock.patch.object(reading_service, "TEXT_MAX", 10):
+            self.service.refresh()
+            told = []
+            for ask in (lambda: None, lambda: self.later(FAILED_FOR + 1), lambda: self.service.pair_view("ms")):
+                ask()
+                facts = self.service.md_facts([], lambda _pin, _lines: True)
+                brief = self.service.brief("ms")
+                assert facts is not None and brief is not None
+                line = facts.lines[0]
+                told.append((line.places_pending, line.lag, brief["lag_state"], brief["pair_rev"]))
+        self.assertEqual(told[0][:3], (False, "unavailable", "unavailable"))
+        self.assertEqual(told, [told[0]] * 3)
+        lag = self.service.lag(self.pair)
+        self.assertEqual((lag.state, lag.error, lag.rows), ("unavailable", "pair_too_large", ()))
 
     def test_the_commit_order_is_read_again_only_when_head_moved(self):
         self.service.refresh()

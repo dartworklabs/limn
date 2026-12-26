@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_hold.py
 """
 
 import json
+import shutil
 import subprocess
 import threading
 from datetime import datetime, timedelta
@@ -15,7 +16,9 @@ from unittest import mock
 
 from limn.builds import artifacts as build, engine as build_engine, holds
 from limn.builds.artifacts import BuildOk
-from limn.platform import files
+from limn.pins.location import source as pick_source
+from limn.platform import files, synctex_pieces
+from limn.platform.tool_route import run_text_tool
 
 from helpers import blank_png, needs_tex, pick, ps
 from helpers_access import CAROL, TS_HOST, AccessBase
@@ -111,6 +114,22 @@ class Retention(AccessBase):
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
+    def test_a_slimming_cut_short_loses_no_page_size(self):
+        """A server that stops after the sizes were recorded and before every image was removed leaves some images: the
+        build still answers every page's size, and the next commit removes the rest without recording fewer pages."""
+        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        d = self.D.dir / B1
+        whole = [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)]
+        left = d / "page-2.png"
+        image = left.read_bytes()
+        build.slim_pages(d)
+        left.write_bytes(image)  # as it stands when the process ends between the two removals
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.commit(B2)
+        self.commit(B3)
+        self.assertFalse(left.exists())
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+
     def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
         """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
         stopping run takes before it lets the state folder go (Doc.write_fences), so a hold request still running
@@ -139,6 +158,20 @@ class Retention(AccessBase):
         self.commit(B2)
         self.commit(B3)
         self.assertFalse((self.D.dir / B1).exists())
+        self.assertEqual(self.stored_holds(), {})
+
+    def test_a_damaged_hold_file_or_size_record_stops_no_build(self):
+        """JSON nested deeper than Python follows is damage like any other: no build is held by it, a slimmed build has no
+        known page sizes, and new pages are still published. How deep that is depends on Python and its stack: 30,000
+        levels up to 3.13, under 100,000 in 3.14. Only the size record can be that long, so holds.json has the fewer: past
+        HOLDS_MAX_BYTES it would not be read at all."""
+        build.slim_pages(self.D.dir / B1)
+        (self.D.dir / B1 / build.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
+        self.assertEqual(build.page_sizes(self.D.dir / B1, 72), [])
+        (self.D.dir / holds.HOLDS_NAME).write_text("[" * 30_000, encoding="utf-8")
+        self.commit(B2)
+        self.assertEqual(build.cur_pages(self.D).name, B2)
+        self.assertTrue((self.D.dir / "built_at.txt").exists())
         self.assertEqual(self.stored_holds(), {})
 
     def test_the_ninth_hold_drops_the_one_expiring_soonest(self):
@@ -547,3 +580,54 @@ class HeldPick(AccessBase):
         self.assertIn("quote", after)
         self.assertEqual(after.get("lo"), before.get("lo"))
         self.assertEqual(after.get("hi"), before.get("hi"))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_long_builds_pieces_are_published_and_kept_with_its_pages(self):
+        """A build of ten pages is published with the pieces of its SyncTeX file, and a pick on its ninth page is
+        answered from one. Held and slimmed it keeps them and answers the same, from the whole file too once they are
+        gone; let go, it takes them along. A build whose pieces cannot be written is published without them."""
+        D = ps.APP.docs[0]
+        body = "\n\\newpage\n".join("Words of page %d in the manuscript.\n" % n for n in range(1, 11))
+        D.main.write_text("\\documentclass{article}\n\\begin{document}\n%s\\end{document}\n" % body, encoding="utf-8")
+        asked = []
+
+        def run(command, timeout):
+            """Note the path SyncTeX is asked with, and run it."""
+            if command[0] == "synctex":
+                asked.append(command[-1])
+            return run_text_tool(command, timeout)
+
+        def ninth(name):
+            """The lines of a pick on the words of page 9 of the build `name`, and what SyncTeX was asked with for it."""
+            asked.clear()
+            answer = pick({"page": 9, "x0": 130, "y0": 110, "x1": 340, "y1": 145, "pdf_build": name})
+            return (answer.get("lo"), answer.get("hi")), {"synctex-pages/" in path for path in asked}
+
+        with (
+            mock.patch.object(synctex_pieces, "_long_enough", return_value=True),
+            mock.patch.object(synctex_pieces, "PIECE_PAGES", 4),
+            mock.patch.object(synctex_pieces, "PIECE_SHARED", 1),
+            mock.patch.object(pick_source, "run_text_tool", run),
+        ):
+            self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
+            b1 = build.cur_pages(D).name
+            pieces = D.dir / b1 / "synctex-pages"
+            kept = {"1-4.synctex.gz", "4-7.synctex.gz", "7-10.synctex.gz", "index"}
+            self.assertEqual({path.name for path in pieces.iterdir()}, kept)
+            line = 3 + 3 * 8
+            self.assertEqual(ninth(b1), ((line, line), {True}))
+            code, d = self.call("POST", "/api/hold", {"build": b1})
+            self.assertEqual(code, 200, d)
+            with mock.patch.object(synctex_pieces.GzipFile, "writelines", side_effect=OSError("disk full")):
+                for _ in range(2):
+                    self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
+            self.assertFalse((build.cur_pages(D) / "synctex-pages").exists())
+            self.assertEqual(ninth(build.cur_pages(D).name), ((line, line), {False}))
+            self.assertTrue(build.is_slimmed(D.dir / b1))
+            self.assertEqual({path.name for path in pieces.iterdir()}, kept)
+            self.assertEqual(ninth(b1), ((line, line), {True}))
+            shutil.rmtree(pieces)
+            self.assertEqual(ninth(b1), ((line, line), {False}))
+            self.assertEqual(self.call("POST", "/api/hold", {"build": b1, "days": 0})[0], 200)
+            self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
+            self.assertFalse((D.dir / b1).exists())

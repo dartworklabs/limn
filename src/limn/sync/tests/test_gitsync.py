@@ -15,6 +15,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -25,13 +26,16 @@ from unittest import mock
 from limn.builds import artifacts as limn_build, engine as build_engine
 from limn.builds.artifacts import BuildOk
 from limn.platform import git as gitrun
+from limn.platform.process import end_group
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
 from limn.sync.rules import Pulled, PullFailed, PullSkipped, UpToDate
 from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
+from limn.sync.service import SyncContext, SyncService
 
 from helpers import Base, needs_tex, ps, set_config
+from helpers_authority import post_authority
 
 GITSYNC_PY = Path(gitsync.__file__)
 A, B = "a" * 40, "b" * 40
@@ -139,6 +143,14 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), Pulled(before, after))
         self.assertEqual(self._head(d), after)
 
+    def test_a_folder_name_ending_in_a_space_is_pulled_itself(self):
+        """Another repository beside it bears the same name without the space: that one is left alone."""
+        beside, d = self._clone("paper"), self._clone("paper ")
+        before = self._head(d)
+        after = self._push_change("c2")
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(before, after))
+        self.assertEqual((self._head(d), self._head(beside)), (after, before))
+
     def test_up_to_date_when_no_new_commits(self):
         """Nothing new upstream: UpToDate at HEAD."""
         d = self._clone("c3")
@@ -150,6 +162,29 @@ class RealRepository(unittest.TestCase):
         self._run(["git", "checkout", "--quiet", "-b", "feature"], d)
         self._run(["git", "push", "--quiet", "-u", "origin", "feature"], d)
         self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", self._head(d)))
+
+    def test_main_only_skips_main_that_follows_another_branch(self):
+        """The upstream has to be a remote's main itself: a remote branch or a local one whose name only ends in /main
+        is another branch, and the watch leaves the checkout where it is."""
+        d = self._clone("follows")
+        self._run(["git", "checkout", "--quiet", "-b", "local/main"], d)
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "ahead"], d)
+        self._run(["git", "push", "--quiet", "origin", "local/main:feature/main"], d)
+        self._run(["git", "checkout", "--quiet", "main"], d)
+        before = self._head(d)
+        for upstream in ("origin/feature/main", "local/main"):
+            with self.subTest(upstream=upstream):
+                self._run(["git", "branch", "--quiet", "-u", upstream], d)
+                self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", before))
+                self.assertEqual(self._head(d), before)
+
+    def test_main_only_pulls_from_a_remote_whose_name_holds_a_slash(self):
+        """team/origin's main is a remote's main."""
+        d = self._clone("named")
+        self._run(["git", "remote", "rename", "origin", "team/origin"], d)
+        before = self._head(d)
+        after = self._push_change("named2")
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(before, after))
 
     def test_main_only_pulls_main(self):
         """On main tracking origin/main the watch fast-forwards like a build's pull."""
@@ -187,6 +222,40 @@ class RealRepository(unittest.TestCase):
         before = self._head(d)
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("locked", before))
         self.assertEqual(self._head(d), before)
+
+    def test_a_lock_left_on_head_or_the_branch_stops_the_pull_before_it_writes_a_file(self):
+        """git takes these locks only after it has written the checkout: the pull looks for them first, so that no new
+        file is left under the old commit. Gone, the pull goes through. A linked worktree has a HEAD of its own."""
+        d = self._clone("c24")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        git_dir = d / ".git"
+        cases = (
+            (d, git_dir / "HEAD.lock"),
+            (d, git_dir / "refs" / "heads" / "main.lock"),
+            (linked, git_dir / "worktrees" / "linked" / "HEAD.lock"),
+            (linked, git_dir / "refs" / "heads" / "linked.lock"),
+        )
+        for n, (checkout, lock) in enumerate(cases):
+            with self.subTest(checkout=checkout.name, lock=lock.name):
+                old, new = self._head(checkout), self._push_change("lock%d" % n)
+                lock.touch()
+                self.assertEqual(pull(checkout, False, gitrun.git), PullFailed("locked", old))
+                self.assertEqual((self._head(checkout), self._changes(checkout)), (old, ""))
+                lock.unlink()
+                self.assertEqual(pull(checkout, False, gitrun.git), Pulled(old, new))
+
+    def test_a_lock_on_head_hides_neither_that_nothing_is_new_nor_a_divergence(self):
+        """A pull that would move nothing is not in the lock's way: it is up to date, or diverged, as without one."""
+        d = self._clone("c25")
+        lock = d / ".git" / "HEAD.lock"
+        lock.touch()
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(self._head(d)))
+        lock.unlink()
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "mine"], d)
+        self._push_change("c26")
+        lock.touch()
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("diverged", self._head(d)))
 
     def test_a_fast_forward_refused_for_another_reason_is_merge_failed(self):
         """An untracked file the upstream commit would overwrite stops the fast-forward though the history allows it:
@@ -243,11 +312,80 @@ class RealRepository(unittest.TestCase):
         self.assertEqual((d / "out" / "b.txt").read_text(encoding="utf-8"), "mine\n")
         self.assertTrue((d / "out" / "a.txt").exists())
 
+    def test_a_submodule_takes_no_part_in_the_pull(self):
+        """The pull moves the manuscript's repository and leaves its submodule on the old commit. That is the pull's own
+        doing, not a local change: the next commit is pulled too, even when the submodule's remote cannot be reached."""
+        figures = self.root / "figures.git"
+        self._run(["git", "clone", "--quiet", "--bare", str(self.bare), str(figures)], self.root)
+        local = ["git", "-c", "protocol.file.allow=always"]
+        author = self._clone("author")
+        self._run([*local, "submodule", "--quiet", "add", str(figures), "figs"], author)
+        self._run(["git", "commit", "--quiet", "-am", "add the figures"], author)
+        self._run(["git", "push", "--quiet"], author)
+        d = self.root / "d"
+        self._run([*local, "clone", "--quiet", "--recurse-submodules", str(self.bare), str(d)], self.root)
+        figures.rename(self.root / "moved.git")
+        before, figures_commit = self._head(d), self._head(d / "figs")
+
+        self._configure(author / "figs")
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "new figure"], author / "figs")
+        self._run(["git", "commit", "--quiet", "-am", "point at the new figure"], author)
+        self._run(["git", "push", "--quiet"], author)
+        pointed = self._head(author)
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(before, pointed))
+        self.assertEqual(pull(d, False, gitrun.git), UpToDate(pointed))
+        later = self._push_change("later")
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(pointed, later))
+        self.assertEqual(self._head(d / "figs"), figures_commit)
+
     def test_no_upstream_is_skipped(self):
         """A branch without @{u} is skipped."""
         d = self._clone("c7")
         self._run(["git", "checkout", "--quiet", "-b", "untracked"], d)
         self.assertEqual(pull(d, False, gitrun.git), PullSkipped("no_upstream", self._head(d)))
+
+    def test_a_branch_the_remote_no_longer_has_is_no_upstream(self):
+        """The remote renamed main to trunk: the tracking ref in the clone stays, and with it an upstream that never
+        gets a new commit. The watch and a build both say no_upstream, from a linked worktree too; the person's ref is
+        not pruned, and the pull goes on once the branch is back."""
+        d, old = self._clone("c18"), self._head(self.root / "_seed")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        self._run(["git", "branch", "-m", "main", "trunk"], self.bare)
+        for checkout, main_only in ((d, True), (d, False), (linked, False)):
+            with self.subTest(checkout=checkout.name, main_only=main_only):
+                self.assertEqual(pull(checkout, main_only, gitrun.git), PullSkipped("no_upstream", old))
+        self.assertEqual(self._run(["git", "rev-parse", "origin/main"], d).strip(), old)
+        self._run(["git", "branch", "-m", "trunk", "main"], self.bare)
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(old))
+        new = self._push_change("c19")
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(old, new))
+
+    def test_a_remote_left_with_no_branch_is_no_upstream(self):
+        """A remote that was made anew and is still empty has no main either."""
+        d = self._clone("c20")
+        shutil.rmtree(self.bare)
+        self._run(["git", "init", "--quiet", "--bare", str(self.bare)], self.root)
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("no_upstream", self._head(d)))
+
+    def test_a_merged_topic_branch_deleted_on_the_remote_is_still_not_main_to_the_watch(self):
+        """The checkout is on another branch, whatever became of that branch: that is what a person has to change. A
+        build, which pulls any branch, says that there is nothing to pull it from."""
+        d = self._clone("c21")
+        self._run(["git", "checkout", "--quiet", "-b", "topic"], d)
+        self._run(["git", "push", "--quiet", "-u", "origin", "topic"], d)
+        self._run(["git", "branch", "-D", "topic"], self.bare)
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", self._head(d)))
+        self.assertEqual(pull(d, False, gitrun.git), PullSkipped("no_upstream", self._head(d)))
+
+    def test_an_upstream_pushed_back_to_an_older_commit_brings_nothing_new(self):
+        """The branch is there, and all it holds is in the checkout: up to date, and HEAD stays where it is."""
+        self._push_change("c22")
+        d = self._clone("c23")
+        seed = self.root / "_seed"
+        self._run(["git", "push", "--quiet", "--force", "origin", "main"], seed)
+        self.assertNotEqual(self._head(d), self._head(seed))
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(self._head(d)))
 
     def test_repo_root_found_from_a_subfolder(self):
         """--manuscript may be a folder inside the repository."""
@@ -262,6 +400,309 @@ class RealRepository(unittest.TestCase):
         shutil.rmtree(self.bare)
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
 
+    def _halting_remote(self, d, then=""):
+        """Give d a remote with a new commit that sends the first part of its pack and then, by `then`, breaks off
+        ("break") or waits until the file this returns is there, and sends the rest. git keeps what it receives in a
+        file from the first object on (fetch.unpackLimit)."""
+        goes_on, sender = self.root / "goes-on", self.root / "halting-upload-pack"
+        sender.write_text(
+            "#!%s\n"
+            "import os, subprocess, sys, time\n"
+            "breaks = sys.argv[1] == 'break'\n"
+            "pack = subprocess.Popen(['git', 'upload-pack', sys.argv[-1]], stdout=subprocess.PIPE)\n"
+            "sent, until = 0, time.monotonic() + 40\n"
+            "while data := os.read(pack.stdout.fileno(), 65536):\n"
+            "    sent += os.write(1, data)\n"
+            "    if sent > 200_000 and breaks:\n"
+            "        sys.exit(1)\n"
+            "    while sent > 200_000 and not os.path.exists(%r) and time.monotonic() < until:\n"
+            "        time.sleep(0.05)\n" % (sys.executable, str(goes_on)),
+            encoding="utf-8",
+        )
+        sender.chmod(0o755)
+        self._run(["git", "config", "remote.origin.uploadpack", ("%s %s" % (sender, then)).strip()], d)
+        self._run(["git", "config", "fetch.unpackLimit", "1"], d)
+        self._push_figure(1_000_000)
+        return goes_on
+
+    def _slow_remote(self, d):
+        """Give d a remote with a new commit of one 3 MB figure, whose pack takes five seconds to arrive."""
+        sender = self.root / "slow-upload-pack"
+        sender.write_text(
+            "#!%s\n"
+            "import os, subprocess, sys, time\n"
+            "pack = subprocess.Popen(['git', 'upload-pack', sys.argv[-1]], stdout=subprocess.PIPE)\n"
+            "while data := os.read(pack.stdout.fileno(), 60_000):\n"
+            "    os.write(1, data)\n"
+            "    time.sleep(len(data) / 600_000)\n" % sys.executable,
+            encoding="utf-8",
+        )
+        sender.chmod(0o755)
+        self._run(["git", "config", "remote.origin.uploadpack", str(sender)], d)
+        self._push_figure(3_000_000)
+
+    def _push_figure(self, size):
+        """Push a commit that adds a figure of so many bytes, which do not compress."""
+        other = self._clone("large-%d" % size)
+        (other / "figure.bin").write_bytes(os.urandom(size))
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "a large figure"], other)
+        self._run(["git", "push", "--quiet"], other)
+
+    def test_what_an_unfinished_fetch_received_goes_ten_minutes_later(self):
+        """The part of a pack a fetch had received when it ended stays while a git may still be writing it and goes
+        with the first pull ten minutes after the last write - a round a minute would fill the disk - from a linked
+        worktree too, whose packs are its repository's. The pull that gets through leaves none that old either."""
+        d = self._clone("c12")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        self._halting_remote(d, then="break")
+        packs = d / ".git" / "objects" / "pack"
+
+        def unfinished():
+            """The names of the packs still being received, or given up."""
+            return {p.name for p in packs.glob("tmp_*")}
+
+        def last_written(name, seconds_ago):
+            """Make the file look last written then."""
+            os.utime(packs / name, (time.time() - seconds_ago,) * 2)
+
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
+        (first,) = unfinished()
+        last_written(first, 590)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
+        self.assertIn(first, unfinished())
+        (second,) = unfinished() - {first}
+        last_written(first, 610)
+        self.assertEqual(pull(linked, False, gitrun.git), PullFailed("fetch_failed", self._head(linked)))
+        self.assertNotIn(first, unfinished())
+        self.assertIn(second, unfinished())
+        for name in unfinished():
+            last_written(name, 610)
+        self._run(["git", "config", "--unset", "remote.origin.uploadpack"], d)
+        self.assertIsInstance(pull(d, False, gitrun.git), Pulled)
+        self.assertEqual(unfinished(), set())
+
+    def test_a_fetch_someone_else_started_meanwhile_still_finishes(self):
+        """A person who sees that a large commit does not arrive fetches it themselves. The pull whose own fetch runs
+        out of time during theirs, and the pull after it, leave alone what their git is still receiving."""
+        d = self._clone("c13")
+        goes_on = self._halting_remote(d)
+        packs = d / ".git" / "objects" / "pack"
+        theirs = []
+
+        def hurried(args, cwd):
+            """The real git, given two seconds; the first fetch begins once theirs is receiving."""
+            if "fetch" in args and not theirs:
+                theirs.append(
+                    subprocess.Popen(
+                        ["git", "fetch", "--quiet"],
+                        cwd=str(d),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        start_new_session=True,
+                    )
+                )
+                until = time.monotonic() + 30
+                while not list(packs.glob("tmp_pack_*")) and time.monotonic() < until:
+                    time.sleep(0.02)
+            return gitrun.git(args, cwd, timeout=2)
+
+        try:
+            for _ in range(2):
+                self.assertEqual(pull(d, False, hurried), PullFailed("fetch_timeout", self._head(d)))
+            goes_on.touch()
+            said, _ = theirs[0].communicate(timeout=30)
+            self.assertEqual((theirs[0].returncode, said), (0, ""))
+            self.assertIsInstance(pull(d, False, gitrun.git), Pulled)
+        finally:
+            for process in theirs:
+                if process.poll() is None:
+                    end_group(process)
+
+    def _watching(self, d, docs, share, long_fetch):
+        """A sync service on d that starts no build, whose ordinary fetches have a second. long_fetch is set while the
+        watch's long fetch runs."""
+        watch = SyncWatch()
+
+        def hurried(args, cwd, timeout=30):
+            """The real git, with less time for a fetch."""
+            return gitrun.git(args, cwd, timeout=1 if "fetch" in args else timeout)
+
+        def patient(stop, args, cwd, timeout, silence):
+            """The real long git, seen from outside."""
+            long_fetch.set()
+            try:
+                return gitrun.git_until(stop, args, cwd, timeout, silence)
+            finally:
+                long_fetch.clear()
+
+        return SyncService(
+            lambda: SyncContext(
+                manuscript=d,
+                enabled=True,
+                docs=docs,
+                share=share,
+                watch=watch,
+                start_build=lambda doc: None,
+                last_failed=lambda doc: False,
+                built_head=lambda doc: "",
+                refresh_now=lambda doc, wait: None,
+                git=hurried,
+                git_until=patient,
+                refresh_budget=5.0,
+            )
+        )
+
+    def _until(self, true, seconds=20):
+        """Wait until true() holds, at most `seconds`; whether it does."""
+        until = time.monotonic() + seconds
+        while not true() and time.monotonic() < until:
+            time.sleep(0.02)
+        return true()
+
+    def test_the_watch_brings_in_a_commit_that_needs_longer_than_a_fetch_has(self):
+        """A large commit over a slow line: after the round whose fetch ran out of time the watch fetches on without
+        the locks, and the round right after it pulls. Until then builds are free to run, a build and a close pull as
+        ever and end in the same timeout, and the status goes on saying fetch_timeout."""
+        d, doc = self._clone("c27"), FakeDoc(self.root)
+        share, stop, long_fetch = PullShare(), threading.Event(), threading.Event()
+        goes_on = self._halting_remote(d)
+        old, new = self._head(d), self._head(self.root / "large-1000000")
+        service = self._watching(d, [doc, FakeDoc(self.root)], share, long_fetch)
+        watching = threading.Thread(target=service.watch, args=(stop,), daemon=True)
+        watching.start()
+        try:
+            self.assertTrue(long_fetch.wait(20))
+            self.assertFalse(doc.lock.locked() or share.lock.locked())
+            timed_out = {"state": "error", "reason": "fetch_timeout", "head_before": old, "head_after": old}
+            with service.checkout() as record:
+                self.assertEqual({key: record[key] for key in timed_out}, timed_out)
+            service.refresh_watched("none")
+            status = service.status()
+            self.assertEqual({key: status[key] for key in timed_out}, timed_out)
+            self.assertTrue(long_fetch.is_set())
+            goes_on.touch()
+            self.assertTrue(self._until(lambda: self._head(d) == new))
+            self.assertTrue(self._until(lambda: service.status()["head_after"] == new))
+            self.assertEqual(self._changes(d), "")
+        finally:
+            goes_on.touch()
+            stop.set()
+            watching.join(20)
+
+    def test_a_long_fetch_goes_on_while_something_arrives_and_ends_when_nothing_does(self):
+        """One large figure over a slow line takes longer than the fetch may be silent, and git reports each second of
+        it: it gets through. On a line that is gone the fetch ends after that silence, not after its ten minutes."""
+        slow, gone = self._clone("c31"), self._clone("c32")
+        self._slow_remote(slow)
+        goes_on = self._halting_remote(gone)
+        for d, delivers in ((slow, True), (gone, False)):
+            with self.subTest(delivers=delivers), mock.patch.object(gitsync, "FETCH_SILENCE_S", 3):
+                began = time.monotonic()
+                self.assertEqual(gitsync.fetch_ahead(d, gitrun.git_until, threading.Event()), delivers)
+                self.assertTrue(3 <= time.monotonic() - began < 20)
+        goes_on.touch()
+
+    def test_a_server_that_stops_takes_the_long_fetch_along(self):
+        """The watch's thread ends as soon as it is told to, not when the fetch it is waiting for does."""
+        d, stop, long_fetch = self._clone("c28"), threading.Event(), threading.Event()
+        goes_on = self._halting_remote(d)
+        service = self._watching(d, [FakeDoc(self.root)], PullShare(), long_fetch)
+        watching = threading.Thread(target=service.watch, args=(stop,), daemon=True)
+        watching.start()
+        try:
+            self.assertTrue(long_fetch.wait(20))
+            stop.set()
+            watching.join(5)
+            self.assertFalse(watching.is_alive() or long_fetch.is_set())
+        finally:
+            goes_on.touch()
+
+    def test_a_remote_that_never_delivers_is_asked_once_more_a_round(self):
+        """When the long fetch does not get through either, no round is made right after it: the next one comes at its
+        time, with the status as the last round left it."""
+        rounds, stop = [], threading.Event()
+
+        def once():
+            """A round whose fetch ran out of time."""
+            rounds.append("round")
+            return {"state": "error", "reason": "fetch_timeout"}
+
+        def fetch():
+            """A long fetch that fails, the second time as the server stops."""
+            rounds.append("fetch")
+            if rounds.count("fetch") == 2:
+                stop.set()
+            return False
+
+        SyncWatch().watch(stop, 0.01, once, lambda: "T", fetch)
+        self.assertEqual(rounds, ["round", "fetch", "round", "fetch"])
+
+    def _slow_to_check_out(self, d):
+        """An upstream commit with three files, each of which d takes a second to write (a smudge filter, as Git LFS
+        installs one)."""
+        self._run(["git", "config", "filter.slow.smudge", "sleep 1; cat"], d)
+        (d / ".git" / "info" / "attributes").write_text("*.dat filter=slow\n", encoding="utf-8")
+        other = self._clone("figures")
+        for name in "abc":
+            (other / (name + ".dat")).write_text(name, encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "three figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        return self._head(other)
+
+    def _changes(self, d):
+        """What git status lists in d, files git does not track included."""
+        return self._run(["git", "status", "--porcelain"], d)
+
+    def test_a_merge_slower_than_the_other_git_calls_may_be_is_not_stopped_half_way(self):
+        """Writing the checkout takes longer than a git call usually has (here 1.5 s): the merge ends, and no mixture
+        of old and new files, which every later pull would take for somebody's work, is left."""
+        d = self._clone("c14")
+        new = self._slow_to_check_out(d)
+
+        def usual(args, cwd, timeout=None):
+            """The real git; a merge that names no limit of its own has the usual one."""
+            return gitrun.git(args, cwd, timeout=timeout or (1.5 if "merge" in args else 30))
+
+        self.assertEqual(pull(d, True, usual), Pulled(self._head(self.root / "_seed"), new))
+        self.assertEqual((self._head(d), self._changes(d)), (new, ""))
+
+    def test_a_merge_a_close_has_little_time_left_for_ends_and_is_read_after_the_deadline(self):
+        """A close's fetch took nearly all of its 30 seconds: the merge begun in the last moment is not stopped by the
+        deadline, and HEAD is read after it although the deadline has passed."""
+        d, clock = self._clone("c15"), FakeClock()
+        new = self._slow_to_check_out(d)
+
+        def running(args, cwd, timeout=30):
+            """The real git on a clock that a fetch takes 29.7 seconds of, and a merge five."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            clock.now += 29.7 if "fetch" in args else 5 if "merge" in args else 0
+            return answer
+
+        bounded = gitsync.Within(running, clock.now + 30, clock)
+        self.assertEqual(pull(d, True, bounded), Pulled(self._head(self.root / "_seed"), new))
+        self.assertEqual((self._head(d), self._changes(d)), (new, ""))
+
+    def test_a_merge_a_close_has_no_time_left_for_is_not_begun(self):
+        """With nothing left when the merge is due the checkout is not touched, and the next pull gets through."""
+        d, clock = self._clone("c16"), FakeClock()
+        old = self._head(d)
+        new = self._push_change("c17")
+
+        def running(args, cwd, timeout=30):
+            """The real git on a clock on which reading the status takes all the time there is."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            clock.now += 30 if "status" in args else 0
+            return answer
+
+        bounded = gitsync.Within(running, clock.now + 30, clock)
+        self.assertEqual(pull(d, True, bounded), PullFailed("merge_timeout", old))
+        self.assertEqual((self._head(d), self._changes(d)), (old, ""))
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(old, new))
+
 
 class ScriptedGit:
     """A git runner answering each subcommand from a table, recording the calls (for answers a real repository
@@ -271,8 +712,8 @@ class ScriptedGit:
         """answers: {command after "-C <dir>": (rc, stdout, stderr)}; a command missing from it fails the test."""
         self.answers, self.calls = answers, []
 
-    def __call__(self, args, cwd):
-        """The scripted answer for the command after -C <dir>."""
+    def __call__(self, args, cwd, timeout=None):
+        """The scripted answer for the command after -C <dir>, whatever time it is given."""
         command = " ".join(args[2:])
         self.calls.append(command)
         return self.answers[command]
@@ -281,9 +722,17 @@ class ScriptedGit:
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
-    "fetch --quiet": (0, "", ""),
+    "rev-parse --git-path objects/pack": (0, ".git/objects/pack\n", ""),
+    "fetch --quiet --no-recurse-submodules": (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
-    "status --porcelain --untracked-files=no": (0, "", ""),
+    "rev-parse --git-path FETCH_HEAD": (0, ".git/FETCH_HEAD\n", ""),
+    "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
+    "rev-parse --symbolic-full-name HEAD": (0, "refs/heads/main\n", ""),
+    "rev-parse --git-path HEAD.lock --git-path refs/heads/main.lock": (
+        0,
+        ".git/HEAD.lock\n.git/refs/heads/main.lock\n",
+        "",
+    ),
     "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
 }
 
@@ -293,13 +742,23 @@ class ScriptedPull(unittest.TestCase):
 
     def test_fetch_timeout_stops_the_pull(self):
         """A fetch that did not finish (rc None) is error:fetch_timeout; no later step runs."""
-        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet": (None, "", "")}))
+        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet --no-recurse-submodules": (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("fetch_timeout", A))
-        self.assertEqual(git.calls, ["rev-parse --show-toplevel", "rev-parse HEAD", "fetch --quiet"])
+        self.assertEqual(
+            git.calls,
+            [
+                "rev-parse --show-toplevel",
+                "rev-parse HEAD",
+                "rev-parse --git-path objects/pack",
+                "fetch --quiet --no-recurse-submodules",
+            ],
+        )
 
     def test_status_failure_is_an_error_not_a_skip(self):
         """git status failing is error:status_failed; nothing is merged."""
-        git = ScriptedGit(dict(SCRIPT, **{"status --porcelain --untracked-files=no": (128, "", "fatal")}))
+        git = ScriptedGit(
+            dict(SCRIPT, **{"status --porcelain --untracked-files=no --ignore-submodules=all": (128, "", "fatal")})
+        )
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
         self.assertNotIn("merge --ff-only --no-overwrite-ignore @{u}", git.calls)
 
@@ -334,9 +793,9 @@ class FakeClock:
         return self.now
 
 
-def repo_pull(share, several, run, clock):
+def repo_pull(share, several, run):
     """A build's pull record through held_checkout, leaving the held stretch at once."""
-    with held_checkout(share, several, run, clock) as record:
+    with held_checkout(share, several, run) as record:
         return record
 
 
@@ -346,22 +805,39 @@ class SharedPull(unittest.TestCase):
     def test_one_document_pulls_every_time_and_records_nothing(self):
         """Unshared: each call runs the pull; the share is untouched."""
         share, runs = PullShare(), []
+        self.assertIs(share.clock, time.time)  # the clock that goes on while the computer sleeps
         run = lambda: runs.append(1) or UpToDate(A)  # noqa: E731
-        self.assertEqual(repo_pull(share, False, run, FakeClock()), repo_pull(share, False, run, FakeClock()))
+        self.assertEqual(repo_pull(share, False, run), repo_pull(share, False, run))
         self.assertEqual(len(runs), 2)
         self.assertIsNone(share.last)
 
     def test_several_documents_reuse_a_recent_pull(self):
         """Within the window the last outcome is reused with shared=True; after it, a new pull runs."""
-        share, runs, clock = PullShare(), [], FakeClock()
+        clock = FakeClock()
+        share, runs = PullShare(clock), []
         run = lambda: runs.append(1) or Pulled(A, B)  # noqa: E731
-        first = repo_pull(share, True, run, clock)
+        first = repo_pull(share, True, run)
         self.assertEqual(first, {"state": "ok", "reason": None, "head_before": A, "head_after": B})
         clock.now += gitsync.PULL_SHARE_S - 1
-        self.assertEqual(repo_pull(share, True, run, clock), dict(first, shared=True))
+        self.assertEqual(repo_pull(share, True, run), dict(first, shared=True))
         clock.now += 1
-        self.assertNotIn("shared", repo_pull(share, True, run, clock))
+        self.assertNotIn("shared", repo_pull(share, True, run))
         self.assertEqual(len(runs), 2)
+
+    def test_a_requested_rebuild_shares_no_pull_that_began_before_it(self):
+        """A pull made, or already running, when somebody asks for a rebuild does not stand for that rebuild's; the
+        pull that rebuild makes is shared again."""
+        share, runs = PullShare(FakeClock()), []
+        run = lambda: runs.append(1) or UpToDate(A)  # noqa: E731
+        repo_pull(share, True, run)
+        share.ask()
+        self.assertNotIn("shared", repo_pull(share, True, run))
+        self.assertIs(repo_pull(share, True, run)["shared"], True)
+        repo_pull(share, True, run)
+        share.ask()
+        repo_pull(share, True, lambda: share.ask() or run())  # somebody asks while this pull runs
+        self.assertNotIn("shared", repo_pull(share, True, run))
+        self.assertEqual(len(runs), 4)
 
 
 class FakeDoc:
@@ -372,6 +848,7 @@ class FakeDoc:
         """builds_from_source: False for a view-only PDF or a figure document; command: a figure document with a build
         command; built: head.txt's text, or None for no head.txt."""
         self.dir, self.builds_from_source = Path(folder), builds_from_source
+        self.key = self.dir.name
         self.rebuildable = builds_from_source or command
         self.lock, self.bstate_lock = threading.Lock(), threading.Lock()
         self.bstate = {"state": state}
@@ -400,7 +877,7 @@ class Watch(unittest.TestCase):
         self.tmp.cleanup()
 
     def once(self, watch, outcome, share=None, enabled=True):
-        """One round with a pull that returns `outcome`, a fixed stamp and clock; builds are recorded, not run."""
+        """One round with a pull that returns `outcome`, a fixed stamp; builds are recorded, not run."""
         return watch.once(
             self.docs,
             enabled,
@@ -408,7 +885,6 @@ class Watch(unittest.TestCase):
             share or PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
         )
 
@@ -416,7 +892,7 @@ class Watch(unittest.TestCase):
         """Without --git-pull the status and a round are just "disabled"; nothing is pulled."""
         watch = SyncWatch()
         self.assertEqual(watch.status(self.docs, False, self.last_failed, self.built_head), {"state": "disabled"})
-        self.assertEqual(watch.once(self.docs, False, None, PullShare(), None, None, None, None), {"state": "disabled"})
+        self.assertEqual(watch.once(self.docs, False, None, PullShare(), None, None, None), {"state": "disabled"})
 
     def test_up_to_date_rebuilds_only_the_document_behind(self):
         """Nothing new upstream: only the LaTeX document built from another commit is rebuilt; the pull is shared."""
@@ -426,7 +902,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(
             out, {"state": "updating", "reason": None, "head_before": B, "head_after": B, "checked_at": "T"}
         )
-        self.assertEqual((share.last, share.at), (UpToDate(B), 5.0))
+        self.assertEqual(share.fresh(), UpToDate(B))
         self.assertEqual(
             watch.status(self.docs, True, self.last_failed, self.built_head)["state"], "updating"
         )  # ms is still behind
@@ -446,7 +922,6 @@ class Watch(unittest.TestCase):
             PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
         )
         self.assertEqual(self.started, [self.ms, self.hl])
@@ -555,7 +1030,6 @@ class WatchFigureCommand(unittest.TestCase):
             PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
             command_due=lambda doc: doc in self.due,
             last_failed=self.last_failed,
@@ -943,16 +1417,70 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         ps.APP.set_docs(docs)
         return docs
 
+    def _pass_the_shared_window(self):
+        """Let the last pull be as old as a shared pull may get (PULL_SHARE_S), without the wait."""
+        ps.APP.RT.pull_share.at -= gitsync.PULL_SHARE_S
+
     def _other_rebuild_pulls(self, upstream_moved: bool = False, starting: threading.Event | None = None):
         """Another document's rebuild pulling past the shared window (PULL_SHARE_S): upstream moved meanwhile (moved
         here unless upstream_moved says it already was). starting is set just before the pull asks for the checkout."""
         if not upstream_moved:
             self._advance_upstream()
-        ps.APP.RT.pull_share.at = 0.0
+        self._pass_the_shared_window()
         if starting is not None:
             starting.set()
         with ps.APP.sync_service.checkout() as record:
             return record
+
+    def _rebuild_after_the_clock_moved(self, seconds):
+        """A document's rebuild pulls; the system's clock then moves by seconds, while the process hardly runs, and a
+        commit is pushed. Returns that commit and the `pull` record of another document's rebuild."""
+        self._two_documents()
+        clock = ps.APP.RT.pull_share.clock = FakeClock()
+        with ps.APP.sync_service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+        head = self._advance_upstream()
+        clock.now += seconds
+        with ps.APP.sync_service.checkout() as record:
+            return head, record
+
+    def test_a_pull_made_before_the_computer_slept_is_not_shared_after_it_wakes(self):
+        """The computer sleeps for an hour right after a rebuild's pull. The next rebuild pulls the commits pushed
+        meanwhile instead of building the checkout from before the sleep."""
+        head, record = self._rebuild_after_the_clock_moved(3600)
+        self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
+
+    def test_a_system_clock_set_back_does_not_keep_an_old_pull_shared(self):
+        """The clock is set back an hour after a rebuild's pull: the next rebuild pulls the commits pushed since
+        instead of reusing that pull until the clock has caught up."""
+        head, record = self._rebuild_after_the_clock_moved(-3600)
+        self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
+
+    def test_a_rebuild_asked_for_right_after_a_push_builds_the_pushed_commit(self):
+        """An agent pushes seconds after another build pulled, then asks for a rebuild and waits for it: the rebuild
+        pulls the pushed commit, and does not report the pages of the commit before it as built."""
+        docs, requests = self._two_documents(), ps.APP.build_requests
+        with ps.APP.sync_service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+        head = self._advance_upstream()
+        with mock.patch.object(build_engine, "run_logged", return_value=(1, "controlled failure", False)):
+            result = requests.rebuild(docs[0], post_authority(requests, dict(LOCAL_ACTOR), "rebuild", docs[0]))
+        self.assertEqual((result.pull["state"], result.pull["head_after"]), ("ok", head))
+        self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
+
+    def test_the_watch_not_pulling_a_branch_does_not_keep_a_rebuild_from_pulling_it(self):
+        """The watch leaves a checkout that is not on main alone; a rebuild pulls whatever branch is checked out. A
+        rebuild right after a round of the watch pulls the branch and does not reuse the round's refusal."""
+        self._two_documents()
+        for clone in (self.src, self.upstream):
+            self._git(clone, "checkout", "--quiet", "-b", "topic")
+        self._git(self.src, "push", "--quiet", "-u", "origin", "topic")
+        self._git(self.upstream, "fetch", "--quiet")
+        self._git(self.upstream, "branch", "--quiet", "-u", "origin/topic")
+        head = self._advance_upstream()
+        self.assertEqual(ps.APP.sync_service.once()["reason"], "not_main")
+        with ps.APP.sync_service.checkout() as record:
+            self.assertEqual((record["state"], record["head_after"]), ("ok", head))
 
     @needs_tex("latexmk", "pdftoppm")
     def test_a_pull_during_latexmk_leaves_the_built_commit_in_head_txt(self):

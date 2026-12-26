@@ -10,9 +10,11 @@ clear them, and the next build is cold. Pure: names and decisions only; limn.bui
 import hashlib
 import os
 import re
-from collections.abc import Callable, Collection, Sequence
-from pathlib import PurePosixPath
+from collections.abc import Callable, Collection, Mapping, Sequence
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
+
+from limn.builds.source_parse import is_object
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
 BYPRODUCT_SUFFIXES = (
@@ -44,8 +46,6 @@ BYPRODUCT_SUFFIXES = (
 # allowed in that line (main_targets).
 STEP_ROUTES = ((), (".xdv",), (".dvi",), (".dvi", ".ps"))
 OUTPUT_SUFFIXES = (".pdf", ".synctex.gz")  # the build's own output; the copy already never touches *.synctex.gz
-# The project rc files latexmk reads from the folder it runs in; the build root's are counted too (warm.cold_digest).
-LATEXMKRC_NAMES = ("latexmkrc", ".latexmkrc")
 # The tools a latexmk run may start, as rc variables whose command's first word names the program: -pdf runs $pdflatex,
 # and bibtex, biber and makeindex run when the document needs them. Each defaults to its own name.
 TOOL_VARS = ("pdflatex", "bibtex", "biber", "makeindex")
@@ -257,6 +257,15 @@ def _cold_part(stored: object) -> tuple[list[str], str] | None:
     return (styles, cold) if styles is not None and isinstance(cold, str) else None
 
 
+def fls_lists(text: str, folder: Path, name: str) -> bool:
+    """Does a .fls say its run, started in folder, read the file `name` of that folder?"""
+    file = os.path.normpath(folder / name)
+    return any(
+        line.startswith("INPUT ") and os.path.normpath(folder / line[len("INPUT ") :]) == file
+        for line in text.splitlines()
+    )
+
+
 def stored_reads(stored: object) -> Reads | None:
     """The files a recipe says its build read, or None when it records none (a build without a .fls) or is not such a
     recipe."""
@@ -358,18 +367,22 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
     return False
 
 
-def keeps_pages(history: dict[str, Any], current: str, fingerprint: str | None) -> bool:
+def keeps_pages(history: Mapping[str, object], current: str, fingerprint: str | None) -> bool:
     """May a rebuild keep page directory `current` (the one on screen) as far as the history says? Only when the last
     finished build (history["last"], limn.builds.artifacts.load_builds) was ok and made `current`, and `current`'s
     history entry has this fingerprint (not None). A last build that failed or had LaTeX errors never matches, so such a
     manuscript is always rebuilt. The caller also needs the build's recipe to match (recipe_matches)."""
-    last = history.get("last")
-    ent = history.get("by", {}).get(current)
+    by = history.get("by")
+    ent = by.get(current) if is_object(by) else None
     return (
         fingerprint is not None
-        and isinstance(last, dict)
-        and last.get("state") == "ok"
-        and last.get("build") == current
-        and isinstance(ent, dict)
+        and made_last(history, current)
+        and is_object(ent)
         and ent.get("src_hash") == fingerprint
     )
+
+
+def made_last(history: Mapping[str, object], current: str) -> bool:
+    """Was the last finished build ok, and is it the one that made page directory `current`?"""
+    last = history.get("last")
+    return is_object(last) and last.get("state") == "ok" and last.get("build") == current

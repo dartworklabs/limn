@@ -25,7 +25,7 @@ from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPl
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
-from limn.platform.values import is_int, is_num
+from limn.platform.values import is_finite_num, is_int
 from limn.security.guidance import token_file_curl
 from limn.security.values import PERSON_SOURCES, IdentitySource, Role
 
@@ -46,7 +46,8 @@ class DocHeading:
     '— 그림(요소 지도)': its pins are lines of the drawing code, re-rendered in the figure repository and never rebuilt.
     renders_in_browser: a document the browser draws from its source (Doc.renders_in_browser) - its section title says
     '— Markdown(쪽 없음)', or '— 텍스트(쪽 없음)' when text_lines (a text document, ADR-0029): its pins have no page
-    and nothing is built."""
+    and nothing is built. numbers_paragraphs: a HWP or Word document - its section title says that the numbers are
+    paragraph numbers, and the guidance line how it is read and edited."""
 
     key: str
     name: str
@@ -58,6 +59,7 @@ class DocHeading:
     has_element_map: bool = False
     renders_in_browser: bool = False
     text_lines: bool = False
+    numbers_paragraphs: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,11 +158,12 @@ def ceil5(minutes: float) -> int:
 
 def claim_md(r: Record, now: float) -> str:
     """The in-progress marker for pins.md's number column - "처리 중(이름, 약 15분)". The remaining estimate is rounded up to 5-minute
-    steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name. The lock auto-expiry time is never
-    used (it was misread as the estimated completion time). now is epoch seconds."""
+    steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name, and so does one whose stored
+    estimate is no finite time (a hand-edited Infinity, which the store keeps): one pin never fails the sheet. The lock auto-expiry
+    time is never used (it was misread as the estimated completion time). now is epoch seconds."""
     name = md_cell((r.get("claimed_by") or {}).get("name") or "?")
     eta = r.get("eta_ts")
-    if not is_num(eta):
+    if not is_finite_num(eta):
         return "처리 중(%s)" % name
     left = (float(eta) - now) / 60.0
     return "처리 중(%s, %s)" % (name, "약 %d분" % ceil5(left) if left > 0 else "예상 초과")
@@ -472,6 +475,14 @@ SUGGEST_GUIDANCE = (
 SUGGEST_LEGEND = (
     " · '제안 수정' = 작성자가 바꿀 글을 직접 썼다, 아래 '## 제안 문안' 의 글을 위치 칸의 줄 범위에 넣는다"
     "(명백한 오타·문장 오류만 최소로 고쳐 알린다. '(원문 바뀜)'·'(확인 불가)' 가 붙으면 넣지 말고 답글로 알린다)"
+)
+
+
+# A HWP or Word document's pins: what their numbers are and how the file is read and edited (skills/limn/SKILL.md).
+PARAGRAPH_GUIDANCE = (
+    " · HWP·Word 문서의 위치(`L41-L43`)는 문단 번호다 — 파일을 글로 열지 말고 `limn para show <파일> 41-43` 으로 읽고 "
+    "`limn para set`·`insert`·`delete` 로 고친다(제안 수정의 글도 한 줄이 문단 하나다) · 이 명령이 고치지 않는 것"
+    "(표의 행·열, 그림, 서식, Word의 글상자)은 이유를 답글로 남기고 핀을 열어 둔다"
 )
 
 
@@ -948,12 +959,12 @@ def pins_md_text(page: PinsMdInput) -> str:
 
     docs = page.docs
     known = [d.key for d in docs]
-    # A figure or Markdown document is always sectioned, alone too: its title (and a figure's 기준 line) says what its
-    # pins are.
+    # A figure, Markdown, HWP or Word document is always sectioned, alone too: its title (and a figure's 기준 line) says
+    # what its pins are.
     sectioned = (
         len(docs) > 1
         or any(k not in known[:1] for k in rows_by_doc)
-        or any(d.has_element_map or d.renders_in_browser for d in docs)
+        or any(d.has_element_map or d.renders_in_browser or d.numbers_paragraphs for d in docs)
     )
     # A region pin is a view-only PDF's - unless it points at a figure: a pin with an element, or any region pin on a
     # figure document (a pick that fell back to a region). Its fix is in the figure repository, not in LaTeX.
@@ -1039,6 +1050,8 @@ def pins_md_text(page: PinsMdInput) -> str:
         )
     if n_figure:
         guidance += FIGURE_GUIDANCE
+    if any(d.numbers_paragraphs and rows_by_doc.get(d.key) for d in docs):
+        guidance += PARAGRAPH_GUIDANCE
     if n_suggest:
         guidance += SUGGEST_GUIDANCE
     if n_verdict:
@@ -1080,6 +1093,8 @@ def pins_md_text(page: PinsMdInput) -> str:
             title += " — 그림(요소 지도)"
         elif d.renders_in_browser:
             title += " — 텍스트(쪽 없음)" if d.text_lines else " — Markdown(쪽 없음)"
+        elif d.numbers_paragraphs:
+            title += " — 번호는 문단 번호"
         out += ["", title]
         if d.head and d.head != "-" and d.built_at:
             out.append("기준: %s · %s %s" % (d.head, "빌드" if d.builds_from_source else "그림", d.built_at))

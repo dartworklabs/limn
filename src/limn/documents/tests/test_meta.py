@@ -100,11 +100,43 @@ CAPABILITY_TABLE = {
         "rebuildable": True,
     },
     "typst": {
+        "has_line_map": True,
+        "numbers_paragraphs": False,
         "uses_typst": True,
         "builds_from_source": True,
         "watches_files": False,
         "takes_line_pins": True,
         "shows_revisions": False,
+        "view_only": False,
+        "has_element_map": False,
+        "renders_in_browser": False,
+        "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": True,
+    },
+    "hwp": {
+        "has_line_map": True,
+        "numbers_paragraphs": True,
+        "uses_typst": False,
+        "builds_from_source": True,
+        "watches_files": False,
+        "takes_line_pins": True,
+        "shows_revisions": True,
+        "view_only": False,
+        "has_element_map": False,
+        "renders_in_browser": False,
+        "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": True,
+    },
+    "word": {
+        "has_line_map": True,
+        "numbers_paragraphs": True,
+        "uses_typst": False,
+        "builds_from_source": True,
+        "watches_files": False,
+        "takes_line_pins": True,
+        "shows_revisions": True,
         "view_only": False,
         "has_element_map": False,
         "renders_in_browser": False,
@@ -342,7 +374,7 @@ class OutlineLabels(Fixture):
 
 
 class Meta(Fixture):
-    """meta() is the light /api/meta body; the pin counts are added by the caller from pin_counts()."""
+    """meta() is the light /api/meta body; the pin counts are added by the caller."""
 
     def test_single_document_body_keys_and_values(self):
         """The contract's keys in order; pages sized at the settings' dpi; age measured against the given clock."""
@@ -387,13 +419,6 @@ class Meta(Fixture):
         light = [meta.meta(D, {}, self.settings, docs, {}, later, BUILDS) for D in docs]
         self.assertEqual(
             [(m["doc"], m["stale_build"], m["view_only"]) for m in light], [("ms", True, False), ("rv", False, True)]
-        )
-
-    def test_pin_counts_in_order(self):
-        """open, done (review excluded) and review, each counted once."""
-        self.assertEqual(
-            list(meta.pin_counts(["open", "review", "done", "open"]).items()),
-            [("n_open", 2), ("n_done", 1), ("n_review", 1)],
         )
 
     def test_pins_rev_follows_the_pins_file(self):

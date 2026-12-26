@@ -137,8 +137,3 @@ def raw_rung(lines: Sequence[str], lo: int, hi: int) -> Level:
         "n": hi - lo + 1,
         "snippet": snippet(lines, lo, hi),
     }
-
-
-def raw_ladder(lines: Sequence[str], lo: int, hi: int) -> dict[str, Any]:
-    """The ladder of such a document as an answer's fields: raw_rung alone, and it is the default."""
-    return {"levels": [raw_rung(lines, lo, hi)], "default_level": "raw"}

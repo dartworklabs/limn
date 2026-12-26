@@ -18,7 +18,7 @@ from limn.security.access_store import write_access
 
 from helpers import DEFAULT_ACCESS, ps, set_config
 from helpers_access import ALICE, BOB, CAROL
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, clock_still, settle, until
 
 OWNER = {"login": "alice@example.com", "name": "Alice Kim", "role": "owner"}
 EDITOR = {"login": "bob@example.com", "name": "Bob Park", "role": "editor"}
@@ -99,6 +99,28 @@ class AccessScreenBase(BrowserBase):
     def row(self, login):
         """The selector of the member or candidate row of login."""
         return '#access-body .acc-row[data-login="%s"]' % login
+
+    def press_twice(self, page, control, count=2, wait=None):
+        """Press control and, at the same spot once another person's button has moved under the pointer, press again: as
+        the second press of a double click, or with count=1 as a press of its own, too late to be one. With wait, on a
+        page whose clock stands still, that many milliseconds of the page's time lie between the two."""
+        login = page.get_attribute(control, "data-login")
+        box = page.locator(control).bounding_box()
+        spot = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.move(*spot)
+        page.mouse.down(click_count=1)
+        page.mouse.up(click_count=1)
+        page.wait_for_function(
+            "([x, y, login]) => (at => at && at !== login)"
+            "(document.elementFromPoint(x, y)?.closest('button')?.dataset.login)",
+            arg=[*spot, login],
+        )
+        if wait is not None:
+            page.clock.run_for(wait)
+        page.mouse.down(click_count=count)
+        page.mouse.up(click_count=count)
+        if wait is None:
+            settle(page)
 
 
 class AccessAbsentForNonOwners(AccessScreenBase):
@@ -193,6 +215,32 @@ class AccessMembers(AccessScreenBase):
         stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
         self.assertNotIn(EDITOR["login"], [x["login"] for x in stored])
 
+    def test_a_first_read_that_failed_can_be_tried_again(self):
+        """The entry is drawn from the first answer. When the server could not be reached for it, the status line offers
+        [다시 시도], which brings the entry without a page reload."""
+        failed = []
+
+        def first(route):
+            if failed:
+                route.fallback()
+            else:
+                failed.append(route)
+                route.abort()
+
+        page = self.open(0)
+        page.route("**/api/access", first)
+        page.reload()
+        page.click("button:has-text('다시 시도')")
+        page.wait_for_selector("#m-access", state="attached")
+
+    def test_a_first_read_without_an_answer_can_be_tried_again(self):
+        """The same when the server takes the first read and never answers it."""
+        page = self.open(0)
+        page.route("**/api/access", lambda route: None, times=1)
+        page.evaluate("document.querySelector('#m-access').remove(); API_WAIT.READ = 300; void loadAccess()")
+        page.click("button:has-text('다시 시도')")
+        page.wait_for_selector("#m-access", state="attached")
+
 
 class AccessTailnet(AccessScreenBase):
     """The tailnet section: who could be let in, and that the list is only part of the people."""
@@ -248,6 +296,44 @@ class AccessTailnet(AccessScreenBase):
         stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
         self.assertEqual({x["login"]: x["role"] for x in stored}["hana@example.com"], "editor")
         self.assertEqual(page.input_value("#acc-login"), "")
+
+    def test_a_draw_leaves_the_caret_where_the_owner_types(self):
+        """An answer that comes back while the owner corrects a letter inside the login draws the screen again: the next
+        letter goes where the caret was, and a stretch that was picked stays picked."""
+        page = self.open_screen()
+        page.fill("#acc-login", "hna@example.com")
+        page.evaluate("document.querySelector('#acc-login').setSelectionRange(1, 1)")
+        page.evaluate("loadAccess()")
+        page.keyboard.type("a")
+        self.assertEqual(page.input_value("#acc-login"), "hana@example.com")
+        page.evaluate("document.querySelector('#acc-login').setSelectionRange(0, 4, 'backward')")
+        page.evaluate("loadAccess()")
+        picked = "(f => [f.selectionStart, f.selectionEnd, f.selectionDirection])(document.querySelector('#acc-login'))"
+        self.assertEqual(page.evaluate(picked), [0, 4, "backward"])
+
+    def test_a_typed_login_that_was_let_in_leaves_the_field_also_after_a_draw(self):
+        """The list is drawn again while the answer to [들이기] is on its way. Once the login is a member the field is
+        empty; another login the owner has typed there meanwhile stays."""
+        for typed, left in (("", ""), ("ivan@example.com", "ivan@example.com")):
+            with self.subTest(typed=typed):
+                self.write_people(self.ROWS)
+                self.assertEqual(self.field_after_admitting(typed), left)
+
+    def field_after_admitting(self, typed):
+        """What the login field holds once a typed login was let in, with a draw and the typing of typed (nothing for '')
+        while the answer was on its way."""
+        page = self.open_screen()
+        held = []
+        page.route("**/api/members/add", lambda route: held.append(route))
+        page.fill("#acc-login", "hana@example.com")
+        page.click('#access-body .acc-add [data-act="access-add"]')
+        until(page, lambda: held)
+        page.click('#access-body .acc-add [data-act="access-typed-role"][data-role="editor"]')
+        if typed:
+            page.fill("#acc-login", typed)
+        self.route(held[0])
+        page.wait_for_selector(self.row("hana@example.com"))
+        return page.input_value("#acc-login")
 
 
 class AccessUnmanaged(AccessScreenBase):
@@ -335,6 +421,46 @@ class AccessUnmanaged(AccessScreenBase):
         page.wait_for_selector(self.row("carol@example.com") + ' [data-role="editor"][aria-checked="true"]')
         self.assertEqual(self.count(page, "#access-body .acc-result"), 0)  # the next change clears it
 
+    def test_a_double_press_reports_what_the_switch_did(self):
+        """The second press of a double click finds the instance switched already and would report that nobody was let
+        in, over the person the first one admitted. It is not sent."""
+        set_config(allow=frozenset({OWNER["login"], EDITOR["login"]}))
+        page = self.open_screen()
+        page.click('[data-act="access-manage"]')
+        page.check('input[data-acc-check="carol@example.com"]')
+        page.dblclick('[data-act="access-manage-apply"]')
+        page.wait_for_selector("#access-body .acc-result")
+        settle(page)
+        result = page.inner_text("#access-body .acc-result").replace("\n", " ")
+        self.assertIn("서버가 새로 들어오게 한 사람: carol@example.com", result)
+
+    def test_a_double_press_changes_one_persons_role(self):
+        """The first change after the switch takes the switch's result off the top, so the list moves up under the pointer.
+        The second press of a double click lands on another person's role and changes nobody."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "viewer"} for n in range(8)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        page.click('[data-act="access-manage"]')
+        page.click('[data-act="access-manage-apply"]')
+        page.wait_for_selector("#access-body .acc-result")
+        self.press_twice(page, self.row("m02@example.com") + ' [data-act="access-role"][data-role="editor"]')
+        stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
+        self.assertEqual([x["login"] for x in stored if x["role"] == "editor"], ["m02@example.com"])
+
+    def test_the_switch_goes_out_again_with_other_people_checked(self):
+        """The answer to the switch is still out when the owner checks one more person and presses again: that asks for
+        something else than the first press did, and is sent."""
+        set_config(allow=frozenset({OWNER["login"], EDITOR["login"]}))
+        page = self.open_screen()
+        sent = []
+        page.route("**/api/access/managed", lambda route: sent.append(route.request.post_data_json["members"]))
+        page.click('[data-act="access-manage"]')
+        page.click('[data-act="access-manage-apply"]')
+        page.check('input[data-acc-check="carol@example.com"]')
+        page.click('[data-act="access-manage-apply"]')
+        until(page, lambda: len(sent) == 2)
+        self.assertEqual([len(members) for members in sent], [1, 2])
+
     def test_cancel_returns_to_the_lists(self):
         """[취소] leaves the transition and draws the lists again, with the band."""
         page = self.open_screen()
@@ -359,9 +485,10 @@ class AccessUnmanaged(AccessScreenBase):
 
     def test_the_band_says_only_what_is_true_of_this_instance(self):
         """The headline claims no option: with no list it does not say --allow, and the line under it names the state the
-        instance is in - nobody listed (anyone on the tailnet comes in), --allow with its list, or --members-only."""
+        instance is in - nobody listed (anyone who signs in comes in, through the tailnet or a trusted proxy), --allow with
+        its list, or --members-only."""
         cases = (
-            ("no list", {}, "지금은 테일넷의 누구나 들어옵니다", False),
+            ("no list", {}, "지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다", False),
             ("--allow", {"allow": frozenset({OWNER["login"]})}, "--allow " + OWNER["login"], True),
             (
                 "--members-only",
@@ -433,10 +560,10 @@ class AccessOff(AccessScreenBase):
 
     def test_an_open_instance_says_after_is_everyone_not_an_empty_column(self):
         """With neither --allow nor --members-only, turning management off reopens the instance to every login the
-        tailnet identifies. The column says that in words - it cannot be a list."""
+        tailnet or a trusted proxy identifies. The column says that in words - it cannot be a list."""
         page = self.open_off()
         right = page.locator("#access-body .acc-col").nth(1)
-        self.assertIn("신원 헤더가 확인한 테일넷의 모두", right.inner_text())
+        self.assertIn("테일넷이나 인증 프록시로 로그인한 모두", right.inner_text())
         self.assertEqual(right.locator(".acc-check").count(), 0)
         body = page.inner_text("#access-body .acc-tr").replace("\n", " ")
         self.assertIn("이 실행에는 목록이 없어", body)
@@ -501,14 +628,14 @@ class AccessRefusals(AccessScreenBase):
     """What goes wrong after a press is told inside the dialog, and the screen never shows a world the server left."""
 
     MANAGED = True
-    fail = None  # the (method, path) the next request to answers with a 500, or None
+    fail_request = None  # the (method, path) the next request to answers with a 500, or None
     fail_reads = False
 
     def route(self, route):
-        """BrowserBase's routing, except that FAIL's request gets a 500 and, once fail_reads, so does GET /api/access."""
+        """BrowserBase's routing, except that FAIL_REQUEST gets a 500 and, once fail_reads, so does GET /api/access."""
         request = route.request
         path = urlparse(request.url).path
-        if (request.method, path) == self.fail:
+        if (request.method, path) == self.fail_request:
             return route.fulfill(status=500, content_type="application/json", body='{"error": "boom"}')
         if self.fail_reads and (request.method, path) == ("GET", "/api/access"):
             return route.abort()
@@ -527,7 +654,7 @@ class AccessRefusals(AccessScreenBase):
 
     def test_a_server_error_is_drawn_inside_the_dialog_too(self):
         """A 500 is no refusal; it still lands in the dialog (the status line stands under the modal), not as a banner."""
-        self.fail = ("POST", "/api/members/remove")
+        self.fail_request = ("POST", "/api/members/remove")
         page = self.open_screen()
         page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
         page.wait_for_selector("#access-body .acc-err")
@@ -637,6 +764,37 @@ class AccessRefusals(AccessScreenBase):
         self.assertFalse(page.is_checked('input[data-acc-check="%s"]' % NEW_EDITOR["login"]))
         self.assertTrue(page.is_checked('input[data-acc-check="%s"]' % LATE_EDITOR["login"]))
 
+    def hold_opening_read(self, page):
+        """Open the dialog again with the answer of its read kept back, taken from the store as it is now; the list
+        holding that one route and its answer. Later reads are answered as usual."""
+        held = []
+
+        def late(route):
+            if held:
+                route.fallback()
+            else:
+                held.append((route, self.answer(route.request)))
+
+        page.route("**/api/access", late)
+        page.click('#access [data-act="access-close"]')
+        page.click("#btn-settings")
+        page.click("#m-access")
+        until(page, lambda: page.evaluate("1") and held)
+        return held
+
+    def test_a_read_from_before_a_change_does_not_undo_it_on_screen(self):
+        """Opening the dialog reads the store, and a member can be removed while that answer is still on its way."""
+        page = self.open_screen()
+        held = self.hold_opening_read(page)
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        gone = "s => !document.querySelector(s)"
+        page.wait_for_function(gone, arg=self.row(EDITOR["login"]))
+        route, answer = held[0]
+        route.fulfill(**answer)
+        settle(page)
+        self.assertTrue(page.evaluate(gone, self.row(EDITOR["login"])))
+        self.assertEqual(page.text_content("#m-access-n"), "2")
+
     def test_a_write_whose_read_back_fails_does_not_draw_the_old_lists(self):
         """The remove went through and the read after it fails: the old rows (and the removed member among them) are not
         drawn, the owner is told the change was made, and a reopen reads again."""
@@ -656,6 +814,153 @@ class AccessRefusals(AccessScreenBase):
         self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
+    def test_the_lists_that_could_not_be_read_can_be_asked_for_again(self):
+        """With no list to show the screen says why and offers [다시 시도], so nobody has to know that closing and opening
+        the dialog reads again. Pressed while the server is still away it stays, with the focus; then it draws the lists."""
+        page = self.open_screen()
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        again = '#access-body [data-act="access-again"]'
+        page.wait_for_selector(again)
+        with page.expect_event("requestfailed", lambda request: request.url.endswith("/api/access")):
+            page.click(again)
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.dataset.act"), "access-again")
+        self.assertIn("멤버 빼기 — 바뀌었지만", page.inner_text("#access-body .acc-err"))  # still what was done
+        self.fail_reads = False
+        page.click(again)
+        page.wait_for_selector("#access-body .acc-sec")
+        self.assertEqual(self.count(page, again + ", #access-body .acc-err"), 0)
+
+    def test_a_reason_the_lists_could_not_be_read_gives_way_to_the_next_one(self):
+        """No answer comes to a read of the open dialog, and [다시 시도] gets one from a server that refuses: the screen
+        says what the server said, not still that it was not reached."""
+        page = self.open_screen()
+        page.route("**/api/access", lambda route: route.abort())
+        page.evaluate("void loadAccess()")
+        again = '#access-body [data-act="access-again"]'
+        page.wait_for_selector(again)
+        self.assertIn("서버에 닿지 않습니다", page.inner_text("#access-body .acc-err"))
+        page.unroute("**/api/access")
+        refusal = {"error": "소유자만 볼 수 있습니다"}
+        page.route("**/api/access", lambda route: route.fulfill(status=403, json=refusal))
+        with page.expect_response("**/api/access"):
+            page.click(again)
+        settle(page)
+        self.assertEqual(page.inner_text("#access-body .acc-err"), "접근 정보 읽기 — 소유자만 볼 수 있습니다")
+
+    def test_a_reopened_dialog_says_why_there_is_no_list_until_it_is_read(self):
+        """The lists are off the screen since a read failed. Opened again, the dialog keeps saying so until its own read
+        answers, instead of standing empty."""
+        page = self.open_screen()
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector("#access-body .acc-err")
+        self.fail_reads = False
+        held = self.hold_opening_read(page)
+        self.assertIn("다시 읽지 못했습니다", page.inner_text("#access-body"))
+        route, answer = held[0]
+        route.fulfill(**answer)
+        page.wait_for_selector("#access-body .acc-sec")
+        self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
+
+    def test_a_refusal_for_a_member_gone_since_reads_the_list_again(self):
+        """Another owner removed the member meanwhile. The refusal (409 not_a_member) says so, and the row it is about
+        leaves the list instead of being offered again."""
+        page = self.open_screen()
+        self.write_people([OWNER, VIEWER])
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-role"][data-role="viewer"]')
+        page.wait_for_selector(self.row(EDITOR["login"]), state="detached")
+        self.assertIn(EDITOR["login"], page.inner_text("#access-body .acc-err"))
+
+    def test_a_write_whose_answer_is_lost_shows_what_the_store_holds(self):
+        """The server removed the member and the answer never came: the screen says the press got no answer, and reads
+        the list, where the member is gone."""
+        page = self.open_screen()
+        page.route("**/api/members/remove", self.cut)
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row(EDITOR["login"]), state="detached")
+        self.assertIn("멤버 빼기", page.inner_text("#access-body .acc-err"))
+
+    def test_a_double_press_admits_once(self):
+        """The second press of a double click asks for what the first is asking already: it is not sent, and its refusal
+        (409 already_member) is not told over the admission that went through."""
+        page = self.open_screen()
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/api/members/add") else None)
+        page.dblclick(self.row("erin@example.com") + ' [data-act="access-admit"]')
+        page.wait_for_selector(self.row("erin@example.com") + ' [data-act="access-remove"]')
+        settle(page)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
+
+    def test_a_double_press_takes_out_one_member(self):
+        """In a list long enough to scroll, the next member's row moves up under the pointer as soon as the first one is
+        out. The second press of a double click lands on its [빼기] and takes nobody out."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]')
+        self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
+        self.assertEqual(self.count(page, self.row("m04@example.com") + ' [data-act="access-remove"]'), 1)
+
+    def test_a_slower_second_press_takes_out_one_member(self):
+        """A second press too slow for a double click, half a second after the first, meets the next member's [빼기] all
+        the same. So soon after the rows moved it takes nobody out; the same press a moment later does. The page's clock
+        stands still between the two presses, so a slow machine does not make the second one late."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        next_out = self.row("m04@example.com") + ' [data-act="access-remove"]'
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/api/members/remove") else None)
+        page.clock.install()
+        clock_still(page)
+        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]', count=1, wait=500)
+        self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
+        self.assertEqual(self.count(page, next_out), 1)
+        self.assertEqual(len(sent), 1)
+        page.clock.run_for(501)
+        page.click(next_out)
+        page.wait_for_selector(self.row("m04@example.com"), state="detached")
+
+    def test_another_member_can_be_taken_out_right_away(self):
+        """The guard is for the spot that was pressed: another row's [빼기], elsewhere, works at once."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        page.click(self.row("m03@example.com") + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row("m03@example.com"), state="detached")
+        page.click(self.row("m06@example.com") + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row("m06@example.com"), state="detached")
+
+    def test_a_double_press_admits_one_person(self):
+        """Letting one person in adds a row above the tailnet's people, so another one's [들이기] comes under the pointer.
+        The second press of a double click lands there and lets nobody in."""
+        people = [TailnetUser("t%02d@example.com" % n, "Person %02d" % n, None) for n in range(18)]
+        self.TAILNET = TailnetDirectory(tuple(people), True, None)
+        page = self.open_screen()
+        control = self.row("t09@example.com") + ' [data-act="access-admit"]'
+        page.locator(control).scroll_into_view_if_needed()
+        self.press_twice(page, control)
+        self.assertEqual(self.count(page, self.row("t09@example.com") + ' [data-act="access-remove"]'), 1)
+        self.assertEqual(self.count(page, self.row("t08@example.com") + ' [data-act="access-admit"]'), 1)
+
+    def test_a_read_from_before_a_change_does_not_stand_in_for_the_failed_read_after_it(self):
+        """A member is removed while the opening read is on its way, and the read after the change fails. The answer from
+        before the change arrives last: it draws no list with the removed member and does not take the message away."""
+        page = self.open_screen()
+        held = self.hold_opening_read(page)
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector("#access-body .acc-err")
+        route, answer = held[0]
+        route.fulfill(**answer)
+        settle(page)
+        self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
+        self.assertEqual(self.count(page, "#access-body .acc-row, #access-body .acc-sec"), 0)
+        self.assertIn("바뀌었지만", page.inner_text("#access-body .acc-err"))
+
     def test_a_switch_whose_read_back_fails_does_not_offer_the_switch_again(self):
         """The switch went through; the read after it fails: no transition columns, no band, the server's result shown."""
         ps.APP.C.access_file.unlink()  # this one starts on an instance that still runs on --allow
@@ -666,6 +971,76 @@ class AccessRefusals(AccessScreenBase):
         page.wait_for_selector("#access-body .acc-result")
         self.assertEqual(self.count(page, '#access-body [data-act^="access-manage"], #access-body .acc-cols'), 0)
         self.assertIn("바뀌었지만", page.inner_text("#access-body .acc-err"))
+
+    def test_the_last_of_three_role_presses_is_the_one_that_holds(self):
+        """[편집], [보기], [편집] while the read after the first press is still out: the last press asks for what the first
+        did, but undoes the second, so it is sent."""
+        page = self.open_screen()
+        page.route("**/api/access", lambda route: None)  # no list is drawn again in this test
+        role = self.row(VIEWER["login"]) + ' [data-act="access-role"][data-role="%s"]'
+        for pressed in ("editor", "viewer", "editor"):
+            with page.expect_response("**/api/members/role"):
+                page.click(role % pressed)
+        stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
+        self.assertEqual({x["login"]: x["role"] for x in stored}[VIEWER["login"]], "editor")
+
+    def test_a_change_without_an_answer_is_given_up(self):
+        """The server takes a change and never answers: the screen says so after a while, and the same press is sent again."""
+        page = self.open_screen()
+        page.evaluate("API_WAIT.SAVE = 300")
+        sent = []
+        page.route("**/api/members/remove", lambda route: sent.append(route))
+        for times in (1, 2):
+            page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+            page.wait_for_selector("#access-body .acc-err")
+            self.assertIn("멤버 빼기 — 서버에 닿지 않습니다", page.inner_text("#access-body .acc-err"))
+            until(page, "LAST_SENT.size === 0")
+            self.assertEqual(len(sent), times)
+
+    def test_a_refusal_stays_when_an_earlier_read_fails_after_it(self):
+        """The opening read is still out when a change is refused, and fails while the read after the refusal is on its way.
+        The dialog says that the lists could not be read until that one draws them, and why the change was refused all
+        along."""
+        page = self.open_screen()
+        reads = []
+        page.route("**/api/access", lambda route: reads.append(route))
+        page.evaluate("void loadAccess()")
+        until(page, lambda: len(reads) == 1)
+        page.fill("#acc-login", EDITOR["login"])
+        page.click('#access-body .acc-add [data-act="access-add"]')
+        page.wait_for_selector("#access-body .acc-err")
+        until(page, lambda: len(reads) == 2)
+        reads[0].abort()
+        page.wait_for_selector("#access-body .acc-sec", state="detached")
+        self.assertEqual(
+            [line.split(" — ")[0] for line in page.locator("#access-body .acc-err").all_inner_texts()],
+            ["멤버 들이기", "접근 정보 읽기"],
+        )
+        self.route(reads[1])
+        page.wait_for_selector("#access-body .acc-sec")
+        self.assertEqual(
+            [line.split(" — ")[0] for line in page.locator("#access-body .acc-err").all_inner_texts()], ["멤버 들이기"]
+        )
+
+    def test_a_switch_whose_answer_was_lost_leaves_no_comparison_open(self):
+        """Management is turned off and the answer is lost; the read after it says it is off. Turned on again, the screen
+        shows what the switch did, not the comparison for turning it off again - nor the other way round."""
+        for lost, back in (("off", "manage"), ("manage", "off")):
+            with self.subTest(lost=lost):
+                write_access(ps.APP.C.access_file, lost == "off", "2026-11-23 10:00:00", OWNER["login"])
+                page = self.open_screen()
+                page.route("**/api/access/managed", self.cut, times=1)
+                page.click('[data-act="access-%s"]' % lost)
+                page.click('[data-act="access-%s-apply"]' % lost)
+                page.click('[data-act="access-%s"]' % back)
+                page.click('[data-act="access-%s-apply"]' % back)
+                page.wait_for_selector("#access-body .acc-result")
+                self.assertEqual(self.count(page, "#access-body .acc-cols"), 0)
+
+    def cut(self, route):
+        """The server does what route asks and the answer is lost."""
+        self.answer(route.request)
+        route.abort()
 
     def test_the_focus_stays_in_the_dialog_after_a_draw(self):
         """A press that redraws the screen (a role picked on a candidate) leaves the focus on the same control."""
@@ -732,6 +1107,28 @@ class AccessDialog(AccessScreenBase):
                     page.click('[data-act="access-manage"]')
                     page.wait_for_selector("#access-body .acc-cols")
                     self.assertEqual([c for c in page.inner_text("#access") if "가" <= c <= "힣"], [])
+
+
+class AccessRoleKeys(AccessScreenBase):
+    """The role controls follow the keys of every radio group of the viewer (docs/handbook/viewer.md §컴포넌트)."""
+
+    MANAGED = True
+
+    def test_each_role_control_is_one_tab_stop(self):
+        """Tab reaches the chosen role alone, at the first draw and after an arrow key has chosen another."""
+        page = self.open_screen()
+        stops = """() => [...document.querySelectorAll('#access-body [role=radiogroup]')].map(group =>
+            [...group.querySelectorAll('[role=radio]')].filter(word => word.tabIndex === 0)
+            .map(word => word.getAttribute('aria-checked')).join())"""
+        self.assertEqual(set(page.evaluate(stops)), {"true"})
+        control = self.row("erin@example.com") + ' [data-act="access-pick"]'
+        page.focus(control + '[data-role="viewer"]')
+        page.keyboard.press("ArrowRight")
+        page.wait_for_selector(control + '[data-role="editor"][aria-checked="true"]')
+        self.assertEqual(set(page.evaluate(stops)), {"true"})
+        self.assertTrue(
+            page.evaluate("s => document.activeElement === document.querySelector(s)", control + '[data-role="editor"]')
+        )
 
 
 class AccessLayout(AccessScreenBase):

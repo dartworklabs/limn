@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
+from limn.platform.text import name_among, split_lines, split_lines_with_ends
 from limn.revisions.needs import LocatedPin
 
 SCOPE_CONTEXT = 3  # context lines around a scoped hunk, git's default
@@ -250,15 +251,15 @@ def pin_range_candidates(f: FileChange, pin: LocatedPin) -> list[Placement]:
 
 
 def _pin_lines(lines: tuple[bytes, ...]) -> tuple[list[str], Callable[[int], int]]:
-    """(texts, to_git) for one side. A pin's lines are numbered by str.splitlines() (tex_lines), git's by "\\n" only; they
-    differ after a form feed, a lone CR, U+2028 and the like. texts are the splitlines lines (what anchors match) and
-    to_git maps a 1-based splitlines line number to git's line number (identity when the two agree)."""
+    """(texts, to_git) for one side. A pin's lines are numbered by split_lines (tex_lines), git's by "\\n" only; they
+    differ after a lone CR. texts are the pin's lines (what anchors match) and to_git maps a 1-based line number of
+    theirs to git's line number (identity when the two agree)."""
     text = b"".join(lines).decode("utf-8", "replace")
-    texts = text.splitlines()
+    texts = split_lines(text)
     if len(texts) == len(lines):
         return texts, lambda n: n
     starts, line = [], 1
-    for piece in text.splitlines(keepends=True):
+    for piece in split_lines_with_ends(text):
         starts.append(line)
         line += piece.count("\n")
     return texts, lambda n: starts[min(max(n, 1), len(starts)) - 1] if starts else n
@@ -271,20 +272,24 @@ def attribute_blocks(
 
     changes are the pin's recorded new-side ranges that count on this commit (core.matching_pin_changes). If none of
     them hits a block (a wrong path, lines the commit did not touch) the pin's own range decides (pin_range_candidates;
-    pin.relative_path is its repo-relative file), and if that hits nothing either the answer is ("none", set()) and
-    the caller shows the whole commit as before."""
+    pin.relative_path is its repo-relative file; git may spell a name composed that the disk has taken apart, and a name
+    means the commit's file limn.platform.text.name_among gives), and if that hits nothing either the answer is
+    ("none", set()) and the caller shows the whole commit as before."""
     chosen = set()
+    named = {path for f in files for path in (f.old_path, f.new_path) if path is not None}
+    ranges = [(name_among(rel, named), lo, hi) for rel, lo, hi in changes if rel is not None]
     for fi, f in enumerate(files):
         if f.new_path is None:
             continue
-        for rel, lo, hi in changes:
+        for rel, lo, hi in ranges:
             if rel == f.new_path:
                 chosen |= {(fi, bi) for bi, b in enumerate(f.blocks) if _hits(touch_range(b.new_lo, b.new_n), lo, hi)}
     if chosen:
         return "changes", chosen
-    if pin.relative_path and pin.lo is not None and pin.hi is not None:
+    own = name_among(pin.relative_path, named) if pin.relative_path else None
+    if own is not None and pin.lo is not None and pin.hi is not None:
         for fi, f in enumerate(files):
-            if pin.relative_path not in (f.old_path, f.new_path):
+            if own not in (f.old_path, f.new_path):
                 continue
             for side, lo, hi in pin_range_candidates(f, pin):  # the first placement that meets a change wins
                 hit = {
@@ -343,7 +348,7 @@ def _hunk(f: FileChange, i: int, j: int) -> list[str]:
     end = min(
         bl[j + 1].old_lo if j + 1 < len(bl) else len(f.old), bl[j].old_lo + bl[j].old_n + SCOPE_CONTEXT, len(f.old)
     )
-    shift = sum(b.new_n - b.old_n for b in bl[:i])
+    shift = bl[i].new_lo - bl[i].old_lo
     body, oc, nc, pos = [], 0, 0, start
     for b in bl[i : j + 1]:
         for ln in f.old[pos : b.old_lo]:

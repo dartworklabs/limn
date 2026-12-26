@@ -7,7 +7,8 @@ is for: on a live server, where the run keeps the version each pin was synced at
 nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
 in place within one save), counted apart with a ceiling. Rows that keep half of each other's words (a list, a table)
 are edited apart from those, one save each: there too no pin lands on the row beside its own, and a table run again
-with every value drawn anew keeps each pin on its row, whether a word, a number or two words name the row. After a
+with every value drawn anew keeps each pin on its row, whether a word, a number or two words name the row. Paragraphs
+of one line are edited apart as well, each in the save that parts it in two or puts another beside it. After a
 restart the re-sync has no copy and searches by the anchor: wrong answers and pins lost while their text is there each
 stay under a ceiling. The bounds are this code's measured shares with a margin; a regression shows as a failed bound.
 Seeds start at 5000, which no threshold was tuned on.
@@ -27,15 +28,21 @@ from limn.pins.model import parse_pin
 import helpers_resync
 from helpers_resync import (
     ALIKE_OPS,
+    CELL_OPS,
+    PARAGRAPH_OPS,
     PATH,
+    SUGGESTIONS,
     TABLE_NAMES,
     TABLE_VALUES,
     Chain,
     Line,
     classify,
     run_alike,
+    run_cells,
     run_live,
+    run_paragraphs,
     run_restart,
+    run_suggestions,
     run_table,
     table,
 )
@@ -57,6 +64,19 @@ ALIKE_EXACT = {
     "swap_change_both": 48,
     "insert": 98,
 }
+PARAGRAPH_DOCUMENTS = 150
+PARAGRAPH_EXACT = 98  # the same for one save to a paragraph of one line, whatever it brings beside it
+SUGGESTED_DOCUMENTS = 200
+# What a live server follows without a miss, though the document said all but the first text before, and says the second
+# one at two places now.
+SUGGESTED_FOLLOWED = (("fresh", "applied"), ("elsewhere", "applied"), ("end", "applied"), ("signed", "broken"))
+# What one save of a table of few values may do to the pin of a cell that suggests another value, by what it did with that
+# value (run_cells): the greatest share (%) on another line, and the least on its own. What is left of the first are rows
+# that nothing tells apart: a copy of the pinned row came in beside it.
+SUGGESTED_CELLS = 2_000
+SUGGESTED_CELL_WRONG = {"applied": 6, "added": 1, "another": 2}
+SUGGESTED_CELL_EXACT = {"applied": 79, "added": 57, "another": 64}
+SUGGESTED_BROKEN_EXACT = 84  # % whole; the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
 APART_EXACT = {5: 39, 20: 83, 60: 93}
@@ -199,6 +219,44 @@ def test_a_live_server_moves_no_pin_onto_the_row_beside_it(op):
     assert tally["wrong"] == 0
     assert tally["near"] == 0 or op == "swap"  # two rows one of which moved past a third line span all three
     assert share(tally, "exact") >= ALIKE_EXACT[op]
+
+
+@pytest.mark.parametrize("op", PARAGRAPH_OPS)
+def test_a_paragraph_edited_in_the_save_that_puts_another_beside_it_keeps_its_pin(op):
+    """One save that rewords a paragraph of one line and parts it in two, or puts another paragraph beside it: no pin
+    lands silently on other text, and most span the paragraph's text and nothing else."""
+    tally = run_paragraphs(sync_now, PARAGRAPH_DOCUMENTS, op, SEED)
+    print("\nparagraph %-12s" % op, table(tally))
+    assert tally["wrong"] == 0
+    assert share(tally, "exact") >= PARAGRAPH_EXACT
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["live", "restarted"])
+@pytest.mark.parametrize(("text", "first"), SUGGESTIONS)
+def test_a_suggested_text_takes_its_pin_nowhere_but_where_it_was_put_in(text, first, keep):
+    """Two saves of a pin that suggests an edit. A text that was not put in - one that says a part of the pin's own
+    lines, or stands elsewhere in the document - moves the pin nowhere, with the version before at hand or without it.
+    Nor does it shrink the pin on a live server when the pin's own lines are only broken anew, so that it stands on
+    lines of its own. One that was put in keeps its pin on a live server; after a restart that pin is lost, not on other
+    text."""
+    tally = run_suggestions(sync_now, SUGGESTED_DOCUMENTS, text, first, keep, SEED)
+    print("\nsuggested %-9s %-9s %s" % (text, first, "live" if keep else "restarted"), table(tally))
+    assert tally["wrong"] == 0
+    if first == "untouched" or (keep and (text, first) in SUGGESTED_FOLLOWED):
+        assert tally["exact"] == sum(tally.values())
+    if keep and first == "broken":
+        assert share(tally, "exact") >= SUGGESTED_BROKEN_EXACT
+
+
+@pytest.mark.parametrize("op", CELL_OPS)
+def test_a_suggested_value_takes_the_pin_of_a_cell_only_where_that_cell_got_it(op):
+    """One save of a table with a cell on each line, whose few values stand in many rows. The pin of a cell that got the
+    value it suggests stays on it. Where that value was added on a line of its own or given to another cell, the pinned
+    one standing as it was, the pin does not go to it."""
+    tally = run_cells(sync_now, SUGGESTED_CELLS, op, SEED)
+    print("\nsuggested cell %-8s" % op, table(tally))
+    assert share(tally, "wrong", "near") <= SUGGESTED_CELL_WRONG[op]
+    assert share(tally, "exact") >= SUGGESTED_CELL_EXACT[op]
 
 
 @pytest.mark.parametrize("size", TABLES)

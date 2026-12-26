@@ -5,8 +5,8 @@ height over the screen, saved at 1/1000, and CSS draws the saved fraction rounde
 grabber up to the document bar, where the sheet is held at the visible height less --sheet-gap (976 of 1024), it saved
 0.953 and stood 1px below the bar (top 49); with the keyboard up it saved the shorter held height and stayed that short
 when the keyboard went; let go anywhere else, it came back 1px lower about every other time. Only a fling reached the
-highest stop. By the grabber with a mouse pointer, the drag's samples 100ms apart (dragSample), so the release is never a
-fling however fast the runner delivers the moves, at 768 x 1024 (the tablet sheet) and 390 x 844 (the phone) by touch, and
+highest stop. By the grabber with a mouse pointer, whose release is given no speed (dragSpeed), so it is never a fling
+however fast the runner delivers the moves, at 768 x 1024 (the tablet sheet) and 390 x 844 (the phone) by touch, and
 let go below the bar at 800 x 1280 too (a fraction at 1/1000 is more than a pixel there), in Chromium and Firefox; pulled
 down by the list at its top (pullDown, touch events) in Chromium. The keyboard is a visual viewport shrunk by 300px (test_viewer_input.py's KB_VISUAL_ONLY).
 
@@ -24,9 +24,10 @@ KB = """window.__kb = 0;
   const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(vv), 'height');
   Object.defineProperty(vv, 'height', {configurable: true, get() {return window.__kb ? document.documentElement.clientHeight - window.__kb : real.get.call(vv);}});
   window.__setKb = n => {window.__kb = n; vv.dispatchEvent(new Event('resize'));};})();"""
-# Every drag sample 100ms after the one before it, whenever it came; and each release's speed kept (window.__v, px/ms).
-SLOW = """() => {const sample = dragSample, release = sheetRelease;
-  dragSample = (pts, _t, pos) => sample(pts, pts.length ? pts[pts.length - 1][0] + 100 : 0, pos);
+# Every release at the speed given (px/ms, down positive): a mouse's moves carry the time the runner delivered them.
+RELEASED_AT = "speed => {dragSpeed = () => speed;}"
+# Each release's speed kept (window.__v).
+SPEED_KEPT = """() => {const release = sheetRelease;
   sheetRelease = (...a) => {window.__v = a[2]; return release(...a);};}"""
 # The sheet's top and height, and the band's saved height.
 SHEET = """() => {const r = document.querySelector('#right').getBoundingClientRect(), p = prefs();
@@ -35,7 +36,7 @@ TABLET, PHONE, TALL = (768, 1024), (390, 844), (800, 1280)
 
 
 class SheetDrag(BrowserBase):
-    """The sheet open on a touch screen, its drags slow."""
+    """The sheet open on a touch screen."""
 
     def setUp(self):
         """One open pin, so the sheet has a list."""
@@ -46,7 +47,7 @@ class SheetDrag(BrowserBase):
         )
 
     def sheet(self, size, kb=0):
-        """The viewer by touch at size (w, h), the sheet open at 64% and its drags slow; the keyboard kb px up."""
+        """The viewer by touch at size (w, h), the sheet open at 64%; the keyboard kb px up."""
         device = {"viewport": {"width": size[0], "height": size[1]}, "has_touch": True, "device_scale_factor": 2}
         if self.BROWSER_ENGINE == "chromium":
             device["is_mobile"] = True  # Firefox has no such mode
@@ -57,11 +58,11 @@ class SheetDrag(BrowserBase):
         if kb:
             page.evaluate("n => __setKb(n)", kb)
             settle(page)
-        page.evaluate(SLOW)
         return page
 
-    def drag(self, page, y1, steps=12):
-        """Drag the grabber to y1 in steps equal moves and let go: the sheet as it was held, and as it stands."""
+    def drag(self, page, y1, steps=12, speed=0):
+        """Drag the grabber to y1 in steps equal moves and let go at speed: the sheet as it was held, and as it stands."""
+        page.evaluate(RELEASED_AT, speed)
         g = page.locator("#sheet-grip").bounding_box()
         x, y = g["x"] + g["width"] / 2, g["y"] + g["height"] / 2
         page.mouse.move(x, y)
@@ -71,7 +72,6 @@ class SheetDrag(BrowserBase):
         held = page.evaluate(SHEET)
         page.mouse.up()
         settle(page)
-        self.assertGreater(page.evaluate("window.__v"), -0.5)  # not an upward fling
         return held, page.evaluate(SHEET)
 
 
@@ -123,20 +123,10 @@ class GrabberRelease(SheetDrag):
         page = self.sheet(TABLET)
         page.evaluate("setSheetFraction(0.3)")
         settle(page)
-        # samples 10ms apart, however the moves arrive: the release reads as a fling
-        page.evaluate(
-            "() => {dragSample = (pts, _t, pos) => {pts.push([pts.length ? pts[pts.length - 1][0] + 10 : 0, pos]);"
-            " while (pts.length > 2 && pts[pts.length - 1][0] - pts[0][0] > 100) pts.shift();};}"
-        )
         g = page.locator("#sheet-grip").bounding_box()
-        x, y = g["x"] + g["width"] / 2, g["y"] + g["height"] / 2
+        y = g["y"] + g["height"] / 2
         h = page.evaluate(SHEET)["h"]
-        page.mouse.move(x, y)
-        page.mouse.down()
-        for _, py in touch_line(x, y, x, y - (440 - h), 12)[1:]:
-            page.mouse.move(x, py)
-        page.mouse.up()
-        settle(page)
+        self.drag(page, y - (440 - h), speed=-1)
         self.assertEqual(page.evaluate(SHEET)["f"], 0.45)
         page.context.close()
         page = self.sheet((390, 846))
@@ -160,6 +150,7 @@ class ListPullRelease(SheetDrag):
         """The list at its top pulled down by a finger lowers the sheet (pullDown); let go slowly, every 9px of pull from
         40px to 130px, the sheet keeps the whole pixel it was held at."""
         page = self.sheet(TABLET)
+        page.evaluate(SPEED_KEPT)
         page.evaluate("setSheetFraction(1)")
         settle(page)
         cdp = page.context.new_cdp_session(page)

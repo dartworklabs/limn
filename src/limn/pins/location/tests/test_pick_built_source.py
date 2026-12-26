@@ -29,6 +29,88 @@ from helpers import TEX, Base, needs_tex, pick, ps, req, split_resp
 BODY = ["Body line seven betaunique.", "Body line eight gammaunique."]  # lines 8-9 of TEX
 ADDED = "\\section{Intro}\nAdded one.\n\nAdded two.\nAdded three.\n\n"  # five lines more than the heading alone
 STALE = location_http.PICK_WARNINGS["stale"]
+# Paragraphs whose last printed line holds one word, and what ended each: a blank line, an \item, a formula.
+ONE_WORD_ENDS = r"""\documentclass{article}
+\begin{document}
+The pump of the first plant stays\\
+in.
+
+A rare name closes\\
+quagga.
+
+\begin{itemize}
+\item The third pump rests\\
+on.
+\item The fourth pump runs.
+\end{itemize}
+Before a formula\\
+at
+\begin{equation}
+a = b
+\end{equation}
+\end{document}
+"""
+# A list whose first item is one printed line and whose second is many: the points of a box over both miss the first.
+SHORT_THEN_LONG = "\n".join(
+    (
+        "\\documentclass{article}",
+        "\\begin{document}",
+        "Some text before the list.",
+        "\\begin{itemize}",
+        "\\item Unheated rooms stay shut.",
+        "\\item The second pump runs through the winter and feeds the floor of every room in turn,",
+        *[
+            "while the warm water of loop %d returns to the tank and the meter reads what it gave," % k
+            for k in range(12)
+        ],
+        "and stops in spring.",
+        "\\end{itemize}",
+        "Some text after the list.",
+        "\\end{document}",
+        "",
+    )
+)
+# A page of two columns whose paragraphs stand far apart in the source.
+APART = "\n".join(
+    (
+        "\\documentclass[twocolumn]{article}",
+        "\\begin{document}",
+        "Leftmost words open the first column of this page.",
+        "",
+        "The heated floor of the north wing is old, and nobody walks on it before noon.",
+        *["% a note to the authors"] * 40,
+        "\\newpage",
+        "Rightmost words open the second column of this page.",
+        "\\end{document}",
+        "",
+    )
+)
+# Environments whose last paragraph or item ends in a printed line of one word, after others that the word is not in.
+ONE_WORD_BEFORE_END = r"""\documentclass{article}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\begin{lemma}
+Warm air rises over the floor.
+
+The second pump stays\\
+evening.
+\end{lemma}
+Some text between.
+
+\begin{enumerate}
+\item The third pump rests.
+\item The fourth pump runs until the\\
+weekend.
+\end{enumerate}
+Some text between.
+
+\begin{verbatim}
+first = moment
+
+second = moment
+\end{verbatim}
+\end{document}
+"""
 
 
 class PickAfterAnEdit(Base):
@@ -75,7 +157,7 @@ class PickAfterAnEdit(Base):
             return line and (str(self.D.build / name), line)
 
         everywhere = [pick_source.PageWord(0, 0, 600, 80, "")]
-        printed = words if callable(words) else lambda pdf, page: words or everywhere
+        printed = words if callable(words) else lambda pdf, page, turned: words or everywhere
         with (
             mock.patch.object(pick_source, "by_synctex", side_effect=by_synctex),
             mock.patch.object(pick_source, "synctex_edit", side_effect=synctex_edit),
@@ -215,9 +297,9 @@ class PickAfterAnEdit(Base):
         got = self.pick(15, 17, named=[("main.tex", 15)], blank=15)
         self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
 
-    def test_a_range_that_ends_no_display_or_table_starts_no_tool_more(self):
-        """The page's words are read, and SyncTeX asked again, only for a box whose range in the build holds the \\end line
-        of a display or a table."""
+    def test_a_range_within_a_paragraph_starts_no_tool_more(self):
+        """The page's words are read, and SyncTeX asked again, only for a box whose range in the build leaves the text of
+        one paragraph: over a blank line, or a display or a table."""
         self.keep_built_source()
         asked: list[object] = []
 
@@ -226,10 +308,18 @@ class PickAfterAnEdit(Base):
             asked.append(args)
             return []
 
-        self.pick(8, 14, named=[("main.tex", 9)], words=words)
+        self.pick(8, 9, named=[("main.tex", 9)], words=words)
         self.assertEqual(asked, [])
-        self.pick(9, 15, named=[("main.tex", 9)], words=words)
+        self.pick(5, 9, named=[("main.tex", 9)], words=words)
         self.assertEqual(len(asked), 1)
+        self.pick(9, 15, named=[("main.tex", 9)], words=words)
+        self.assertEqual(len(asked), 2)
+
+    def test_a_range_over_two_paragraphs_is_answered_by_the_one_the_box_prints(self):
+        """SyncTeX named the box's white space by the paragraph above, and the word it prints by its own: the pick asks
+        for the lines of what the box prints, and the answer leaves out the paragraph above."""
+        self.keep_built_source()
+        self.assertEqual(self.lines_of(self.pick(5, 8, named=[("main.tex", 8)])), BODY[:1])
 
     def test_a_file_saved_while_the_points_are_asked_is_weighed_as_saved(self):
         """What the box's points are on is asked before the file's lines are read, as its text is: a manuscript saved
@@ -369,6 +459,89 @@ class RealBuild(Base):
         else:
             self.assertEqual(gone["via"], "text", gone)
             self.assertNotEqual((gone["raw_lo"], gone["raw_hi"]), (before["raw_lo"], before["raw_hi"]))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_the_one_word_on_the_last_printed_line_of_a_paragraph_is_found(self):
+        """SyncTeX names a word alone on the last printed line of its paragraph by the line that ended the paragraph: in
+        ONE_WORD_ENDS a blank line, the next \\item or a formula's \\begin line. The answer is the line the word is
+        written on, without a warning, also when the file was edited since the build."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(ONE_WORD_ENDS, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
+        for added in ("", "% added\n"):
+            self.main.write_text(added + ONE_WORD_ENDS, encoding="utf-8")
+            for word in ("in.", "quagga.", "on.", "at"):
+                with self.subTest(word=word, added=added):
+                    (at,) = [w for w in printed if w.text == word]
+                    box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual((self.raw_lines(answer), answer["warn"]), ([word], ""))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_box_over_two_items_holds_the_short_one_its_points_miss(self):
+        """A box from the one printed line of an item to the end of the long item below it: every point SyncTeX is asked
+        at is on the long one, and only the word the box begins on names the short one. The answer holds both, also when
+        the file was edited since the build; a box around the long item alone is answered with that."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(SHORT_THEN_LONG, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
+        short, long, end = (next(w for w in printed if w.text == text) for text in ("Unheated", "second", "spring."))
+        right = max(w.right for w in printed if short.top <= w.top <= end.top)
+        for added in (0, 1):
+            self.main.write_text("% added\n" * added + SHORT_THEN_LONG, encoding="utf-8")
+            for first, lines in ((short, (5, 19)), (long, (6, 19))):
+                with self.subTest(first=first.text, added=added):
+                    box = {"x0": short.left - 1, "y0": first.top + 1, "x1": right + 1, "y1": end.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual((answer["lo"] - added, answer["hi"] - added), lines)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_box_over_both_columns_names_the_one_left_out(self):
+        """The first lines of the two columns of APART stand far apart in the source, and an answer is one range: a box
+        over both warns with the first line of the column left out beside the answer's, also when the file was edited
+        since the build. A box on one column warns of nothing."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(APART, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
+        first, last = (next(w for w in printed if w.text == text) for text in ("Leftmost", "Rightmost"))
+        lines = APART.splitlines()
+        left, right = (next(k for k, line in enumerate(lines, 1) if line.startswith(w.text)) for w in (first, last))
+        split = location_http.PICK_WARNINGS["split"]
+        for added in (0, 1):
+            self.main.write_text("% added\n" * added + APART, encoding="utf-8")
+            here, there = left + added, right + added
+            for word, warnings in ((first, {split % (here, there), split % (there, here)}), (last, {""})):
+                with self.subTest(word=word.text, added=added):
+                    box = {"x0": word.left - 1, "y0": word.top - 1, "x1": last.right + 1, "y1": word.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertIn(answer["warn"], warnings, (answer["lo"], answer["hi"]))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):
+        """A word alone on the last printed line of a lemma or a list is named by SyncTeX for the \\end line below it:
+        the answer is the paragraph or the item the word ends, not the whole environment. So is a line of a verbatim
+        block, which TeX reads whole and names by its \\end line alone, where the same word ends another line of it."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(ONE_WORD_BEFORE_END, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
+        for word, *each in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (20, 20), (22, 22))):
+            for at, lines in zip([w for w in printed if w.text == word], each, strict=True):
+                with self.subTest(word=word, top=at.top):
+                    box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual(((answer["lo"], answer["hi"]), answer["warn"]), (lines, ""))
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_pick_in_an_input_file_that_is_not_tex_follows_its_text_after_an_edit(self):

@@ -1,5 +1,6 @@
 """Per-instance build execution, startup initialization and view-only PDF watch."""
 
+import hashlib
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ from typing import Any
 
 from limn.builds import artifacts as build, engine, figure, holds, run
 from limn.builds.artifacts import (
+    BuildAborted,
     BuildBusy,
     BuildConfig,
     BuildOk,
@@ -18,9 +20,14 @@ from limn.builds.artifacts import (
     BuildStarted,
     Describe,
     FinishedBuild,
+    ScannedSource,
     ViewOnlyNoRebuild,
 )
+from limn.builds.compiler_run import CompilerRun
+from limn.builds.failed_input_service import Attempt, FailedInputs
 from limn.builds.figure import FigureImport
+from limn.builds.office_build_service import draw_office
+from limn.builds.office_container_service import tools_signature
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
@@ -28,6 +35,22 @@ from limn.runtime.documents import Doc, document_authority_target
 from limn.security.access import AuthorityScope, PostAuthority, require_authority
 
 Json = dict[str, Any]
+
+
+def _signed(doc: Doc, files: bytes) -> bytes:
+    """The commit checked out now and the signature of doc's files, as one."""
+    return hashlib.sha256(engine.checked_out_head(doc).encode() + b"\0" + files).digest()
+
+
+def _tools(doc: Doc, outside: frozenset[str]) -> bytes:
+    """A signature of what builds doc on this machine now, the outside files a failed run read included."""
+    match doc.kind:
+        case "hwp" | "word" as kind:
+            return tools_signature(kind)
+        case "typst":
+            return engine.tool_token("limn-typst")
+        case "tex" | "pdf" | "figure" | "markdown" | "text":
+            return engine.latex_tools(doc, outside)
 
 
 class BuildRequests:
@@ -42,17 +65,24 @@ class BuildRequests:
         describe: Describe,
         figure_shown: Callable[[], None] = lambda: None,
         remember_geometry: Callable[[Path, bytes], None] | None = None,
+        rebuild_asked: Callable[[], None] = lambda: None,
     ) -> None:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
-        new build of a figure document on screen (see announce_figure_shown); by default it does nothing."""
-        self.typst_attempts: dict[str, bytes] = {}
+        new build of a figure document on screen (see announce_figure_shown); by default it does nothing. rebuild_asked is
+        told of every rebuild somebody asks for, before it starts: its pull must then be one that begins from now on,
+        not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing."""
+        self.watched_attempts: dict[str, bytes] = {}
         self.settings = settings
+        self.failures: FailedInputs = FailedInputs(
+            self._taken, _tools
+        )  # the inputs no build nobody asked for tries again
         self.pull = pull
         self.docs = docs
         self.now = now
         self.describe = describe
         self.figure_shown = figure_shown
+        self.rebuild_asked: Callable[[], None] = rebuild_asked
         self.remember_geometry: Callable[[Path, bytes], None] | None = remember_geometry
         self.figure_looks = figure.MapLooks()  # this run's memo of each figure document's map parse (figure.MapLooks)
         self.diagnostics: BoundedDiagnostics = (
@@ -69,16 +99,56 @@ class BuildRequests:
         c = self.settings()
         return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout, remember_geometry=self.remember_geometry)
 
+    def _taken(self, doc: Doc) -> bytes:
+        """The signature of what a build of doc, a document built from source, would take now."""
+        state = self.settings().state
+        return _signed(
+            doc, engine.mapped_signature(doc, state) if doc.has_line_map else engine.copied_signature(doc, state)
+        )
+
     def compile(self, doc: Doc, force: bool = False) -> FinishedBuild:
-        """Compile one manuscript, pulling first when configured. Typst always uses a fresh snapshot."""
+        """Compile one manuscript, pulling first when configured, and keep its input when it fails (FailedInputs). A
+        build that writes a line map (Typst, HWP, Word) always uses a fresh snapshot."""
+        attempt = Attempt()
+        try:
+            result = self._compile(doc, force, attempt)
+        except Exception as error:
+            self.failures.finished(doc, attempt, BuildAborted("crashed", repr(error)))
+            raise
+        self.failures.finished(doc, attempt, result)
+        return result
+
+    def _compile(self, doc: Doc, force: bool, attempt: Attempt) -> FinishedBuild:
+        """compile's own step, which tells attempt what it took and read."""
         pull = self.pull if self.settings().git_pull else None
-        if doc.uses_typst:
+
+        def took(signature: bytes) -> None:
+            """The files as this build takes them, inside its hold on the checkout: the commit is the one it builds."""
+            attempt.taken = _signed(doc, signature)
+
+        def read_outside(files: frozenset[str]) -> None:
+            """What the failed run had read outside the manuscript."""
+            attempt.outside = files
+
+        if doc.has_line_map:
 
             def attempted(signature: bytes) -> None:
-                self.typst_attempts[doc.key] = signature
+                """A snapshot is about to be taken: the manuscript watch goes on from it."""
+                self.watched_attempts[doc.key] = signature
+                took(signature)
 
-            return engine.compile_typst(doc, self.config(), pull, attempted)
-        return engine.compile_tex(doc, self.config(), pull, force)
+            match doc.kind:
+                case "hwp" | "word" as kind:
+                    config = self.config()
+
+                    def draw(out: Path, root: Path, _scan: dict[str, ScannedSource]) -> CompilerRun:
+                        """Draw the snapshot with the tools for its kind."""
+                        return draw_office(kind, doc.main_rel.as_posix(), doc.dir, out, root, config.timeout)
+
+                    return engine.compile_mapped(doc, config, pull, attempted, kind, draw)
+                case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
+                    return engine.compile_typst(doc, self.config(), pull, attempted)
+        return engine.compile_tex(doc, self.config(), pull, force, took, read_outside)
 
     def tracked(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """Run one build of doc (build_step) and commit its status and page history (run.run_tracked). ready is a
@@ -162,6 +232,11 @@ class BuildRequests:
             return False
         return figure.command_due(doc, engine.checked_out_head(doc), command)
 
+    def worth_building(self, doc: Doc) -> bool:
+        """Whether a build of doc that nobody asked for may find anything new (FailedInputs.worth_building): what a
+        round of the remote-main watch asks of a document built from source whose pages are behind the commit."""
+        return self.failures.worth_building(doc)
+
     def build_all(self, doc: Doc, force: bool = False) -> FinishedBuild | BuildBusy:
         """Build now, or return busy when this document's build lock is held. force builds cold, never skipping."""
         return run.build_now(doc, lambda: self.tracked(doc, force=force))
@@ -176,6 +251,7 @@ class BuildRequests:
         """Refuse manual rebuild of a document that is not rebuildable; otherwise build now (force: POST
         /api/rebuild?force=1)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
+        self.rebuild_asked()
         return run.request_rebuild(doc, lambda d: self.build_all(d, force))
 
     def rebuild_async(
@@ -184,6 +260,7 @@ class BuildRequests:
         """Refuse manual rebuild of a document that is not rebuildable; otherwise start in the background (force as in
         rebuild)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
+        self.rebuild_asked()
         return run.request_rebuild(doc, lambda d: self.build_async(d, force))
 
     def hold(
@@ -204,6 +281,8 @@ class BuildRequests:
         A manuscript, PDF or figure cannot inherit a different registration's pages under the same key. Its own pages
         stay on screen while it builds and when that build fails. A LaTeX document whose rc files or tools changed, or a
         Typst one whose text did, is built with no_build too (engine.OutdatedPages).
+        So is any document whose cropped pages an older Limn drew whole (engine.shows_whole_papers): what was recorded
+        of them is forgotten, and this start's build, import or command draws them once more.
         A document with an element map first has what a build command's run cut short by the server stopping left rejected
         (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
         is dropped too). One with a build command then runs that command (and imports what it leaves) when
@@ -221,10 +300,15 @@ class BuildRequests:
             )
         build.seed_builds(doc, self.settings().state)
         engine.restate_publication(doc, shown)
+        redraw = (doc.builds_from_source or doc.watches_files) and engine.shows_whole_papers(doc, self.config())
+        if redraw and not doc.has_element_map:
+            engine.forget_drawing(doc)
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:
                 figure.reject_interrupted_run(doc, self.figure_looks, rerun=doc.runs_build_command)
+                if redraw:
+                    figure.forget_import(doc)
             finally:
                 doc.lock.release()
         if doc.runs_build_command and run.command_due_at_startup(
@@ -234,7 +318,7 @@ class BuildRequests:
         if doc.has_element_map:
             ready = self.watch_read(doc, first=True)
             return BuildSkipped() if ready is None else self.import_figure(doc, ready, wait)
-        if not run.needs_build(doc, no_build and shown != engine.OutdatedPages(), self.settings().dpi):
+        if not run.needs_build(doc, no_build and not redraw and shown != engine.OutdatedPages(), self.settings().dpi):
             return BuildSkipped()
         return self.build_all(doc) if wait else self.build_async(doc)
 
@@ -271,8 +355,9 @@ class BuildRequests:
         watch_src_mtime), which measures the manuscript of a document a summary asked about lately and nothing else.
         The round ends early, between two documents, once stop is set. Nothing a round raises ends the watch: a turn
         that raises costs that document its turn, the run's settings or document list failing costs the round, and
-        either is reported once per cause (a round comes every second; limn.platform.diagnostics). Typst also starts a build when
-        a snapshot input changed. No lock is held between documents."""
+        either is reported once per cause (a round comes every second; limn.platform.diagnostics). A document with a line
+        map (Typst, HWP, Word) is also built when a snapshot input changed, or when its failed build is due again
+        (FailedInputs.due). No lock is held between documents."""
         try:
             state, docs = self.settings().state, list(self.docs())
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
@@ -282,9 +367,9 @@ class BuildRequests:
             if stop.is_set():
                 return
             try:
-                if doc.uses_typst and not doc.lock.locked():
-                    seen = engine.typst_signature(doc, state)
-                    if self.typst_attempts.setdefault(doc.key, seen) != seen:
+                if doc.has_line_map and not doc.lock.locked():
+                    seen = engine.mapped_signature(doc, state)
+                    if self.watched_attempts.setdefault(doc.key, seen) != seen or self.failures.due(doc):
                         self.build_async(doc)
                 build.watch_src_mtime(doc, state)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die

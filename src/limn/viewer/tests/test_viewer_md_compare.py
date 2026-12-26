@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from limn.administration import serve_documents as startup_documents
+from limn.platform.text import split_lines
 
 from helpers import blank_png, ps, req
 from helpers_browser import BrowserBase, settle, until
@@ -161,6 +162,56 @@ class CompareBase(BrowserBase):
             "[...document.querySelectorAll('#revision-rendered [data-mdc]')].map(e=>{const c=e.cloneNode(true);"
             "c.querySelectorAll('.sr-only').forEach(x=>x.remove());return [e.dataset.mdc,e.tagName,c.textContent.trim()];})"
         )
+
+
+class ReadAgain(CompareBase):
+    """The history read again while the rendered compare is on screen asks again for what did not come."""
+
+    def read_again(self, page):
+        """Read the document's history again under what is on screen."""
+        page.evaluate("async () => { await loadRevisions(); }")
+
+    def test_a_compare_that_failed_is_read_again(self):
+        """The two versions did not come: they are read with the history, as a source diff that failed is."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-source?*", lambda route: route.abort(), times=1)
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "/두 버전을 읽지 못했습니다/.test($('#revision-rendered').textContent)", 15)
+        self.read_again(page)
+        until(page, COMPARED, 15)
+
+    def test_a_compare_whose_parser_did_not_load_is_drawn_when_it_is_read_again(self):
+        """The two versions came and the parser that draws them did not: the view says so, not that it shows source lines,
+        and the history read again asks for the parser again."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/md-parse.mjs*", lambda route: route.abort())
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "!!document.querySelector('#revision-rendered .mdc-note')", 15)
+        self.assertIn(
+            "그려 비교하지 못했습니다 — Markdown 파서를 불러오지 못했습니다",
+            page.locator("#revision-rendered .mdc-note").text_content(),
+        )
+        page.unroute("**/md-parse.mjs*")
+        self.read_again(page)
+        until(page, COMPARED, 15)
+
+    def test_a_count_since_last_seen_that_failed_is_read_again(self):
+        """[마지막으로 본 뒤] in the rendered compare counts with the source diff's answer. That failed: it is asked for
+        with the history, the compare stays as it is, and the button has its number, not '…' for good."""
+        record = json.dumps(json.dumps({"nt": {"id": self.c[2], "at": "11-17 10:00"}}))
+        page = self.open(0, init="localStorage.setItem('limnRevSeen',%s)" % record)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-diff?*", lambda route: route.abort(), times=1)
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, COMPARED + "&&REVISION_VIEW.seenState===SEEN_STATE.ERROR", 15)
+        page.evaluate("()=>{document.querySelector('#revision-rendered .mdc-frame').dataset.kept='1';}")
+        self.read_again(page)
+        until(page, "REVISION_VIEW.seenState===SEEN_STATE.OK", 15)
+        settle(page)
+        self.assertIn("2", page.locator('#revision-range [data-range="last"]').inner_text())
+        self.assertEqual(page.locator('.mdc-frame[data-kept="1"]').count(), 1)
 
 
 class Compare(CompareBase):
@@ -373,6 +424,21 @@ class PinBlocks(CompareBase):
         until(page, "REVISION_VIEW.format===DIFF_FORMAT.SOURCE", 5)
         self.assertNotIn("그린 비교는", page.evaluate("document.getElementById('revision-pin').textContent"))
 
+    def test_a_pin_whose_change_took_a_paragraph_out_leads_to_that_paragraph(self):
+        """The new version has no block at the pin's change: the one struck through is it. The commit also rewrites the
+        last line, so the pin owns a part of it. The guide counts the paragraph and the navigator stands at it."""
+        gone = next(ln for ln in TERMS.splitlines() if ln.startswith("**"))
+        text = self.md.read_text(encoding="utf-8")
+        self.md.write_text(text.replace(gone + "\n\n", "").replace("줄어든다", "작아진다"), encoding="utf-8")
+        commit = self.commit("terms out")
+        heading = self.md.read_text(encoding="utf-8").splitlines().index("## 부록: 용어") + 1
+        page = self.pin_rendered(self.pin_on(heading, heading + 1, commit))
+        self.assertEqual(self.ringed_rows(page), [["del", gone.replace("**", "")]])
+        until(page, "RENDERED_COMPARE.at===0", 5)
+        self.assertIn(
+            "핀 #1 자리의 바뀐 블록 1곳", page.evaluate("document.getElementById('revision-pin').textContent")
+        )
+
 
 class Layout(CompareBase):
     """One column on every band, never wider than the screen."""
@@ -399,9 +465,9 @@ class Layout(CompareBase):
 
 
 STRUCT = "# 구조\n\n{warn}\n\n{quote}인용한 문장이다.\n\n{n}. 첫 항목\n{m}. 둘째 항목\n\n![{alt}](figs/v1.png)\n\n끝 문단이다.\n"
-FF = "# 줄 끝\n\nA 문단이다.\x0c이어지는 A.\n\nB 첫 줄이다.\u2028B 둘째 줄.\n\nC 문단이다.\n\n{d}\n"
+FF = "# 줄 끝\n\nA 문단이다.\r이어지는 A.\n\nB 첫 줄이다.\rB 둘째 줄.\n\nC 문단이다.\n\n{d}\n"
 CODE = "# 코드\n\n```{lang}\nfunction f() {{\n  return {v};\n}}\n```\n\n끝 문단이다.\n"
-TAIL = "# 끝\n\n첫 문단이다.\n\nA 문단이다.\x0c\x0c{b}{end}"
+TAIL = "# 끝\n\n첫 문단이다.\n\nA 문단이다.\r\r{b}{end}"
 
 
 class OneNote(CompareBase):
@@ -477,15 +543,15 @@ class SameWordsOtherStructure(OneNote):
 
 
 class PinPastOtherLineEnds(OneNote):
-    """A note with a form feed in its first paragraph and a U+2028 in its second, whose last paragraph D the commit
+    """A note with a lone CR in its first paragraph and another in its second, whose last paragraph D the commit
     rewrites: git's line of D is the screen's minus two."""
 
     def texts(self):
         return [FF.format(d="D 문단이다."), FF.format(d="D 문단을 고쳤다.")]
 
-    def test_a_pins_hunk_rings_the_block_it_changed_past_a_form_feed(self):
+    def test_a_pins_hunk_rings_the_block_it_changed_past_a_lone_cr(self):
         """A pin on D closed with that commit: its [그린 비교] rings D (changed), not C two lines above in git's numbering."""
-        lines = self.md.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(self.md.read_bytes().decode("utf-8"))
         lo = next(i for i, ln in enumerate(lines, 1) if ln.startswith("D "))
         page = self.pin_rendered(self.pin_on(lo, lo, self.c[1]))
         self.assertEqual(self.ringed_rows(page), [["mod", "D 문단을 고쳤다."]])
@@ -547,7 +613,7 @@ class EmptyFence(OneNote):
 
 
 class PinInTheLastGitLine(OneNote):
-    """A note whose last git line holds two form feeds, so its paragraph B is the screen's line 7 and git's line 5, with no
+    """A note whose last git line holds two lone CRs, so its paragraph B is the screen's line 7 and git's line 5, with no
     git line after it: the commit rewrites B, with and without a final newline."""
 
     def texts(self):
@@ -560,7 +626,7 @@ class PinInTheLastGitLine(OneNote):
     def ringed(self, commit):
         """The blocks a pin on B closed with commit rings in its [그린 비교], as [kind, text]."""
         self.md.write_text(self.texts()[self.c.index(commit)], encoding="utf-8")
-        lines = self.md.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(self.md.read_bytes().decode("utf-8"))
         lo = next(i for i, ln in enumerate(lines, 1) if ln.startswith("B "))
         self.assertEqual(lo, 7)
         page = self.pin_rendered(self.pin_on(lo, lo, commit))
@@ -760,6 +826,18 @@ class TabsAndFocus(CompareBase):
         until(page, COMPARED, 15)
         self.assertEqual(page.evaluate("document.activeElement&&document.activeElement.id"), "revision-rendered-tab")
         self.assertEqual(rendered.get_attribute("aria-pressed"), "true")
+
+    def test_coming_back_to_a_compare_that_could_not_be_read_reads_it_again(self):
+        """A read of the two versions that failed is not kept: [그린 비교] pressed after [소스 diff] draws the compare."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-source?*", lambda route: route.abort())
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "$('#revision-rendered').textContent.includes('두 버전을 읽지 못했습니다')", 15)
+        page.unroute("**/api/revision-source?*")
+        page.click("#revision-source-tab")
+        page.click("#revision-rendered-tab")
+        until(page, COMPARED, 15)
 
 
 LONG = "# 긴 문서\n\n" + "".join("문단 %d은 짧은 문장이다.\n\n" % i for i in range(3000))
@@ -1056,6 +1134,26 @@ class BoxesSplit(OneNote):
         self.show(page, self.c[2])
         join = "인용·목록이 하나로 합쳐짐"
         self.assertEqual(page.evaluate(whys), [["P", join], ["P", join], ["LI", join], ["LI", join]])
+
+
+class MovedApart(OneNote):
+    """Two sections that stand together change places; then two paragraphs that stand together go to two places."""
+
+    def texts(self):
+        swapped = "{}\n\n{}\n\n닫는 문단은 그대로 끝에 있다.\n"
+        one, two = "## 하나\n\n첫 구획의 문단이다.", "## 둘\n\n둘째 구획의 문단이다. 조금 더 길다."
+        kept = ["그대로 있는 문단 %s이다." % name for name in ("가", "나", "다")]
+        first, second = "먼저 있던 문단이다.", "다음에 있던 문단이다."
+        apart = [[first, second, *kept], [kept[0], second, kept[1], first, kept[2]]]
+        return [swapped.format(one, two), swapped.format(two, one), *("\n\n".join(x) + "\n" for x in apart)]
+
+    def test_blocks_moved_together_leave_one_line_and_blocks_moved_apart_one_each(self):
+        """What is said where a block stood is where it is now: a range only for blocks that stand together there too."""
+        page = self.open_compare()
+        said = "[...document.querySelectorAll('#revision-rendered .mdc-ghost')].map(e => e.textContent)"
+        self.assertEqual(page.evaluate(said), ["여기 있던 블록을 L7로 옮김", "여기 있던 블록을 L3로 옮김"])
+        self.show(page, self.c[1])
+        self.assertEqual(page.evaluate(said), ["여기 있던 블록 2개를 L5–L7로 옮김"])
 
 
 class BoxesSplitEnglish(BoxesSplit):

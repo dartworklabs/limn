@@ -22,6 +22,7 @@ from limn.builds.artifacts import (
 )
 from limn.builds.completion import compiled_mtime, kept_publication, project_completion
 from limn.platform.effects import changed, require_writer
+from limn.runtime.documents import DocKind
 
 
 class Rebuildable(Protocol):
@@ -30,6 +31,11 @@ class Rebuildable(Protocol):
     @property
     def key(self) -> str:
         """The document key (?doc=), which the view-only refusal names."""
+
+    @property
+    def kind(self) -> DocKind:
+        """The document's kind, which the refusal's sentence goes by."""
+        ...
 
     @property
     def rebuildable(self) -> bool:
@@ -45,11 +51,13 @@ Target = TypeVar("Target", bound=Rebuildable)
 def request_rebuild(D: Target, run: Callable[[Target], R]) -> R | ViewOnlyNoRebuild:
     """POST /api/rebuild's rule: a rebuildable document - built from source, or a figure document with a build command
     - is built by run (the composition root's synchronous or background build) and its outcome returned; any other (a
-    view-only PDF, a figure document without a command) is never rebuilt on request (ViewOnlyNoRebuild) - its pages
-    follow its files (refresh_pdf_doc, the figure watch)."""
-    if not D.rebuildable:
-        return ViewOnlyNoRebuild(D.key)
-    return run(D)
+    view-only PDF, a figure document without a command, a Markdown or text document) is never rebuilt on request
+    (ViewOnlyNoRebuild) - what is shown of it follows its files (refresh_pdf_doc, the figure watch)."""
+    match D.kind:
+        case "pdf" | "figure" | "markdown" | "text" as kind if not D.rebuildable:
+            return ViewOnlyNoRebuild(D.key, kind)
+        case str():
+            return run(D)
 
 
 def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
@@ -66,7 +74,7 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
             return True
         if D.withheld_pages is not None and build.last_build_failed(D):
             return False
-        return not build.page_list(build.cur_pages(D), dpi)
+        return not build.has_images_at(build.cur_pages(D), dpi)
     return not no_build or not has_pages(D, dpi)
 
 

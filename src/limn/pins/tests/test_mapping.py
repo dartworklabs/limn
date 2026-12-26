@@ -31,6 +31,7 @@ PURE_IMPORTS = {
     "difflib",  # compares two line lists in memory (carry_range); it opens nothing
     "limn.platform.values",
     "limn.platform.text",
+    "limn.platform.paragraph_parts",  # names the files read by paragraph; test_lifecycle holds it to the same rule
 }
 
 # A table set inside running text (no blank lines around it), so the paragraph and the table differ.
@@ -76,9 +77,36 @@ class SynctexRange(unittest.TestCase):
         hits = [("main.tex", 740), ("table.tex", 4), ("main.tex", 801), ("main.tex", 742), ("main.tex", 741)]
         self.assertEqual(mapping.synctex_range(hits), ("main.tex", 740, 742))
 
+    def test_files_with_as_many_samples_go_to_the_one_sampled_first(self):
+        """Two files hit by as many samples: the first sample's file is chosen, in every run of the server. Which one it
+        is must not hang on the order a set of names happens to have, or the same box is answered in one run and
+        refused in the next."""
+        files = ("main.tex", "main.toc", "table.tex", "notes.tex")
+        for first in files:
+            for second in files:
+                if first != second:
+                    with self.subTest(first=first, second=second):
+                        hits = [(first, 7), (second, 3), (second, 4), (first, 8)]
+                        self.assertEqual(mapping.synctex_range(hits), (first, 7, 8))
+
     def test_no_mapped_sample_gives_no_range(self):
         """A box whose sample points all miss has no SyncTeX candidate to compare with text matching."""
         self.assertIsNone(mapping.synctex_range([]))
+
+    def test_a_range_reaches_the_lines_named_near_it(self):
+        """The lines named for what a box prints join its range from either side while each stands within LINE_GAP lines
+        of the last. A line farther off is another place of the page and stays out, and so do those beyond it."""
+        near, far = mapping.LINE_GAP, mapping.LINE_GAP + 1
+        for named, reached in (
+            ((), (100, 110)),
+            ((103, 110), (100, 110)),
+            ((98, 112), (98, 112)),
+            ((100 - near, 110 + near), (100 - near, 110 + near)),
+            ((100 - far, 110 + far), (100, 110)),
+            ((95, 95 - near, 95 - near - far), (95 - near, 110)),
+        ):
+            with self.subTest(named=named):
+                self.assertEqual(mapping.reaching(100, 110, named), reached)
 
 
 class AnchorMatching(unittest.TestCase):
@@ -420,6 +448,25 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Beyond", 0.5)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.score), ("text", 1, 1.0))
 
+    def test_one_word_of_what_maketitle_prints_is_found_where_it_is_written(self):
+        """\\maketitle prints the title and the authors, which are written above it. One word of them that is on one line
+        of the file is enough there, as at \\end{frontmatter}; one that a sentence repeats is not, nor one that only a
+        command's name or a label spells, and a picture's line keeps its own words. A \\begin line prints nothing that is
+        written elsewhere: TeX puts pages out while it reads one, and a table of another file is named by it."""
+        head = ("\\title{Beyond the start}", "\\author{Ada Quill}", "\\begin{document}")
+        filler = ("filler",) * 40
+        t = mapping.trace_range([("Quill", 0.5)], (*head, "\\maketitle", *filler), (4, 4), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score), ("text", 2, 1.0))
+        for word, line, last in (
+            ("Quill", "\\maketitle", "Quill wrote it."),
+            ("Quill", "\\includegraphics{plot.pdf} by", "filler"),
+            ("chapter", "\\maketitle", "\\chapter*{}"),
+            ("Quartz", "\\maketitle", "filler\\label{Quartz}"),
+            ("baseline", "\\begin{align}", "The baseline is a constant."),
+        ):
+            t = mapping.trace_range([(word, 0.5)], (*head, line, *filler, last), (4, 4), self.envs)
+            self.assertEqual((t.via, t.raw_lo), ("synctex", 4), (word, line, last))
+
     def test_one_word_does_not_overrule_a_line_of_text(self):
         """SyncTeX on a line of text may be on the wrong file: the word found on one line of this file proves nothing, and
         the 0% stays to say so."""
@@ -442,6 +489,43 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("rarecell", 0.25)], lines, (5, 5), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.lo, t.hi, t.score), ("synctex", 5, 1, 5, 1.0))
         self.assertEqual({lv["level"]: lv["score"] for lv in t.levels}["raw"], 0.0)
+
+    def test_the_end_line_of_an_environment_stands_for_all_of_it(self):
+        """TeX reads a beamer frame whole and sets it at its \\end line, which SyncTeX then names for every word of the
+        frame, its title included. Nothing says which paragraph the drag is on, so the default is the frame, for a word
+        too common to be weighed as well; a line within the frame still has its paragraph."""
+        frame = ("\\begin{frame}{Pump sizing}", "The inlet is warm.", "", "The inlet is wide.", "\\end{frame} % 3")
+        lines = (*frame, "", "after") + ("filler",) * 6
+        for tw, score in (((), None), ([("inlet", 0.25)], 1.0)):
+            t = mapping.trace_range(tw, lines, (5, 5), self.envs)
+            self.assertEqual((t.via, t.raw_lo, t.raw_hi, t.lo, t.hi, t.score), ("synctex", 5, 5, 1, 5, score))
+            self.assertEqual(t.default_level, "env")
+        t = mapping.trace_range([("inlet", 0.25)], lines, (2, 2), self.envs)
+        self.assertEqual((t.lo, t.hi, t.default_level), (2, 2, "para"))
+
+    def test_the_last_words_of_a_paragraph_are_on_the_line_above_what_ended_it(self):
+        """Line 4 of each file is the only one SyncTeX named. The answer is the line above it, comments left out, when that
+        line ends with what the drag printed, however common the word. It is none when line 4 holds the word itself,
+        when the paragraph ends with other words - the drag is a table's cell, named by the line the page was put out
+        at - or when line 4 ends an environment TeX reads whole, which it stands for. Any other \\end line only ended the
+        paragraph above it."""
+        for three, four, text, answer in (
+            ("The pump stays in.", "", "in.\n", 3),
+            ("The pump \\textbf{stays in}.\\label{a}", "\\item Next", "Stays in.", 3),
+            ("% a note", "", "warm", 2),
+            ("The pump stays in.", "\\item It is in use", "in.", None),
+            ("The pump stays in.", "", "stays", None),
+            ("The pump stays in.", "", "", None),
+            ("The pump stays in.", "\\end{quote}", "in.", 3),
+            ("\\item The pump stays in.", "\\end{itemize} % pumps", "in.", 3),
+            ("The pump stays in.", "\\end{frame}", "in.", None),
+            ("pump & in", "\\end{tabularx}", "in", None),
+            ("x \\text{in}", "\\end{align*}", "in", None),
+            ("put in", "\\end{verbatim}", "in", None),
+            ("", "", "warm", None),
+        ):
+            with self.subTest(three=three, four=four, text=text):
+                self.assertEqual(mapping.last_words_above(("", "It is warm", three, four), 4, text), answer)
 
     def test_a_picture_keeps_its_pin_and_has_no_measure(self):
         """A drag over words inside a picture: SyncTeX names its \\includegraphics line. The same words in a sentence elsewhere

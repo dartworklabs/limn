@@ -12,13 +12,13 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, TypeAlias
+from typing import BinaryIO, NamedTuple, TypeAlias
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -37,16 +37,21 @@ from limn.builds.artifacts import (
     Doc,
     FinishedBuild,
     Json,
+    LatexError,
     ManuscriptCopyError,
     OutputFailureKind,
     PagesDrawn,
     PagesNotRendered,
 )
-from limn.platform import synctex
-from limn.platform.files import atomic_write, in_folder, state_in_source
+from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.tex_container_service import lacking_advice
+from limn.builds.values import LineMapPhase
+from limn.platform import synctex, synctex_pieces
+from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
 from limn.platform.git import run_git
-from limn.platform.pdf import page_report
-from limn.platform.process import end_group
+from limn.platform.pdf import Box, page_report, special_pages
+from limn.platform.process import run_logged
+from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
@@ -55,63 +60,60 @@ from limn.runtime.documents import Doc as Manuscript
 Checkout: TypeAlias = Callable[[], AbstractContextManager[Json]]
 
 
-def latex_errors(text: str) -> list[dict[str, Any]]:
-    """Pulls out up to 5 '! ' lines and the first following 'l.<n>' line each (no file guessing)."""
-    out: list[dict[str, Any]] = []
-    lines = text.splitlines()
-    for i, ln in enumerate(lines):
-        if not ln.startswith("! "):
-            continue
-        line_no = None
-        for nxt in lines[i + 1 : i + 40]:
-            m = re.match(r"l\.(\d+)", nxt)
-            if m:
-                line_no = int(m.group(1))
-                break
-            if nxt.startswith("! "):
-                break
-        out.append({"line": line_no, "msg": ln[2:].strip()[:200]})
-        if len(out) >= 5:
+ERROR_LINE_WITHIN = 39  # lines after an error in which TeX's "l.<n>", the source line it stopped at, is looked for
+
+
+def latex_errors(lines: Iterable[str]) -> list[LatexError]:
+    """The first 5 '! ' lines of a TeX log's lines, each with the number of the first 'l.<n>' line that follows it before
+    the next error (no file guessing). Takes no more of lines than that needs."""
+    out: list[LatexError] = []
+    until = -1  # the last line in which the last error's number may still come
+    for n, line in enumerate(lines):
+        error = line.startswith("! ")
+        if len(out) == 5 and (error or n > until):
             break
+        if error:
+            out.append({"line": None, "msg": line[2:].strip()[:200]})
+            until = n + ERROR_LINE_WITHIN
+        elif n <= until and (m := re.match(r"l\.(\d+)", line)):
+            out[-1]["line"] = int(m.group(1))
+            until = n
     return out
 
 
-def run_logged(
-    cmd: list[str],
-    cwd: Path,
-    timeout: int,
-    *,
-    env: Mapping[str, str] | None = None,
-    stdin: int | None = None,
-) -> tuple[int | None, str, bool]:
-    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
-    output left after the kill is read for a bounded time only (limn.platform.process.end_group), so a process that
-    left the group cannot hold the build open.
+LOG_LINE = 1024  # bytes read of one line of TeX's log: TeX wraps at 79, and an error keeps 200 characters
+LOG_BLOCK = 1 << 20  # bytes of TeX's log searched for the next error at a time
 
-    env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
-    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
-    None, combined output, timed out). A program that is not there answers None and a sentence; any other failure to
-    start it (no permission, not an executable format) raises OSError."""
-    try:
-        p = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdin=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-            env=env,
-        )
-    except FileNotFoundError:
-        return None, "%s 를 찾지 못했습니다." % cmd[0], False
-    try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out or "", False
-    except subprocess.TimeoutExpired:
-        out, _ = end_group(p)
-        return None, out + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
+
+def _to_next_error(log: BinaryIO) -> bool:
+    """Move log from the start of a line to the start of the next line that begins with '! ', that one included. Whether
+    there is one."""
+    at = log.tell()
+    before = b"\n"  # what stands in front of the block, enough of it for a match across the two
+    while block := log.read(LOG_BLOCK):
+        found = (before + block).find(b"\n! ")
+        if found >= 0:
+            log.seek(at - len(before) + found + 1)
+            return True
+        at += len(block)
+        before = (before + block)[-2:]
+    return False
+
+
+def error_lines(log: Path) -> Iterator[str]:
+    """The lines of TeX's log that latex_errors has a use for, the first LOG_LINE bytes of each: every '! ' line and the
+    lines after it up to the first that its number cannot be in. Read as they are asked for: the log of a manuscript stuck
+    in a printing loop is many GB long, and may be one line. Raises OSError."""
+    with open(log, "rb") as f:
+        left = 0
+        while left or _to_next_error(f):
+            piece = f.readline(LOG_LINE)
+            if not piece:
+                return
+            left = ERROR_LINE_WITHIN + 1 if piece.startswith(b"! ") else left - 1
+            yield piece.decode("utf-8", "replace")
+            while piece and not piece.endswith(b"\n"):
+                piece = f.readline(LOG_LINE)
 
 
 def _rsync_literal(name: str) -> str:
@@ -259,7 +261,7 @@ def _project_rc(D: BuildDoc) -> Path | None:
 def magic_pdf_mode(text: str) -> int | None:
     """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
     line, or an engine Limn does not build with."""
-    for line in text.removeprefix("\ufeff").splitlines()[:MAGIC_LINES]:
+    for line in split_lines(text.removeprefix("\ufeff"))[:MAGIC_LINES]:
         if (found := _MAGIC_PROGRAM.match(line)) is not None:
             return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
     return None
@@ -328,7 +330,18 @@ def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
     return env
 
 
-def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool = False) -> FinishedBuild:
+def _untold(_told: object) -> None:
+    """Nobody asked what this build took or read."""
+
+
+def compile_tex(
+    D: BuildDoc,
+    cfg: BuildConfig,
+    pull: Checkout | None,
+    force: bool = False,
+    attempted: Callable[[bytes], None] = _untold,
+    read_outside: Callable[[frozenset[str]], None] = _untold,
+) -> FinishedBuild:
     """Builds D with -synctex=1 from a copy, leaving the original untouched, then renders pages into a new directory and only swaps the pointer.
 
     pull is the --git-pull step (None when the flag is off): entering it pulls and gives the pull record (the outcome's
@@ -347,6 +360,9 @@ def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: boo
     and BuildUnchanged, and a build that raises, clears them afterwards, so the next build is cold (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경
     없는 재빌드).
 
+    attempted hears the signature of the files this build takes (copied_signature), right before the copy; read_outside
+    hears, when the build failed, which files outside the manuscript its run had read.
+
     The files another document owns (D.apart) are left out of the manuscript mtime and the fingerprint unless the build
     read them. Which it read is only known once latexmk has run, from the .fls this run wrote in the copy (or, when a
     warm latexmk found everything up to date, the one it vouched for): the copy is scanned once before latexmk (digest
@@ -359,12 +375,18 @@ def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: boo
     if force:
         clear_byproducts(D)
     try:
-        res = _compile(D, cfg, pull, force)
+        res = _compile(D, cfg, pull, force, attempted)
     except BaseException:
         clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
         raise
-    if not isinstance(res, BuildOk | BuildUnchanged):
-        clear_byproducts(D)
+    match res:
+        case BuildOk() | BuildUnchanged():
+            pass
+        case BuildFailed():
+            read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").outside)
+            clear_byproducts(D)
+        case BuildOkWithErrors() | CopyFailed() | BuildAborted():
+            clear_byproducts(D)
     return res
 
 
@@ -545,6 +567,58 @@ def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
             continue
         chosen.append((role, _first_existing([str(folder / ".latexmkrc"), str(folder / "latexmkrc")])))
     return [(role, Path(f) if f else None) for role, f in chosen]
+
+
+def copied_signature(D: BuildDoc, state: Path) -> bytes:
+    """Names and stat signatures of everything a LaTeX build copies (copy_manuscript), and of what a link in it leads
+    to: any file of the folder may be the one a failed run had missed, whatever its suffix. No content is read. A folder
+    that cannot be listed counts as empty."""
+    digest = hashlib.sha256()
+    held = state_in_source(D.src, state)
+    folders: list[tuple[str, ...]] = [()]
+    while folders:
+        parts = folders.pop()
+        try:
+            entries = sorted(os.scandir(D.src.joinpath(*parts)), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            here = (*parts, e.name)
+            if e.is_dir(follow_symlinks=False):
+                if e.name not in BUILD_EXCLUDE_DIRS and e.name != ".git" and here not in held:
+                    folders.append(here)
+                continue
+            if e.name.endswith(".synctex.gz"):
+                continue
+            for follow in (False, True) if e.is_symlink() else (False,):
+                with contextlib.suppress(OSError):
+                    st = e.stat(follow_symlinks=follow)
+                    digest.update(repr((here, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)).encode())
+    return digest.digest()
+
+
+def tool_token(name: str) -> bytes:
+    """Which program PATH gives for name now, and its version as its stat tells it."""
+    found = shutil.which(name)
+    real = os.path.realpath(found) if found else ""
+    return b"%s=%s;" % (os.fsencode(real), _stat_token(real) or b"-")
+
+
+KPSEWHICH_S = 10.0  # seconds kpsewhich may take to name its lists
+
+
+def latex_tools(D: BuildDoc, outside: Iterable[str]) -> bytes:
+    """A signature of what compiles D on this machine now, besides its own files: the rc files and tools of the cold
+    digest as D's last copy chose them, the lists TeX looks its files up in (ls-R, which installing a package writes
+    anew), and the files outside the manuscript named in `outside`. Runs kpsewhich when there is one."""
+    lists: list[str] = []
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        found = subprocess.run(["kpsewhich", "-all", "ls-R"], capture_output=True, timeout=KPSEWHICH_S, check=False)
+        lists = os.fsdecode(found.stdout).split("\n")
+    digest = hashlib.sha256(_cold_digest(D, [], magic_mode(D)).encode())
+    for name in (*lists, *sorted(outside)):
+        digest.update(os.fsencode(name) + b"\0" + (_stat_token(name) or b"-") + b"\0")
+    return digest.digest()
 
 
 def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) -> list[str]:
@@ -755,17 +829,17 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
             return UnattributedPages()
         return RegisteredPages(source_parse.bind_registration(registered, digest.hex()[:32]))
     main = doc.main_rel.as_posix()
-    if doc.uses_typst:
+    if doc.has_line_map:
         if main not in build.build_reads(doc, pages.name):
             return UnattributedPages()
-        # One scan for both forms: an edit saved between two would be recorded as what the pages show. A build leaves
-        # out the names its helper cannot take (_typst_snapshot), so they are no edit here.
-        found = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
-        scan = {name: source for name, source in found.items() if typst_parse.valid_name(name)}
-        bound = build.fingerprint_of(scan, typst=doc)
+        # One scan for both forms: an edit saved between two would be recorded as what the pages show.
+        scan = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
+        bound = build.fingerprint_of(scan, mapped=doc)
         if source_parse.publication_matches(history, pages.name, bound):
             return RegisteredPages()
-        if source_parse.publication_matches(history, pages.name, build.mixed_typst_fingerprint(doc, scan)):
+        # Only Typst builds were recorded before the binding.
+        mixed = build.mixed_typst_fingerprint(doc, scan) if doc.uses_typst else None
+        if mixed is not None and source_parse.publication_matches(history, pages.name, mixed):
             return RegisteredPages(bound)
         return OutdatedPages() if source_parse.published_for(history, pages.name, registered) else UnattributedPages()
     stored = _stored_recipe(pages)
@@ -795,14 +869,79 @@ def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
         case RegisteredPages() | OutdatedPages() | UnattributedPages():
             return
     try:
-        if doc.view_only or doc.uses_typst:
+        if doc.view_only or doc.has_line_map:
             build.restate_fingerprint(doc, pages.name, digest)
             return
-        stored = _stored_recipe(pages)
-        if source_parse.is_object(stored):
-            atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, "cold": digest}, ensure_ascii=False))
+        _restate_recipe(pages, "cold", digest)
     except (OSError, ValueError) as e:  # ValueError: a name or a damaged field that UTF-8 cannot hold
         print("warning: failed to restate the build on screen: %s" % e, file=sys.stderr)
+
+
+def _restate_recipe(pages: Path, field: str, value: str | None) -> None:
+    """Write value in one field of the recipe page folder pages holds; without a recipe there is nothing to write."""
+    stored = _stored_recipe(pages)
+    if source_parse.is_object(stored):
+        atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, field: value}, ensure_ascii=False))
+
+
+_PAGE_IMAGE = re.compile(r"page-([0-9]+)\.png")
+
+
+def shows_whole_papers(D: BuildDoc, cfg: BuildConfig) -> bool:
+    """Whether a page image on screen shows the whole paper of a page of which a viewer shows a part (its CropBox), as
+    Limn drew every page up to 0.5.2. Coordinates are measured on that part, so drags and marks miss on such an image.
+
+    The image's own size tells, beside the boxes pdfinfo reads in the PDF published with it: nothing recorded says by
+    which rule it was drawn. Asked once, at startup - only another run can have drawn it - and the report is handed on
+    (cfg.remember_geometry), so the first drag on these pages need not ask for it. False when it cannot be told: no
+    such PDF or no pdfinfo."""
+    pages = build.cur_pages(D)
+    pdf = pages / D.pdf_name
+    if not pdf.is_file():
+        return False
+    try:
+        done = page_report(pdf, 10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if done.returncode != 0:
+        return False
+    if cfg.remember_geometry is not None:
+        cfg.remember_geometry(pdf, done.stdout)
+    cropped = {page: boxes for page, boxes in special_pages(done.stdout).items() if boxes.cropped}
+    if not cropped:
+        return False
+    images = build.read_folder_pages(pages)
+    dpi = images.dpi or cfg.dpi
+    for name, width, height in images.sized:
+        image = _PAGE_IMAGE.fullmatch(name)
+        boxes = cropped.get(int(image[1])) if image else None
+        if boxes is not None:
+            sides = (height, width) if boxes.turn in (90, 270) else (width, height)
+            if _drawn_at(boxes.paper, sides, dpi) and not _drawn_at(boxes.shown, sides, dpi):
+                return True
+    return False
+
+
+def _drawn_at(box: Box, sides: tuple[int, int], dpi: int) -> bool:
+    """Whether an image of this many pixels a side shows box at dpi. pdftoppm rounds a side up to whole pixels, and
+    pdfinfo prints the box to a hundredth of a point."""
+    left, bottom, right, top = box
+    points = (right - left, top - bottom)
+    return all(abs(side - length * dpi / 72) < 1.5 for side, length in zip(sides, points, strict=True))
+
+
+def forget_drawing(D: BuildDoc) -> None:
+    """Make the next build of D, a LaTeX document or a view-only PDF, draw its pages although D did not change: the
+    recipe of the pages on screen no longer names a resolution (warm.recipe_matches), so the PDF latexmk finds up to
+    date is drawn again, and no PDF counts as drawn (pdf_changed). Typst draws at every build. An older Limn reads
+    either as pages to make again. A failed write only warns: the old pages stay."""
+    try:
+        if D.watches_files:
+            (D.dir / "pdf_sig.txt").unlink(missing_ok=True)
+        else:
+            _restate_recipe(build.cur_pages(D), "dpi", None)
+    except (OSError, ValueError) as e:
+        print("warning: the pages on screen are not drawn again: %s" % e, file=sys.stderr)
 
 
 def check_startup_publication(
@@ -845,7 +984,9 @@ def _signature(f: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
-def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) -> FinishedBuild:
+def _compile(
+    D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool, attempted: Callable[[bytes], None]
+) -> FinishedBuild:
     """Pull and copy the manuscript, skip a proven unchanged build, otherwise compile and publish its pages.
 
     Changed or unknown recorded inputs force latexmk's rules while retaining warm byproducts, so unchanged file
@@ -872,6 +1013,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         compiled_at, apart_mtimes = build.src_mtime_reading_none_apart(D, cfg.state)
 
         keep = _kept(D)
+        attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
         try:
             copy_manuscript(D.src, D.build, cfg.state, keep)
         except ManuscriptCopyError as e:
@@ -884,6 +1026,8 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         scan = build.scan_sources(D, D.build, cfg.state, keep_apart=True, mtimes_from=D.src)
     except OSError:
         scan = None
+    else:
+        compiled_at = build.newest_copied(D, scan, cfg.state, compiled_at)
     main_rel = PurePosixPath(D.main_rel.as_posix())
 
     # The no-change skip: the copy, read as the build on screen read its manuscript (that build's .fls), has that build's
@@ -898,14 +1042,13 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
     magic = magic_mode(D)
     cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
     args = latexmk_args(D, magic)
-    if not force and scan is not None and stored_reads is not None and digest_now is not None:
+    pages = len(list(cur.glob("page-*.png")))
+    holds = digest_now is not None and warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
+    if not force and scan is not None and holds:
         cur_reads = build.read_in_scan(scan, build.build_inputs(D, cur.name))
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
-        pages = len(list(cur.glob("page-*.png")))
-        holds = warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
         if (
             pages
-            and holds
             and _signature(cur / D.pdf_name) is not None
             and _signature(cur / (D.main.stem + ".synctex.gz")) is not None
             and warm.keeps_pages(build.load_builds(D), cur.name, seen)
@@ -945,6 +1088,8 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
     with contextlib.suppress(OSError):
         atomic_write(D.dir / "build.log", out)
     tail = "\n".join(out.splitlines()[-40:])[-4000:]
+    if (advice := lacking_advice(out)) is not None:
+        tail = "%s\n%s" % (tail, advice)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
@@ -952,10 +1097,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         return now is not None and now != before[f]
 
     try:
-        logtxt = texlog.read_text(encoding="utf-8", errors="replace") if written(texlog) else out
+        errors = latex_errors(error_lines(texlog) if written(texlog) else out.splitlines())
     except OSError:
-        logtxt = out
-    errors = latex_errors(logtxt)
+        errors = latex_errors(out.splitlines())
 
     # A warm copy where latexmk compiled nothing: the PDF, SyncTeX and .aux it left are the last run's, which matched the
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
@@ -1005,6 +1149,22 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         return failed("timeout" if timed_out else "no_pdf")
     if not current(syn):
         return failed("no_synctex")
+    # The other no-change end: a file of the folder changed, so the fingerprint did too, but none this document reads
+    # (another language's section beside it). Its recipe still held over the copy, latexmk found everything up to date,
+    # and what it kept is what is on screen, byte for byte: new pages would be the same pages, told to everyone as a
+    # change.
+    if (
+        not force
+        and holds
+        and pages
+        and settled
+        and not errors
+        and src_hash is not None
+        and warm.made_last(build.load_builds(D), cur.name)
+        and all(as_on_screen(f) for f in (pdf, syn, fls))
+    ):
+        head = keep_head(D, built_head)
+        return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, src_hash, head, cur.name, pages)
 
     extra = [syn]
     if current(aux):
@@ -1014,6 +1174,11 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
     if recorder is not None and fls_text is not None:
         extra.append(recorder)  # what this build read, kept with its pages (build.build_inputs reads it back)
         made = _build_reads(D, fls_text)
+        # The bibliography this build printed, for a drag on an entry (built_source.references_of). Asked of the .fls and not
+        # of `written`: a run that prints the last run's .bbl again starts no bibtex.
+        bbl = D.out / (D.main.stem + ".bbl")
+        if warm.fls_lists(fls_text, D.out, bbl.name) and _signature(bbl) is not None:
+            extra.append(bbl)
     # How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
     # warm on .tex edits), and what it read only with its .fls (no skip without one).
     logs = [_read_text(D.out / (D.main.stem + suffix)) for suffix in (".ilg", ".blg")]
@@ -1034,7 +1199,15 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         inputs = _synctex_named(D, syn, scan)
         kept = built_source.collect(D.build, _sources_read(D, scan, made), inputs)
         notes[built_source.SOURCE_NAME] = built_source.encode(kept, inputs)
-    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
+    newdir = render_pages(
+        D,
+        pdf,
+        extra,
+        cfg.dpi,
+        notes=notes,
+        remember_geometry=cfg.remember_geometry,
+        beside=lambda folder: synctex_pieces.write_pieces(syn, folder),
+    )
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)
     # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
@@ -1078,10 +1251,11 @@ def _last_line(err: bytes) -> str:
     return lines[-1].strip()[:200] if lines else ""
 
 
-def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
-    """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
+def count_pages(pdf: Path, timeout: float) -> tuple[int, bytes] | str:
+    """The number of pages pdfinfo reads in pdf, with its report (page_report), or why there is none (a detail for
+    PagesNotRendered render)."""
     try:
-        r = run_tool(["pdfinfo", str(pdf)], timeout) if on_report is None else page_report(pdf, timeout)
+        r = page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -1091,19 +1265,22 @@ def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | N
     m = re.search(rb"^Pages:\s+(\d+)\s*$", r.stdout, re.MULTILINE)
     if m is None:
         return "pdfinfo gave no page count"
-    if on_report is not None:
-        on_report(r.stdout)
-    return int(m.group(1)) or "the PDF has no pages"
+    n = int(m.group(1))
+    return (n, r.stdout) if n else "the PDF has no pages"
 
 
-def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> str | None:
+def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropped: bool = False) -> str | None:
     """Draw page `page` of pdf at dpi with its own pdftoppm (a PPM on stdout) and write it to dest as a PNG
-    (limn.builds.png). None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
+    (limn.builds.png): its whole paper, or its CropBox when it is cropped (limn.platform.pdf.PageBoxes) - what the
+    viewer's pdf.js shows. None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
     left = deadline - time.monotonic()
     if left <= 0:
         return "page %d: no time left" % page
     try:
-        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)], left)
+        part = ["-cropbox"] if cropped else []
+        r = run_tool(
+            ["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", *part, str(pdf)], left
+        )
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:
@@ -1134,11 +1311,16 @@ def draw_pages(
 
     on_drawn, when given, hears the count: PagesDrawn(0, n) once pdfinfo has counted n pages, then one more for each
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
-    a page count gets none, and a failed page stops them short of n."""
+    a page count gets none, and a failed page stops them short of n. on_report, when given, gets the pdfinfo report the
+    pages were counted in (page_report)."""
     deadline = time.monotonic() + RENDER_TIMEOUT_S
-    n = page_count(pdf, max(0.001, deadline - time.monotonic()), on_report)
-    if isinstance(n, str):
-        return n
+    counted = count_pages(pdf, max(0.001, deadline - time.monotonic()))
+    if isinstance(counted, str):
+        return counted
+    n, report = counted
+    if on_report is not None:
+        on_report(report)
+    cropped = {page for page, boxes in special_pages(report).items() if boxes.cropped}
     width = len(str(n))
     stop = threading.Event()
     counting = threading.Lock()
@@ -1151,7 +1333,8 @@ def draw_pages(
         nonlocal drawn
         if stop.is_set():
             return None
-        why = draw_page(pdf, page, dpi, folder / ("page-%0*d.png" % (width, page)), deadline)
+        dest = folder / ("page-%0*d.png" % (width, page))
+        why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
         if why is not None:
             stop.set()
             return why
@@ -1217,12 +1400,14 @@ def render_pages(
     notes: Mapping[str, str] | None = None,
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
+    beside: Callable[[Path], object] | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
 
     The PDF is copied into the hidden folder before pdfinfo and every page worker open that same copy. Extra
     companions (SyncTeX, .aux, a figure map) and notes (text files by name: recipe.json, the source record
-    source.json) join it before publication. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
+    source.json) join it before publication, and so does what `beside` writes into the hidden folder it is given: it runs
+    on a thread of its own while the pages are drawn, and what it raises is raised here. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
     D's build state turns to phase render with no count, then holds the count of pages drawn (draw_pages) under
     "drawn"; state_snapshot answers it as `progress` while the build runs (completion.render_progress).
     Pages are drawn in parallel (draw_pages, at most `workers` at once, render_workers() by default) into a hidden
@@ -1248,14 +1433,18 @@ def render_pages(
         if on_snapshot is not None:
             on_snapshot(snapshot)
         reports: list[bytes] = []
-        why = draw_pages(
-            staged_pdf,
-            part,
-            dpi,
-            render_workers() if workers is None else workers,
-            lambda c: build.state_update(D, drawn=c),
-            reports.append if remember_geometry is not None else None,
-        )
+        with ThreadPoolExecutor(max_workers=1) as aside:
+            written = None if beside is None else aside.submit(beside, part)
+            why = draw_pages(
+                staged_pdf,
+                part,
+                dpi,
+                render_workers() if workers is None else workers,
+                lambda c: build.state_update(D, drawn=c),
+                reports.append if remember_geometry is not None else None,
+            )
+        if written is not None:
+            written.result()
         if why is not None:
             return PagesNotRendered("render", why)
         try:
@@ -1355,7 +1544,7 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
         nonlocal snapshot
         snapshot = _PdfSnapshot(source_parse.bind_registration(build.registration(D), value.src_hash), value.signature)
 
-    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured)
+    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured, remember_geometry=cfg.remember_geometry)
     src_hash = None if snapshot is None else snapshot.src_hash
     if snapshot is not None:
         sig = snapshot.signature
@@ -1395,13 +1584,14 @@ def refresh_pdf_doc(D: Doc, start: Callable[[Doc], BuildStarted | BuildBusy]) ->
     return isinstance(start(D), BuildStarted)
 
 
-# Offline Typst builds
+# Builds that write a line map
 SNAPSHOT_LIMIT = 256 * 1024 * 1024
 PDF_LIMIT = 256 * 1024 * 1024
+TYPST_WORK = ".typst-"  # how the name of a build's working folder in the document's state folder begins
 INSTALL = "Install the matching limn-typst on PATH with cargo install --locked --path typst"
 
 
-def typst_signature(doc: Manuscript, state: Path) -> bytes:
+def mapped_signature(doc: Manuscript, state: Path) -> bytes:
     """Names and stat signatures detect edits, replacements, additions and removals without hashing contents."""
     digest = hashlib.sha256()
     for name, entry in build.iter_sources(doc, doc.src, state, keep_apart=True):
@@ -1410,20 +1600,18 @@ def typst_signature(doc: Manuscript, state: Path) -> bytes:
     return digest.digest()
 
 
-def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build.ScannedSource]:
+def _mapped_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build.ScannedSource]:
     """Read through the registered root, refusing symlinks even if a parent changed after startup."""
     if doc.registered_manuscript.resolve() != doc.registered_manuscript or doc.src.resolve() != doc.registered_src:
-        raise ValueError("Typst source root changed")
+        raise ValueError("The source root changed")
     scan: dict[str, build.ScannedSource] = {}
     remaining = SNAPSHOT_LIMIT
     for name, entry in build.iter_sources(doc, doc.src, state, keep_apart=True):
-        if not typst_parse.valid_name(name):
-            continue
         rel = (doc.registered_src / name).relative_to(doc.registered_manuscript)
         when = entry.stat(follow_symlinks=False).st_mtime
-        raw = built_source.read_below(doc.registered_manuscript, rel.as_posix(), remaining)
+        raw = read_below(doc.registered_manuscript, rel.as_posix(), remaining)
         if raw is None:
-            raise ValueError(f"Unreadable or oversized Typst input: {name}")
+            raise ValueError(f"Unreadable or oversized input: {name}")
         remaining -= len(raw)
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1432,12 +1620,10 @@ def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build
     return scan
 
 
-def _typst_companions(
-    out: Path, root: Path, scan: dict[str, build.ScannedSource], main: str
-) -> tuple[dict[str, str], int, frozenset[str]]:
+def _typst_companions(out: Path, root: Path, scan: dict[str, build.ScannedSource], main: str) -> Produced:
     """Check the helper protocol, source coordinates and PDF identity before rendering."""
-    raw = built_source.read_below(out, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
-    pdf = built_source.read_below(out, "document.pdf", PDF_LIMIT)
+    raw = read_below(out, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
+    pdf = read_below(out, "document.pdf", PDF_LIMIT)
     if raw is None or not pdf or not pdf.startswith(b"%PDF-"):
         raise ValueError("Missing or oversized Typst output. " + INSTALL)
     data = typst_parse.decode(raw)
@@ -1450,46 +1636,25 @@ def _typst_companions(
     files = built_source.collect(root, (), names)
     if names != files.keys():
         raise ValueError("Typst sources exceed the source record limit")
-    pages, _ = typst_parse.parse(data, files)
-    record = built_source.encode(files)
-    if len(record.encode()) > built_source.RECORD_MAX_BYTES:
-        raise ValueError("Oversized Typst source record")
-    return (
-        {
-            typst_parse.MAP_NAME: raw.decode(),
-            built_source.SOURCE_NAME: record,
-            typst_parse.INPUT_NAME: json.dumps(sorted(inputs)),
-        },
-        pages,
-        frozenset(inputs),
+    ours = typst_parse.in_source_lines(data, files)
+    pages, _ = typst_parse.parse(ours, files)
+    return Produced(
+        raw.decode() if ours is data else json.dumps(ours, ensure_ascii=False), files, pages, frozenset(inputs)
     )
+
+
+# Compile the snapshot in folder `root` into `out`, whose files outlive the call: (out, root, scan) -> the run.
+MapCompiler: TypeAlias = Callable[[Path, Path, dict[str, build.ScannedSource]], CompilerRun]
 
 
 def compile_typst(
     doc: Manuscript, cfg: build.BuildConfig, pull: Checkout | None, attempted: Callable[[bytes], None]
 ) -> FinishedBuild:
-    """Called under the normal document build lock. Only the snapshot step holds the checkout."""
-    start = time.monotonic()
-    doc.dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=doc.dir) as folder:
-        out = Path(folder)
-        root = out / "src"
-        root.mkdir()
-        if pull:
-            build.state_update(doc, phase="pull")
-        with pull() if pull else contextlib.nullcontext(None) as pulled:
-            build.state_update(doc, phase="copy")
-            head = checked_out_head(doc)
-            try:
-                # Sample after pulling, before reading. An edit during the copy must trigger another build.
-                attempted(typst_signature(doc, cfg.state))
-                scan = _typst_snapshot(doc, cfg.state, root)
-            except (OSError, ValueError) as exc:
-                return BuildFailed("typst", str(exc), None, [], round(time.monotonic() - start, 1), pulled, None, None)
-        when = max((f.mtime for f in scan.values()), default=0.0)
-        src_hash = build.fingerprint_of(scan, typst=doc)
+    """Build a Typst document with the limn-typst helper (compile_mapped)."""
+
+    def helper_run(out: Path, root: Path, scan: dict[str, build.ScannedSource]) -> CompilerRun:
+        """Run the helper on the snapshot and check what it wrote."""
         tail = ""
-        build.state_update(doc, phase="typst")
         try:
             helper = shutil.which("limn-typst")
             if not helper or not Path(helper).is_absolute():
@@ -1500,14 +1665,69 @@ def compile_typst(
             )
             tail = log[-8000:]
             if timed_out:
-                return BuildFailed("timeout", "", tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+                return CompilerRun(tail, CompilerLate())
             if rc != 0:
                 raise ValueError(INSTALL if rc is None or "usage: limn-typst" in log else f"exit {rc}")
-            notes, count, reads = _typst_companions(out, root, scan, main)
+            return CompilerRun(tail, _typst_companions(out, root, scan, main))
         except (OSError, ValueError, OverflowError, RecursionError) as exc:
-            return BuildFailed("typst", str(exc), tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+            return CompilerRun(tail, CompilerFailed(str(exc)))
+
+    return compile_mapped(doc, cfg, pull, attempted, "typst", helper_run)
+
+
+def compile_mapped(
+    doc: Manuscript,
+    cfg: build.BuildConfig,
+    pull: Checkout | None,
+    attempted: Callable[[bytes], None],
+    phase: LineMapPhase,
+    compiler: MapCompiler,
+) -> FinishedBuild:
+    """The build of a document whose compiler writes a line map: snapshot, compile, check, draw, publish at once.
+
+    Called under the normal document build lock, so a working folder found here is what a killed server left; it is
+    removed first. Only the snapshot step holds the checkout. A failure keeps the pages on screen and carries the kind
+    `phase`."""
+    start = time.monotonic()
+    doc.dir.mkdir(parents=True, exist_ok=True)
+    for left in doc.dir.glob(TYPST_WORK + "*"):
+        shutil.rmtree(left, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=TYPST_WORK, dir=doc.dir) as folder:
+        out = Path(folder)
+        root = out / "src"
+        root.mkdir()
+        if pull:
+            build.state_update(doc, phase="pull")
+        with pull() if pull else contextlib.nullcontext(None) as pulled:
+            build.state_update(doc, phase="copy")
+            head = checked_out_head(doc)
+            try:
+                # Sample after pulling, before reading. An edit during the copy must trigger another build.
+                attempted(mapped_signature(doc, cfg.state))
+                scan = _mapped_snapshot(doc, cfg.state, root)
+            except (OSError, ValueError) as exc:
+                return BuildFailed(phase, str(exc), None, [], round(time.monotonic() - start, 1), pulled, None, None)
+        when = max((f.mtime for f in scan.values()), default=0.0)
+        src_hash = build.fingerprint_of(scan, mapped=doc)
+        build.state_update(doc, phase=phase)
+        ran = compiler(out, root, scan)
+        tail = ran.log
+        match ran.made:
+            case Produced(pages=count, reads=reads) as produced:
+                notes = {
+                    typst_parse.MAP_NAME: produced.lines,
+                    built_source.SOURCE_NAME: built_source.encode(produced.sources),
+                    typst_parse.INPUT_NAME: json.dumps(sorted(reads)),
+                }
+            case CompilerLate():
+                return BuildFailed("timeout", "", tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+            case CompilerFailed(why=why):
+                return BuildFailed(phase, why, tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+        if len(notes[built_source.SOURCE_NAME].encode()) > built_source.RECORD_MAX_BYTES:
+            late = round(time.monotonic() - start, 1)
+            return BuildFailed(phase, "Oversized source record", tail, [], late, pulled, when, src_hash)
         kept = build.without_apart(doc, scan, reads)
-        src_hash = build.fingerprint_of(kept, typst=doc)
+        src_hash = build.fingerprint_of(kept, mapped=doc)
         when = max((f.mtime for f in kept.values()), default=0.0)
         new = render_pages(doc, out / "document.pdf", [], cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
         elapsed = round(time.monotonic() - start, 1)
@@ -1518,6 +1738,6 @@ def compile_typst(
                 return BuildFailed(kind, detail, tail, [], elapsed, pulled, when, src_hash)
         if len(list(new.glob("page-*.png"))) != count:
             shutil.rmtree(new)
-            return BuildFailed("typst", "PDF page count mismatch", tail, [], elapsed, pulled, when, src_hash)
+            return BuildFailed(phase, "PDF page count mismatch", tail, [], elapsed, pulled, when, src_hash)
         short = commit_pages(doc, new, lambda: build.expire_src_mtime(doc), head=head)
         return BuildOk(tail, elapsed, pulled, when, src_hash, short, new.name, count)

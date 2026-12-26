@@ -82,21 +82,21 @@ class PinListing:
     def pins_payload(self, pins: Sequence[Pin], allp: bool) -> list[Json]:
         """The list with overlap, estimation, figure element positions, line marks and translation pair places (each
         only where a pin's anchor still stands on its lines) and verdict supersession computed over the full live set."""
-        return self._views(pins, [pin.record for pin in pins], allp)
+        return self._views(pins, pins, allp)
 
-    def _views(self, pins: Sequence[Pin], rows: Sequence[Record], allp: bool) -> list[Json]:
-        """The records of rows as GET /api/pins lists them (the open ones, every one when allp), in rows' order.
+    def _views(self, pins: Sequence[Pin], asked: Sequence[Pin], allp: bool) -> list[Json]:
+        """The pins of asked as GET /api/pins lists them (the open ones, every one when allp), in asked's order.
 
         pins is the full live set: a pin's overlaps and a verdict pin's supersession are relations to every other
-        live pin, so both are computed over all of pins whatever rows asks for. rows is the part of that set to
+        live pin, so both are computed over all of pins whatever is asked. asked is the part of that set to
         answer; everything a record carries beyond those two relations - how it is shown, its estimate, its
-        element's position, where its lines print - is computed for the records of rows alone, and each of them
-        reads only that record and its own document's facts. So a record's answer does not depend on which other
-        records are in rows, and answering one pin costs one pin's work on top of the two relations. Where a file
+        element's position, where its lines print - is computed for the pins of asked alone, and each of them
+        reads only that pin and its own document's facts. So a pin's answer does not depend on which other
+        pins are asked, and answering one pin costs one pin's work on top of the two relations. Where a file
         is is judged once per file for the whole call (one Places value)."""
         places = self.deps.places()
         return view.pins_payload(
-            rows,
+            asked,
             allp,
             places.overlaps_by_id(pins),
             places.public,
@@ -113,18 +113,16 @@ class PinListing:
         """Read live pins and list them, the pins of one document alone when doc_key names it. The overlaps and
         supersessions are still those over every live pin; only the listed document's records are computed."""
         pins = self.deps.snapshot_pins()
-        rows = [pin.record for pin in pins]
-        if doc_key is not None:
-            rows = [r for r in rows if self.deps.pin_doc_key(r) == doc_key]
-        return self._views(pins, rows, allp)
+        asked = pins if doc_key is None else [pin for pin in pins if self.deps.pin_doc_key(pin.record) == doc_key]
+        return self._views(pins, asked, allp)
 
     def pin_payload(self, pid: int) -> Json | PinNotFound:
         """One pin as the full list renders it, or its named miss: the first listed record whose shown id is pid.
-        Only records stored under that id are computed; a shown id is the stored one or, for a number the wire
+        Only pins stored under that id are computed; a shown id is the stored one or, for a number the wire
         cannot carry, null, so no other record could match."""
         pins = self.deps.snapshot_pins()
-        rows = [pin.record for pin in pins if pin.record["id"] == pid]
-        rec = next((r for r in self._views(pins, rows, True) if r["id"] == pid), None)
+        asked = [pin for pin in pins if pin.core.id == pid]
+        rec = next((r for r in self._views(pins, asked, True) if r["id"] == pid), None)
         return PinNotFound(pid) if rec is None else rec
 
     def dropped_payload(self, now: float | None = None) -> list[Json]:

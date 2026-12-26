@@ -14,7 +14,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
-import { hashDoc } from '../documents/view-tabs.ts';
+import { docHash, hashDoc, hashPin, hashSide, setHash } from '../documents/view-tabs.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { syncHiddenNotifyTimer } from '../documents/flow-polling.ts';
 import { setSide } from '../layout/flow.ts';
@@ -93,11 +93,11 @@ function pickNotifications(events: PinEvent[] | null | undefined, me: Me | null 
   });
   return Array.from(by.values()).sort((earlier, later) => earlier.seq - later.seq);
 }
+/** The title and the body a notification of an event shows: which pin, who did what, and the first line of its excerpt,
+ * cut at 80 characters (code points, so never inside an emoji). */
 function notifyText(event: SaidEvent) {
   const name = who(event.by) || translate('누군가'),
-    excerpt = String(event.excerpt || '')
-      .split('\n')[0]
-      .slice(0, 80),
+    excerpt = [...String(event.excerpt || '').split('\n')[0]].slice(0, 80).join(''),
     values = { name: name, text: excerpt };
   const body =
     {
@@ -363,10 +363,6 @@ function notifyWhy(text: string) {
 }
 // Clicking a notification (service worker -> postMessage, or a new tab's #doc=<key>&pin=<number>) switches to that
 // document and opens that pin.
-function hashPin() {
-  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
-  return match ? +match[1] : null;
-}
 // Reads a one-shot pin link (#doc=<key>&pin=<n>[&act=restore]) and removes pin=/act= from the address right away, so a
 // reload never repeats it (a reload of an &act=restore link would restore again a pin someone has since deleted).
 function takeLinkHash() {
@@ -379,7 +375,7 @@ function takeLinkHash() {
     window.history.replaceState(
       window.history.state,
       '',
-      window.location.pathname + window.location.search + (link.doc ? '#doc=' + link.doc : ''),
+      window.location.pathname + window.location.search + (link.doc ? docHash(link.doc, hashSide()) : ''),
     );
   return link;
 }
@@ -390,7 +386,7 @@ function takeLinkHash() {
 async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;
@@ -434,7 +430,10 @@ if ('serviceWorker' in navigator)
   });
 window.addEventListener('hashchange', () => {
   const link = takeLinkHash();
-  if (link.pin) openPinFromLink(link.doc, link.pin, link.restore);
+  if (!link.pin) return;
+  // A switch writes the address of its document; without one it names what is on screen, whatever keys the link had.
+  if (!link.doc || link.doc === DOC || !docInfo(link.doc)) setHash(DOC);
+  openPinFromLink(link.doc, link.pin, link.restore);
 });
 // Sets WORKER_REGISTRATION, which this module declares, for another module that changes it (ADR-0042 D1); answers the
 // value.

@@ -1,6 +1,7 @@
 import { VERDICT_PLACE } from '../app/rules-tables.ts';
 import { topPinId, COARSE_POINTER_QUERY } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
+import { STATUS_TOP } from '../documents/view-status.ts';
 import { JUMP_TARGET } from '../layout/flow-scroll.ts';
 import { topAnchor } from '../layout/flow.ts';
 import { readingDepth } from '../pdf/view-page-jump.ts';
@@ -9,18 +10,20 @@ import { $, findAll, findElement, $$, findMaybe } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { setHtml, html, lucideIcon } from '../platform/markup.ts';
 import { chipAway } from '../platform/notices.ts';
+import { PAGE_FONTS } from '../platform/fonts.ts';
 import { ARMED_VERDICT } from './flow-words.ts';
 import { stickSoon } from './state-line-renderer.ts';
 import { SAVING_LINES, pageLineSlot } from './state-lines.ts';
 import { LAST_KEY_SAVE } from './state-reason.ts';
 import { holdFarLines, letFarLinesGo } from './view-far-lines.ts';
-import { keepFocusOnLine } from './view-line.ts';
-import { shouldStandBeside, IS_BESIDE_PAGES, fitPanel } from './view-panel.ts';
+import { areaViewEnd } from './view-floating-line.ts';
+import { keepFocusOnLine, markLooseDots, showDots } from './view-line.ts';
+import { cardsOverArea, fitPanel, isPanelClosedToCards, IS_BESIDE_PAGES, shouldStandBeside } from './view-panel.ts';
 
 // The width of each line and whether it is one row or stacked - per line. A line is its own page's width, never past
 // what the PDF area shows; a page narrower than the widest has a line as narrow, under it. Where the pages are fitted
 // (no sideways scroll) a line also ends before what lies over the area's right side (measureInsetRight: an overlay
-// panel, the closed panel's status box) and still starts where its page does: centred with the room cut on one side,
+// panel, the closed panel's cards) and still starts where its page does: centred with the room cut on one side,
 // the sticky line would be pushed past the page's left edge. A zoomed page's line keeps the room the area shows and
 // stays in view as the page scrolls sideways (sticky). Then each line on its own (fitPageLines). Measured only while
 // the pages are laid out (the changes view hides them); read and written in batches. a cut line narrower than this
@@ -74,27 +77,51 @@ function sizePageLines() {
   fitPageLines(lines);
 }
 
+// The pages took another scale (setScale): the lines are sized for it, and at the next frame - a zoom restores its place
+// after this call - the page being read is read again. At the document's top a zoom scrolls nothing, and only a scroll
+// says that another page came under the reading line: the screen would go on marking the page before while a digit key
+// saves on the one being read, and a line that floats at the new scale would do so under the next press.
+function sizeLinesAtScale() {
+  sizePageLines();
+  stickSoon();
+}
+
 // The verdict pins saved by a key on this screen (LAST_KEY_SAVE, each in turn): their lines (.pv-kw) are fitted at
 // either look of the way to the reason (fitPageLines). The last key save's alone says 'Enter 이유 쓰기', and fitting
 // one again on [이유 추가] alone when it stops being the last would move the pages under the next key save.
 const KEY_SAVED_PINS: Set<number> = new Set();
 
+// What a line in one row gives up before it stacks, a step at a time (fitPageLines; components.css draws each): its
+// earlier link for the count alone (.pv-tight); who has the verdict and when it was made (.pv-names-out) - the card says
+// them; its reason's words (.pv-note-bare), and with these gone and the link a count the name of who made it is cut as
+// far as it must; that link (.pv-early-out); '처리 대기' (.pv-wait-out), what a verdict says until someone takes it up -
+// any other state stays; and last the reason (.pv-note-out). Names that stood whole took the reason and the link from a
+// verdict in an agent's hands. On touch '처리 대기' goes first, and the reason's words before the link's: the link whole
+// is a target of its own, its count alone a small one.
+const ROW_STEPS = {
+  mouse: ['pv-tight', 'pv-names-out', 'pv-note-bare', 'pv-early-out', 'pv-wait-out', 'pv-note-out'],
+  touch: ['pv-wait-out', 'pv-names-out', 'pv-note-bare', 'pv-tight', 'pv-early-out', 'pv-note-out'],
+};
+
+// The width each line was last fitted at.
+const FITTED_WIDTHS: WeakMap<HTMLElement, number> = new WeakMap();
+
 // One row or stacked, decided per line (.pv-stack), so one line with an earlier verdict or a reason never stacks every
 // line of the document over the plot. Each line is laid out as one row - the figure's title cut first, down to its
-// identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason and the earlier link (components.css) - and
-// stacks only when its state's own words, [판정 취소] and its buttons still cannot share the row: the state runs past
-// its share, or the buttons went to a row of their own (a narrow page). With a document header, a line that does not fit first
-// lets the reason go further and the earlier link say its count alone (.pv-tight): a desktop keeps one row, since a
-// second row covers the plot. A line narrower than a verdict's state beside its words stacks whatever it shows, so a
-// press never stacks it. A line whose confirm word waits for its second press, or whose save is out, keeps the rows it
-// has (holdsRows): its words must not move between the two presses, or the second press lands elsewhere. The save chip
-// is placed after (placeLineChips). Read and written in batches. The PDF area does not anchor its scroll for the pass
-// (holdPageView): the pass grows every line above the reading page and shrinks it back (#doc.pv-measure). Anchoring
-// that follows part of it would move the pages down when a reason opens, and while pinch-zoomed Chromium carries the
-// anchoring of the shrink - the area is the page's root scroller there - into the zoomed view, which would jump to the
-// page's top at every drawing of the lines. The pass moves nothing below a line it measures either (keepLineBlocks):
-// WebKit anchors the growth on the next page's block and not the shrink, which would move a phone's pages at a key
-// save.
+// identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason (components.css). A line narrower than a
+// verdict's state beside its words stacks whatever it shows; any other stays one row whatever it shows, and what its
+// state does not hold steps out (ROW_STEPS): the press that brought an earlier verdict's link, a reason or another
+// person's name must not turn the row into rows, for the next press at the same spot then meets another word - and a
+// second row covers the plot. It stacks only where even that leaves the state no room. A line whose confirm word waits
+// for its second press, or whose save is out, keeps the rows it has (holdsRows): its words must not move between the
+// two presses, or the second press lands elsewhere. At another width it is fitted again (FITTED_WIDTHS): a phone turned
+// upright between the two would keep one row on half its width. The save chip is placed after (placeLineChips). Read
+// and written in batches. The PDF area does not anchor its scroll for the pass (holdPageView): the pass grows every
+// line above the reading page and shrinks it back (#doc.pv-measure). Anchoring that follows part of it would move the
+// pages down when a reason opens, and while pinch-zoomed Chromium carries the anchoring of the shrink - the area is the
+// page's root scroller there - into the zoomed view, which would jump to the page's top at every drawing of the lines.
+// The pass moves nothing below a line it measures either (keepLineBlocks): WebKit anchors the growth on the next page's
+// block and not the shrink, which would move a phone's pages at a key save.
 function fitPageLines(lines: HTMLElement[]) {
   const panel = lines.find((line) => line.id === 'pv-panel');
   if (panel) {
@@ -102,9 +129,13 @@ function fitPageLines(lines: HTMLElement[]) {
     lines = lines.filter((line) => line !== panel);
     if (!lines.length) return;
   } // the panel: rows down it, never one row (verdict/view-panel.ts)
-  const held = lines.map(holdsRows),
+  // Before anything is read: the first read lays out what was written before this call - the figure's name folded away
+  // as the reason takes the focus (syncTypingFold) -, and Firefox, which anchors on the next page there, would move the
+  // figure being decided by it.
+  const hold = holdPageView(true),
+    widths = lines.map((line) => line.getBoundingClientRect().width),
+    held = lines.map((line, index) => holdsRows(line) && FITTED_WIDTHS.get(line) === widths[index]),
     docElement = $('#doc'),
-    hold = holdPageView(true),
     kept = keepLineBlocks(lines);
   try {
     // a line skipped far from the view is laid out to be measured, and keeps its height after (letFarLinesGo)
@@ -113,11 +144,12 @@ function fitPageLines(lines: HTMLElement[]) {
     lines.forEach((line, index) => {
       line.classList.toggle('pv-kw', KEY_SAVED_PINS.has(Number(line.dataset.pin)));
       if (!held[index]) {
-        line.classList.remove('pv-stack', 'pv-tight', 'pv-early-out');
+        line.classList.remove('pv-stack', ...ROW_STEPS.mouse);
         line.style.removeProperty('--pv-t-h');
+        showDots(line);
       }
     });
-    // Every line is measured as the reading line (#doc.pv-measure shows each hidden identifier, components.css):
+    // Every line is measured as the reading line (#doc.pv-measure draws each name at its weight, components.css):
     // otherwise a line that stacks only while it is read would shrink when the reading page leaves, and move the pages.
     docElement.classList.add('pv-measure');
     // The figure's least width is its identifier's (--pv-fig-min): its title's own text would otherwise count in it.
@@ -129,10 +161,11 @@ function fitPageLines(lines: HTMLElement[]) {
       const width = ids[index] + 'px';
       if (line.style.getPropertyValue('--pv-fig-min') !== width) line.style.setProperty('--pv-fig-min', width);
     });
-    // How far a line's state runs past its share, in px (its parts, also those inside a display: contents span - the
-    // reason and [이유 추가]; 0 or less where it holds), less keySaveStateCut - a key save's way to the reason is drawn
-    // at the wider of its two looks (--pv-add-w, set below) with the earlier link beside it, which it never shows at
-    // once -, or Infinity where the buttons went to a row of their own. Its row does not hold (tight) past 1px.
+    // How far a line's state runs past its share, in px (its parts, those of the reason's and [이유 추가]'s own spans
+    // among them, which have no box; what a part cuts inside itself is not past anything; 0 or less where it holds),
+    // less keySaveStateCut - a key save's way to the reason is drawn at the wider of its two looks (--pv-add-w, set
+    // below) with the earlier link beside it, which it never shows at once -, or Infinity where the buttons went to a
+    // row of their own. Its row does not hold (tight) past 1px.
     const past = (line: HTMLElement) => {
       const state = line.querySelector(':scope>.pv-t'),
         group = line.querySelector(':scope>.vd-btns');
@@ -140,7 +173,7 @@ function fitPageLines(lines: HTMLElement[]) {
       const stateRect = state.getBoundingClientRect();
       if (group && group.getClientRects().length > 0 && group.getBoundingClientRect().top >= stateRect.bottom - 1)
         return Infinity;
-      const right = [...state.querySelectorAll(':scope>*,:scope>*>*')].reduce(
+      const right = [...state.querySelectorAll(':scope>*,:scope>:is(.pv-rn,.pv-ra)>*')].reduce(
         (most, child) =>
           child.getClientRects().length > 0 ? Math.max(most, child.getBoundingClientRect().right) : most,
         -Infinity,
@@ -175,57 +208,38 @@ function fitPageLines(lines: HTMLElement[]) {
       if (!group || !group.getClientRects().length) return false;
       const press = group.querySelector(':scope>.vd-b[aria-pressed="true"]') ? 0 : STATE_NEED.check,
         id = identifierWidth ? identifierWidth + widthOf(line.querySelector(':scope>.pv-fig-sep')) + 2 * gap : 0;
-      return line.getBoundingClientRect().width < widthOf(group) + press + id + gap + need;
+      return widths[index] < widthOf(group) + press + id + gap + need;
     });
     let over = lines.map((line, index) => !held[index] && (narrow[index] || tight(line)));
-    // A tight line whose row holds all but its earlier link's count lets that step out too (.pv-early-out) rather than
-    // stack: the last thing a desktop row gives way, at its bar - a line the person saved by a key over an earlier
-    // verdict there ('+1' beside [이유 추가] at rest, which 'Enter 이유 쓰기' takes the place of while it is read:
-    // components.css).
-    const out = lines.map(() => false);
-    if (document.body.classList.contains('doc-header') && over.some((isOver) => isOver)) {
-      lines.forEach((line, index) => {
-        if (over[index]) line.classList.add('pv-tight');
-      });
-      over = lines.map((line, index) => {
-        if (!over[index] || narrow[index]) return over[index];
-        const overflow = past(line);
-        if (overflow <= 1) return false;
-        const state = findElement(line, ':scope>.pv-t', Element);
-        out[index] = overflow - earlierLinkRoom(state) + keySaveStateCut(line, state, addDifference) <= 1;
-        return !out[index];
-      });
-      lines.forEach((line, index) => {
-        if (out[index]) line.classList.add('pv-early-out');
-      });
+    for (const step of COARSE_POINTER_QUERY.matches ? ROW_STEPS.touch : ROW_STEPS.mouse) {
+      const short = lines.filter((_, index) => over[index] && !narrow[index]);
+      if (!short.length) break;
+      short.forEach((line) => line.classList.add(step));
+      over = lines.map((line, index) => over[index] && (narrow[index] || tight(line)));
     }
     lines.forEach((line, index) => {
       if (over[index]) line.classList.add('pv-stack');
+      orderLineParts(line);
+      FITTED_WIDTHS.set(line, widths[index]);
     });
-    // A stacked line's state rows are the reading line's too: their height, measured here with what only the reading
-    // line shows ([이유 추가], laid out unseen), is the least the state takes (--pv-t-h, components.css), so a line
-    // whose state wraps to a second row only while it is read (beside an earlier link) does not grow when it is read.
-    // Where that is more than the state takes now (.pv-t-kept), its rows stand at the top and the room is kept under
-    // them: centred in it, a resting line's state would stand off its identifier's row.
-    const keptHeights = lines.map((line, index) => {
+    // A stacked line's state rows are the reading line's too: their height, measured here with the wider look of a key
+    // save's way to the reason (.pv-kw), is the least the state takes (--pv-t-h, components.css), so a line whose state
+    // wraps to a second row only while it is read does not grow when it is read - nor shrink while a confirm word waits
+    // or a save is out, when some of its parts step out (holdsRows: a held line keeps the height it has).
+    const stateHeights = lines.map((line, index) => {
       const state = over[index] ? line.querySelector(':scope>.pv-t') : null;
       return state ? state.getBoundingClientRect().height : 0;
     });
     docElement.classList.remove('pv-measure');
-    const nat = lines.map((line, index) =>
-      keptHeights[index] ? findElement(line, ':scope>.pv-t', Element).getBoundingClientRect().height : 0,
-    );
     lines.forEach((line, index) => {
-      if (held[index]) return;
-      const isKept = keptHeights[index] > nat[index] + 0.5;
-      line.classList.toggle('pv-t-kept', isKept);
-      if (isKept) line.style.setProperty('--pv-t-h', keptHeights[index] + 'px');
+      if (stateHeights[index]) line.style.setProperty('--pv-t-h', stateHeights[index] + 'px');
     });
     // The lines' fitted heights, their kept rows included: what moves now is real, and letLineBlocks keeps the reading
     // page where it stood. Let go before the rows are kept again, a stacked line above the reading page would shrink
     // there and grow back after the correction, and with the area not anchoring for the pass (holdPageView) the reading
     // page would go down by the rows.
     letLineBlocks(kept);
+    markLooseDots(lines);
     placeLineChips(lines);
     // A word group that wraps keeps every button at its own width (fitWrappedWords), read for every line before any is
     // written.
@@ -237,6 +251,8 @@ function fitPageLines(lines: HTMLElement[]) {
       );
     groups.forEach((group, index) => {
       if (group) group.classList.toggle('wrapped', wrap[index]);
+      // words that stand in one row keep it while one of them waits for its second press (components.css)
+      lines[index].classList.toggle('pv-words-row', !!group && !wrap[index]);
     });
     keepFocusOnLine(lines);
   } finally {
@@ -253,24 +269,55 @@ function fitPageLines(lines: HTMLElement[]) {
   }
 }
 
+// Puts a line's parts in the order they are seen, so Tab and a screen reader follow the eye: a stacked line's words
+// come first, right under the page they decide, a row's last, at its end (components.css draws either order whatever
+// this left). Of the words and the rest, what does not hold the focus moves past the other: a focused element taken out
+// and put back loses the focus on the way, which closes what watches it. The parts keep their elements, and
+// pageLineHtml writes the same order for a line that stands as this one does. A line without words (a viewer's) has
+// one order.
+function orderLineParts(line: HTMLElement) {
+  const words = line.querySelector(':scope>.vd-btns'),
+    rest = [...line.querySelectorAll(':scope>:is(.pv-fig,.pv-fig-sep,.pv-t)')];
+  if (!words || !rest.length) return;
+  const isFirst = line.classList.contains('pv-stack');
+  if (isFirst === (line.firstElementChild === words)) return;
+  const wordsStay = words.contains(document.activeElement);
+  if (isFirst) {
+    if (wordsStay) words.after(...rest);
+    else rest[0].before(words);
+  } else if (wordsStay) words.before(...rest);
+  else rest[rest.length - 1].after(words);
+}
+
 // Keeps the block of each line fitPageLines is about to measure at the height it is drawn at, until letLineBlocks: the
 // pass takes a line's rows off and measures it as the reading line (#doc.pv-measure), and the line may grow inside its
 // block, but the block, and the pages after it, stand still. So the area's scroll anchoring - WebKit's too, which
 // carries the growth and not the shrink - has nothing to follow, while a line whose fitted height does change moves the
 // pages after the pass. A block's height set, its last line's bottom margin does not collapse through it: the block
-// carries the space to the next block itself. The last block, with nothing after it, is left alone. Read before any is
-// written; what each had inline is put back.
+// carries the space to the next block itself, the last one that to the end of what the area scrolls over. Left to
+// shrink with its line, the last block would make the document shorter for the pass, and an area scrolled to the end
+// would scroll back by that and stay there: the last figure would come down with its words, from under a press on one.
+// Read before any is written; what each had inline is put back.
 function keepLineBlocks(lines: HTMLElement[]): [HTMLElement, string, string][] {
   const set: Set<HTMLElement> = new Set();
   lines.forEach((line) => {
     const block = line.parentElement;
-    if (block && block.classList.contains('pgw') && block.nextElementSibling) set.add(block);
+    if (block && block.classList.contains('pgw')) set.add(block);
   });
+  const area = $('#left'),
+    // scrollHeight is a whole number of px: 1 more, so the document is never the shorter for it
+    end =
+      area.getBoundingClientRect().top +
+      area.clientTop -
+      area.scrollTop +
+      area.scrollHeight -
+      (parseFloat(getComputedStyle(area).paddingBottom) || 0) +
+      1;
   const blocks = [...set],
     at = blocks.map((block) => {
       const rect = block.getBoundingClientRect(),
         next = block.nextElementSibling;
-      return [rect.height, next ? next.getBoundingClientRect().top - rect.bottom : 0];
+      return [rect.height, (next ? next.getBoundingClientRect().top : end) - rect.bottom];
     });
   const kept: [HTMLElement, string, string][] = [];
   blocks.forEach((block, index) => {
@@ -412,10 +459,14 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
-// threshold would let the first save still move the words.
+// threshold would let the first save still move the words. The floating line is placed again with them: what of its
+// state goes under the area's end (sinkLaterRows) was read in the fallback face, and its words would stand a row too
+// high or too low until the next scroll.
 function refitForFonts() {
   STATE_NEED = { key: '', w: 0, check: 0, add: [0, 0] };
-  if ($$('#doc .pv').length) sizePageLines();
+  if (!$$('#doc .pv').length) return;
+  sizePageLines();
+  stickSoon();
 }
 
 // How much less than drawn a key save's line's state takes at most in a row, while it is fitted (fitPageLines): with
@@ -463,7 +514,9 @@ function holdsRows(line: HTMLElement) {
 // word or a focus ring (8px clear of each), nor over the reason popover. The first room that holds it: in a row,
 // between everything before the words and the words; in a stacked line, after the end of the state's last row; then
 // over the figure's title after its identifier (its own row on a stacked line) - words that only describe; its words
-// shown where any room holds them. Its words fold first (.pv-chip-short: its icon and [되돌리기]), then its icon
+// shown where any room holds them. No room that reaches past the end of what the PDF area shows (areaViewEnd) holds it:
+// a word is pressed at a phone's bar or a window's end while the rows under it are out of sight, and there nothing would
+// say the save. Its words fold first (.pv-chip-short: its icon and [되돌리기]), then its icon
 // (.pv-chip-bare); where not even [되돌리기] fits anywhere, the undo goes to the status line (chipAway). In the line's
 // flow the chip would add a row on a phone and move the words under a waiting finger, and laid over them it would take
 // presses meant for [이유 추가] and [판정 취소]. --pv-chip-r and --pv-chip-y place it from the line's right edge and
@@ -480,6 +533,9 @@ function placeLineChips(lines: HTMLElement[]) {
       line.classList.toggle('pv-chip-bare', false);
     } else line.classList.remove('pv-chip-wait');
   });
+  if (!chips.some((chip) => chip)) return;
+  const area = $('#left'),
+    viewEnd = areaViewEnd(area, area.getBoundingClientRect());
   const got = lines.map((line, index) => {
     const chip = chips[index];
     if (!chip) return null;
@@ -553,8 +609,9 @@ function placeLineChips(lines: HTMLElement[]) {
         room((idRect.top + idRect.bottom) / 2, idRect.right + 8, stack ? lineRect.right : rectOf(title).right),
       );
     }
+    const inSight = rooms.filter((candidate) => candidate.y + chipRect.height / 2 <= viewEnd + 1);
     for (let k = 0; k < 3; k++)
-      for (const candidate of rooms)
+      for (const candidate of inSight)
         if (sizes[k] <= candidate.z - candidate.a)
           return {
             r: Math.round(lineRect.right - candidate.z),
@@ -577,10 +634,7 @@ function placeLineChips(lines: HTMLElement[]) {
     if (placed.away) {
       const firstMiss = Number(chip.dataset.noRoom) || Date.now();
       chip.dataset.noRoom = String(firstMiss);
-      if (
-        (holdsRows(line) || (document.fonts && document.fonts.status === 'loading')) &&
-        Date.now() - firstMiss < CHIP_WAIT_MS
-      ) {
+      if ((holdsRows(line) || PAGE_FONTS.status === 'loading') && Date.now() - firstMiss < CHIP_WAIT_MS) {
         line.classList.add('pv-chip-wait');
         clearTimeout(CHIP_WAIT_TIMERS.get(chip));
         CHIP_WAIT_TIMERS.set(
@@ -604,40 +658,60 @@ function placeLineChips(lines: HTMLElement[]) {
   });
 }
 
+// Places the save chip on a page's line again once a scroll has taken its room past the end of what the PDF area shows: on
+// a row that still shows, or its undo on the status line (placeLineChips). One chip stands on the pages at a time.
+function keepChipInSight() {
+  const chip = findMaybe(document, '#doc .pgw>.pv>.nt-chip', HTMLElement),
+    line = chip && chip.parentElement;
+  if (!chip || !line) return;
+  const area = $('#left');
+  if (chip.getBoundingClientRect().bottom > areaViewEnd(area, area.getBoundingClientRect()) + 1) placeLineChips([line]);
+}
+
 // What lies over the PDF area's right side, in px in from the area's content edge: a panel laid over it - the unfolded
 // foldable's overlay panel, beside which the pages run on underneath - and its handle's touch area, as for a save chip
 // (chipInRoom). 0 where the panel stands beside the area or at its bottom (a sheet). A line is never wider than the
 // room left of them, and keeps out of them as it floats (sticky right, --pv-inset-r): its words would lie under the
-// panel.
+// panel. The closed panel's cards (cardsOverArea) are such a thing too, whose words last: a state such as 'PNG 보기', the
+// state chips, a banner. A message on the status line (STATUS_TOP) is not: it is gone in seconds, and would take the
+// lines' words with it twice. While it shows the room is what the cards left before it came (CARDS_ROOM, in a window as
+// wide as this) - the message has the place of the state that was there -, and it goes over the lines (liftCards).
 let INSET_RIGHT = 0;
+let CARDS_ROOM = { width: 0, inset: 0 };
 
 function measureInsetRight() {
   const area = $('#left'),
-    panel = $('#right'),
     grip = $('#grip');
   if (!area.getClientRects().length) return 0;
+  const isClosed = isPanelClosedToCards(),
+    message = STATUS_TOP ? cardsOverArea().find((card) => card.id === 'status-wide') : undefined;
+  if (message && CARDS_ROOM.width === window.innerWidth) return CARDS_ROOM.inset;
   const areaRect = area.getBoundingClientRect(),
-    edge = areaRect.left + area.clientWidth - parseFloat(getComputedStyle(area).paddingRight);
+    edge = areaRect.left + area.clientWidth - parseFloat(getComputedStyle(area).paddingRight),
+    over = message ? cardsOverArea().filter((card) => card !== message) : [$('#right')];
   let right = edge;
-  if (panel && panel.getClientRects().length) {
-    const panelRect = panel.getBoundingClientRect();
-    if (panelRect.left > areaRect.left + 40 && panelRect.top < areaRect.bottom - 40)
-      right = Math.min(right, panelRect.left - 4);
-  }
+  over.forEach((element) => {
+    if (!element || !element.getClientRects().length) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.left > areaRect.left + 40 && rect.top < areaRect.bottom - 40) right = Math.min(right, rect.left - 4);
+  });
   if (grip && grip.getClientRects().length) {
     const gripRect = grip.getBoundingClientRect(),
       reach = Math.max(gripRect.width, parseFloat(getComputedStyle(grip, '::after').width) || 0);
     if (gripRect.left > areaRect.left + 40) right = Math.min(right, gripRect.right - reach - 4);
   }
-  return Math.max(0, Math.round(edge - right));
+  const inset = Math.max(0, Math.round(edge - right));
+  if (!message) CARDS_ROOM = { width: isClosed ? window.innerWidth : 0, inset };
+  return inset;
 }
 
-function watchVerdictFonts() {
-  if (document.fonts) {
-    document.fonts.addEventListener('loadingdone', refitForFonts);
-    document.fonts.addEventListener('loadingerror', refitForFonts);
-    document.fonts.ready.then(refitForFonts);
-  }
-}
-
-export { INSET_RIGHT, fitPageLines, measureInsetRight, sizePageLines, watchVerdictFonts };
+export {
+  INSET_RIGHT,
+  fitPageLines,
+  keepChipInSight,
+  measureInsetRight,
+  placeLineChips,
+  refitForFonts,
+  sizeLinesAtScale,
+  sizePageLines,
+};

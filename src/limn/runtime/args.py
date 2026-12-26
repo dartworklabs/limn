@@ -17,8 +17,9 @@ from limn.runtime.startup import LABEL_MAX
 from limn.security.access import AUTH_PROVIDERS
 
 
-def positive_connections(raw: str) -> int:
-    """Parse a positive connection cap; conversion failures are argparse usage errors with no numeric maximum."""
+def positive_integer(raw: str) -> int:
+    """Parse a positive whole number (the connection cap, the resolution, the build limit in seconds); anything else is
+    an argparse usage error. There is no numeric maximum."""
     try:
         value = int(raw)
     except (ValueError, OverflowError) as error:
@@ -44,6 +45,12 @@ def pair_values(a: argparse.Namespace) -> list[str]:
     """The --pair values of a parsed command line, in order (none when the option was not given), as strings."""
     raw: object = getattr(a, "pair", None)
     return [v for v in raw if type(v) is str] if _is_list(raw) else []
+
+
+def asked_port(a: argparse.Namespace) -> int | None:
+    """The --port of a parsed command line, or None when the server is to find a free one (not given, or 0)."""
+    raw: object = getattr(a, "port", None)
+    return raw if type(raw) is int and raw else None
 
 
 def tex_mode(a: argparse.Namespace) -> Literal["auto", "host", "docker"]:
@@ -78,7 +85,8 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         default=[],
         metavar="KEY=NAME:PATH",
         help="A document the viewer can switch to (repeatable). PATH is relative to --manuscript. "
-        ".tex = LaTeX, .typ = Typst (build root is that folder), "
+        ".tex = LaTeX, .typ = Typst (build root is that folder), .hwp/.hwpx = HWP and .docx = Word (a paragraph stands "
+        "for a line; drawn with the tools `limn para setup` prepares), "
         "<build root>::<main.tex> = build root given separately, .pdf = view-only, "
         ".limnmap.json = figure document (the PDF its element map names, imported; ROOT::map sets the map's source "
         "folder), .md = Markdown document (the viewer draws its source; no build), .txt/.py/.json/.bib and other plain "
@@ -104,19 +112,37 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         help="Declares two LaTeX documents a translation pair (repeatable): SOURCE and TRANSLATION are the keys of "
         "two --doc documents, both LaTeX documents built from source; a document is in one pair only",
     )
-    ap.add_argument("--port", type=int, help="Picks a free port in 18300-18400 if omitted")
+    ap.add_argument("--port", type=int, help="Picks a free port in 18300-18399 if omitted")
     ap.add_argument(
         "--max-connections",
-        type=positive_connections,
+        type=positive_integer,
         default=None,
         metavar="N",
         help="Maximum admitted live connections for this listener (positive integer; omitted: unlimited). "
         "Counts active and idle keep-alive connections; excess sockets close before HTTP parsing",
     )
     ap.add_argument("--state-dir", help="Location of pins and build artifacts")
-    ap.add_argument("--dpi", type=int, default=150)
-    ap.add_argument("--float-envs", default=default_envs)
-    ap.add_argument("--build-timeout", type=int, default=900)
+    ap.add_argument(
+        "--dpi",
+        type=positive_integer,
+        default=150,
+        help="Resolution of the PNG pages shown before, or instead of, vector rendering (default 150)",
+    )
+    ap.add_argument(
+        "--float-envs",
+        default=default_envs,
+        metavar="ENV,...",
+        help="LaTeX environments that are the first choice of range for a selection inside them (default %s)"
+        % default_envs,
+    )
+    ap.add_argument(
+        "--build-timeout",
+        type=positive_integer,
+        default=900,
+        metavar="SECONDS",
+        help="Seconds after which latexmk or a figure document's build command is ended and the build counts as failed "
+        "(default 900)",
+    )
     ap.add_argument("--no-build", action="store_true", help="Don't rebuild on startup")
     ap.add_argument(
         "--tex",
@@ -135,9 +161,11 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--allow",
         default="",
-        help="Allowed logins (comma-separated). Everyone is allowed if empty. A loopback "
-        "request with no identity header (curl/agent) is always allowed; a request to *.ts.net with no "
-        "identity header (a tag device) is denied (with or without this option, unless --tailnet-agent)",
+        help="Allowed logins (comma-separated). Everyone is allowed if empty. The list is not asked about a token or, "
+        "while the headerless loopback agent is on (see --no-agent-loopback), a loopback request with no identity "
+        "header (curl/agent); a request to *.ts.net with no "
+        "identity header (a tag device) is denied (with or without this option, unless --tailnet-agent). Ignored "
+        "once the instance's access is managed in the viewer",
     )
     ap.add_argument(
         "--no-origin-check",

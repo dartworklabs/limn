@@ -12,7 +12,7 @@ would pass (docs/handbook/code-style-roadmap.md §R10). Status, reason code and 
 Nothing here reads the run settings or imports server.py. The composition root (server.py) passes:
 - AccessSettings: the run options identify/admit read, built from its C per call;
 - AccessLookups: the file-backed facts read at request time (tokens.json entries, people.json roles) and the one-time
-  loopback-agent warning. server.py owns the process's FileCache for each file and the WarnOnce. An unusable
+  loopback-agent warning. server.py owns the process's FileCache for each file and the warnings. An unusable
   people.json reaches here as PeopleUnreadable and grants nothing (person_role, is_member), as an unusable tokens.json
   accepts no token.
 The administration slice owns token and member state changes. This module interprets request-time tokens and roles;
@@ -36,9 +36,10 @@ from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import Message
 from pathlib import Path
-from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, get_args
+from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final, get_args
 from urllib.parse import urlparse
 
+from limn.platform.files import is_away
 from limn.security.guidance import UNAUTHENTICATED, loopback_refused_text
 from limn.security.people_store import PeopleUnreadable
 from limn.security.values import (
@@ -154,37 +155,62 @@ class FileCache(Generic[T]):
     """One value derived from a file, derived again only when the file's stat key (_stat_key) changes.
 
     The key is the path together with that stat, so one cache follows a state folder that changes (tests, a
-    restart). A missing file gives `empty` without calling load. A file that cannot be stat'ed still calls load, and
-    load decides what an unreadable file means. The owner (server.py) keeps one per file for the process. get() is
-    thread-safe, and a caller must not mutate the value it returns."""
+    restart). load decides what a missing file and an unreadable one mean. A value that is not usable is not kept: the
+    read behind it may have failed for a reason that leaves no trace on the file (no file descriptor left), so the next
+    get() loads again. Neither is one of a file that cannot be stat'ed, whose versions nothing tells apart.
+    The owner (server.py) keeps one per file for the process. get() is thread-safe, and a caller must not mutate the
+    value it returns."""
 
     def __init__(self) -> None:
         """An empty cache: the first get() loads."""
         self._lock = threading.Lock()
         self._entry: tuple[tuple[str, object], T] | None = None
 
-    def get(self, path: Path, load: Callable[[], T], empty: T) -> T:
-        """The value for path: the cached one while path's stat key is unchanged, else load() (or empty when path
-        does not exist), which is then cached under the new key."""
+    def get(self, path: Path, load: Callable[[], T], usable: Callable[[T], bool] = lambda value: True) -> T:
+        """The value for path: the cached one while path's stat key is unchanged, else load(), which is then cached
+        under the new key if it is usable."""
         key = (str(path), _stat_key(path))
         with self._lock:
-            if self._entry is None or self._entry[0] != key:
-                self._entry = (key, load() if key[1] is not None else empty)
-            return self._entry[1]
+            if self._entry is not None and self._entry[0] == key:
+                return self._entry[1]
+            value = load()
+            self._entry = (key, value) if key[1] != "unreadable" and usable(value) else None
+            return value
 
 
 def _stat_key(p: Path) -> object:
     """What identifies this version of file p: (inode, mtime_ns, size, mode, ctime_ns); None if it does not exist,
-    "unreadable" if it cannot be stat'ed. The mode and ctime make a chmod or chown - which change neither the content
-    nor mtime but decide whether the file can be read - a new version, so a people.json or tokens.json made readable
-    again is read again without a restart."""
+    "unreadable" if it cannot be stat'ed, which holds of a file that is away (is_away) too. The mode and ctime make a
+    chmod or chown - which change neither the content nor mtime but decide whether the file can be read - a new
+    version, so a people.json or tokens.json made readable again is read again without a restart."""
     try:
         st = p.stat()
     except FileNotFoundError:
-        return None
+        return "unreadable" if is_away(p) else None
     except OSError:
         return "unreadable"
     return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_ctime_ns)
+
+
+@final
+class BreakageWarning:
+    """The stderr warning about one access file that cannot be used, printed once per breakage: the first read that
+    finds the file unusable warns, later ones stay quiet, and a good read re-arms it so a new breakage warns again.
+    The running server owns one per file for the process (RuntimeResources), like people_store.UnreadableWarning.
+    Thread-safe."""
+
+    def __init__(self, consequence: str) -> None:
+        """What holds until the file can be used again. The file is not known to be broken yet."""
+        self._consequence = consequence
+        self._lock = threading.Lock()
+        self._broken = False
+
+    def note(self, reason: str | None) -> None:
+        """Record what a read gave: None for a usable file, else why it is not, naming the file."""
+        with self._lock:
+            known, self._broken = self._broken, reason is not None
+        if reason is not None and not known:
+            print("warning: %s - %s" % (reason, self._consequence), file=sys.stderr)
 
 
 class WarnOnce:
@@ -334,13 +360,13 @@ def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) 
     - Host is *.ts.net: Origin must match that host's name and port (a missing port falls back to the scheme default).
     - Host is a --public-host name: Origin must be https://<that name> on the configured port (443 if none was given).
     A request with no Origin (curl/agent/same-origin GET) never reaches this function."""
-    u = urlparse(origin.strip())
-    if u.scheme not in ("http", "https") or not u.hostname:
-        return False  # includes a 'null' origin (sandboxed iframe/file://)
     try:
+        u = urlparse(origin.strip())
         oport = u.port
     except ValueError:
-        return False
+        return False  # not a URL (unpaired brackets, a port out of range): no origin this server has
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False  # includes a 'null' origin (sandboxed iframe/file://)
     name = u.hostname.lower().rstrip(".")
     hname, hport = split_host(host or "")
     dflt = DEFAULT_PORT[u.scheme]
@@ -702,8 +728,8 @@ def not_member_refusal(login: object) -> HTTPError:
 
 def check_role(p: Principal, path: str, trash_days: int) -> None:
     """Role rule for state-changing (POST) requests, applied once in the handler before dispatch. A viewer may only
-    run computations (/api/pick, /api/revision-build); an agent may use declared actions except confirm; editor and owner may
-    do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
+    run computations (/api/pick, /api/revision-build) and ask for the latest release (/api/update/check); an agent may
+    use declared actions except confirm; editor and owner may do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
     delete from the Trash (OWNER_POST_RE, v0.2.2), which only the owner may call; that refusal quotes trash_days, how
     long the Trash keeps a pin. The member operations (MEMBER_OPERATIONS) are owner-only too. Tokens and the other
     settings are CLI/file level. A refusal raises HTTPError 403 (viewer_only / confirm_by_human / owner_only)."""
@@ -939,25 +965,46 @@ def _valid_tokens(d: object) -> list[Json]:
     ]
 
 
-def load_tokens(state: Path, strict: bool = False) -> list[Json]:
-    """The token entries of <state>/tokens.json ([] if absent). An unreadable file - it cannot be read, is not UTF-8
-    JSON, or is nested past the parser's depth - warns on stderr and accepts no token.
-    strict=True (the CLI, before rewriting the file) raises ValueError on an unreadable or malformed file instead."""
-    p = Path(state) / "tokens.json"
+@final
+@dataclass(frozen=True)
+class TokensUnreadable:
+    """tokens.json exists but cannot be used: it cannot be read, is not UTF-8 JSON, or is not a Limn token file
+    ({"tokens": [...]}). `reason` names the file and why. No token is accepted from it, and nothing rewrites it."""
+
+    reason: str
+
+
+NO_TOKENS_ACCEPTED = "no agent token is accepted until it is fixed"  # what a TokensUnreadable means, for a warning
+
+
+def read_tokens(path: Path) -> list[Json] | TokensUnreadable:
+    """The token entries of the tokens.json at path ([] if absent), or TokensUnreadable."""
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        if is_away(path):
+            return TokensUnreadable("cannot read %s: %s" % (path, e))
         return []
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.security.access_store and people_store read their files the same way).
     except (OSError, ValueError, RecursionError) as e:
-        if strict:
-            raise ValueError("cannot read %s: %s" % (p, e)) from e
-        print("warning: cannot read %s (%s) - no agent token is accepted until it is fixed" % (p, e), file=sys.stderr)
-        return []
-    if strict and not (isinstance(d, dict) and isinstance(d.get("tokens"), list)):
-        raise ValueError("%s is not a Limn token file" % p)
+        return TokensUnreadable("cannot read %s: %s" % (path, e))
+    holds_token_list = isinstance(d, dict) and isinstance(d.get("tokens"), list)
+    if not holds_token_list:
+        return TokensUnreadable("%s is not a Limn token file" % path)
     return _valid_tokens(d)
+
+
+def load_tokens(state: Path, strict: bool = False) -> list[Json]:
+    """The token entries of <state>/tokens.json (read_tokens), for a command. An unusable file warns on stderr and has
+    no entries. strict=True (before rewriting the file) raises ValueError on one instead."""
+    read = read_tokens(Path(state) / "tokens.json")
+    if type(read) is TokensUnreadable:
+        if strict:
+            raise ValueError(read.reason)
+        print("warning: %s - %s" % (read.reason, NO_TOKENS_ACCEPTED), file=sys.stderr)
+        return []
+    return read
 
 
 def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
@@ -970,20 +1017,36 @@ def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
     return hit
 
 
+# The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
+_SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# A Limn token wherever it stands in a header value (limn.administration.token_state issues `limn_` and 43 of these
+# characters). Shorter ones are taken for a token too, cut in the copying.
+_LIMN_TOKEN_RE = re.compile(r"limn_[A-Za-z0-9_-]{16}")
+
+
 def bearer_of(headers: Message) -> str | None:
-    """The token of an `Authorization: Bearer <token>` header, None when there is no Bearer header. Other schemes
-    are not Limn's and are ignored. An empty or repeated Bearer header raises HTTPError 401 bad_bearer - it is never
-    read as "no token"."""
-    vals = headers.get_all("Authorization") or []
+    """The token of an `Authorization: Bearer <token>` header, whatever stands between the two, None when there is no
+    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, a value that
+    begins with no scheme at all, and one that carries a Limn token in any other way raise HTTPError 401 bad_bearer -
+    they are never read as "no token"."""
+    vals = [value.strip() for value in headers.get_all("Authorization") or []]
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    bearer = [v for v in vals if v.strip().split(" ", 1)[0].lower() == "bearer"]
-    if not bearer:
+    if not vals or not vals[0]:
         return None
-    parts = bearer[0].strip().split(None, 1)
-    if len(bearer) > 1 or len(parts) != 2 or not parts[1].strip():
+    # The scheme ends where its characters do, not at a blank: a pasted no-break space reaches the server as two other
+    # characters (a header is read as Latin-1), and as a part of the scheme they would make the token another scheme's
+    # and its bearer someone else.
+    scheme = _SCHEME_RE.match(vals[0])
+    is_bearer = scheme is not None and scheme[0].lower() == "bearer"
+    # Another scheme's value is ignored, unless whoever wrote it meant a Limn token: `Bearer` left out, joined to the
+    # token or in single quotes is a scheme by its characters.
+    if scheme is not None and not is_bearer and _LIMN_TOKEN_RE.search(vals[0]) is None:
+        return None
+    token = vals[0][scheme.end() :].strip() if scheme is not None and is_bearer else ""
+    if not token:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    return str(parts[1].strip())
+    return token
 
 
 # ---------------------------------------------------------------- people.json roles and members

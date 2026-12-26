@@ -3,7 +3,8 @@
 atomic_write serves every writer of the state directory (pins, people, tokens, build history): a reader - another
 request, another process, an agent reading pins.md - must only ever see the old file or the new one, never a
 half-written file. What gets written is the caller's business. store_lock serialises one read-modify-write of a
-state file across processes (the server and the `limn member` / `limn token` commands).
+state file across processes (the server and the `limn member` / `limn token` commands). A killed process leaves the
+file it was still writing beside the real one; unfinished_writes names those, for the start that removes them.
 
 tree_part is the one rule for what belongs to the manuscript tree (under the root, symlinks resolved, under no
 dot-named part such as .git or .env, and not in the state folder when --state-dir puts it inside the manuscript).
@@ -15,6 +16,8 @@ and file_within are then tree_part and file_in_tree against those bounds - one r
 in_state_folder is the rule's state part for a caller that judges a path of its own (a recorded change, a picture, the
 startup): the state folder is told by the folder itself, never by how a path spells it. state_in_tree says at which
 places of the tree it stands, for what names it instead of asking path by path (a build copy, a Git pathspec).
+A file's name is the one its folder lists: resolve_below gives a path in that spelling, however Unicode composed the name
+it was asked by, and every judgment here goes through it.
 
 tex_lines is how every line number is counted when a manuscript file is read; ManuscriptFile.read_bounded reads a
 small producer file (a document's verdict words) without ever holding more than its limit - read_file_bounded reads
@@ -30,9 +33,11 @@ import errno
 import fcntl
 import os
 import re
+import shutil
 import stat
 import tempfile
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping
 from dataclasses import dataclass
@@ -40,14 +45,28 @@ from pathlib import Path
 from typing import TypeAlias
 
 from limn.platform.effects import require_writer
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
+from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
+from limn.platform.text import manuscript_text, name_among, split_lines
 
+SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
+# How the files that are not in place yet are named: staged_write's (.<name>.tmp<process>.<thread>) and the working
+# folder of replace_files (this start, then tempfile's eight characters).
+UNFINISHED_FILE_RE = re.compile(r"\..+\.tmp[0-9]+\.[0-9]+", re.DOTALL)
+WORKING_FOLDER = ".maintenance-"
+WORKING_FOLDER_RE = re.compile(re.escape(WORKING_FOLDER) + "[a-z0-9_]{8}")
 
 
-def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
-    """Write to a temp file in the same directory, then os.replace - readers only ever see the old file or the new one.
-    With mode (e.g. 0o600 for tokens.json) the temp file is created with that mode, so the content is never readable by
-    others, even briefly. A failed write or replacement leaves the old file and removes the partial temp file."""
+@contextlib.contextmanager
+def staged_write(path: Path, text: str, mode: int | None = None) -> Generator[Callable[[], None], None, None]:
+    """Write text to a temporary file beside path and hand over the step that puts it in path's place (os.replace, so
+    readers only ever see the old file or the new one). What needs room on the disk has then succeeded before the
+    caller changes anything else; the step itself needs none.
+
+    With mode (e.g. 0o600 for tokens.json) the temporary file is created with that mode, so the content is never
+    readable by others, even briefly. A failed write leaves the old file, and the temporary file is gone when the block
+    ends, whether or not the step was taken."""
     require_writer()
     tmp = path.with_name(".%s.tmp%d.%d" % (path.name, os.getpid(), threading.get_ident()))
     try:
@@ -68,11 +87,53 @@ def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
+        yield lambda: os.replace(tmp, path)
+    finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
-        raise
+
+
+def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
+    """Replace the file at path with text, created with mode when one is given (staged_write): readers only ever see
+    the old file or the new one. A failed write or replacement leaves the old file and no temporary file."""
+    with staged_write(path, text, mode) as put_in_place:
+        put_in_place()
+
+
+def unfinished_writes(folder: Path) -> tuple[Path, ...]:
+    """What staged_write and replace_files have not finished directly in folder: their temporary files and working
+    folders, by name and kind, never a link. A write that is still running has one too, so only a caller that keeps
+    every writer of the folder out may take one for what a killed process left. A folder that is not there has none;
+    one that cannot be listed raises OSError."""
+    try:
+        with os.scandir(folder) as entries:
+            return tuple(
+                Path(entry.path)
+                for entry in entries
+                if (UNFINISHED_FILE_RE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False))
+                or (WORKING_FOLDER_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False))
+            )
+    except FileNotFoundError:
+        return ()
+
+
+def is_away(path: Path) -> bool:
+    """Of a path that cannot be opened because nothing is there: is that because the drive it is on is not mounted,
+    rather than because nobody wrote the file yet? So it is for a link whose target is missing and for a file whose
+    folder is."""
+    return path.is_symlink() or not path.parent.is_dir()
+
+
+def text_if_there(path: Path) -> str | None:
+    """The text of the UTF-8 file at path, or None when nobody has written it yet. A file that is away (is_away) is
+    not that: like any file that is there and cannot be read, it raises OSError. ValueError (UnicodeDecodeError) for a
+    file that is not UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if is_away(path):
+            raise
+        return None
 
 
 @contextlib.contextmanager
@@ -410,14 +471,51 @@ def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     return bounds
 
 
+def listed_path(base: Path, rel: Path) -> Path:
+    """rel, a path below the folder base, with each part spelled as its folder lists it: a name typed composed (NFC)
+    names the file a disk holds taken apart (NFD), and the other way round. A part its folder lists just so is kept, so
+    two files that differ only in spelling stay two; one that means neither of them (name_among), that nothing there
+    has, or whose folder cannot be listed stays as it is. An ASCII name has one spelling and its folder is not listed.
+    Reads folder listings only, and follows no link rel does not name."""
+    if str(rel).isascii():
+        return rel
+    at = base
+    for part in rel.parts:
+        if not part.isascii():
+            with contextlib.suppress(OSError):
+                part = name_among(part, os.listdir(at)) or part
+        at /= part
+    return at.relative_to(base)
+
+
+def _part_below(real: Path, base: Path) -> Path:
+    """real relative to the folder base, both resolved; base's own name may be spelled another way in real, when the
+    disk holds one folder of that name (listed_path). ValueError when real is not below base."""
+    if real.is_relative_to(base) or str(base).isascii():
+        return real.relative_to(base)
+    top = Path(base.anchor)
+    return listed_path(top, real.relative_to(top)).relative_to(listed_path(top, base.relative_to(top)))
+
+
+def resolve_below(p: Path, base: Path) -> Path:
+    """p with its symlinks resolved, below the resolved folder base, under the names the folders of base list
+    (listed_path): the one name of the file however p spelled it. p need not exist. ValueError when p leads outside
+    base; other errors of resolving propagate."""
+    real = p.resolve()
+    named = base / listed_path(base, _part_below(real, base))
+    # A name found in another spelling may be a link, which resolving p by the name it was asked by did not meet.
+    return named if named == real else base / _part_below(named.resolve(), base)
+
+
 def part_within(p: Path, bounds: TreeBounds) -> Path | None:
-    """p relative to the tree of bounds, p's symlinks resolved now, when p belongs to that tree; else None.
+    """p relative to the tree of bounds, p's symlinks resolved now, when p belongs to that tree; else None. Its parts
+    are spelled as the tree's folders list them (resolve_below).
 
     This is tree_part's rule with the root and the state folder already resolved (bounds): outside the root, under
     a dot-named part below it, or in the state folder is None, and so is a path that cannot be resolved. Reads file
     metadata only; p need not exist."""
     try:
-        real = p.resolve()
+        real = resolve_below(p, bounds.base)
         rel = real.relative_to(bounds.base)
     except (ValueError, OSError, RuntimeError):
         return None
@@ -586,6 +684,9 @@ def read_file_bounded(path: Path, limit: int) -> BoundedBytes | OverLimit | Read
         return ReadRefused()
 
 
+_TEX_SUFFIXES = (".tex", ".ltx", ".sty", ".cls", ".bib", ".bbl")
+
+
 class ManuscriptReadError(OSError):
     """A checked manuscript could not be read; callers must not persist inferred anchors."""
 
@@ -635,7 +736,7 @@ class ManuscriptFile:
             yield leaf
 
     def snapshot(self) -> tuple[list[str], float]:
-        """Read UTF-8 lines and mtime, or ([], 0) for legacy display-only callers on refusal.
+        """Read lines and mtime, or ([], 0) for legacy display-only callers on refusal.
 
         Callers that may persist derived anchors must use snapshot_checked instead.
         """
@@ -645,13 +746,44 @@ class ManuscriptFile:
             return [], 0.0
 
     def snapshot_checked(self) -> tuple[list[str], float]:
-        """Read lines and mtime from one descriptor; raise ManuscriptReadError instead of fabricating empty text."""
+        """Read lines and mtime from one descriptor; raise ManuscriptReadError instead of fabricating empty text.
+
+        In a HWP or Word document a paragraph takes the part of a line (limn.platform.paragraphs). A TeX file may be in
+        an encoding of before UTF-8 (limn.platform.text.manuscript_text); any other text is UTF-8."""
+        if holds_paragraphs(self.path):
+            return self._paragraphs_checked()
         try:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
-                with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
-                    return stream.read().splitlines(), metadata.st_mtime
-        except (OSError, UnicodeDecodeError, ValueError) as error:
+                with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                    raw = stream.read()
+            text = manuscript_text(raw) if self.path.suffix.lower() in _TEX_SUFFIXES else raw.decode("utf-8")
+        except (OSError, ValueError) as error:
+            raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
+        if text is None:
+            raise ManuscriptReadError("cannot read manuscript: %s is no text" % self.path.name)
+        return split_lines(text), metadata.st_mtime
+
+    def _paragraphs_checked(self) -> tuple[list[str], float]:
+        """snapshot_checked for a document file. A version whose times have settled is read once and then remembered."""
+        try:
+            with self._descriptor() as descriptor:
+                found = os.fstat(descriptor)
+                identity = FileIdentity.of(self._resolved, found)
+                settled = time.time_ns() - found.st_ctime_ns > SETTLED_NS
+                lines = kept_lines(identity) if settled else None
+                if lines is None:
+                    match _read_bounded(descriptor, self._resolved, FILE_LIMIT):
+                        case OverLimit():
+                            raise Unreadable("it is larger than %d MiB" % (FILE_LIMIT >> 20))
+                        case BoundedBytes(data=data):
+                            lines = paragraph_lines(self.path, data)
+                    if settled:
+                        keep_lines(identity, lines)
+                return lines, found.st_mtime
+        except Unreadable as error:
+            raise ManuscriptReadError("cannot read manuscript: %s (%s)" % (self.path.name, error)) from error
+        except (OSError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
 
     def metadata(self) -> os.stat_result | None:
@@ -794,23 +926,28 @@ def vendor_file(base: Path, name: object, suffixes: Collection[str]) -> Path | N
 
 
 def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
-    """Stage a small file set before replacing; on failure restore the original inodes and bytes.
+    """Stage a small file set before replacing; on failure restore the originals.
 
-    Callers hold their resource lock. Hard links retain originals until the whole pass succeeds. This is
-    rollback for I/O failures, not a multi-file crash transaction; after a crash the next pass converges.
+    Callers hold their resource lock. Hard links retain originals until the whole pass succeeds, or copies with their
+    mode and times where the file system gives no hard link. This is rollback for I/O failures, not a multi-file crash
+    transaction; after a crash the next pass converges. A kill may leave the working folder (.maintenance-*) behind;
+    nothing reads one, and the next start removes it (unfinished_writes).
     """
     require_writer()
     if not replacements:
         return
     first = next(iter(replacements))
-    with tempfile.TemporaryDirectory(prefix=".maintenance-", dir=first.parent) as folder:
+    with tempfile.TemporaryDirectory(prefix=WORKING_FOLDER, dir=first.parent) as folder:
         temporary = Path(folder)
         backups: dict[Path, Path | None] = {}
         staged: dict[Path, Path] = {}
         for index, (path, text) in enumerate(replacements.items()):
             backup = temporary / (str(index) + ".old")
             if path.exists():
-                os.link(path, backup)
+                try:
+                    os.link(path, backup)
+                except OSError:  # exFAT, many network and FUSE mounts, a file another account owns
+                    shutil.copy2(path, backup)
                 backups[path] = backup
             else:
                 backups[path] = None
@@ -835,3 +972,34 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
                 else:
                     os.replace(original, path)
             raise
+
+
+def read_below(root: Path, rel: str, limit: int) -> bytes | None:
+    """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
+
+    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
+    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
+    regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
+    tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
+    read error."""
+    parts = rel.split("/")
+    if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
+        return None
+    opened: list[int] = []
+    try:
+        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        for part in parts[:-1]:
+            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
+        opened.append(leaf)
+        found = os.fstat(leaf)
+        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
+            return None
+        with os.fdopen(leaf, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+    return None if len(data) > limit else data

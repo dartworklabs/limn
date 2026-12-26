@@ -765,9 +765,8 @@ function announceNewPins(pins: Pin[]) {
             : typeof pin.lo === 'number'
               ? 'L' + pin.lo
               : '',
-          note: String(pin.note || '')
-            .split('\n')[0]
-            .slice(0, 40),
+          // cut in code points: half an emoji shows as a broken letter
+          note: [...String(pin.note || '').split('\n')[0]].slice(0, 40).join(''),
         })),
       },
       newPinsView,

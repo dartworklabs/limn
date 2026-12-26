@@ -3,8 +3,8 @@ own file alone, the source diff of those commits with a pin's own hunks, and no 
 
 A LaTeX main and a Markdown document sit in one folder of a real temporary repository, with commits that touch one of
 the files or both, so each history answers exactly which commits touched its own files: the LaTeX document's suffix
-pathspec never names the .md, and the Markdown document's file list never names the .tex. The Markdown file has a form
-feed before the pinned line, so a pin numbered by str.splitlines() sits one line below git's number for the same text.
+pathspec never names the .md, and the Markdown document's file list never names the .tex. The Markdown file has a lone
+CR before the pinned line, so a pin, whose lines a lone CR ends too, sits one line below git's number for the same text.
 No --doc suffix chooses the Markdown kind yet, so the document is made directly.
 
 Run: uv run pytest -q src/limn/revisions/tests/test_markdown_revisions.py
@@ -21,9 +21,9 @@ from helpers import ps
 from helpers_access import AccessBase
 
 FILLER = "".join("Filler %d.\n" % i for i in range(1, 11))
-# Line 3 holds a form feed: str.splitlines() makes it lines 3 and 4, git keeps one line, so from there on a pin's line
-# number is git's plus one ("Beta line." is pin line 7, git line 6).
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n\n" + FILLER + "\nOmega line.\n"
+# Line 3 holds a lone CR: Limn makes it lines 3 and 4, git keeps one line, so from there on a pin's line number is
+# git's plus one ("Beta line." is pin line 7, git line 6).
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n\n" + FILLER + "\nOmega line.\n"
 
 
 class MarkdownHistory(AccessBase):
@@ -167,7 +167,7 @@ class MarkdownHistory(AccessBase):
                 self.assertEqual((code, body["reason"]), (404, "commit_not_recent"))
 
     def test_a_pin_on_markdown_lines_sees_only_its_own_hunk(self):
-        """A pin on "Beta line, reworded." - pin line 7, git line 6 after the form feed - gets that hunk alone; the Omega
+        """A pin on "Beta line, reworded." - pin line 7, git line 6 after the lone CR - gets that hunk alone; the Omega
         hunk of the same commit is the rest (other_diff), and the whole-commit diff is unchanged."""
         code, made = self.call(
             "POST", "/api/pin", {"doc": "nt", "file": str(self.md), "lo": 7, "hi": 7, "note": "beta"}

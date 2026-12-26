@@ -618,7 +618,7 @@ class MarkdownContractSnapshot(SnapshotBase):
 
 TEXT_SNAPSHOT = Path(__file__).resolve().parents[2] / "tests" / "data" / "contract_snapshot_text.json"
 # A text document of the flow: a Python script with a function (an indented block), a form feed between its two parts (a
-# line end that is not LF, which /api/source counts) and a closing line.
+# character of its line, as for every editor and git) and a closing line.
 PLOT_PY = (
     "import numpy as np\n"  # 1
     "\n"  # 2
@@ -626,9 +626,9 @@ PLOT_PY = (
     "    for row in data:\n"  # 4
     "        ax.plot(row)\n"  # 5
     "    return ax\n"  # 6
-    "\x0c\n"  # 7 (the form feed ends line 7; line 8 is empty)
-    "def save(fig):\n"  # 9
-    '    fig.savefig("p.pdf")\n'  # 10
+    "\x0c\n"  # 7
+    "def save(fig):\n"  # 8
+    '    fig.savefig("p.pdf")\n'  # 9
 )
 
 
@@ -687,7 +687,7 @@ class TextContractSnapshot(SnapshotBase):
             "text: person pins a paragraph",
             "POST",
             "/api/pin",
-            {"doc": "py", "file": py, "lo": 9, "hi": 10, "scope": "para", "kind": "paragraph", "note": "저장 형식"},
+            {"doc": "py", "file": py, "lo": 8, "hi": 9, "scope": "para", "kind": "paragraph", "note": "저장 형식"},
             BOB,
         )["id"]
         d = self.step(
@@ -697,8 +697,8 @@ class TextContractSnapshot(SnapshotBase):
             {
                 "doc": "py",
                 "file": py,
-                "lo": 10,
-                "hi": 10,
+                "lo": 9,
+                "hi": 9,
                 "note": "",
                 "suggest": {"base": '    fig.savefig("p.pdf")', "text": '    fig.savefig("p\u202e.pdf")'},
             },

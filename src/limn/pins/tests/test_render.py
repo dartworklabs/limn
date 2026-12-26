@@ -328,6 +328,14 @@ class OpenRows(unittest.TestCase):
         self.assertIn("처리 중(Kim, 예상 초과)", pins_md_text(page([r], now=T + 31)))
         self.assertNotIn("처리 중", pins_md_text(page([r], now=T + 60)).split("표시:")[0].split("| # |")[-1])
 
+    def test_an_estimate_no_clock_reaches_shows_just_the_name(self):
+        """A stored eta_ts that is not a finite time (a hand-edited Infinity or NaN, an integer no float holds) reads
+        as no estimate, as the API's null does: one such pin must not fail the sheet, and with it every pin write."""
+        for eta in (float("inf"), float("-inf"), float("nan"), 10**400, -(10**400)):
+            with self.subTest(eta=str(eta)[:12]):
+                r = line_pin(1, claimed_by={"name": "Kim"}, claim_until=T + 60, eta_ts=eta)
+                self.assertEqual(table_rows(pins_md_text(page([r])))[0].split(" | ")[0], "| 1 · 처리 중(Kim)")
+
     def test_a_claim_until_without_claimed_by_still_shows_the_marker(self):
         """Pinned on purpose: a hand-edited open pin with a live claim_until but no claimed_by object shows
         '처리 중(?)' - pins.md reads the record (lifecycle.claim_holds), not the lifted Claim that POST /claim decides

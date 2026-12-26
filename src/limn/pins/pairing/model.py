@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal, NewType, TypeAlias
 
 from limn.platform.text import FreeText
@@ -23,6 +24,7 @@ EnvName = NewType("EnvName", str)
 Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
 CommitId = NewType("CommitId", str)  # full object name
 Count = NewType("Count", int)
+BundlePlace = NewType("BundlePlace", int)  # position in an alignment's bundles
 LineKind = Literal["blank", "comment", "heading", "item", "text"]
 BlockKind = Literal["heading", "env", "item", "para"]
 Level = Literal["block", "group", "section"]
@@ -137,6 +139,16 @@ class Alignment:
     bundles: tuple[Bundle, ...]
     partial: bool
     moved: Count = Count(0)
+
+    @cached_property
+    def held_in(self) -> Mapping[Side, Mapping[BlockIndex, BundlePlace]]:
+        """Where in bundles the bundle that holds each block is, by side: read once for an alignment, as the lag list
+        asks for the places of every bundle it lists."""
+        placed = [(BundlePlace(at), bundle) for at, bundle in enumerate(self.bundles)]
+        return {
+            "source": {i: at for at, bundle in placed for i in bundle.source},
+            "translation": {j: at for at, bundle in placed for j in bundle.translation},
+        }
 
 
 @dataclass(frozen=True)
@@ -464,13 +476,16 @@ class Changed:
     no blank line among them, so the lines around may still be one paragraph (removed_in_text) - and files every line
     of which is new (whole: no such file in the base). Blank lines and comments alone count as no change. hunks are
     every hunk of the diff it was read from, those of blank lines and comments too, for carrying a line of the older
-    version across them (none when it was put together from two diffs)."""
+    version across them (none when it was put together from two diffs). removed_running are those of removed_after
+    where nothing but running text went for sure: no blank line and no line that makes a block of its own, so what went
+    was a part of the block it stood in."""
 
     lines: frozenset[tuple[FileRel, LineNo]]
     removed_after: frozenset[tuple[FileRel, LineNo]]
     removed_in_text: frozenset[tuple[FileRel, LineNo]]
     whole: frozenset[FileRel] = frozenset()
     hunks: tuple[Hunk, ...] = ()
+    removed_running: frozenset[tuple[FileRel, LineNo]] = frozenset()
 
 
 @dataclass(frozen=True)

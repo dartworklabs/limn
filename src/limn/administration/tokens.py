@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
-from limn.administration.targets import CliError, cli_audit, split_target
+from limn.administration.targets import CliError, cli_audit, missing_note, split_target, unknown_command
 
 
 @contextmanager
@@ -136,9 +136,9 @@ def cmd_token(argv: Sequence[str]) -> int:
         state, _, ns = split_target(
             "limn token list", "List tokens: id, name and creation time, never the token itself.", rest
         )
-        rows = access.load_tokens(state, strict=True)
+        rows = access.load_tokens(state, strict=True) if state.is_dir() else []
         if not rows:
-            print("no tokens in %s" % state)
+            print("no tokens in %s%s" % (state, missing_note(state)))
             return 0
         print("%-10s %-24s %s" % ("ID", "NAME", "CREATED"))
         for t in rows:
@@ -158,9 +158,9 @@ def cmd_token(argv: Sequence[str]) -> int:
             rest,
             ("<id|name>",),
         )
-        revoked = token_state.token_revoke(state, pos[0], cli_audit(state))
+        revoked = token_state.token_revoke(state, pos[0], cli_audit(state)) if state.is_dir() else None
         if revoked is None:
-            raise CliError("no token with id or name %r in %s" % (pos[0], state))
+            raise CliError("no token with id or name %r in %s%s" % (pos[0], state, missing_note(state)))
         print(
             "revoked token %s (name %s) — the running server refuses it from the next request"
             % (revoked["id"], revoked["name"])
@@ -173,4 +173,4 @@ def cmd_token(argv: Sequence[str]) -> int:
         if note:
             print(note)
         return 0
-    raise CliError("limn token create|path|list|revoke <instance> ... (unknown subcommand: '%s')" % sub)
+    return unknown_command("token", sub, "create, path, list or revoke")

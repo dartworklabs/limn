@@ -152,7 +152,7 @@ class SnippetBoxes(SnippetBase):
             body = self.snippet("file=main.tex&lo=4&hi=4&levels=1&boxes=1")
         rungs = [(lv["level"], lv["lo"], lv["hi"]) for lv in body["levels"]]
         self.assertEqual(rungs, [("raw", 4, 4), ("para", 4, 5), ("env", 3, 8)])
-        self.assertEqual(self.calls, [(self.built_tex(), line) for line in (4, 5, 7)])
+        self.assertEqual(sorted(self.calls), [(self.built_tex(), line) for line in (4, 5, 7)])
 
     def test_a_rung_has_no_boxes_when_the_forward_pass_is_silent(self):
         """A build whose .synctex.gz is gone or holds nothing for those lines: the key is absent from every rung,

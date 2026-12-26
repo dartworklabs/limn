@@ -23,7 +23,7 @@ import {
   setComposePicking,
   topPinId,
 } from '../app/state.ts';
-import { errText, translateTemplate, translate } from '../platform/i18n.ts';
+import { TIP_TEXT, errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { API_WAIT, api, isApiError, isRefusal, setApiOut } from '../platform/api.ts';
 import type { StoredAnswer } from '../platform/api.ts';
 import { NOTICES, bannerNote, endNotice, lineNote, undoNote } from '../platform/notices.ts';
@@ -43,8 +43,9 @@ import { offlineUiSync } from './view.ts';
 import { SELECTION_POPOVER_FIELD, isSelectionPopoverOpen } from '../composer/view-selection-popover.ts';
 import { loadPins } from '../pins/flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
-import { $ } from '../platform/dom.ts';
+import { $, $$ } from '../platform/dom.ts';
 import { isMe } from '../app/state-people.ts';
+import { writerLogin } from '../pins/state-unsent.ts';
 import { docInfo, withDocQuery, isRegion, pdoc, viewerBlocked } from '../documents/state.ts';
 import { levelOf } from '../documents/rules.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
@@ -77,12 +78,16 @@ const OFF_READS: ApiEndpoint[] = [
 // before which none is tried again; failSaid - that failure was said this visit. holder: the server said it counts a
 // build's hold per holder (meta's hold_holder); me: this browser's name among those holders, once read or made
 // (offHolderId).
-// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running;
+// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running; late: a
+// pin was kept since that send read the queue; sent: the records whose pins this visit's sends found on the server or
+// wrote there;
 // prep: [오프라인으로 받기] is running; saidStale: the stored reads' age was said this visit; db: the opened store.
 interface OfflineState {
   n: number;
   held: number;
   flushing: boolean;
+  late: boolean;
+  sent: Set<number>;
   prep: boolean;
   saidStale: boolean;
   boot: boolean;
@@ -104,6 +109,8 @@ const OFF: OfflineState = {
   n: 0,
   held: 0,
   flushing: false,
+  late: false,
+  sent: new Set(),
   prep: false,
   saidStale: false,
   boot: true,
@@ -121,8 +128,8 @@ const OFF: OfflineState = {
   holder: false,
   me: '',
 };
-// This browser's queue, opened once per page. A browser that refuses IndexedDB (a private window) answers null, and
-// every caller below falls back to saying the pin could not be kept rather than losing it quietly.
+// This browser's queue, opened once and again after it was closed. A browser that refuses IndexedDB (a private window)
+// answers null, and every caller below falls back to saying the pin could not be kept rather than losing it quietly.
 function offDb(): Promise<IDBDatabase | null> {
   if (OFF.db) return Promise.resolve(OFF.db);
   return new Promise((resolve) => {
@@ -147,6 +154,10 @@ function offDb(): Promise<IDBDatabase | null> {
         try {
           db.close();
         } catch (error) {}
+        if (OFF.db === db) OFF.db = null;
+      };
+      // The browser closed it itself (the site's data cleared, its storage process gone): the next call opens it again.
+      db.onclose = () => {
         if (OFF.db === db) OFF.db = null;
       };
       OFF.db = db;
@@ -205,16 +216,22 @@ function offRecords(): Promise<unknown[] | null> {
     Array.isArray(records) ? records : null,
   );
 }
-/** Every queued record, oldest first - the order they were written is the order they are sent. */
-// A record the store holds that is not a queued pin (isQueuedPin) is left out: not counted, drawn or sent, and left in
-// the store as it is - never deleted.
+/** This person's queued records, oldest first - the order they were written is the order they are sent. */
+// Any other record the store holds (isMyQueuedPin) is left out: not counted, drawn or sent, and left in the store as it
+// is - never deleted.
 function offAll(): Promise<QueuedPin[]> {
-  return offRecords().then((records) => (records || []).filter(isQueuedPin));
+  return offRecords().then((records) => (records || []).filter(isMyQueuedPin));
+}
+/** Whether a stored record is a queued pin of the person this page is drawn for. The server writes a pin in the name of
+ * whoever sends it, so what somebody else kept in this browser waits for them. A record that names no writer - an
+ * earlier Limn's - is taken for this person's. */
+function isMyQueuedPin(value: unknown): value is QueuedPin {
+  return isQueuedPin(value) && (!value.by || value.by === writerLogin());
 }
 // A pin queued while the connection was gone (offlineQueueSave writes it, offlineFlush marks it): what its send needs
 // to place it again and write it. id is its key in the queue, which the store gives it when it is added. A line pin of
 // a Markdown or text document has no page and no page fractions (absent, or null) - its lines are its place; a drag
-// has no lines.
+// has no lines. by is the login of the person who wrote it, absent in a record of an earlier Limn.
 interface QueuedPin {
   id: number;
   v: number;
@@ -246,6 +263,7 @@ interface QueuedPin {
     scope: string | null;
   } | null;
   idem: string;
+  by?: string;
 }
 // The checks a stored record's fields take: a string or a number that may be absent, a string that may be null, a list
 // of strings or of numbers. Pure.
@@ -310,7 +328,8 @@ function isQueuedPin(value: unknown): value is QueuedPin {
         typeof lines.text === 'string' &&
         isTextOrNull(lines.kind) &&
         isTextOrNull(lines.scope))) &&
-    typeof value.idem === 'string'
+    typeof value.idem === 'string' &&
+    isTextOrAbsent(value.by)
   );
 }
 // Adds a record to the queue; answers its key, or null when it was not kept. The store numbers its records
@@ -354,21 +373,61 @@ async function offWroteKeep(rest: readonly unknown[]) {
   if (kept.length !== ids.length)
     await offIn(OFF_STATE, 'readwrite', (store) => store.put({ key: OFF_WROTE, ids: kept }));
 }
-/** Whether this record is still queued - another tab of this browser may have written and dropped it. */
-function offHas(id: number): Promise<boolean> {
-  return offQueue('readonly', (store) => store.getKey(id)).then((key) => key !== null && key !== undefined);
+/** Write a record the send has changed back, only while it is still queued: undone here, or written and dropped by
+ * another tab of this browser while its request was out, it must not come back. Looked up and written in one
+ * transaction. Answers whether it was still queued. */
+async function offMark(rec: QueuedPin): Promise<boolean> {
+  let queued = false;
+  await offQueue('readwrite', (store) => {
+    const request = store.openCursor(rec.id);
+    request.addEventListener('success', () => {
+      if (!request.result) return;
+      queued = true;
+      request.result.update(rec);
+    });
+    return request;
+  });
+  return queued;
 }
-// Writes a record back into the queue, under its own key.
+// Writes a record into the queue under its own key, also one that has left it (a dropped record's undo).
 function offPut(rec: QueuedPin) {
   return offQueue('readwrite', (store) => store.put(rec));
 }
-// Drops a record from the queue.
-function offDel(id: number) {
-  return offQueue('readwrite', (store) => store.delete(id));
+/** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
+ * and dropped in one transaction, so it is never dropped while its write goes out. Answers 'taken'; 'sent' when its
+ * write was tried; 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
+ * back in the list, or another tab of this browser dealt with it; or 'refused' when the browser did not let the queue
+ * be read or changed, which leaves the record in it. */
+async function offTakeBack(id: number): Promise<'taken' | 'sent' | 'gone' | 'refused'> {
+  const answer: { found: 'taken' | 'sent' | 'gone' | 'refused' } = { found: OFF.sent.has(id) ? 'sent' : 'refused' };
+  const done = await offQueue('readwrite', (store) => {
+    const request = store.openCursor(id);
+    request.addEventListener('success', () => {
+      if (!request.result && answer.found === 'refused') answer.found = 'gone';
+      const record: unknown = request.result?.value;
+      if (!request.result || !isRecord(record)) return;
+      if (record.sent) {
+        answer.found = 'sent';
+        return;
+      }
+      answer.found = 'taken';
+      request.result.delete();
+    });
+    return request;
+  });
+  // A drop whose transaction did not commit is rolled back (offIn): the record is still in the queue.
+  return answer.found === 'taken' && done === null ? 'refused' : answer.found;
 }
-// Reads the queue and lets the status line say how many wait and how many of those lost their place.
+/** Drop a record from the queue. Answers whether it is out of it: false when the browser refused the write. */
+function offDel(id: number): Promise<boolean> {
+  return offQueue('readwrite', (store) => store.delete(id)).then((done) => done !== null);
+}
+/** Read the queue and let the status line say how many wait and how many of those lost their place. A queue that
+ * cannot be read says nothing about what waits: the count and the rows stay as they were read last. */
 async function offlineSync() {
-  const all = await offAll();
+  const records = await offRecords();
+  if (!records) return;
+  const all = records.filter(isMyQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -540,6 +599,19 @@ function offlineBack() {
   setLastPinsRevision(null);
 }
 
+/** The server refused endpoint to this person. A document read is open to everyone it lets in, so a refused one says
+ * that it no longer lets this person in, and the kept copy goes: the worker drops it (sw.js 'forget'), the stored reads
+ * with it, and leaves what was written and not sent. Said by the open page because these reads do not pass through the
+ * worker, which sees a refused page or file for itself. The record of what is kept is then read again, so that a
+ * person let in again is kept current as before. A write or an owner's read is refused for the role, and says nothing;
+ * nor does a server that cannot read its own member files, which the body's reason tells (sw.js UNTOLD). */
+async function offlineRefused(endpoint: ApiEndpoint, body: unknown) {
+  const reason = isRecord(body) ? body.reason : null;
+  if (!OFF_READS.includes(endpoint) || reason === 'access_unreadable' || reason === 'people_unreadable') return;
+  await offlineAsk({ type: 'forget' });
+  if (OFF.kept) OFF.kept = await offKept();
+}
+
 // ---------------- The service worker
 // The worker is registered for every visit, not only where notifications are allowed (pins/flow-notification.ts
 // asks it for those): it is what answers when the network does not. A browser without one still works online, and says
@@ -554,9 +626,9 @@ async function offlineWorker(): Promise<ServiceWorkerRegistration | null> {
     return null;
   }
 }
-// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, and
-// whether its copies are answering because the network did not (offlineAskDown).
-type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' };
+// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, whether
+// its copies are answering because the network did not (offlineAskDown), and drop everything (offlineRefused).
+type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' | 'forget' };
 // The worker's answer to keep: how many of the files it kept, and the address of each it could not.
 interface KeepAnswer {
   kept: number;
@@ -623,6 +695,27 @@ async function offlineAskDown() {
     }
   });
   if (isRecord(answer) && answer.down === true) setApiOut(true);
+}
+// Hands the worker what this page loaded without it (sw.js 'adopt'). A browser's first visit loads the page before its
+// worker exists, and only what passes through the worker is kept: without this a tab opened once and never loaded again
+// could not be opened again cut off. A file's timing says whether a worker carried it (workerStart, 0 for none), so the
+// files that were still on their way when the worker took over are handed over too, as they come. On a visit the worker
+// carried from the start nothing is handed over.
+async function offlineAdopt() {
+  if (!(await offlineWorker()) || !('PerformanceObserver' in window)) return;
+  const worker = (await navigator.serviceWorker.ready).active;
+  const [visit] = performance.getEntriesByType('navigation');
+  if (!worker || !(visit instanceof PerformanceNavigationTiming) || visit.workerStart) return;
+  worker.postMessage({ type: 'adopt', page: window.location.pathname + window.location.search, urls: [] });
+  new PerformanceObserver((list) => {
+    const urls = list
+      .getEntries()
+      .filter((entry) => entry instanceof PerformanceResourceTiming && !entry.workerStart)
+      .map((entry) => new URL(entry.name, window.location.href))
+      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith('/api/'))
+      .map((address) => address.href);
+    if (urls.length) worker.postMessage({ type: 'adopt', urls });
+  }).observe({ type: 'resource', buffered: true });
 }
 // What the page needs to open with no network: the page itself and everything it has already loaded from this origin
 // (its script /viewer.js, the vendored PDF.js, fonts, KaTeX and the Markdown worker). Nothing is hardcoded, so a
@@ -799,12 +892,14 @@ async function offlinePrepare() {
             n: all.length + lost,
             m: bad,
           })
-        : held
-          ? translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개 · PDF의 자리를 7일간 지킵니다', {
-              d: docs,
-              n: kept,
-            })
-          : translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개', { d: docs, n: kept }),
+        : [
+            translate('오프라인 준비됨'),
+            translateTemplate('문서 {n}개', { n: docs }),
+            translateTemplate('파일 {n}개', { n: kept }),
+            held ? translate('PDF의 자리를 7일간 지킵니다') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
       bad ? NOTICE_KIND.WARN : NOTICE_KIND.OK,
       null,
       { life: bad ? NOTICE_LIFE.CLICK : NOTICE_LIFE.TIMER },
@@ -1383,7 +1478,9 @@ async function offlineQuote(page: number, rect: { x0: number; y0: number; x1: nu
 // drag's is; PDF.js gives each item where its baseline starts, measured from the bottom, and how wide and tall it is.
 // An item counts when its run crosses the box and the middle of its line is inside it. Judged by where the item
 // starts alone, a line that begins at the margin and runs through the box would be left out - which is most lines, so
-// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis). Pure.
+// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis),
+// counted in code points as it counts them: a letter of two UTF-16 units, as a formula's italics are, is never cut in
+// half - the server refuses a body that holds half of one. Pure.
 // items are PDF.js text content items (types/pdfjs.d.ts PdfTextItem); one that is not an object with a list of numbers
 // for its transform - a marked content item has none - is passed over.
 function quoteIn(
@@ -1402,7 +1499,8 @@ function quoteIn(
     if (x + width >= rect.x0 && x <= rect.x1 && middle >= rect.y0 && middle <= rect.y1) out.push(item.str);
   });
   const quote = out.join(' ').replace(/\s+/g, ' ').trim();
-  return quote.length > 160 ? quote.slice(0, 159) + '…' : quote;
+  const letters = [...quote];
+  return letters.length > 160 ? letters.slice(0, 159).join('') + '…' : quote;
 }
 // A drag whose pick could not be sent: the box stays and the composer opens on a selection with no lines - the same
 // shape a view-only PDF's region selection has (isRegion), so the range ladder, the source snippet, a suggested edit
@@ -1538,6 +1636,7 @@ async function offlineQueueSave(
         }
       : null,
     idem: (tried && tried.idem) || offlineKey(),
+    by: writerLogin(),
   };
   if (found && typeof selection.page !== 'number' && !lined) {
     // A line selection whose source this tab no longer holds: nothing to check it against later.
@@ -1566,24 +1665,51 @@ async function offlineQueueSave(
     return false;
   }
   await offlineSync();
+  // On the mark just drawn, as a saved pin's undo; a pin with no mark on a page has it by its lines, or on the status
+  // line, which already says that kept pins go out later.
   undoNote(
-    NOTICE_PLACE.LINE,
-    translateTemplate('쌓아 둠 · 오프라인 핀 {n}개 — 연결되면 반영합니다', { n: OFF.n }),
+    NOTICE_PLACE.CHIP,
+    translate('핀을 쌓아 두었습니다'),
     {
       label: '되돌리기',
+      tip: TIP_TEXT.undo,
       wait: true,
       fn: async () => {
-        await offDel(id);
+        const found = await offTakeBack(id);
         await offlineSync();
-        return true;
+        if (found !== 'taken')
+          lineNote(
+            {
+              sent: '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요',
+              gone: '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+              refused: '되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다',
+            }[found],
+            NOTICE_KIND.WARN,
+            null,
+            { life: NOTICE_LIFE.CLICK },
+          );
+        return found === 'taken';
       },
     },
-    { literal: true },
+    { kept: id, label: translate('쌓아 둠'), anchor: rec.lines ? underPickedLines() : undefined },
   );
-  // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
-  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload.
-  if (!offlineNow()) void offlineFlush();
+  // A selection picked while cut off is kept even once the connection is back (it still has no lines).
+  offlineSendAdded();
   return true;
+}
+/** The place right under the lines picked in the Markdown or text document on screen, for a message about them; none
+ * when no line is picked there. */
+function underPickedLines(): DOMRect | undefined {
+  const lines = $$('#md .md-sel').map((line) => line.getBoundingClientRect());
+  const last = lines[lines.length - 1];
+  return last && new DOMRect(last.left, last.bottom + 4, last.width, 0);
+}
+/** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
+ * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the
+ * record was in it. While cut off the reconnection sends it. */
+function offlineSendAdded() {
+  if (OFF.flushing) OFF.late = true;
+  else if (!offlineNow()) void offlineFlush();
 }
 
 // ---------------- Sending the queue
@@ -1599,6 +1725,12 @@ function offlineKey() {
       .toString(16)
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
+}
+/** What the server said when it refused a request of the send (a 4xx), or null for a request it did not answer and for
+ * an error of its own (5xx): those say nothing about the record, which waits. */
+function refusedWhy(error: unknown): string | null {
+  if (!isApiError(error) || error.status < 400 || error.status >= 500) return null;
+  return errText(error.data) || 'HTTP ' + error.status;
 }
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 interface LinePlace {
@@ -1625,8 +1757,9 @@ interface LinePlace {
 // The place a record is written at: its lines found again (LinePlace), or pick's answer for its drag (POST /api/pick).
 type OfflinePlace = LinePlace | PickAnswer;
 // The place a kept Markdown or text record is written at: its lines as the source reads now (linesWhere), in the shape
-// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone.
-async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | null> {
+// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone, and
+// what the server said ({why}) when it does not give that source: the document is gone, or too large to be drawn.
+async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | { why: string } | 'net' | null> {
   const kept = rec.lines;
   if (!kept) return null;
   let answer;
@@ -1638,13 +1771,11 @@ async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | nu
       expect: [413],
     });
   } catch (error) {
-    const status = isApiError(error) ? error.status : 0;
-    return status >= 400 && status < 500 ? null : 'net';
+    const why = refusedWhy(error);
+    return why === null ? 'net' : { why };
   }
-  const source =
-    answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data
-      : null;
+  if (answer.data && isRefusal(answer.data)) return { why: errText(answer.data) || 'HTTP ' + answer.status };
+  const source = answer.status === 200 && answer.data && Array.isArray(answer.data.lines) ? answer.data : null;
   const at = source ? linesWhere(source.lines.map(String), kept) : null,
     src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
@@ -1774,6 +1905,7 @@ async function offlineFlush() {
   // writes.
   if (OFF.flushing || offlineNow() || viewerBlocked()) return;
   OFF.flushing = true;
+  OFF.late = false;
   const all = await offAll();
   if (!all.length) {
     OFF.flushing = false;
@@ -1783,20 +1915,34 @@ async function offlineFlush() {
   // The server is asked what it can do before a way of sending is chosen. What it could do when it was last heard
   // from is not that: a tab drawn from stored reads has heard nothing this visit and starts sending on the 'online'
   // event, and a server may have been rolled back to a Limn that drops the key it does not know. The answer sets
-  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all.
+  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all. The answer
+  // also names the person: when that is no longer the one this page is drawn for, their pins are not sent in the other
+  // one's name - they wait for a page of their own.
   try {
-    await api('GET /api/meta', {
+    const { data } = await api('GET /api/meta', {
       query: withDocQuery('?light=1'),
       what: '상태 확인',
       silent: true,
       wait: API_WAIT.POLL,
     });
+    if ((data?.me?.login || '') !== writerLogin()) {
+      OFF.flushing = false;
+      return;
+    }
   } catch (error) {
     OFF.flushing = false;
     return;
   }
   const saved: number[] = [],
     claimed = new Set(await offWrote());
+  // The pin of a record is on the server: noted as one this queue wrote, and the record leaves the queue.
+  const landed = async (rec: QueuedPin, id: number) => {
+    claimed.add(id);
+    await offWroteAdd(id);
+    saved.push(id);
+    OFF.sent.add(rec.id);
+    await offDel(rec.id);
+  };
   let held = 0,
     failed = 0;
   try {
@@ -1819,16 +1965,12 @@ async function offlineFlush() {
           continue;
         }
         if (!isRefusal(answer)) {
-          claimed.add(answer.id);
-          await offWroteAdd(answer.id);
-          saved.push(answer.id);
-          await offDel(rec.id);
+          await landed(rec, answer.id);
           continue;
         }
         // Only an explicit idem_unknown allows another placement and a fresh send.
-        if (!(await offHas(rec.id))) continue;
         rec.sent = false;
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
       }
       // Every record is placed afresh. A drag is asked of pick, on the build it was drawn on; the lines of a Markdown
       // or text document are looked for in its source as it reads now. The lines a pick once answered are never
@@ -1841,21 +1983,19 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        place = placed;
-        if (!place) {
+        if (!placed || 'why' in placed) {
           rec.held = true;
-          rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
-          await offPut(rec);
-          held++;
+          rec.why = placed ? placed.why : translate('그사이 그 줄들의 글이 바뀌었습니다');
+          if (await offMark(rec)) held++;
           continue;
         }
+        place = placed;
       } else {
         const box = offlineBox(rec);
         if (!box) {
           rec.held = true;
           rec.why = translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         const pickRequest = {
@@ -1875,15 +2015,21 @@ async function offlineFlush() {
             await api('POST /api/pick', { body: pickRequest, what: '위치 찾기', silent: true, wait: API_WAIT.SEND })
           ).data;
         } catch (error) {
-          // No answer or a refusal: the record stays for the next send.
-          failed++;
+          // No answer: the record stays for the next send. A refusal is one: the document is gone, or this person may
+          // only look. The record is held with what the server said, and the next send asks again.
+          const why = refusedWhy(error);
+          if (why === null) failed++;
+          else {
+            rec.held = true;
+            rec.why = why;
+            if (await offMark(rec)) held++;
+          }
           continue;
         }
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
           rec.held = true;
           rec.why = errText(picked) || translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         place = picked;
@@ -1898,10 +2044,9 @@ async function offlineFlush() {
       // to the looking below, and an attempt marked here with no boundary would let any older look-alike answer for it,
       // as a pin written here but not recorded would let a twin's pin do.
       if (keyed) {
-        if (!(await offHas(rec.id))) continue;
         rec.sent = true;
         rec.top = topPinId();
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
         try {
           const { data } = await api('POST /api/pin', {
             body: offlineBody(rec, place),
@@ -1913,10 +2058,7 @@ async function offlineFlush() {
             failed++;
             continue;
           }
-          claimed.add(data.id);
-          await offWroteAdd(data.id);
-          saved.push(data.id);
-          await offDel(rec.id);
+          await landed(rec, data.id);
         } catch (error) {
           const refused = isApiError(error) ? error : null,
             status = refused ? refused.status : 0;
@@ -1924,8 +2066,7 @@ async function offlineFlush() {
             rec.sent = false;
             rec.held = true;
             rec.why = errText(refused.data) || 'HTTP ' + status;
-            await offPut(rec);
-            held++;
+            if (await offMark(rec)) held++;
           } else failed++;
         }
         continue;
@@ -1937,16 +2078,10 @@ async function offlineFlush() {
         // Its pin number, not the record's.
         const was = offlineLanded(rec, place, claimed);
         if (was) {
-          claimed.add(was);
-          await offWroteAdd(was);
-          saved.push(was);
-          await offDel(rec.id);
+          await landed(rec, was);
           continue;
         }
       }
-      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
-      // that is no longer there has been dealt with, and writing it again would make the pin twice.
-      if (!(await offHas(rec.id))) continue;
       // The attempt is recorded before it is made: a tab closed mid-request never reaches the lines below, and the
       // record has to stay matchable or its pin is written twice. The mark comes off again only for an answer that
       // says the request was turned away before anything was written - a refusal of the request itself (4xx: a field
@@ -1954,9 +2089,11 @@ async function offlineFlush() {
       // answer at all, a 5xx the server returned after its write went through, a gateway's 502 or 504 over a request
       // that did reach it. Those keep the mark and are looked for in the list instead.
       rec.sent = true;
-      rec.top = topPinId();
       // The pins that existed before this write, as savePin notes for its own.
-      await offPut(rec);
+      rec.top = topPinId();
+      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
+      // that is no longer there has been dealt with, and writing it again would make the pin twice.
+      if (!(await offMark(rec))) continue;
       try {
         const { data } = await api('POST /api/pin', {
           body: offlineBody(rec, place),
@@ -1968,10 +2105,7 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        claimed.add(data.id);
-        await offWroteAdd(data.id);
-        saved.push(data.id);
-        await offDel(rec.id);
+        await landed(rec, data.id);
       } catch (error) {
         const refused = isApiError(error) ? error : null;
         const status = refused ? refused.status : 0;
@@ -1980,17 +2114,13 @@ async function offlineFlush() {
           rec.sent = false;
           rec.held = true;
           rec.why = errText(refused.data) || 'HTTP ' + status;
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         await loadPins();
         const late = offlineLanded(rec, place, claimed);
         if (late) {
-          claimed.add(late);
-          await offWroteAdd(late);
-          saved.push(late);
-          await offDel(rec.id);
+          await landed(rec, late);
           continue;
         }
         failed++;
@@ -1999,7 +2129,8 @@ async function offlineFlush() {
   } finally {
     OFF.flushing = false;
     try {
-      await offWroteKeep(await offAll());
+      const rest = await offRecords();
+      if (rest) await offWroteKeep(rest);
     } catch (error) {}
     await offlineSync();
     await loadPins();
@@ -2035,6 +2166,8 @@ async function offlineFlush() {
       },
       { literal: true },
     );
+  // The pins kept while this one ran.
+  if (OFF.late) void offlineFlush();
 }
 
 // Boot: the worker is registered, the queue is counted, and a queue waiting on a live connection is sent right away.
@@ -2042,7 +2175,7 @@ async function offlineFlush() {
 function offlineBoot() {
   // The first reads are done: from here a read that fails while connected is a failure again.
   OFF.boot = false;
-  void offlineWorker();
+  void offlineAdopt().catch(() => {}); // it registers the worker first
   void offlineSync().then(() => {
     if (OFF.n && !offlineNow()) void offlineFlush();
   });
@@ -2068,6 +2201,7 @@ export {
   offStashed,
   offlineAskDown,
   offlineBack,
+  offlineRefused,
   offlineBoot,
   offlineFlush,
   offlineKey,
@@ -2075,5 +2209,6 @@ export {
   offlinePick,
   offlinePrepare,
   offlineQueueSave,
+  offlineSendAdded,
   offlineSync,
 };

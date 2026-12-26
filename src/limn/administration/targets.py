@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -35,6 +36,14 @@ def instance_state_dir(name: str) -> Path:
         return Path(state)
     data_root = Path(os.environ.get("LIMN_DATA_ROOT") or xdg("XDG_DATA_HOME", ".local/share") / "limn")
     return data_root / name
+
+
+def unknown_command(group: str, given: str, takes: str) -> int:
+    """Say that `limn <group>` has no such command, or that it needs one -> 2, the exit status of a command line that is
+    written wrongly."""
+    wrong = "unknown %s command: %s" % (group, given) if given else "%s needs a command" % group
+    print("limn: %s (%s)" % (wrong, takes), file=sys.stderr)
+    return 2
 
 
 def split_target(
@@ -78,6 +87,15 @@ def split_target(
             % (len(operands), len(pos), " ".join(pos) or "(none)")
         )
     return state, pos, ns
+
+
+def missing_note(state: Path) -> str:
+    """What the answer that something is not in the state folder adds when the folder itself is not there, "" when it
+    is: `limn token create` and `limn member add` make the folder, so its absence is no error, but the reader may have
+    a drive to mount."""
+    if state.is_dir():
+        return ""
+    return " - that folder is not there: the instance was never started, or the drive it is on is not mounted"
 
 
 def cli_audit(state: Path) -> Callable[[str, Mapping[str, Any]], bool]:

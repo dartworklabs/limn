@@ -7,7 +7,8 @@ of the same identity (a name that is a symlink pointed elsewhere does not) and n
 stat per file, never a read. A pair keeps one result: a new one replaces the old.
 Asks of the same pair at once wait for one computation (a lock per pair, the memory looked at again inside it).
 A document that cannot be aligned (too large, unreadable) is remembered too, by its two main files, for at most
-FAILED_FOR seconds, so a run of asks reads it once and a file that comes back is noticed. Nothing is written.
+FAILED_FOR seconds, so a run of asks reads it once; a main file that was gone and is back is noticed at once. Nothing
+is written.
 
 Each linked pair's lag list (spec §6) is kept too, computed only by the maintenance run (refresh), before it takes the
 pin lock: never by a GET, never under the lock. It is kept with the alignment entry it was computed on, the HEAD
@@ -337,12 +338,15 @@ class PairService:
         """The pair's lag list from memory, never computed here (spec §6 lag_state): off when the link is off; ready
         with its rows, or unavailable with why, when the last computation is about entry - the remembered alignment
         entry the answer is about; None takes the one about today's files, a failed one past FAILED_FOR too - and no
-        ref file of the repository moved since; else pending. value is the link already read; None reads it now. A
-        stat per ref file, no read and no git."""
+        ref file of the repository moved since; else pending. An entry too large to align is unavailable by itself:
+        nothing is computed for it. value is the link already read; None reads it now. A stat per ref file, no read and
+        no git."""
         value = value if value is not None else self.link(pair)
         if not value.linked:
             return LagNow("off", None, ())
         about = entry if entry is not None else self._entry(pair, expire=False)
+        if about is not None and about.result == TooLarge():
+            return LagNow("unavailable", "pair_too_large", ())
         with self._guard:
             kept = self._lags.get(pair.decl.key)
         if about is None or kept is None or kept.entry is not about or not _refs_hold(kept.refs):
@@ -555,12 +559,12 @@ class PairService:
         """What pins.md says of the pairs for pins, or None when no pair is declared (spec §7, §11).
 
         The link is read now from pairs.json, or taken from links - the file about to be written, for a switch that
-        draws pins.md under the pin lock before it writes. Only remembered alignments are used (remembered): a
-        linked pair without one about today's files says its places are pending and places no pin; one too large to
-        align places none. A pin gets a place when it is open, a line pin of one of a linked pair's documents, its
-        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. A linked pair's
-        line says its lag list is pending or unavailable when it is (lag), and a ready list with rows is a section.
-        Never reads a manuscript file, never computes and never runs git."""
+        draws pins.md under the pin lock before it writes. Only remembered alignments are used: a linked pair without
+        one about today's files says its places are pending and places no pin; one too large to align places none and
+        says nothing, past FAILED_FOR too (nothing is being computed). A pin gets a place when it is open, a line pin
+        of one of a linked pair's documents, its file was read by the alignment and its anchor stands (stands) on the
+        lines the alignment read. A linked pair's line says its lag list is pending or unavailable when it is (lag),
+        and a ready list with rows is a section. Never reads a manuscript file, never computes and never runs git."""
         declared = self._pairs()
         if not declared:
             return None
@@ -575,7 +579,8 @@ class PairService:
             if lag.state == "ready" and lag.rows:
                 sections.append(LagSection(DocKey(pair.decl.source), DocKey(pair.decl.translation), lag.rows))
             if value.linked:
-                match self.remembered(pair):
+                entry = self._entry(pair, expire=False)
+                match None if entry is None else entry.result:
                     case Aligned() as now:
                         for pin in pins:
                             match pin:
@@ -626,15 +631,15 @@ class PairService:
         another repository or HEAD commit (read now, with the ref files' stamps: _repository_now), or a failure
         LAG_RETRIED names - and the last one is LAG_EVERY seconds old; a computation that must wait, or one whose HEAD
         kept moving while it was read, is noted for lag_due. A ref file whose stamp alone moved (a branch made, refs
-        packed) is stamped again without computing. A pair too large to align is unavailable with no git; one that
-        cannot be read stays pending."""
+        packed) is stamped again without computing. A pair too large to align runs no git (lag says it is unavailable);
+        one that cannot be read stays pending."""
         key = pair.decl.key
         match entry.result:
             case Aligned() as now:
                 pass
             case TooLarge():
                 with self._guard:
-                    self._lags[key] = _LagKept(entry, None, None, (), "pair_too_large")
+                    self._lags.pop(key, None)
                     self._lag_wanted.discard(key)
                 return
             case Unreadable():
@@ -677,7 +682,8 @@ class PairService:
                 outcome: tuple[LagRow, ...] | LagError = error
             case Repository():
                 source, translation = now.source.lines, now.translation.lines
-                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget)
+                git_lines = {**now.source.git_lines, **now.translation.git_lines}
+                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget, git_lines)
         with self._guard:
             self._lags[key] = _LagKept(entry, top, head, refs, outcome)
             self._lag_wanted.discard(key)
@@ -738,11 +744,6 @@ class PairService:
             case TooLarge() | Unreadable():
                 return None
 
-    def pin_place(self, pin: Pin, stands: AnchorStands) -> PinPlace | None:
-        """Where pin stands in the other document of its document's pair, or None (placer): one pin's ask."""
-        place = self.placer(self._doc_of(pin), stands)
-        return None if place is None else place(pin)
-
     def _pin_place(self, pair: PairDocs, now: Aligned, pin: Pin, stands: AnchorStands) -> PinPlace | None:
         """Where pin stands in the other document of pair by the alignment now, or None: not a line pin of one of the
         pair's documents, its file not among the files read (a partial read's file past the limit too), its anchor
@@ -764,7 +765,7 @@ class PairService:
         lines = read.lines.get(rel) if rel is not None else None
         if rel is None or lines is None or not stands(pin, lines):
             return None
-        blocks = overlapping(read.blocks, Span(rel, LineNo(span.lo), LineNo(span.hi)))
+        blocks = overlapping(read.by_line, Span(rel, LineNo(span.lo), LineNo(span.hi)))
         place = place_of(now.alignment, side, blocks)
         return None if place is None else PinPlace(DocKey(other), place)
 
@@ -782,8 +783,9 @@ class PairService:
         """pairs.json as read_links reads it now, its last parse reused while an lstat of the file gives the same
         device, inode, size, modification time (ns), mode and change time (ns): a poll then costs a stat, not a read.
         The pin store replaces the file whole (a new inode), so a write is never missed; a change of mode alone moves
-        the mode and the change time, so a file that can no longer be opened is read again at once. A file that cannot be stat'ed is read each time (missing, unreadable), and so is one that
-        could not be opened: a change of mode alone keeps all four, so a failed read is never kept."""
+        the mode and the change time, so a file that can no longer be opened is read again at once. A file that cannot
+        be stat'ed is read each time, and so is one that was there and could not be opened: a failed read is never
+        kept."""
         path = self._links_file()
         try:
             st = os.lstat(path)
@@ -840,7 +842,8 @@ class PairService:
         return kept
 
     def _compute(self, pair: PairDocs) -> _Kept:
-        """Read both documents and align them; a document too large or unreadable is the pair's result."""
+        """Read both documents and align them; a document too large or unreadable is the pair's result, about the two
+        main files: those that are there by their identities, the others as names that were no file."""
         root, state, floats = self._root(), self._state(), self._floats()
         read: list[ReadDoc] = []
         for doc in (pair.source, pair.translation):
@@ -849,7 +852,9 @@ class PairService:
                     read.append(got)
                 case TooLarge() | Unreadable() as failed:
                     reached = self._mains(pair)
-                    return _Kept(failed, tuple(way.identity for way in reached), reached, (), self._clock())
+                    there = {way.name for way in reached}
+                    gone = tuple(m for m in (pair.source.main, pair.translation.main) if m not in there)
+                    return _Kept(failed, tuple(way.identity for way in reached), reached, gone, self._clock())
         source, translation = read
         alignment = align(source.blocks, translation.blocks, source.partial or translation.partial)
         return _Kept(
@@ -908,7 +913,7 @@ def _line_blocks(read: ReadDoc, request: LineRequest) -> tuple[BlockIndex, ...] 
     no_text_here."""
     if request.file not in read.lines:
         return "pair_too_large" if read.partial else FileNotInDoc(request.file)
-    blocks = overlapping(read.blocks, Span(request.file, request.lo, request.hi))
+    blocks = overlapping(read.by_line, Span(request.file, request.lo, request.hi))
     return blocks if blocks else "no_text_here"
 
 
@@ -922,17 +927,20 @@ def _point_blocks(
 ) -> tuple[BlockIndex, ...] | NoPlace:
     """The blocks of the document read that a point traces to: each probe point (PROBES, a point already asked is not
     asked again) is traced in turn (placing.locate) and the first whose lines overlap a block wins - lines in no block,
-    or in a file the read did not reach, are passed over. A build that is gone ends the probing (pdf_build_gone);
+    or in a file the read did not reach, are passed over. So is a float that prints elsewhere (_beside_float): the
+    first of those wins only when no other probe does. A build that is gone ends the probing (pdf_build_gone);
     otherwise, with no win, the first of PROBE_FAILURES a probe met (a file past the limit of a partial read counts as
     pair_too_large), else no_text_here."""
     met: set[NoPlace] = set()
     asked: set[tuple[float, float]] = set()
+    elsewhere: tuple[BlockIndex, ...] = ()
     for dx, dy in PROBES:
         at = (_clamped(point.x + dx), _clamped(point.y + dy))
         if at in asked:
             continue
         asked.add(at)
-        match placing.locate(doc, PointRequest(point.page, at[0], at[1], point.pdf_build)):
+        probe = PointRequest(point.page, at[0], at[1], point.pdf_build)
+        match placing.locate(doc, probe):
             case BuildGone():
                 return "pdf_build_gone"
             case Located(file=file, lo=lo, hi=hi):
@@ -940,8 +948,10 @@ def _point_blocks(
                     if read.partial:
                         met.add("pair_too_large")
                     continue
-                blocks = overlapping(read.blocks, Span(file, lo, hi))
-                if blocks:
+                blocks = overlapping(read.by_line, Span(file, lo, hi))
+                if blocks and _beside_float(read, doc, blocks, probe, placing):
+                    elsewhere = elsewhere or blocks
+                elif blocks:
                     return blocks
             case NoTextHere():
                 pass
@@ -949,20 +959,41 @@ def _point_blocks(
                 met.add("no_source_here")
             case SourceUnreadable():
                 met.add("source_unreadable")
+    if elsewhere:
+        return elsewhere
     for why in PROBE_FAILURES:
         if why in met:
             return why
     return "no_text_here"
 
 
+def _beside_float(
+    read: ReadDoc, doc: Doc, blocks: tuple[BlockIndex, ...], probe: PointRequest, placing: PairPlacing
+) -> bool:
+    """Whether blocks are one floating block (a figure, a table) that prints away from probe. SyncTeX answers a point
+    with no text at it - the gap between two columns - with the lines read last beside it, and those may be a float's,
+    set in the other column or on another page. False where the build on screen, the one that can be measured, is not
+    the probe's or does not print the float."""
+    block = read.blocks[blocks[0]]
+    if len(blocks) > 1 or not block.floating:
+        return False
+    match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+        case NotPrinted():
+            return False
+        case Printed(pdf_build=build, boxes=boxes):
+            return probe.pdf_build in (None, build) and not any(
+                box.page == probe.page and box.x <= probe.x <= box.x + box.w and box.y <= probe.y <= box.y + box.h
+                for box in boxes
+            )
+
+
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
     """Where spans (a place's ranges, not empty) print on doc's build on screen, measured on the lines read has of
-    each file (the alignment's): page and top are where the first span's first line prints, measured on that line
-    alone (spec §4) - a range running into the next column or page can hold a box above it - and the boxes are the
-    pieces of every span, the first included, that prints on that build. No build is no_build; a first line that does
-    not print is not_in_build, whatever the rest of the first span and the later spans do."""
-    head = spans[0]
-    match _at_edge(placing, doc, Edge(head.file, head.lo), read):
+    each file (the alignment's): page and top are where the first span starts to print (_first_print) - a range running
+    into the next column or page can hold a box above it - and the boxes are the pieces of every span, the first
+    included, that prints on that build. No build is no_build; a start that does not print is not_in_build, whatever
+    the rest of the first span and the later spans do."""
+    match _first_print(placing, doc, spans[0], read):
         case Printed() as first:
             pass
         case NotPrinted() as missing:
@@ -976,6 +1007,21 @@ def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDo
             case NotPrinted():
                 pass
     return Printed(first.page, first.y, first.pdf_build, tuple(boxes))
+
+
+def _first_print(placing: PairPlacing, doc: Doc, head: Span, read: ReadDoc) -> PrintResult:
+    """Where head starts to print on doc's build on screen, with no boxes: where its first line prints, measured on
+    that line alone, unless head opens with a floating block (a figure, a table) that prints there: then that block's
+    first piece. TeX sets a float where it finds room, and its \\begin line answers the text it stands beside in the
+    manuscript, or nothing."""
+    for block in read.blocks:
+        if block.floating and block.file == head.file and block.lo == head.lo:
+            match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+                case Printed() as got:
+                    return Printed(got.page, got.y, got.pdf_build, ())
+                case NotPrinted():
+                    break
+    return _at_edge(placing, doc, Edge(head.file, head.lo), read)
 
 
 def _at_edge(placing: PairPlacing, doc: Doc, edge: Edge | None, read: ReadDoc) -> PrintResult:

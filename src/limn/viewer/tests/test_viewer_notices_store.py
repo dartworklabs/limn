@@ -30,7 +30,7 @@ STORE_FNS = [
     "splitMessage", "noticeDupe", "noticeDot", "makeNotice", "lineNote", "endNotice", "noticeText", "armNotice",
     "noticeHeld", "lineHeld", "holdLine", "releaseLine", "lineHoverIn", "lineHoverOut", "lineVisible", "noticeAct",
     "noticeClose", "noticeFocusBack", "deferred", "deferredNote", "undoNote", "offerSeen", "sourceEntry", "sourceOk",
-    "flushDeferred", "isUndo", "lineCap", "sameWords", "realMove", "digestHold", "noticeDots", "holdsDot", "newsDupe",
+    "flushDeferred", "isUndo", "lineCap", "sameWords", "saidAgain", "realMove", "digestHold", "noticeDots", "holdsDot", "newsDupe",
     "foldedNews", "gatheredDupe", "gatheredLess", "dotHeld", "digestDots", "focusedElement",
 ]  # fmt: skip
 STORE_CONSTS = ("NOTICE_MS", "NOTICE_HOLD_MAX", "LINE_MAX")

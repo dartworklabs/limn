@@ -12,10 +12,13 @@ from limn.builds.tex_rules import (
     DockerNeeded,
     HostTools,
     ImageNotMade,
+    Lacking,
     Machine,
     NoTools,
     TexMode,
+    TexOutput,
     choose_tools,
+    first_lacking,
 )
 
 BARE = Machine(latex_served=True, latexmk_found=False, docker_answers=True, image_present=True, managed=False)
@@ -47,3 +50,38 @@ def test_a_run_without_latex_never_takes_a_container():
     """Markdown, Typst and PDF runs start the same whatever Docker is and whatever --tex says."""
     for mode, latexmk, docker, image, managed in itertools.product(MODES, *[(False, True)] * 4):
         assert choose_tools(mode, Machine(False, latexmk, docker, image, managed)) == HostTools()
+
+
+@pytest.mark.parametrize(
+    ("printed", "lacking"),
+    [
+        ("! LaTeX Error: File `newtxtext.sty' not found.\n\nType X to quit", "newtxtext.sty"),
+        ("(./main.tex\n! LaTeX Error: File `sn-jnl.cls' not found.", "sn-jnl.cls"),
+        (
+            "! Package babel Error: Unknown option 'ngerman'. Either you misspelled it\n"
+            "(babel)                or the language definition file ngerman.ldf\n(babel)                was not found.",
+            "ngerman.ldf",
+        ),
+        ("I couldn't open style file apsrmp4-9.bst\n---line 3 of file main.aux", "apsrmp4-9.bst"),
+        (
+            '! Package fontspec Error: \n(fontspec)                The font "Malgun Gothic" cannot be found; this may',
+            "Malgun Gothic",
+        ),
+    ],
+)
+def test_a_missing_package_or_font_is_known_by_name(printed, lacking):
+    """The words are those of the tools in Limn's image: the name is what the person has to look for."""
+    assert first_lacking(TexOutput("This is pdfTeX\n%s\n! Emergency stop." % printed)) == Lacking(lacking)
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "! Undefined control sequence.",
+        "! LaTeX Error: File `chapters/two.tex' not found.",
+        "l.3 File `x.sty' not found",
+    ],
+)
+def test_an_error_of_the_manuscript_itself_gets_no_word_about_the_image(printed):
+    """No image has the author's own chapter: the advice would send them the wrong way."""
+    assert first_lacking(TexOutput(printed)) is None

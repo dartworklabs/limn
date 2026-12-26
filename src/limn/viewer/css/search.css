@@ -52,6 +52,8 @@ body.search-open #doc-search.search-squeezed #search-box{min-width:0;grid-templa
 /* Esc puts the focus on the PDF's scroller when nothing else can take it back (searchClose): it is not a stop anyone tabs to,
    and a ring round the whole PDF read as the select mode's frame. The next Tab draws the ring where the focus goes. */
 #left:focus-visible{outline:none}
+/* So do the changes view's scrollers, when a scroll key is pressed on nothing (layout/input-scroll-keys.ts). */
+:is(#revision-body,#revision-pdf,#revision-overlay,#revision-rendered,#revision-source,#revision-diff)[tabindex="-1"]:focus-visible{outline:none}
 #search-field{display:flex;align-items:center;align-self:stretch;gap:var(--space-2);position:relative;min-width:0;padding:0 var(--space-2);cursor:text}
 #search-field .ic{color:var(--muted-foreground)}
 /* The input draws nothing but its text and is one line box high (--line-field, the fields' line), centred in the field: a

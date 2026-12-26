@@ -1,0 +1,199 @@
+/** Which part of a page belongs to a caption or an equation's number, on pages drawn cell by cell. */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { targetsOn } from '../../src/limn/viewer/js/pdf/rules-caption.ts';
+import { objectExtent } from '../../src/limn/viewer/js/pdf/rules-object-extent.ts';
+import { drawnParts, inkBands, inkWithin, withoutInk } from '../../src/limn/viewer/js/pdf/rules-page-ink.ts';
+
+const WIDTH = 600;
+const HEIGHT = 800;
+
+/** A page to print on: rows of text leave their ink, and `box` and `fill` draw. */
+class Page {
+  rows = [];
+  grid = { width: WIDTH, height: HEIGHT, cell: 1, dark: new Uint8Array(WIDTH * HEIGHT) };
+  /** Darken a rectangle. */
+  fill(left, top, right, bottom) {
+    for (let y = top; y < bottom; y++) this.grid.dark.fill(1, y * WIDTH + left, y * WIDTH + right);
+    return this;
+  }
+  /** Draw a frame one point wide. */
+  box(left, top, right, bottom) {
+    this.fill(left, top, right, top + 1).fill(left, bottom - 1, right, bottom);
+    return this.fill(left, top, left + 1, bottom).fill(right - 1, top, right, bottom);
+  }
+  /** Print a line; each letter leaves a stroke. */
+  text(printed, left, base, right = left + 5 * printed.length, size = 10) {
+    this.rows.push({ text: printed.toLowerCase(), printed, left, right, base, size, turn: 0 });
+    for (let x = Math.ceil(left); x < right - 1; x += 3) this.fill(x, base - 7, x + 1, base);
+    return this;
+  }
+  /** Print body text over the column from 72 to 528. */
+  body(base, count = 3) {
+    for (let index = 0; index < count; index++)
+      this.text('Body text that runs from one edge of the column to the other,', 72, base + 14 * index, 528);
+    return this;
+  }
+  /** The extent of the target with this kind and number. */
+  extent(kind, number) {
+    const targets = targetsOn(this.rows, WIDTH);
+    const target = targets.find((one) => one.kind === kind && one.printed === number);
+    assert.ok(target, kind + ' ' + number + ' among ' + JSON.stringify(targets));
+    return objectExtent(this.rows, this.grid, targets, target, WIDTH, HEIGHT);
+  }
+}
+
+/** Check an area against its edges, each within three points. */
+function near(area, [left, top, right, bottom]) {
+  assert.ok(area, 'an area');
+  const found = [area.left, area.top, area.right, area.bottom];
+  assert.ok(
+    [left, top, right, bottom].every((edge, at) => Math.abs(edge - found[at]) <= 3),
+    JSON.stringify(found) + ' is not ' + JSON.stringify([left, top, right, bottom]),
+  );
+}
+
+/** The lines of a table without rules: three columns, `count` lines from `base`. */
+function cells(page, base, count) {
+  for (let index = 0; index < count; index++)
+    for (const left of [200, 290, 380]) page.text('cell ' + index, left, base + 14 * index);
+  return page;
+}
+
+test('a figure is its drawing and its caption, over or under it, without the text around', () => {
+  const under = new Page().body(100).box(150, 160, 450, 300).text('Figure 1: A plot', 250, 320).body(360);
+  near(under.extent('figure', '1').area, [150, 160, 450, 323]);
+  assert.equal(under.extent('figure', '1').marked.length, 1);
+  const over = new Page().body(100).text('Figure 1: A plot', 250, 160).box(150, 170, 450, 300).body(330);
+  near(over.extent('figure', '1').area, [150, 150, 450, 300]);
+});
+
+test('a figure set into the text leaves the text beside it out', () => {
+  const page = new Page().body(100).box(360, 160, 520, 260).text('Figure 1: A plot', 380, 280);
+  for (let base = 165; base < 300; base += 14) page.text('Text beside the plot, set to one width', 72, base, 340);
+  near(page.body(312).extent('figure', '1').area, [360, 160, 520, 283]);
+});
+
+test('two drawings side by side go each with its own caption', () => {
+  const page = new Page().body(100).box(80, 160, 280, 260).box(320, 160, 520, 260);
+  page.text('Figure 1: Left', 140, 280).text('Figure 2: Right', 380, 280).body(320);
+  near(page.extent('figure', '1').area, [80, 160, 280, 283]);
+  near(page.extent('figure', '2').area, [320, 160, 520, 283]);
+});
+
+test('drawings with captions under them, one after the other, are not mistaken for each other', () => {
+  const page = new Page();
+  for (const at of [0, 1, 2])
+    page.box(150, 60 + 200 * at, 450, 200 + 200 * at).text('Figure ' + (at + 1) + ': A plot', 250, 215 + 200 * at);
+  for (const at of [0, 1, 2])
+    near(page.extent('figure', String(at + 1)).area, [150, 60 + 200 * at, 450, 218 + 200 * at]);
+});
+
+test('a table runs from its caption over its rules and rows to the text after it, with its notes', () => {
+  const page = new Page().body(100).text('Table 1: Errors', 250, 160);
+  page.fill(190, 168, 420, 169).fill(190, 240, 420, 241);
+  cells(page, 182, 4).text('* The mean of ten runs', 190, 252).body(290);
+  near(page.extent('table', '1').area, [190, 150, 420, 255]);
+});
+
+test('a table without rules is told by its columns', () => {
+  const page = cells(new Page().body(100).text('Table 1: Errors', 250, 160), 182, 5).body(280);
+  near(page.extent('table', '1').area, [200, 150, 410, 241]);
+});
+
+test('a caption under its table is not given what follows a heading', () => {
+  const page = cells(new Page().body(100).box(190, 150, 420, 210), 164, 3).text('Table 1: Errors', 250, 224);
+  page.text('4', 72, 270, 80, 14).text('The next section', 100, 270, 220, 14).box(190, 300, 420, 340).body(370);
+  near(page.extent('table', '1').area, [190, 150, 420, 227]);
+});
+
+test('a caption whose table is on the next page has no extent, and is marked all the same', () => {
+  const page = cells(new Page().body(100).box(150, 600, 450, 700), 620, 4).text('Table 1: Errors', 250, 715);
+  const { area, marked } = page.extent('table', '1');
+  assert.equal(area, null);
+  assert.equal(marked.length, 1);
+});
+
+test('all lines of a caption are marked, also where the text of the page is set wider apart', () => {
+  const page = new Page().body(60, 2).box(150, 120, 450, 260);
+  page.text('Figure 1: A caption that is long enough to run over the whole width of the', 72, 280, 528);
+  page.text('column and over a second line that is as full as the first, and even over', 72, 292, 528);
+  page.text('a third.', 72, 304).body(340);
+  for (let index = 0; index < 8; index++)
+    page.text('Body text that is set with a wide pitch in this column of the page', 72, 420 + 28 * index, 528);
+  assert.equal(page.extent('figure', '1').marked.length, 3);
+});
+
+test('an equation is all its lines and its number, and the blank before the number is told', () => {
+  const page = new Page().body(100);
+  page.text('a = b + c', 200, 170).text('= d + e', 215, 188).text('= f', 215, 206).text('(1)', 513, 188);
+  const { area, marked, blank } = page.body(250).extent('equation', '1');
+  near(area, [200, 163, 528, 206]);
+  near(marked[0], [513, 178, 528, 191]);
+  assert.ok(blank.left >= 240 && blank.right <= 515, JSON.stringify(blank));
+});
+
+test('equations under one another are told apart, and text between two belongs to neither', () => {
+  const page = new Page().body(100);
+  page.text('a = b', 200, 170).text('(1)', 513, 170).text('c = d', 200, 190).text('(2)', 513, 190);
+  page.text('Since f(0) = 0, we also have', 72, 212).text('e = f', 200, 236).text('(3)', 513, 236).body(280);
+  near(page.extent('equation', '1').area, [200, 163, 528, 173]);
+  near(page.extent('equation', '2').area, [200, 180, 528, 193]);
+  near(page.extent('equation', '3').area, [200, 227, 528, 239]);
+});
+
+test('every extent holds its caption and stays on the page, whatever is printed there', () => {
+  let state = 9;
+  const random = (most) => Math.floor(((state = (state * 48271) % 2147483647) / 2147483647) * most);
+  for (let i = 0; i < 60; i++) {
+    const page = new Page().body(60 + random(40), 2);
+    let base = 140;
+    for (let number = 1; base < 660; number++) {
+      const kind = random(3);
+      const left = 72 + random(200);
+      if (random(3)) page.box(left, base, left + 40 + random(250), base + 20 + random(80));
+      if (random(2)) cells(page, base + 10, 1 + random(5));
+      if (kind < 2) page.text((kind ? 'Table ' : 'Figure ') + number + ': A title', left, base + 100 + random(20));
+      else page.text('x = y', left, base + 110).text('(' + number + ')', 513, base + 110, 528);
+      base += 125 + random(60);
+      if (random(2)) page.body(base, 1);
+      base += 20;
+    }
+    const targets = targetsOn(page.rows, WIDTH);
+    for (const target of targets) {
+      const { area, marked } = objectExtent(page.rows, page.grid, targets, target, WIDTH, HEIGHT);
+      const place = 'seed 9, page ' + i + ', ' + target.kind + ' ' + target.printed;
+      assert.ok(marked.length, place);
+      if (!area) continue;
+      assert.ok(area.left < area.right && area.top < area.bottom, place);
+      assert.ok(area.left >= -1 && area.right <= WIDTH + 1 && area.top >= -1 && area.bottom <= HEIGHT + 1, place);
+      for (const line of marked)
+        assert.ok(line.left >= area.left - 1 && line.right <= area.right + 1 && line.top >= area.top - 1, place);
+    }
+  }
+});
+
+test('ink that touches is one part, and an area tells its ink and its blank stretches', () => {
+  const grid = { width: 8, height: 5, cell: 2, dark: new Uint8Array(40) };
+  for (const [x, y] of [
+    [0, 0],
+    [2, 0],
+    [1, 1],
+    [6, 3],
+    [7, 3],
+  ])
+    grid.dark[8 * y + x] = 1;
+  assert.deepEqual(drawnParts(grid), [
+    { left: 0, top: 0, right: 6, bottom: 4 },
+    { left: 12, top: 6, right: 16, bottom: 8 },
+  ]);
+  const all = { left: 0, top: 0, right: 16, bottom: 10 };
+  assert.deepEqual(inkBands(grid, all), [
+    { top: 0, bottom: 4 },
+    { top: 6, bottom: 8 },
+  ]);
+  const cleared = withoutInk(grid, [{ left: 0, top: 0, right: 8, bottom: 4 }]);
+  assert.deepEqual(inkWithin(cleared, all), { left: 12, top: 6, right: 16, bottom: 8 });
+  assert.equal(inkWithin(cleared, { left: 0, top: 0, right: 8, bottom: 10 }), null);
+  assert.equal(grid.dark[0], 1, 'the grid itself is kept');
+});

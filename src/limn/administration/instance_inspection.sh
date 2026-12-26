@@ -3,7 +3,7 @@
 
 cmd_list() {
     local n state code
-    (($# == 0)) || die "unknown argument: $1"
+    (($# == 0)) || misuse "unknown argument: $1"
     printf '%-14s %-16s %-6s %-6s %-9s %-5s %-4s %s\n' NAME LABEL LOCAL TAILNET STATUS PINS DOCS MANUSCRIPT
     for n in $(instances); do
         load "$n" || continue
@@ -19,7 +19,7 @@ cmd_list() {
 
 cmd_status() {
     local names n
-    (($# <= 1)) || die "unknown argument: $2"
+    (($# <= 1)) || misuse "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
         names=$1
@@ -73,7 +73,7 @@ cmd_status() {
 
 cmd_url() {
     local n
-    (($# <= 1)) || die "unknown argument: $2"
+    (($# <= 1)) || misuse "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
         load "$1" || die "no config found: $1"
@@ -90,7 +90,7 @@ cmd_url() {
 cmd_snippet() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local url origin tokfile
     # The address agents are given is the one the claim entry names (claims_py address: the tailnet URL of an instance
@@ -103,6 +103,8 @@ cmd_snippet() {
     tokfile=$(shell_path "$(token_file_of "$n")")
     if origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null); then
         origin=$(redact_url "$origin") || die "could not read the manuscript's origin URL"
+    elif git -C "$C_MANUSCRIPT" rev-parse --git-dir > /dev/null 2>&1; then
+        origin='(this git repo has no origin remote)'
     else
         origin='(manuscript dir is not a git repo)'
     fi
@@ -128,7 +130,8 @@ cmd_snippet() {
 - **One instance per document**: before reusing or starting a Limn instance for this repo, read \`.limn/claims.json\` at
   the repo root. Use the URL that claims the document; never start another instance for a claimed document. If that
   URL does not answer, ask the owner.
-- Division of labor: whoever was asked handles **all** open pins. Skip pins claimed (⏳) by the other side.
+- Division of labor: whoever was asked handles **all** open pins but two kinds, which the number column of pins.md marks:
+  \`처리 중(<name>, …)\` (somebody else is working on it) and \`→ @<name>\` (assigned to a person). Skip those.
 - Close pins you've handled per the instructions at the top of pins.md (reply with what you fixed, referencing the commit/PR).
 ---
 EOF

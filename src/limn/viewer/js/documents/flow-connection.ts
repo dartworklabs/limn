@@ -1,4 +1,4 @@
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 
 // ---------------- Limn itself was updated
 // The page's version (the [더보기] foot's 'v0.4.51', filled in when the server made the page) and the server's (GET
@@ -6,7 +6,7 @@ import { api } from '../platform/api.ts';
 // VERSION_EVERY_MS): when they differ, this tab runs the old viewer against a new server, and the status line says so
 // with [새로 고침] until it reloads. A call while one is out (busy) is left to it, and asked again once it is answered
 // (again): the one out may fail, or have been answered by the process a restart has just replaced - the return after a
-// lost connection must not go unasked.
+// lost connection must not go unasked. So the one out is given up after a read's wait (API_WAIT.READ).
 const VERSION = { page: '', server: '', at: 0, busy: false, again: false };
 const VERSION_EVERY_MS = 60000;
 function versionDue() {
@@ -33,7 +33,7 @@ async function checkVersion(drawStatus: () => void) {
   VERSION.again = false;
   VERSION.at = Date.now();
   try {
-    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true })).data,
+    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ })).data,
       version = String((answer && answer.version) || '');
     if (version && version !== VERSION.server) {
       const was = versionOutdated();

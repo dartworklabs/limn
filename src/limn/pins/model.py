@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, ClassVar, Literal, TypeAlias, TypeGuard, TypeVar, get_args
 
 from limn.platform.values import is_int, is_num
@@ -212,6 +213,16 @@ def _render(fields: Record, order: Sequence[str], lifted: Record) -> dict[str, A
     return {**{key: merged[key] for key in order if key in merged}, **merged}
 
 
+def _copied(written: Record, core: PinCore) -> dict[str, object]:
+    """A caller's own copy of a pin's stored record: a new dict with a new thread list of new entries, so a step that
+    builds the pin's next record may set a field or append to the thread. Every other value is the pin's own, as it
+    is among its fields. A rendering reads each record several times, so only the copy is made per call."""
+    out = dict(written)
+    if core.thread is not None:
+        out["thread"] = [entry.record for entry in core.thread]
+    return out
+
+
 def _check(state: object, fields: Record, lifted: Record) -> None:
     """Guard a state built from trusted data: its stored done/review must name this very state, and a lifted field
     must not also sit among the kept ones (writing the record back would have to pick one). A violation is a defect."""
@@ -257,10 +268,15 @@ class ThreadEntry:
         taken = _taken(entry, THREAD_ENTRY_SHAPES)
         return cls(**taken, fields=_others(entry, _fitting(entry, THREAD_ENTRY_SHAPES)), order=tuple(entry))
 
+    @cached_property
+    def _written(self) -> Record:
+        """The entry as stored, put together once. Never handed out: record copies it."""
+        return _render(self.fields, self.order, _stored(self, THREAD_ENTRY_SHAPES))
+
     @property
     def record(self) -> dict[str, Any]:
         """The entry as stored: a new dict in stored field order."""
-        return _render(self.fields, self.order, _stored(self, THREAD_ENTRY_SHAPES))
+        return dict(self._written)
 
 
 THREAD_ENTRY_SHAPES: Shapes = {
@@ -485,10 +501,15 @@ class OpenPin:
         lifted = {**core.stored(), **_stored(claim, CLAIM_SHAPES)}
         return cls(core, claim, _others(record, lifted), tuple(record))
 
+    @cached_property
+    def _written(self) -> Record:
+        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
+        return _render(self.fields, self.order, self._lifted())
+
     @property
     def record(self) -> dict[str, Any]:
         """The pin as stored: a new dict in stored field order, the core and the claim written back where they were."""
-        return _render(self.fields, self.order, self._lifted())
+        return _copied(self._written, self.core)
 
 
 @dataclass(frozen=True)
@@ -518,10 +539,15 @@ class ReviewPin:
         lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES)}
         return cls(core, close, _others(record, lifted), tuple(record))
 
+    @cached_property
+    def _written(self) -> Record:
+        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
+        return _render(self.fields, self.order, self._lifted())
+
     @property
     def record(self) -> dict[str, Any]:
         """The pin as stored: a new dict in stored field order, the core and the close written back where they were."""
-        return _render(self.fields, self.order, self._lifted())
+        return _copied(self._written, self.core)
 
 
 @dataclass(frozen=True)
@@ -558,11 +584,16 @@ class DonePin:
         lifted = {**core.stored(), **_stored(close, CLOSE_SHAPES), **_stored(confirmation, CONFIRMATION_SHAPES)}
         return cls(core, close, confirmation, _others(record, lifted), tuple(record))
 
+    @cached_property
+    def _written(self) -> Record:
+        """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
+        return _render(self.fields, self.order, self._lifted())
+
     @property
     def record(self) -> dict[str, Any]:
         """The pin as stored: a new dict in stored field order, the core, close and confirmation written back where
         they were."""
-        return _render(self.fields, self.order, self._lifted())
+        return _copied(self._written, self.core)
 
 
 Pin: TypeAlias = OpenPin | ReviewPin | DonePin

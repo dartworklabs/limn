@@ -2,8 +2,12 @@
 selects a file by holds through a symlinked checkout, a page of no size is answered with no boxes, and a range that
 opens and closes one environment is answered without asking its own \\begin and \\end lines."""
 
+import gzip
 import os
 import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -212,7 +216,8 @@ def frac(x, y, w, h, page=A4[0]):
 
 
 def viewing(monkeypatch, rows):
-    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in."""
+    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in, in the
+    order SyncTeX was started for them, which is not fixed."""
     calls = []
 
     def view(pdf, tex, line):
@@ -235,7 +240,7 @@ def test_an_environment_range_does_not_ask_its_own_begin_and_end_lines(monkeypat
     \\begin stood in the source stream. Only the lines between them are asked."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     for_range(FLOAT, 1, 5)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
 
 
 def test_an_environment_range_answers_no_piece_outside_the_environment(monkeypatch):
@@ -251,7 +256,7 @@ def test_a_range_inside_an_environment_asks_its_own_first_and_last_lines(monkeyp
     its first and last line are rows, which are asked like any other, and it draws the float's own mark."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     pieces = for_range(FLOAT, 2, 4)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
     assert pieces == ((2, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -267,7 +272,7 @@ def test_a_range_that_does_not_close_what_it_opens_asks_every_line(monkeypatch):
     ):
         calls = viewing(monkeypatch, BODY_ROWS)
         pieces = for_range(lines, 1, 3)
-        assert calls == [1, 2, 3]
+        assert sorted(calls) == [1, 2, 3]
         assert pieces == ((1, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -305,7 +310,8 @@ def test_an_environment_range_answers_two_pieces(monkeypatch):
 
 def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
     """Dropping a delimiter is right only because it has no box of its own. A \\begin line carrying a header row, or
-    an \\end line carrying a last row, has boxes of its own: it is asked, and only a bare delimiter is dropped."""
+    an \\end line carrying a last row, has boxes of its own: it is asked. Dropped are a bare delimiter and one beside
+    commands that print nothing (\\centering, a label, a space); a command not known to print nothing is asked."""
     rows = {line: [(1, 56.69, 100.0 + 16.0 * line, 481.89, 11.5)] for line in range(1, 6)}
     cases = (
         (["\\begin{tabular}{lcc} Alpha & Beta \\\\", "delta \\\\", "\\end{tabular}"], [1, 2]),
@@ -319,11 +325,18 @@ def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
         (["\\begin{tabular}{p{\\dimexpr\\linewidth-2cm}c}", "delta \\\\", "\\end{tabular}"], [2]),
         (["\\begin{minipage}[t]{0.45\\textwidth} % c", "delta \\\\", "\\end{minipage}"], [2]),
         (["\\begin{tabular}{@{}lcc@{}} Alpha & Beta \\\\", "delta \\\\", "\\end{tabular}"], [1, 2]),
+        (["\\begin{figure}[t]\\centering", "delta \\\\", "\\end{figure}"], [2]),
+        (["\\begin{table}[t] \\small\\setlength{\\tabcolsep}{4pt}", "delta \\\\", "\\end{table}"], [2]),
+        (["\\begin{figure}\\vspace{-2mm}\\captionsetup[figure]{font=small}", "delta", "\\end{figure}"], [2]),
+        (["\\begin{table}[t]", "delta \\\\", "\\label{tab:a} \\vspace{1mm}\\end{table}"], [2]),
+        (["\\begin{figure}[t]\\centering\\includegraphics{a}", "delta", "\\end{figure}"], [1, 2]),
+        (["\\begin{figure}[t]\\centeringbox", "delta", "\\ourlegend\\end{figure}"], [1, 2, 3]),
+        (["\\begin{equation}\\label{eq:a} a = b", "+ c", "\\end{equation}"], [1, 2]),
     )
     for lines, asked in cases:
         calls = viewing(monkeypatch, rows)
         for_range(lines, 1, 3)
-        assert calls == asked, lines
+        assert sorted(calls) == asked, lines
 
 
 # ---------------------------------------------------------------- A range that starts with a list item
@@ -511,12 +524,51 @@ def test_a_point_starts_synctex_once_and_answers_its_line(monkeypatch):
     assert started == [(2, 100.0, 200.0)]
 
 
+def test_many_answers_at_once_share_one_bound_on_synctex_processes(monkeypatch):
+    """Twelve drags answered at the same time run no more than SYNCTEX_PROCESSES of SyncTeX at once in all, a mark's
+    lines among them, and each gets the answer it gets alone. One drag alone still runs SYNCTEX_WORKERS side by side."""
+    lock = threading.Lock()
+    running = most = 0
+    wanted, together = source.SYNCTEX_WORKERS, threading.Event()
+
+    def run(command, **kwargs):
+        """One start of the tool: it goes on until as many run as are wanted together, and a moment more."""
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            if running >= wanted:
+                together.set()
+        together.wait(5)
+        time.sleep(0.002)
+        with lock:
+            running -= 1
+        return SimpleNamespace(stdout="Input:main.tex\nLine:7\n")
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    box = (100.0, 100.0, 400.0, 300.0)
+    alone = source.by_synctex(Path("x.pdf"), 1, *box)
+    assert (alone, most) == (("main.tex", 7, 7), source.SYNCTEX_WORKERS)
+    wanted, together = source.SYNCTEX_PROCESSES, threading.Event()
+
+    def ask(k):
+        """The k-th answer: a drag, or every third one the boxes of a line of a mark."""
+        if k % 3 == 2:
+            return [source.synctex_view(Path("x.pdf"), "main.tex", line) for line in range(1, 9)]
+        return source.by_synctex(Path("x.pdf"), 1, *box)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        answers = list(pool.map(ask, range(12)))
+    assert [a for k, a in enumerate(answers) if k % 3 != 2] == [alone] * 8
+    assert most == source.SYNCTEX_PROCESSES > source.SYNCTEX_WORKERS
+
+
 def test_a_box_of_no_width_starts_synctex_once_per_row(monkeypatch):
     """A box of no width samples its columns at one x: each of its three rows is asked once, and the answer spans the
     rows' lines (one per row, the line number being the row's height) as it does when every sample is asked."""
     started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(y)))
     assert source.by_synctex(Path("x.pdf"), 1, 50.0, 10.0, 50.0, 30.0) == ("main.tex", 13, 26)
-    assert started == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
+    assert sorted(started) == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
 
 
 def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
@@ -524,6 +576,40 @@ def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
     started = synctex_edit_tool(monkeypatch, lambda x, y: 3)
     assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0) == ("main.tex", 3, 3)
     assert sorted(started) == [(1, 2.5, 2.5), (1, 2.5, 7.5), (1, 7.5, 2.5), (1, 7.5, 7.5)]
+
+
+def meet(tool):
+    """tool as one that answers only once a second call of it runs at the same time; a call left alone for five seconds
+    raises threading.BrokenBarrierError."""
+    both = threading.Barrier(2, timeout=5)
+
+    def met(*args):
+        """Wait for the second call, then answer as tool does."""
+        both.wait()
+        return tool(*args)
+
+    return met
+
+
+def test_the_places_of_a_box_are_asked_at_the_same_time(monkeypatch):
+    """SyncTeX reads the whole build's record at every start, a fifth of a second for a book, so a box's places do not
+    wait for each other; the answers keep the order of the places."""
+    monkeypatch.setattr(source, "synctex_edit", meet(lambda pdf, page, x, y: ("main.tex", int(x * 2 + y))))
+    answers = {}
+    assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0, answers=answers) == ("main.tex", 7, 22)
+    assert list(answers) == [(2.5, 2.5), (2.5, 7.5), (7.5, 2.5), (7.5, 7.5)]
+    assert [line for _file, line in answers.values()] == [7, 12, 17, 22]
+
+
+def test_the_lines_of_a_range_are_asked_at_the_same_time(monkeypatch):
+    """The lines of a mark do not wait for each other either, and their boxes are the ones read one after another."""
+    rows = {line: [(1, 56.69, 100.0 + 16.0 * line, 481.89, 11.5)] for line in range(1, 5)}
+    lines = ["Line %d." % line for line in rows]
+    monkeypatch.setattr(source, "synctex_view", lambda pdf, tex, line: rows[line])
+    alone = for_range(lines, 1, 4)
+    monkeypatch.setattr(source, "synctex_view", meet(source.synctex_view))
+    assert len(alone) == 1
+    assert for_range(lines, 1, 4) == alone
 
 
 def test_a_caller_is_given_what_synctex_answered_at_each_place(monkeypatch):
@@ -598,11 +684,11 @@ def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as
 
     def asked(lines, *points):
         """The lines of the box's words when its points this far from the left were named line 3, and where else SyncTeX
-        was asked."""
+        was asked, from the left: the two are asked at once, in either order."""
         started.clear()
         answers = {(x, 15.0): ("main.tex", 3) for x in points}
         named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
-        return named, [x for _, x, y in started if y != 0.0]
+        return named, sorted(x for _, x, y in started if y != 0.0)
 
     assert asked(lines, 305.0, 505.0) == ({1, 3, 7}, [105.0, 705.0])
     assert asked(lines, 105.0) == ({3, 7}, [705.0])
@@ -610,6 +696,30 @@ def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as
     assert asked(lines | {1: "\\begin{tabular}{ll}", 7: "  % a comment"}, 305.0) == ({3}, [105.0, 705.0])
     words.append(source.PageWord(4010.0, 10.0, 4020.0, 20.0, "x"))
     assert asked(lines, 305.0) == ({1, 3}, [105.0, 4015.0])
+
+
+def test_the_word_a_box_begins_on_and_the_one_it_ends_on_are_asked(monkeypatch):
+    """The text of a box may begin or end with one word of another paragraph, which no point is on: named_lines asks
+    SyncTeX at the first word of the highest row and at the last of the lowest, unless a point that told is on them. A
+    line that sets nothing tells nothing there."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(x)) + int(float(y)))
+    rows = [(top, left) for top in (10.0, 30.0, 50.0) for left in (100.0, 200.0, 300.0, 400.0)]
+    words = [source.PageWord(left, top, left + 20.0, top + 10.0, "x") for top, left in rows]
+    row = {(x, y): ("main.tex", 7) for x in (215.0, 315.0) for y in (15.0, 35.0, 55.0)}
+    row |= dict.fromkeys([(105.0, 35.0), (415.0, 35.0)], ("main.tex", 7))
+
+    def asked(lines, points=()):
+        """The lines of the box's words when its points told line 7, and where else SyncTeX was asked."""
+        started.clear()
+        answers = row | dict.fromkeys(points, ("main.tex", 7))
+        named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
+        return named, sorted((x, y) for _, x, y in started if (x, y) != (0.0, 0.0))
+
+    lines = {125: "The start.", 465: "The end."}
+    assert asked(lines) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines, [(105.0, 15.0), (415.0, 55.0)]) == ({7}, [])
+    assert asked(lines, [(105.0, 55.0), (415.0, 15.0)]) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines | {125: ""}) == ({7, 465}, [(110.0, 15.0), (410.0, 55.0)])
 
 
 def test_a_picture_tells_where_the_box_goes_on_into_it(monkeypatch):
@@ -720,9 +830,9 @@ def test_a_page_of_one_pdf_is_read_once_for_every_point(monkeypatch, tmp_path):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((10, 20, 40, 30, "A&amp;B"))])
     cache = source.PageWordsCache()
-    first = cache.read(pdf, 3)
+    first = cache.read(pdf, 3, None)
     assert first == (source.PageWord(10.0, 20.0, 40.0, 30.0, "A&B"),)
-    assert cache.read(pdf, 3) == first
+    assert cache.read(pdf, 3, None) == first
     assert started == [3]
 
 
@@ -731,9 +841,9 @@ def test_each_page_is_read_for_itself(monkeypatch, tmp_path):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "two")), bbox_report((1, 1, 2, 2, "three"))])
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
-    assert [w.text for w in cache.read(pdf, 3)] == ["three"]
-    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
+    assert [w.text for w in cache.read(pdf, 2, None)] == ["two"]
+    assert [w.text for w in cache.read(pdf, 3, None)] == ["three"]
+    assert [w.text for w in cache.read(pdf, 2, None)] == ["two"]
     assert started == [2, 3]
 
 
@@ -766,9 +876,9 @@ def test_a_replaced_pdf_is_read_again(monkeypatch, tmp_path, replace):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "old")), bbox_report((1, 1, 2, 2, "new"))])
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 1)] == ["old"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["old"]
     replace(pdf)
-    assert [w.text for w in cache.read(pdf, 1)] == ["new"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["new"]
     assert started == [1, 1]
 
 
@@ -780,8 +890,8 @@ def test_a_read_that_does_not_finish_answers_no_words_and_is_not_kept(monkeypatc
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [failure, bbox_report((1, 1, 2, 2, "word"))])
     cache = source.PageWordsCache()
-    assert cache.read(pdf, 1) == ()
-    assert [w.text for w in cache.read(pdf, 1)] == ["word"]
+    assert cache.read(pdf, 1, None) == ()
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["word"]
     assert started == [1, 1]
 
 
@@ -793,8 +903,8 @@ def test_a_read_that_exits_with_a_failure_answers_what_it_printed_and_is_not_kep
         monkeypatch, [(1, bbox_report((1, 1, 2, 2, "partial"))), bbox_report((1, 1, 2, 2, "whole"))]
     )
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 1)] == ["partial"]
-    assert [w.text for w in cache.read(pdf, 1)] == ["whole"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["partial"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["whole"]
     assert started == [1, 1]
 
 
@@ -803,7 +913,7 @@ def test_a_pdf_that_cannot_be_identified_is_read_every_time(monkeypatch, tmp_pat
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "w"))] * 2)
     cache = source.PageWordsCache()
     for _ in range(2):
-        assert [w.text for w in cache.read(tmp_path / "gone.pdf", 1)] == ["w"]
+        assert [w.text for w in cache.read(tmp_path / "gone.pdf", 1, None)] == ["w"]
     assert started == [1, 1]
 
 
@@ -813,7 +923,57 @@ def test_the_cache_keeps_the_last_sixteen_pages(monkeypatch, tmp_path):
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "p%d" % n)) for n in range(1, 19)])
     cache = source.PageWordsCache()
     for page in range(1, 18):
-        cache.read(pdf, page)
-    cache.read(pdf, 17)
-    cache.read(pdf, 1)
+        cache.read(pdf, page, None)
+    cache.read(pdf, 17, None)
+    cache.read(pdf, 1, None)
     assert started == [*range(1, 18), 1]
+
+
+# ---------------------------------------------------------------- Pages that left before the range was read
+
+FOUR_LINES = ["Text before.", "First of the range.", "Second of the range.", "Text after."]
+PAGE_NUMBER = (1, 300.0, 690.0, 20.0, 10.0)
+
+
+def left_at(folder, line, body=""):
+    """A PDF path in `folder` whose SyncTeX file says page 1 left as TeX read `line` of main.tex; `body` stands in the
+    page's body beside a printed line of line 1. Nothing but the SyncTeX file is written."""
+    records = (
+        "SyncTeX Version:1\nInput:1:/copy/./main.tex\nContent:\n{1\n[1,%d:0,0:9,9,0\n[1,%d:1,1:8,7,0\n"
+        "(1,1:1,2:8,1,0\n)\n%s]\n(1,%d:1,8:8,1,0\n)\n]\n}1\n" % (line, line, body, line)
+    )
+    (folder / "main.synctex.gz").write_bytes(gzip.compress(records.encode()))
+    return folder / "main.pdf"
+
+
+def pages_of(pdf, lo, hi, tex="/copy/main.tex", names=()):
+    """The pages the mark of lines lo..hi of FOUR_LINES has pieces on."""
+    pieces = source.boxes_for_range(pdf, tex, None, FOUR_LINES, lo, hi, A4, BOX_LIMIT, names=names)
+    return [page for page, _ in pieces]
+
+
+def test_a_page_that_left_before_a_line_was_read_is_no_place_of_that_line(monkeypatch, tmp_path):
+    """The first line of a paragraph is the line TeX reads as the page before leaves, and SyncTeX answers it with that
+    page's foot: the mark keeps to the page the paragraph prints on, also when the build knows the file by another
+    spelling. Without a SyncTeX file there is nothing to tell by, and the answer stands as the tool gives it."""
+    viewing(monkeypatch, {2: [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)], 3: [(2, 56.69, 116.0, 481.89, 11.5)]})
+    assert pages_of(left_at(tmp_path, 2), 2, 3) == [2]
+    assert pages_of(tmp_path / "main.pdf", 2, 3, tex="/elsewhere/main.tex", names=("/copy//main.tex",)) == [2]
+    assert pages_of(tmp_path / "other.pdf", 2, 3) == [1, 2]
+
+
+def test_a_line_keeps_the_pages_that_may_hold_its_text(monkeypatch, tmp_path):
+    """A page that left later in the file, one that left in another file, and one that holds a box made at the very line
+    it left at: the line may print there, so nothing is taken from its answer."""
+    viewing(monkeypatch, {2: [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)], 3: [(2, 56.69, 116.0, 481.89, 11.5)]})
+    assert pages_of(left_at(tmp_path, 4), 2, 3) == [1, 2]
+    assert pages_of(left_at(tmp_path, 1), 2, 3, tex="/copy/part.tex") == [1, 2]
+    assert pages_of(left_at(tmp_path, 2, body="(1,2:1,3:8,1,0\n)\n"), 2, 3) == [1, 2]
+
+
+def test_a_line_answered_with_the_next_lines_boxes_stands_where_that_line_does(monkeypatch, tmp_path):
+    """A line with no box, an \\appendix over its first \\section, is answered with the next line's: when the page left
+    at that next line, its foot is not the first line's either."""
+    rows = [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)]
+    viewing(monkeypatch, {2: rows, 3: rows})
+    assert pages_of(left_at(tmp_path, 3), 2, 3) == [2]

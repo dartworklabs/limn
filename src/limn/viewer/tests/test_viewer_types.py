@@ -31,11 +31,12 @@ from limn.pins.pairing.place_answer import lag_row_wire, place_answer, place_wir
 from limn.platform import files
 from limn.platform.git import run_git
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
-from limn.revisions import core as revisions_core, execution as revision_execution
+from limn.revisions import core as revisions_core, execution as revision_execution, paragraph_service
 from limn.runtime.documents import Doc, PairDecl
 from limn.sync import rules as sync_rules
 
 import helpers_figure
+import helpers_office
 import helpers_pairs
 from helpers import MINI_PDF, TEX, VIEWER, blank_png, ps, set_config
 from helpers_access import ALICE, BOB, AccessBase, join_revision_workers
@@ -431,12 +432,12 @@ LATEX = [
 def recorded_rungs() -> list[dict]:
     """The ladder rungs the server builds: LaTeX ladders from limn.pins.location.mapping (a paragraph, a float
     environment, a merged raw rung, and a traced pick's rungs with their score, weighed and not), a figure script's raw
-    ladder (range.raw_ladder), and the rungs of the recorded figure flow - the element rungs of its picks and the
+    rung (range.raw_rung), and the rungs of the recorded figure flow - the element rungs of its picks and the
     rungs of the snippet ladders it ends with, where the LaTeX document's carry the boxes their lines print in."""
     ladders = [
         mapping.compute_levels(LATEX, 6, 6, ["figure"]),
         mapping.compute_levels(LATEX, 2, 2, ["figure"]),
-        ranges.raw_ladder(LATEX, 1, 3),
+        {"levels": [ranges.raw_rung(LATEX, 1, 3)]},
     ]
     rungs = [r for lad in ladders for r in lad["levels"]]
     for weights, synctex in (([("Para", 1.0)], (2, 2)), ([], (6, 6))):
@@ -506,7 +507,7 @@ def fake_compile(spec, jobdir, timeout):
 
 
 SECTION_AUX = "\\@writefile{toc}{\\contentsline {section}{\\numberline {1}Intro}{1}{section.1}}\n"
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n"
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 # Declared fields of the endpoint answers that DeclaredEndpointAnswers' flows never answer, each with where the server
 # adds it.
 ENDPOINT_UNSEEN = {
@@ -525,12 +526,12 @@ class DeclaredEndpointAnswers(AccessBase):
     gives it: the pin writes and their 409s, the source and snippet reads, the build hold, rebuild and outline labels,
     the version, and the history, diff, sides and comparison builds of a small Git repository.
 
-    Two documents over one manuscript folder that is a Git repository: ms (main.tex, with a published build, its page
-    images and its .aux) and nt (plan.md, which the browser draws). Two commits: the second edits a pin's line and
+    Three documents over one manuscript folder that is a Git repository: ms (main.tex, with a published build, its page
+    images and its .aux), nt (plan.md, which the browser draws) and wd (report.docx, compared by its paragraphs). Two commits: the second edits a pin's line and
     another line of main.tex and plan.md, and the pin is closed with that commit, so its scope is a part of it."""
 
     def setUp(self):
-        """The two documents, the build of ms, and the repository with its two commits."""
+        """The documents, the build of ms, and the repository with its two commits."""
         super().setUp()
         if not shutil.which("git"):
             self.skipTest("git not available")
@@ -539,7 +540,10 @@ class DeclaredEndpointAnswers(AccessBase):
         self.md = self.src / "plan.md"
         self.md.write_text(PLAN, encoding="utf-8")
         ms = Doc("ms", "본문", "tex", self.src, self.main, paths=ps.APP.C.paths)
-        ps.APP.set_docs([ms, Doc("nt", "계획", "markdown", self.src, self.md, paths=ps.APP.C.paths)])
+        self.word = self.src / "report.docx"
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha."))
+        nt = Doc("nt", "계획", "markdown", self.src, self.md, paths=ps.APP.C.paths)
+        ps.APP.set_docs([ms, nt, Doc("wd", "보고서", "word", self.src, self.word, paths=ps.APP.C.paths)])
         self.addCleanup(ps.APP.set_docs, None)
         pages = ms.dir / "pages-20260101000000"
         pages.mkdir(parents=True, exist_ok=True)
@@ -692,6 +696,21 @@ class DeclaredEndpointAnswers(AccessBase):
         (self.src / "plot-64.png").write_bytes(PAGE_PNG)
         self.commit("Add the figure past the limit")
         self.answer("RevisionsAnswer", "GET", "/api/revisions?doc=nt&images=1")
+        self.paragraph_flows()
+
+    def paragraph_flows(self):
+        """The Word document's diffs that have no words: a commit that changed only what its paragraphs do not hold, and
+        versions of it that cannot be read, on both sides of a commit, one of them for its size."""
+        diff = "/api/revision-diff?doc=wd&commit="
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha.", extra={"word/theme.xml": "<t/>"}))
+        self.answer("RevisionDiff", "GET", diff + self.commit("Change the theme"))
+        self.word.write_bytes(b"not a document")
+        self.commit("Damage the report")
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha, reworded."))
+        healed = self.commit("Write the report again")
+        self.answer("RevisionDiff", "GET", diff + healed)
+        with mock.patch.object(paragraph_service, "FILE_LIMIT", 20):
+            self.answer("RevisionDiff", "GET", diff + healed)
 
     def access_flows(self):
         """The owner's access screen: the read of an unmanaged and of a managed instance (with and without a tailnet
@@ -821,7 +840,7 @@ class DeclaredEndpointAnswers(AccessBase):
         for name, body in self.seen:
             collect(body, name)
         names = {name for name, _ in self.seen} | {"OutlineLabelRow", "RevisionPinScope", "RevisionCommitScope"}
-        names |= {"RangeFile", "RevisionSide", "RevisionImage"}
+        names |= {"RangeFile", "RevisionSide", "RevisionImage", "UnreadSides", "UnreadSide"}
         missing = sorted("%s.%s" % (n, f) for n in names for f in self.shapes[n] if f not in seen.get(n, set()))
         self.assertEqual([m for m in missing if m not in ENDPOINT_UNSEEN], [])
         self.assertEqual(sorted(set(ENDPOINT_UNSEEN) - set(missing)), [])

@@ -11,11 +11,13 @@ deliberate change re-records it: LIMN_RECORD_SNAPSHOT=1 uv run pytest -q src/lim
 Run: uv run pytest -q src/limn/revisions/tests/test_ranges.py
 """
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -229,6 +231,26 @@ class RangeHistory(RangeRepo):
             rows[self.sha["rename"]]["parents"], [self.sha["notes"]]
         )  # the true parent, not the listed one
 
+    def test_a_commit_message_that_is_not_utf8_does_not_hide_the_history(self):
+        """A commit object whose message holds bytes of another encoding without naming it (an importer wrote it) is a
+        row like the others: its undecodable bytes read as U+FFFD, and the commits around it are listed."""
+        message = "tree %s\nparent %s\nauthor A <a@example.com> 1790000000 +0900\ncommitter A <a@example.com> 1790000000 +0900\n\n"
+        self.edit("Filler one", "Filler 1")
+        self.git("add", "ms")
+        raw = (message % (self.git("write-tree").strip(), self.head())).encode() + "본문 fix".encode("euc-kr") + b"\n"
+        stored = subprocess.run(
+            ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+            cwd=self.repo,
+            input=raw,
+            check=True,
+            capture_output=True,
+        )
+        self.git("reset", "--quiet", "--hard", stored.stdout.decode("ascii").strip())
+        code, body = self.call("GET", "/api/revisions")
+        self.assertEqual(code, 200, body)
+        self.assertEqual([r["id"] for r in body["revisions"]][:2], [self.head(), self.sha["after"]])
+        self.assertRegex(body["revisions"][0]["subject"], "^\ufffd+ fix$")
+
     def test_without_paging_the_answer_keeps_its_two_keys_and_twelve_rows(self):
         """No before or limit: {available, revisions} with the 12 most recent rows, as before paging existed."""
         for n in range(8):
@@ -304,6 +326,18 @@ class RangeSourceDiff(RangeRepo):
                 {"path": "ms/sec/methods.tex", "old_path": "ms/sec/method.tex", "add": 1, "del": 1},
             ],
         )
+
+    def test_a_file_with_a_hangul_name_is_named_in_the_diff(self):
+        """The patch of a commit and of a range names a file outside ASCII as it is named, so the viewer can head the
+        file's lines with it and find a pin's file among them."""
+        (self.src / "본문.tex").write_text("Body one.\n", encoding="utf-8")
+        before = self.commit("hangul", "add the body", "Alice Kim")
+        (self.src / "본문.tex").write_text("Body two.\n", encoding="utf-8")
+        after = self.commit("hangul edit", "edit the body", "Alice Kim")
+        for query in ("commit=" + after, "commit=%s&base=%s" % (after, before)):
+            code, body = self.call("GET", "/api/revision-diff?" + query)
+            self.assertEqual(code, 200, body)
+            self.assertIn("diff --git a/ms/본문.tex b/ms/본문.tex\n", body["diff"], query)
 
     def test_base_may_be_the_first_parent_of_a_listed_commit(self):
         """'From this commit' sends the commit's first parent as base, even when that parent is not itself in the
@@ -704,3 +738,268 @@ class BaseTooOld(RangeRepo):
             for other in ("0" * 40, self.sha["notes"]):
                 code, body = self.call("GET", query + other)
                 self.assertEqual((code, body["reason"]), (404, "commit_not_recent"), other)
+
+
+class RangeOldSide(RangeRepo):
+    """The old side of a range between two lines is a commit nobody named, their merge base: it is read only when what
+    it holds is of the document's own history."""
+
+    def lines_from_a_fork(self, between: Callable[[], None], *kept: str) -> None:
+        """Two topic branches (one, two) start at HEAD. Main then gets the commits between makes, the last being fork.
+        Each topic edits main.tex, merges fork and takes only the files kept from it (the others stay the topic's), and
+        edits main.tex again (left, right). Main merges both. The merge base of left and right is fork."""
+        start = self.head()
+        between()
+        self.sha["fork"] = self.head()
+        for name, line, end in (("one", "Filler two.", "left"), ("two", "Filler five.", "right")):
+            self.git("checkout", "--quiet", "-B", name, start)
+            self.edit(line, line + " Topic.")
+            self.commit(name, "topic " + name, "Bob Park")
+            self.tick()
+            self.git("merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", self.sha["fork"])
+            if kept:
+                self.git("checkout", self.sha["fork"], "--", *kept)
+            self.git("commit", "--quiet", "-m", "merge main into " + name)
+            self.edit(line + " Topic.", line + " Topic, again.")
+            self.commit(end, "after the merge in " + name, "Bob Park")
+        self.git("checkout", "--quiet", "main")
+        self.git("reset", "--quiet", "--hard", self.sha["left"])
+        self.tick()
+        self.git("merge", "--quiet", "--no-ff", "-m", "merge two", "two")
+        self.assertEqual(self.git("merge-base", self.sha["left"], self.sha["right"]).strip(), self.sha["fork"])
+
+    def edit_text(self, line: str = "Filler eight, reworded.") -> None:
+        """Main replaces a line of main.tex."""
+        self.edit(line, "SECRET-ON-MAIN")
+        self.commit("dropped", "edit the text", "Alice Kim")
+
+    def edit_table(self, cell: str = "SECRET-ON-MAIN") -> None:
+        """Main edits ms/table.txt, a file of no suffix the history lists, which the manuscript may read."""
+        (self.src / "table.txt").write_text(cell + "\n", encoding="utf-8")
+        self.commit("table", "edit the table", "Alice Kim")
+
+    def edit_outside(self) -> None:
+        """Main edits a file outside the manuscript folder."""
+        (self.repo / "other" / "notes.txt").write_text("more notes\n", encoding="utf-8")
+        self.commit("outside", "more notes", "Alice Kim", paths=("other",))
+
+    def changes_unreadable(self):
+        """While this is entered, git answers no question about what each commit of a history changed."""
+        real = revisions._read_git
+        return mock.patch.object(
+            revisions, "_read_git", lambda args, *rest: None if "--raw" in args else real(args, *rest)
+        )
+
+    def listed(self) -> list[str]:
+        """The ids of the history's rows."""
+        return [row["id"] for row in self.call("GET", "/api/revisions?limit=50")[1]["revisions"]]
+
+    def range(self, base: str = "left", commit: str = "right") -> str:
+        """The query of the range between two named commits."""
+        return "commit=%s&base=%s" % (self.sha[commit], self.sha[base])
+
+    def pdf_is(self, status: int) -> None:
+        """Every route of the comparison PDF answers the range left..right with status: 200 (202 when it starts), or
+        404 commit_not_recent."""
+        commit, base = self.sha["right"], self.sha["left"]
+        with mock.patch.object(revision_execution, "revision_compile", side_effect=fake_compile):
+            code, body = self.call("POST", "/api/revision-build", {"commit": commit, "base": base})
+            join_revision_workers(self)
+        self.assertIn(code, (200, 202) if status == 200 else (404,), body)
+        for path in ("/api/revision-build?", "/api/revision-pdf?"):
+            code, body = self.call("GET", path + self.range())
+            self.assertEqual(code, status, body)
+            if status == 404:
+                self.assertEqual(body["reason"], "commit_not_recent")
+
+    def test_a_range_never_starts_at_a_text_both_its_lines_dropped(self):
+        """Both ends are listed, their merge base is not and neither is the edit it holds: every route refuses the range,
+        in both directions, and prints nothing of it."""
+        self.lines_from_a_fork(self.edit_text)
+        listed = self.listed()
+        self.assertTrue({self.sha["left"], self.sha["right"]}.issubset(listed))
+        self.assertNotIn(self.sha["dropped"], listed)
+        for query in (self.range(), self.range("right", "left")):
+            code, body = self.call("GET", "/api/revision-diff?" + query)
+            self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"), body)
+            self.assertNotIn("SECRET", json.dumps(body))
+        self.pdf_is(404)
+
+    def test_a_range_starts_at_an_unlisted_merge_base_whose_text_is_listed(self):
+        """The merge base changed nothing of the manuscript and no listed commit is based on it: its text is that of a
+        listed commit, so the range is compared from it as before, the PDF too."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        self.assertNotIn(self.sha["fork"], self.listed())
+        code, body = self.call("GET", "/api/revision-diff?" + self.range())
+        self.assertEqual((code, body.get("merge_base")), (200, self.sha["fork"]), body)
+        self.pdf_is(200)
+
+    def test_a_comparison_pdf_prints_no_file_both_its_lines_dropped(self):
+        """Both lines dropped main's table, a file the history does not list, and kept main.tex: the source diff
+        answers, the PDF - built from the whole folder of the merge base - does not."""
+        self.edit_table("cell A")
+        self.lines_from_a_fork(self.edit_table)
+        code, body = self.call("GET", "/api/revision-diff?" + self.range())
+        self.assertEqual((code, body.get("merge_base")), (200, self.sha["fork"]), body)
+        self.assertNotIn("SECRET", json.dumps(body))
+        self.pdf_is(404)
+
+    def test_a_comparison_pdf_starts_at_a_table_both_its_lines_changed_since(self):
+        """Nothing was dropped: main's table is the one both topics edited before they came to main.tex. No listed commit
+        has that version of it in its folder, but the folder's own history does. A history git could not read is no
+        missing commit."""
+        rows = ["row %d\n" % n for n in range(9)]
+        table = self.src / "table.txt"
+        for first in ("draft\n", rows[0]):
+            table.write_text("".join([first, *rows[1:]]), encoding="utf-8")
+            self.commit("fork", "main's table", "Alice Kim")
+        for name, line, end, row in (("one", "Filler two.", "left", 1), ("two", "Filler five.", "right", 7)):
+            self.git("checkout", "--quiet", "-B", name, self.sha["fork"])
+            table.write_text("".join([*rows[:row], name + "\n", *rows[row + 1 :]]), encoding="utf-8")
+            self.commit("table", "the table of " + name, "Bob Park")
+            self.edit(line, line + " Topic.")
+            self.commit(end, "topic " + name, "Bob Park")
+        self.git("checkout", "--quiet", "main")
+        for name in ("one", "two"):
+            self.git("merge", "--quiet", "--no-ff", "-m", "merge " + name, name)
+        self.assertEqual(self.git("merge-base", self.sha["left"], self.sha["right"]).strip(), self.sha["fork"])
+        self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 200)
+        with self.changes_unreadable():
+            code, body = self.call("GET", "/api/revision-build?" + self.range())
+            self.assertEqual(body.get("reason"), "diff_unreadable", (code, body))
+        self.pdf_is(200)
+
+    def test_a_range_is_judged_alike_whatever_the_settings_of_git_log(self):
+        """The fork took a file back as the first commit had it, and git is set to print logs in an encoding that is no
+        superset of ASCII and to leave out what a first commit made: the text is still found in the history."""
+
+        def take_back() -> None:
+            """Main has the section of the first commit again, not the renamed one."""
+            first = self.git("rev-list", "--max-parents=0", "HEAD").strip()
+            self.git("rm", "--quiet", "ms/sec/methods.tex")
+            self.git("checkout", first, "--", "ms/sec/method.tex")
+            self.commit("dropped", "the first section again", "Alice Kim")
+
+        self.lines_from_a_fork(take_back)
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        self.git("config", "log.showRoot", "false")
+        self.assertNotIn(self.sha["dropped"], self.listed())
+        self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 200)
+        self.pdf_is(200)
+
+    def test_a_range_asked_about_again_reads_no_history(self):
+        """The state of a comparison is asked about every second: at one HEAD only the first answer reads the history,
+        the PDF's folder check included."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        for path in ("/api/revision-diff?", "/api/revision-build?"):
+            self.assertEqual(self.call("GET", path + self.range())[0], 200)
+        with (
+            mock.patch.object(revisions, "read_old_side_text", side_effect=AssertionError("read again")),
+            mock.patch.object(revisions, "_read_folder_in_history", side_effect=AssertionError("read again")),
+        ):
+            for path in ("/api/revision-diff?", "/api/revision-build?"):
+                self.assertEqual(self.call("GET", path + self.range())[0], 200)
+
+    def test_a_merge_base_older_than_the_window_is_still_compared(self):
+        """Two long lines: their fork is listed, but not among the commits of the window. It is of the document's
+        history all the same, and so is a fork whose text an older listed commit gave. What the listed one's folder held
+        besides (a table both lines rewrote since) does not matter: it is a commit of the list, as those of the window. The
+        list alone says so, whatever encoding git prints logs in: a history too large to read change by change is no
+        reason to refuse it."""
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        for paths, aside in ((("ms",), "ms/table.txt"), (("other",), "other/aside.txt")):
+            with self.subTest(paths=paths):
+                if paths == ("ms",):
+                    self.edit("Filler one, longer.", "Filler one, the fork.")
+                    (self.src / "table.txt").write_text("the fork's\n", encoding="utf-8")
+                else:
+                    (self.repo / "other" / "notes.txt").write_text("fork\n", encoding="utf-8")
+                fork = self.commit("fork", "the fork", "Alice Kim", paths=paths)
+                ends = []
+                for name, line in (("one", "Filler two."), ("two", "Filler five.")):
+                    self.git("checkout", "--quiet", "-B", name, fork)
+                    for n in range(3):
+                        (self.repo / aside).write_text(str(n), encoding="utf-8")
+                        self.commit("aside", "aside of " + name, "Bob Park", paths=(aside,))
+                        self.main.write_text(self.main.read_text("utf-8").replace(line, line + "."), encoding="utf-8")
+                        self.commit(name + str(n), name + str(n), "Bob Park")
+                    ends.append(self.head())
+                self.git("checkout", "--quiet", "main")
+                self.git("reset", "--quiet", "--hard", ends[0])
+                self.git("merge", "--quiet", "--no-ff", "-m", "merge two", "two")
+                query = "commit=%s&base=%s" % (ends[1], ends[0])
+                listed = self.changes_unreadable() if paths == ("ms",) else contextlib.nullcontext()
+                with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 7), listed:
+                    code, body = self.call("GET", "/api/revision-diff?" + query)
+                    self.assertEqual((code, body.get("merge_base")), (200, fork), body)
+                    self.assertEqual(self.call("GET", "/api/revision-build?" + query)[0], 200)
+
+    def test_a_history_git_could_not_read_gives_no_range_until_it_can(self):
+        """A reading cut at its bound says nothing about the merge base: the range is not given, and the failure is not
+        kept for the next request."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
+            for route in ("revision-diff", "revision-build"):
+                with self.subTest(bound=bound, route=route):
+                    self.git("commit", "--quiet", "--allow-empty", "-m", "a new HEAD keeps no answer")
+                    with mock.patch.object(revisions, bound, 1):
+                        code, body = self.call("GET", "/api/%s?%s" % (route, self.range()))
+                        self.assertEqual(body.get("reason"), "diff_unreadable", (code, body))
+                    self.assertEqual(self.call("GET", "/api/%s?%s" % (route, self.range()))[0], 200)
+
+    def test_a_folder_git_could_not_read_gives_no_pdf_until_it_can(self):
+        """The merge base's text is known to be the history's when the listing of its folder fails: the PDF is not given
+        as missing from the history, and is given once git answers."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 200)
+        for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
+            with self.subTest(bound), mock.patch.object(revisions, bound, 1):
+                code, body = self.call("GET", "/api/revision-build?" + self.range())
+                self.assertEqual(body.get("reason"), "diff_unreadable", (code, body))
+        self.pdf_is(200)
+
+    def test_a_range_starts_at_a_text_a_listed_commit_holds_too(self):
+        """Main squashed a commit both branches stand on, or took an edit back: the history leaves main's commit out, but
+        its text is that of a commit it lists, and the branches are compared, the PDF too."""
+
+        def edit_and_take_back() -> None:
+            """Main edits main.tex and takes the edit back."""
+            self.edit("Filler eight, reworded.", "Filler eight, for a day.")
+            self.commit("edit", "edit the text", "Alice Kim")
+            self.edit("Filler eight, for a day.", "Filler eight, reworded.")
+            self.commit("dropped", "take the edit back", "Alice Kim")
+
+        self.lines_from_a_fork(edit_and_take_back)
+        self.assertNotIn(self.sha["dropped"], self.listed())
+        code, body = self.call("GET", "/api/revision-diff?" + self.range())
+        self.assertEqual((code, body.get("merge_base")), (200, self.sha["dropped"]), body)
+        self.pdf_is(200)
+
+    def test_a_range_is_judged_at_the_head_its_window_was_read_at(self):
+        """HEAD is on a branch that has the dropped text while the history is read, and back: the range is refused then
+        and for as long as HEAD stays."""
+        self.lines_from_a_fork(self.edit_text)
+        self.listed()
+        head, real = self.head(), revisions._read_git
+
+        def moving(*args):
+            """git, with HEAD on the fork."""
+            self.git("update-ref", "HEAD", self.sha["fork"])
+            try:
+                return real(*args)
+            finally:
+                self.git("update-ref", "HEAD", head)
+
+        with mock.patch.object(revisions, "_read_git", moving):
+            self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 404)
+        self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 404)
+
+    def test_two_ranges_of_one_history_are_judged_apart(self):
+        """The answer about one merge base is not the answer about another: a range whose text the history has is asked
+        first, then the one whose text both lines dropped."""
+        self.lines_from_a_fork(self.edit_outside, "other")
+        allowed = self.range()
+        self.lines_from_a_fork(lambda: self.edit_text("Filler seven."))
+        self.assertEqual(self.call("GET", "/api/revision-diff?" + allowed)[0], 200)
+        code, body = self.call("GET", "/api/revision-diff?" + self.range())
+        self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"), body)

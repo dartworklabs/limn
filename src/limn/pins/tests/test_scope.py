@@ -39,6 +39,7 @@ PURE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "typing",
+    "limn.platform.text",  # how lines are counted: text in, lines out
     "limn.revisions.needs",  # the slice's own Protocols for the injected pin facts; itself checked below
 }
 NEEDS_IMPORTS = {"collections.abc", "pathlib", "typing"}  # declarations only: no feature, no effect
@@ -243,16 +244,18 @@ class Attribution(unittest.TestCase):
         # recorded on the new side instead (line 13), the same anchor lands on the new side
         self.assertEqual(self.blocks_for(dict(pin, lo=13, hi=15)), ("inferred", [(8, 1, 13, 1)]))
 
-    def test_pin_lines_are_mapped_from_splitlines_to_git_numbering(self):
-        """Review finding: pins count lines with str.splitlines(), git with \n; a form feed must not shift attribution."""
-        # a form feed splits a line for str.splitlines() (how pins are numbered) but not for git: line 3 of the pin is
-        # git's line 2, and the change on git line 4 is the pin's line 5
-        old = "a\nb\x0cc\nd\ne\n"
-        new = "a\nb\x0cc\nd\nE\n"
+    def test_pin_lines_are_mapped_to_git_numbering(self):
+        """Review finding: a lone CR ends a pin's line and not git's; it must not shift attribution. A form feed ends
+        neither."""
+        # line 3 of the pin is git's line 2, and the change on git line 4 is the pin's line 5
+        old = "a\nb\rc\nd\ne\n"
+        new = "a\nb\rc\nd\nE\n"
         self.files = [fc(old, new, b"@@ -4 +4 @@\n-e\n+E\n")]
         self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 5, "hi": 5}), ("inferred", [(3, 1, 3, 1)]))
         self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 4, "hi": 4}), ("none", []))
-        self.assertEqual(self.blocks_for(anchored(5, 5, text=old.replace("\x0c", "\n"))), ("inferred", [(3, 1, 3, 1)]))
+        self.assertEqual(self.blocks_for(anchored(5, 5, text=old.replace("\r", "\n"))), ("inferred", [(3, 1, 3, 1)]))
+        self.files = [fc(old.replace("\r", "\x0c"), new.replace("\r", "\x0c"), b"@@ -4 +4 @@\n-e\n+E\n")]
+        self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 4, "hi": 4}), ("inferred", [(3, 1, 3, 1)]))
 
     def test_raw_range_is_used_when_there_is_no_anchor(self):
         """Without an anchor the recorded range is read on the new side, or the old side for a stale pin."""

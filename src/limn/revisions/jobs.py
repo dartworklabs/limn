@@ -163,7 +163,7 @@ def revision_cached(spec: RevisionSpec, root: Path) -> CachedComparison:
         if state == "error":
             return FailedComparison(_without_meta(data))
         return IdleComparison()
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return IdleComparison()
 
 
@@ -182,13 +182,20 @@ def cache_class(path: Path) -> CacheClass:
     return "ranged" if (path / RANGED_MARK).is_file() else "whole"
 
 
+def spec_class(spec: RevisionSpec) -> CacheClass:
+    """Which count the comparison of spec belongs to: what cache_class answers of its folder once it is built."""
+    if spec.scope:
+        return "scoped"
+    return "ranged" if spec.ranged else "whole"
+
+
 def revision_prune(
     root: Path, keep_key: str, running: Mapping[str, RunningComparison], keep_class: CacheClass = "whole"
 ) -> None:
     """Removes expired comparisons and, newest first, those beyond the limits - REVISION_CACHE_KEEP whole-commit,
     REVISION_SCOPED_KEEP pin-scoped (SCOPED_MARK) and REVISION_RANGED_KEEP ranged ones (RANGED_MARK), each counted
     apart so pins and ranges never push out whole-commit PDFs. The entry about to be built (keep_key, counted as one
-    slot of keep_class: a range's for a ranged spec, else whole-commit as before) and running jobs are kept."""
+    slot of keep_class: spec_class) and running jobs are kept."""
     entries = [p for p in root.iterdir() if re.fullmatch(r"[0-9a-f]{64}", p.name) and p.is_dir() and not p.is_symlink()]
     entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     kept: dict[CacheClass, int] = {"whole": 0, "scoped": 0, "ranged": 0}
@@ -272,7 +279,7 @@ def _start_job(
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return DocumentBusy()
-        revision_prune(root, spec.key, jobs.active, "ranged" if spec.ranged else "whole")
+        revision_prune(root, spec.key, jobs.active, spec_class(spec))
         if jobdir.is_symlink():
             return UnsafeCache()
         if jobdir.exists():

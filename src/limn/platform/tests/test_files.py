@@ -1,7 +1,10 @@
 """Keep atomic state-file replacement clean and private on success and failure, and let the bundled-library name
 guard (vendor_file) answer only a file of its folder with an admitted suffix."""
 
+import errno
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -99,6 +102,48 @@ NAME_PARTS = st.sampled_from(
 )
 
 
+class ReplaceFiles(unittest.TestCase):
+    """replace_files changes a set of files together or, when one replacement fails, none of them."""
+
+    def setUp(self):
+        """A state folder with two files to replace and the name of one that is not there yet."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        self.first, self.second, self.new = (self.state / name for name in ("a.jsonl", "b.md", "a.bak"))
+        self.first.write_text("old a", encoding="utf-8")
+        self.second.write_text("old b", encoding="utf-8")
+
+    def left(self):
+        """Every entry of the state folder with its text, mode and time of change."""
+        found = {path.name: (path.read_text(encoding="utf-8"), path.stat()) for path in self.state.iterdir()}
+        return {name: (text, info.st_mode, info.st_mtime_ns) for name, (text, info) in found.items()}
+
+    def test_the_set_is_replaced_or_restored_with_and_without_hard_links(self):
+        """On a file system without hard links (exFAT, many network and FUSE mounts) the files are replaced as on any
+        other; on both a failure at the last file puts the earlier ones back, and no working folder stays behind."""
+        texts = {self.new: b"kept", self.first: "new a", self.second: "new b"}
+        no_links = OSError(errno.EPERM, os.strerror(errno.EPERM))
+        real = os.replace
+
+        def failing(source, target):
+            """Replaces a file, except the last of the set."""
+            if Path(target) == self.second:
+                raise OSError("disk full")
+            real(source, target)
+
+        for name, link in (("links", os.link), ("no links", mock.Mock(side_effect=no_links))):
+            with self.subTest(name), mock.patch.object(files.os, "link", link):
+                before = self.left()
+                with mock.patch.object(files.os, "replace", failing), self.assertRaisesRegex(OSError, "disk full"):
+                    files.replace_files(texts)
+                self.assertEqual(self.left(), before)
+                files.replace_files(texts)
+                texts_now = {name: text for name, (text, _, _) in self.left().items()}
+                self.assertEqual(texts_now, {"a.bak": "kept", "a.jsonl": "new a", "b.md": "new b"})
+                self.new.unlink()
+
+
 def library(root: Path) -> Path:
     """Make the folder and its neighbours under root; return the folder."""
     base = root / "lib"
@@ -112,6 +157,41 @@ def library(root: Path) -> Path:
     (base / "out.css").symlink_to(root / "secret.css")
     (base / "record.css").symlink_to(base / "README.md")
     return base
+
+
+class UnfinishedWrites(unittest.TestCase):
+    """unfinished_writes names what a killed writer left in a folder, and nothing else that lies there."""
+
+    KILLED_WRITER = """
+import os, sys
+from pathlib import Path
+from limn.platform import files
+os.replace = lambda *_: os._exit(9)
+folder = Path(sys.argv[1])
+if sys.argv[2] == "one":
+    files.atomic_write(folder / "people.json", "new")
+files.replace_files({folder / "pins.jsonl": b"new", folder / "pins.md": b"new"})
+"""
+
+    def test_the_files_of_killed_writers_are_named_and_no_others(self):
+        """Processes that end right before their replacement leave one temporary file (atomic_write) and one working
+        folder (replace_files): exactly those two are named. State files, a lock, a link and names that only
+        resemble a temporary one are not, and a folder that is not there has none."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            kept = ["people.json", ".people.lock", "pins.jsonl", "a.tmp1.2", ".a.tmp1", ".b.tmp1.2x", ".tmp1.2"]
+            for name in kept:
+                (folder / name).write_text("kept", encoding="utf-8")
+            (folder / ".maintenance-notes").mkdir()
+            (folder / ".link.tmp1.2").symlink_to(folder / "pins.jsonl")
+            before = set(folder.iterdir())
+            for write in ("one", "set"):
+                ended = subprocess.run([sys.executable, "-c", self.KILLED_WRITER, tmp, write], timeout=60, check=False)
+                self.assertEqual(ended.returncode, 9)
+            left = set(folder.iterdir()) - before
+            self.assertEqual(sorted(path.is_dir() for path in left), [False, True])
+            self.assertEqual(set(files.unfinished_writes(folder)), left)
+            self.assertEqual(files.unfinished_writes(folder / "missing"), ())
 
 
 class VendorLeafNames(unittest.TestCase):

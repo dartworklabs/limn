@@ -76,6 +76,8 @@ interface NoticeFocus {
   readingLinePage(): number;
   /** Puts the focus on the verdict line of page; false when that line has no control to take it. */
   focusLine(page: number): boolean;
+  /** Puts the focus on pin id's card in the list; false when none is drawn there. */
+  focusCard(id: number): boolean;
   /** Whether target is a verdict's reason field. */
   isReasonField(target: unknown): boolean;
 }
@@ -200,6 +202,7 @@ function makeNotice(fields: Partial<Notice> & { msg: string }): Notice {
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
+    kept: fields.kept == null ? null : fields.kept,
     sec: fields.sec || '',
     prev: fields.prev == null ? null : fields.prev,
     rec: fields.rec || null,
@@ -263,7 +266,7 @@ function quietNote(message: string) {
 // by its action), alert (a warning read out as an alert: a banner whose place was not on screen), source (an error's:
 // one entry per source - sourceEntry), undo (it offers an undo: lineCap never evicts it). An error is always an alert:
 // read out assertively (#sr-alert) and first on the line (statusList). An error from a source that already has one
-// replaces it - and when its words are the same it is that one, kept and not said again. Past LINE_MAX the oldest
+// replaces it - and when its words are the same it is that one, kept and not said again (saidAgain). Past LINE_MAX the oldest
 // information leaves, then the oldest error, never an undo (lineCap). Any other message is read out by the line when it
 // shows it, else - another one holds the line - politely (#sr-news).
 function lineNote(message: string, kind: string, act?: NoticeAct | null, options?: Partial<Notice>): Notice | null {
@@ -276,7 +279,7 @@ function lineNote(message: string, kind: string, act?: NoticeAct | null, options
   if (options.source) {
     const old = sourceEntry(options.source);
     if (old) {
-      if (old.place === NOTICE_PLACE.LINE && sameWords(old, text, kind)) return old;
+      if (old.place === NOTICE_PLACE.LINE && saidAgain(old, text, kind, act)) return old;
       endNotice(old, true);
     }
   }
@@ -328,6 +331,13 @@ function isUndo(notice: Notice): boolean {
 function sameWords(notice: Notice, text: string, kind: string): boolean {
   const [title, description] = splitMessage(text);
   return notice.kind === kind && notice.title === title && notice.desc === description;
+}
+// Whether a source's message says what `notice`, its last one, still says, with the same button. That one then stands for
+// it and its button does what the new one would: [다시 시도] sends what was last tried, not what failed the first time.
+function saidAgain(notice: Notice, text: string, kind: string, act: NoticeAct | null | undefined): boolean {
+  if (!sameWords(notice, text, kind) || notice.act?.label !== act?.label) return false;
+  notice.act = act || null;
+  return true;
 }
 // The message an error source has standing (one at most - a repeat replaces it), or null. A source is a request (its
 // method and URL, which names its pin and document, with what it asks of that URL - api()'s intent) or a named one.
@@ -382,7 +392,8 @@ function bannerNote(
   if (options.source) {
     const same = sourceEntry(options.source);
     if (same) {
-      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && sameWords(same, text, kind)) return same;
+      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && saidAgain(same, text, kind, act))
+        return same;
       endNotice(same, true);
     }
   }
@@ -629,7 +640,8 @@ function dotHeld(dot: string): boolean {
 
 // Read before a message goes. A button of it with the focus goes with it, and what is returned, called once it has
 // gone, finds the focus a place: on a document with page lines the line of the page the button was on (a chip's) or the
-// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. Called
+// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. A row in a
+// card's place gives it to that card, which its [되돌리기] brought back, when it was pressed by keyboard. Called
 // where nothing took the focus meanwhile; a press with a reason being typed leaves it in its field (noticeAct). With a
 // card's editor or reply open it is left out of the pages: there a digit is the pages' verdict key (verdictKey shuts
 // them for a focus outside the pages), and a person in the middle of a reply did not ask for that. anyDoc: on a
@@ -639,10 +651,12 @@ function noticeFocusBack(notice: Notice, anyDoc?: boolean): () => void {
   const focused = focusedElement();
   const own = !!focused && !!focused.closest('[data-act^="notice-"][data-n="' + notice.n + '"]');
   const line = own && focused ? findClosest(focused, '#doc .pv', HTMLElement) : null,
-    page = line ? Number(line.dataset.page) || 0 : 0;
+    page = line ? Number(line.dataset.page) || 0 : 0,
+    pin = notice.place === NOTICE_PLACE.ROW && document.documentElement.dataset.input !== 'pointer' ? notice.pin : null;
   return () => {
     const nowFocused = document.activeElement;
     if (!own || (nowFocused && nowFocused !== document.body) || focusAfterNotice().fieldOpen()) return;
+    if (pin != null && focusAfterNotice().focusCard(pin)) return;
     const lines = focusAfterNotice().pageLinesOn();
     if (lines ? !focusAfterNotice().focusLine(page || focusAfterNotice().readingLinePage()) : anyDoc) searchToPage();
   };
@@ -792,7 +806,8 @@ function noticeClose(number: number) {
   endNotice(notice, false, true);
   back();
 }
-// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened).
+// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened),
+// the word of a restored draft with that draft (DRAFT).
 function endTopic(topic: string) {
   NOTICES.forEach((notice) => {
     if (notice.topic === topic) endNotice(notice, false, true);
@@ -1505,6 +1520,8 @@ function drawChips(focus?: HTMLElement | null) {
       return;
     }
     const anchor =
+      // a pin kept while cut off has no number yet: its own dotted mark (offline/view.ts)
+      (notice.kept !== null && findMaybe(document, '.qmark[data-qid="' + notice.kept + '"]', HTMLElement)) ||
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
       findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
@@ -1635,16 +1652,24 @@ function placeChips() {
     chipInRoom(chip, anchor);
   });
 }
-let CHIP_FRAME = 0;
+let CHIP_FRAME = 0,
+  CHIP_PLACINGS = 0;
+// The next frame places the chips, for as many frames as are still asked for (CHIP_PLACINGS).
+function placeChipsNextFrame() {
+  CHIP_FRAME = requestAnimationFrame(() => {
+    CHIP_FRAME = 0;
+    placeChips();
+    chipsClearOfBar();
+    if (--CHIP_PLACINGS > 0) placeChipsNextFrame();
+  });
+}
+// Twice for a scroll: in its own frame Safari's engine still gives a floating verdict line's place from before the
+// scroll, and a chip that keeps off that line's words (chipInRoom) stayed on them after the last one.
 $('#left').addEventListener(
   'scroll',
   () => {
-    if (!CHIP_FRAME)
-      CHIP_FRAME = requestAnimationFrame(() => {
-        CHIP_FRAME = 0;
-        placeChips();
-        chipsClearOfBar();
-      });
+    CHIP_PLACINGS = 2;
+    if (!CHIP_FRAME) placeChipsNextFrame();
   },
   { passive: true },
 );
@@ -1656,6 +1681,13 @@ function settleChip(notice: Notice | null) {
   if (!notice || !NOTICES.has(notice.n) || notice.place !== NOTICE_PLACE.CHIP) return;
   notice.pending = false;
   drawChips();
+}
+/** The offline queue now holds the records `held`: the undo of keeping any other ends, on its mark or on the status
+ * line. That record was sent or was dropped in the list, where its own undo stands. A pressed one waits for its answer. */
+function endKeptOffers(held: ReadonlySet<number>) {
+  NOTICES.forEach((notice) => {
+    if (notice.kept !== null && !held.has(notice.kept) && !notice.busy) endNotice(notice, true);
+  });
 }
 // Moves an undo whose place left the screen to the status line, with the same action, what it holds (gone) and life; a
 // TIMER one gets a window of its own there. A pressed one (busy: its request is out) does not move - it is offered
@@ -1676,6 +1708,7 @@ function offerToLine(notice: Notice) {
     literal: true,
     undo: true,
     quiet: true,
+    kept: notice.kept,
   }); // said when it came: not again as it moves
   DEFERRED.forEach((send) => {
     if (send.note === notice) send.note = moved;
@@ -1783,6 +1816,7 @@ export {
   drawnBefore,
   dropStaleReview,
   endFailedSaves,
+  endKeptOffers,
   endNotice,
   endTopic,
   changesDeferred,
@@ -1802,6 +1836,7 @@ export {
   noticeSeen,
   offersIn,
   placeChips,
+  noticeText,
   quietNote,
   settleChip,
   sourceEntry,

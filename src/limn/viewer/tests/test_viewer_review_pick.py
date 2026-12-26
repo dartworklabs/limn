@@ -641,6 +641,28 @@ class ReviewPickFlows(ReviewPickBase):
         page.wait_for_function("CONFIRMING.size===0")
         self.assertEqual([self.state(p) for p in (self.p1, self.p2, self.p4)], ["done"] * 3)
 
+    def test_ticked_confirms_sent_early_do_not_pass_a_reply_before_them(self):
+        """A reply that opens a pin again still waits when that pin is ticked with another, and [x] sends the confirms at
+        once: the reply goes first, its pin stays open and the banner says so, and the other pin is done. The other way
+        round the pin would be confirmed, and seconds later open again without a word."""
+        page = self.review_page()
+        page.evaluate("id=>{OPEN_CARDS.add(id);drawPins();}", self.p1)
+        card = '#review-pins .pin[data-id="%d"]' % self.p1
+        page.click(card + ' .acts [data-act="reply-open"]')
+        page.fill(card + " textarea.r-text", "아직 아닙니다")
+        page.click(card + ' [data-act="reply-send"]')
+        self.pick(page)
+        self.tick(page, self.p1, self.p2)
+        page.click("#rv-go")
+        page.locator("#review-pins .nt-row, #sec-review .nt-row").filter(has_text="2건 확인").locator(
+            "[data-act=notice-x]"
+        ).click()
+        banner = page.wait_for_selector(".nt-banner:has-text('2건 중 1건 확인')", timeout=10000)
+        self.assertIn("#%d 그사이 다시 열림" % self.p1, banner.inner_text())
+        self.assertEqual([self.state(self.p1), self.state(self.p2)], ["open", "done"])
+        record = find_record(ps.APP.snapshot_pins(), self.p1)
+        self.assertEqual([entry["ev"] for entry in record["thread"]], ["close", "reopen"])
+
     def test_the_keyboard_alone_picks_ticks_confirms_undoes_and_ends(self):
         """Enter on [골라서 확인] picks and puts the focus on [모두 고르기]; Space ticks all; Tab goes to [N건 확인], then
         through the rows in order - the first row (no result) offers [카드에서 확인] and [변경 보기], the next its box

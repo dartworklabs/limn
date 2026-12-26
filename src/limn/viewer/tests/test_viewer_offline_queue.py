@@ -42,19 +42,19 @@ var OFF_STATE='state',OFF_WROTE='wrote',OFF_WROTE_MAX=500,STATE=new Map();
 function offIn(store,mode,fn){const s={put:function(v){STATE.set(v.key,v); return {};},
   get:function(k){return {result:STATE.get(k)};},delete:function(k){STATE.delete(k); return {};}};
   const rq=fn(s); return Promise.resolve(rq&&'result' in rq?rq.result:null);}
-var OFF={n:0,held:0,flushing:false,prep:false,db:null};
+var OFF={n:0,held:0,flushing:false,sent:new Set(),prep:false,db:null};
 var QUEUE=[],PICKS=[],PINS_SENT=[],PINS_OK=[],NOTES=[],LOADS=0,OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[];
 var NOTICE_KIND={OK:'ok',WARN:'warn',ERR:'err',INFO:'info'},NOTICE_LIFE={TIMER:'timer',CLICK:'click'},NOTICE_PLACE={LINE:'line'};
 var SOURCE={};   // the source of each document as the server would read it now: {<doc>: [lines]}
 var SOURCE_AT=1700000000.5;   // the version of it that is
 var SERVER_IDEM,META_DOWN=false,META_ASKED=0;   // what the server says it can do when asked (undefined: says nothing new)
+var ME_NOW;   // who the server says this browser is when asked
 var KNOWN={},PROBES=[];   // the pins the server has by key ({<idem>: id}, or 'down'), and the keys it was asked about
 function withDocQuery(u,k){return u+(u.indexOf('?')<0?'?':'&')+'doc='+encodeURIComponent(k);}
-function offAll(){return Promise.resolve(QUEUE.slice());}
 function offRecords(){return Promise.resolve(QUEUE.slice());}
 function offDel(id){QUEUE=QUEUE.filter(function(r){return r.id!==id;}); return Promise.resolve(true);}
-function offHas(id){return Promise.resolve(QUEUE.some(function(r){return r.id===id;}));}
-function offPut(rec){QUEUE=QUEUE.map(function(r){return r.id===rec.id?rec:r;}); return Promise.resolve(true);}
+function offMark(rec){const queued=QUEUE.some(function(r){return r.id===rec.id;});
+  QUEUE=QUEUE.map(function(r){return r.id===rec.id?rec:r;}); return Promise.resolve(queued);}
 function offlineSync(){OFF.n=QUEUE.length; OFF.held=QUEUE.filter(function(r){return r.held;}).length; return Promise.resolve();}
 function drawStatus(){}
 function viewerBlocked(){return false;}
@@ -65,6 +65,7 @@ function errText(d){return d&&d.error?String(d.error):'';}
 function translate(s){return s;}
 function translateTemplate(s,p){return s.replace(/\{(\w+)\}/g,function(_,k){return String(p[k]);});}
 function lineNote(msg,kind){NOTES.push({msg:msg,kind:kind}); return {n:NOTES.length};}
+function undoNote(place,msg,act){NOTES.push({msg:msg,kind:'ok',act:!!act}); return {n:NOTES.length};}   // the undo of a kept pin (read in the real viewer, test_viewer_offline_ui)
 var WRITTEN=[];
 function loadPins(){LOADS++; OPEN_ALL=OPEN_ALL.concat(WRITTEN.splice(0,WRITTEN.length)); return Promise.resolve(true);}
 // The stubbed server: ANSWERS maps a call to its answer or to the error it throws.
@@ -75,9 +76,12 @@ function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
   if(url.indexOf('/api/meta?light=1')===0){META_ASKED++;
     if(META_DOWN)return Promise.reject(new TypeError('Failed to fetch'));
     if(typeof SERVER_IDEM==='boolean')OFF.idem=SERVER_IDEM;   // as offStash does with the real answer
-    return Promise.resolve({status:200,data:{pin_idem:OFF.idem}});}
+    return Promise.resolve({status:200,data:{pin_idem:OFF.idem,me:ME_NOW}});}
   if(url.indexOf('/api/source?doc=')===0){const k=decodeURIComponent(url.split('doc=')[1]);
     if(SOURCE[k]==='down')return Promise.reject(new TypeError('Failed to fetch'));
+    if(SOURCE[k]&&SOURCE[k].status){const no={error:SOURCE[k].error,reason:'refused'};   // 413 is one the caller expects
+      return SOURCE[k].status===413?Promise.resolve({status:413,data:no})
+        :Promise.reject(Object.assign(new Error('HTTP '+SOURCE[k].status),{status:SOURCE[k].status,data:no}));}
     return Promise.resolve({status:200,data:{file:'notes.md',lines:SOURCE[k]||[],src_mtime:SOURCE_AT}});}
   if(url==='/api/pin'&&o.body&&o.body.replay_only){PROBES.push(o.body.idem);
     if(KNOWN==='down')return Promise.reject(new TypeError('Failed to fetch'));
@@ -94,7 +98,7 @@ function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
 }
 function rec(id,note){return {id:id,v:1,label:'inst',doc:'main',build:'pages-20261114T090000',page:3,
   rect:{x0:10,y0:20,x1:110,y1:40},pt:{w:612,h:792},place:null,sent:false,frac:[0.1,0.2,0.3,0.04],quote:'q'+id,note:note||('n'+id),
-  kind_req:'fix',assignee:'agent',mentions:[],at:'2026-11-14T09:00:00Z',held:false,why:''};}
+  kind_req:'fix',assignee:'agent',mentions:[],at:'2026-11-14T09:00:00Z',held:false,why:'',lines:null,idem:''};}
 function found(lo){return {file:'main.tex',name:'main.tex',page:3,lo:lo,hi:lo+1,raw_lo:lo,raw_hi:lo+1,
   kind:'paragraph',via:'synctex',score:0.9,fill:1,rival:null,frac:[0.1,0.2,0.3,0.04],quote:'server quote',
   pdf_build:'pages-20261114T090000'};}
@@ -110,6 +114,10 @@ FUNCTIONS = (
     "fracSame",
     "topPinId",
     "offlineLanded",
+    "refusedWhy",
+    "writerLogin",
+    "isMyQueuedPin",
+    "offAll",
     "offWrote",
     "offWroteAdd",
     "offWroteKeep",
@@ -120,6 +128,47 @@ FUNCTIONS = (
     "lookupPinSave",
     "offlineFlush",
 )
+
+
+class RefusedPerson(unittest.TestCase):
+    """What a refusal says about the person (offline/flow.ts offlineRefused): only a document read, which is open to
+    everyone the server lets in, says that this person is let in no longer."""
+
+    def test_only_a_refused_document_read_drops_the_kept_copy(self):
+        """The poll's meta and the pin list drop it; a viewer's write and an owner's read, refused for the role, do not."""
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = """const ASKED=[], OFF={kept:null}; async function offlineAsk(message){ASKED.push(message);}
+var OFF_READS=['GET /api/meta','GET /api/pins'];
+(async()=>{const out={}; for (const endpoint of ['GET /api/meta','GET /api/pins','POST /api/pin','GET /api/access']) {
+  ASKED.length=0; await offlineRefused(endpoint); out[endpoint]=ASKED.slice();} console.log(JSON.stringify(out));})();"""
+        got = json.loads(run_node(extract_js_fn("isRecord") + "\n" + extract_js_fn("offlineRefused") + "\n" + script))
+        forget = [{"type": "forget"}]
+        self.assertEqual(
+            got, {"GET /api/meta": forget, "GET /api/pins": forget, "POST /api/pin": [], "GET /api/access": []}
+        )
+
+    def test_a_read_refused_because_the_member_files_cannot_be_read_drops_nothing(self):
+        """The server cannot tell whom it lets in, which says nothing about this person; a refusal that names them does."""
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = """const ASKED=[], OFF={kept:null}; async function offlineAsk(message){ASKED.push(message.type);}
+var OFF_READS=['GET /api/meta'];
+(async()=>{const out={}; for (const reason of ['access_unreadable','people_unreadable','not_member','unauthenticated','']) {
+  ASKED.length=0; await offlineRefused('GET /api/meta', reason && {error:'x', reason}); out[reason]=ASKED.slice();}
+  console.log(JSON.stringify(out));})();"""
+        got = json.loads(run_node(extract_js_fn("isRecord") + "\n" + extract_js_fn("offlineRefused") + "\n" + script))
+        forget = ["forget"]
+        self.assertEqual(
+            got,
+            {
+                "access_unreadable": [],
+                "people_unreadable": [],
+                "not_member": forget,
+                "unauthenticated": forget,
+                "": forget,
+            },
+        )
 
 
 class OfflineQueueSend(unittest.TestCase):
@@ -536,6 +585,52 @@ class OfflineQueueSend(unittest.TestCase):
         self.assertEqual((got["left"], got["held"], got["pins"]), (1, False, 0))
         self.assertIn("warn", got["notes"])
 
+    def test_a_pick_the_server_refuses_is_held_with_what_the_server_said(self):
+        """A refusal is an answer: the document left the instance, or this person may only look. Said to go out once
+        the connection is back, such a pin would wait for ever; it is held with the server's reason and the pins
+        behind it go out."""
+        got = self._run(
+            """
+            const no=Object.assign(new Error('HTTP 404'),{status:404,data:{error:'no such document: si',reason:'unknown_doc'}});
+            QUEUE=[rec(1),rec(2)]; ANSWERS={pick:[{throw:no},found(20)],pin:[{id:12}]};
+            offlineFlush().then(function(){console.log(JSON.stringify({left:QUEUE.map(function(r){return [r.id,r.held,r.why,r.sent];}),
+              pins:PINS_SENT.length,notes:NOTES.map(function(n){return n.msg;})}));});
+            """
+        )
+        self.assertEqual(got["left"], [[1, True, "no such document: si", False]])
+        self.assertEqual(got["pins"], 1)
+        self.assertFalse([note for note in got["notes"] if "다시 보냅니다" in note], got["notes"])
+
+    def test_another_person_s_kept_pins_are_not_sent_in_this_one_s_name(self):
+        """The pins of the person who kept them wait for that person; the ledger still counts them as waiting. A
+        record from before the writer was noted, and this person's own, go out."""
+        got = self._run(
+            """
+            META.me={login:'bob@example.com'}; ME_NOW=META.me;
+            const alice=rec(1),bob=rec(2),before=rec(3); alice.by='alice@example.com'; alice.top=5; bob.by='bob@example.com';
+            STATE.set(OFF_WROTE,{key:OFF_WROTE,ids:[4,6]});
+            QUEUE=[alice,bob,before]; ANSWERS={pick:[found(10),found(20)],pin:[{id:11},{id:12}]};
+            offlineFlush().then(function(){console.log(JSON.stringify({left:QUEUE.map(function(r){return r.note;}),
+              sent:PINS_SENT.map(function(b){return b.note;}),wrote:STATE.get(OFF_WROTE).ids}));});
+            """
+        )
+        self.assertEqual(got["left"], ["n1"])
+        self.assertEqual(got["sent"], ["n2", "n3"])
+        self.assertEqual(got["wrote"], [6, 11, 12])
+
+    def test_nothing_is_sent_when_the_server_knows_this_browser_as_somebody_else_now(self):
+        """The page was drawn for one person and the server answers as another: what goes out now would be written in
+        the other one's name."""
+        got = self._run(
+            """
+            META.me={login:'alice@example.com'}; ME_NOW={login:'bob@example.com'};
+            const one=rec(1); one.by='alice@example.com'; QUEUE=[one]; ANSWERS={pick:[found(10)],pin:[{id:11}]};
+            offlineFlush().then(function(){console.log(JSON.stringify({left:QUEUE.length,sent:PINS_SENT.length,
+              flushing:OFF.flushing}));});
+            """
+        )
+        self.assertEqual(got, {"left": 1, "sent": 0, "flushing": False})
+
     def test_nothing_goes_out_while_the_connection_is_gone(self):
         """Cut off, the queue is not sent: the pins stay and no request is made."""
         got = self._run(
@@ -943,11 +1038,15 @@ var pendingWrites=0,API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:3000
 function offReadKey(endpoint,url){return endpoint==='GET /api/pins'&&url==='/api/pins?all=1'?url:null;}   // the one read with a store here
 // What fetch does: 'down' rejects as a lost connection does, 'up' answers, 'mute' neither - the request waits until
 // its signal ends it, and for ever if it was given none (a tailnet with no internet behind it), 'half' answers with a
-// head whose body never comes (a connection lost while the answer is on its way).
+// head whose body never comes (a connection lost while the answer is on its way), 'cut' with a body the connection drops
+// in the middle of (the browser says so at once, as of a request it could not make), 'page' with a whole body that is
+// not JSON.
 var NET='down',ASKED=0;
 globalThis.fetch=function(url,init){ASKED++;
   if(NET==='half')return Promise.resolve({status:200,json:function(){return new Promise(function(res,rej){
     if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});}});
+  if(NET==='cut')return Promise.resolve({status:200,json:function(){return Promise.reject(new TypeError('Failed to fetch'));}});
+  if(NET==='page')return Promise.resolve({status:200,json:function(){return Promise.reject(new SyntaxError('Unexpected token'));}});
   if(NET==='mute')return new Promise(function(res,rej){if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});
   return NET==='down'?Promise.reject(new TypeError('Failed to fetch'))
   :Promise.resolve({status:200,json:function(){return Promise.resolve(['fresh']);}});};
@@ -1037,6 +1136,26 @@ class StoredReadsServe(unittest.TestCase):
         )
         self.assertEqual(got, {"first": "stored", "second": "failed", "said": 1, "out": True})
 
+    def test_a_read_whose_body_is_cut_off_is_a_read_that_failed(self):
+        """The connection drops in the middle of the body. The browser says so at once, before any wait runs out: that too
+        is no answer. Taken for an answer with no data, it was neither said nor served from the store."""
+        got = self._run(
+            """
+            NET='cut'; OFF.boot=true;
+            read().then(function(first){OFF.boot=false; API_OUT=false;
+              return read().then(function(second){console.log(JSON.stringify({first:first,second:second,said:SAID.length,out:API_OUT}));});});
+            """
+        )
+        self.assertEqual(got, {"first": "stored", "second": "failed", "said": 1, "out": True})
+
+    def test_a_whole_body_that_is_not_json_is_an_answer_with_no_data(self):
+        """The server was reached and answered something this viewer cannot read: the connection is not out."""
+        got = self._run(
+            "NET='page'; api('GET /api/pins',{query:'?all=1',what:'핀 읽기'}).then(function(r){"
+            "console.log(JSON.stringify({status:r.status,data:r.data,said:SAID.length,out:API_OUT}));});"
+        )
+        self.assertEqual(got, {"status": 200, "data": None, "said": 0, "out": False})
+
     def test_once_a_request_went_unanswered_the_first_reads_do_not_ask(self):
         """A visit's first reads are made one after another. After one that got no answer the store answers the rest
         without a request each - until anything answers: then reads ask again."""
@@ -1118,6 +1237,16 @@ class OfflineQuote(unittest.TestCase):
         self.assertEqual(len(got), 160)
         self.assertTrue(got.endswith("…"))
 
+    def test_a_long_quote_is_not_cut_inside_a_character(self):
+        """A PDF's math italics are characters of two UTF-16 units. Cut between the two, the quote ends in half a letter,
+        and the server refuses the kept pin that carries it: its body is not text."""
+        got = self._run(
+            "const many=[]; for(let i=0;i<30;i++)many.push(item('𝑥'.repeat(9),72,200,400,10));"
+            "const quote=quoteIn(many,800,{x0:100,y0:196,x1:300,y1:212});"
+            "console.log(JSON.stringify([quote.isWellFormed(),[...quote].length,quote.endsWith('𝑥…')]));"
+        )
+        self.assertEqual(got, [True, 160, True])
+
 
 MD_REC = """
 function mdrec(id,lo,text){return {id:id,v:1,label:'inst',doc:'notes',build:'',page:undefined,rect:null,frac:undefined,pt:null,
@@ -1191,6 +1320,19 @@ class LinePins(unittest.TestCase):
         )
         self.assertEqual((got["pins"], got["left"], got["held"]), (0, 1, True))
         self.assertTrue(got["why"])
+
+    def test_a_source_the_server_refuses_is_not_called_a_changed_text(self):
+        """The document left the instance, or grew past the size the browser draws: the record is held with the
+        server's reason, not with a change of its lines that nobody saw."""
+        got = self._run(
+            """
+            SOURCE.notes={status:404,error:'no such document: notes'}; SOURCE.big={status:413,error:'too large to draw'};
+            const big=mdrec(1,3,'first'); big.id=2; big.doc='big';
+            QUEUE=[mdrec(1,3,'first'),big]; ANSWERS={pick:[],pin:[]};
+            offlineFlush().then(function(){console.log(JSON.stringify(QUEUE.map(function(r){return [r.held,r.why];})));});
+            """
+        )
+        self.assertEqual(got, [[True, "no such document: notes"], [True, "too large to draw"]])
 
     def test_lines_that_stand_in_two_places_are_held(self):
         """Moved, and the same lines appear twice: nothing says which of them the pin was on."""

@@ -8,10 +8,14 @@ Run: uv run pytest -q src/limn/pins/tests/test_position.py
 """
 
 import ast
+import itertools
+import textwrap
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from hypothesis import given, strategies as st
 
 from limn.builds.queries import position_basis
 from limn.pins.location import position
@@ -20,9 +24,12 @@ from limn.pins.location.position import Found
 from limn.pins.location.source import TokenCache
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
+from helpers_cpu import cpu_budget
+
 POSITION_PY = Path(position.__file__)
 PURE_IMPORTS = {
     "__future__",
+    "bisect",
     "collections.abc",
     "dataclasses",
     "datetime",
@@ -32,6 +39,7 @@ PURE_IMPORTS = {
     "limn.pins.location.mapping",
     "limn.pins.thread",
     "limn.pins.model",
+    "limn.pins.suggestion",
     "limn.platform.values",
 }
 
@@ -169,6 +177,40 @@ class Overlap(unittest.TestCase):
                 6: [{"id": 9, "rel": "contains"}, {"id": 2, "rel": "inside"}],
             },
         )
+
+    @given(
+        st.lists(
+            st.tuples(st.integers(1, 30), st.integers(1, 12), st.integers(0, 9), st.sampled_from("ab")), max_size=25
+        )
+    )
+    def test_every_pair_is_judged_as_if_each_were_compared_with_each(self, drawn):
+        """For any pins - ids in any order and even repeated (a hand-edited file), nested, touching and equal ranges,
+        two files - the answer is what comparing all pairs gives, file by file and in the pins' order, entry order
+        included."""
+        pins = parsed({"id": pid, "file": f, "lo": lo, "hi": lo + more} for pid, lo, more, f in drawn)
+        expected = {pin.core.pid: [] for pin in pins}
+        files = dict.fromkeys(stored_file(pin) for pin in pins)
+        for a, b in (
+            pair for f in files for pair in itertools.combinations(pins, 2) if {*map(stored_file, pair)} == {f}
+        ):
+            (x, p), (y, q) = ((pin.core.pid, pin.core.place) for pin in (a, b))
+            rel = position.range_rel(p.lo, p.hi, q.lo, q.hi)
+            if rel is None:
+                continue
+            if (p.lo, p.hi) == (q.lo, q.hi):
+                rel = "contains" if x < y else "inside"
+            expected[x].append({"id": y, "rel": rel})
+            expected[y].append({"id": x, "rel": {"inside": "contains", "contains": "inside"}.get(rel, rel)})
+        self.assertEqual(position.overlaps_by_id(pins, stored_file), expected)
+
+    def test_many_pins_apart_are_judged_in_time_in_proportion_to_their_number(self):
+        """10,000 open pins of one file, each on lines of its own, are fifty million pairs: a pin is compared only with
+        the pins that start before it ends, not with every other."""
+        pins = parsed({"id": i, "file": "a", "lo": 3 * i, "hi": 3 * i + 1} for i in range(1, 10_001))
+        started = time.process_time()  # a busy machine lengthens the wait, not the work
+        rel = position.overlaps_by_id(pins, stored_file)
+        self.assertLess(time.process_time() - started, cpu_budget(0.6))
+        self.assertEqual(sum(map(len, rel.values())), 0)
 
     def test_selection_relation_names_equal_separately(self):
         """A new selection has no id, so an identical range is "equal"; the others are as between pins."""
@@ -309,6 +351,15 @@ DOC = (
 )
 
 
+# The sentences of one paragraph, no word of one in another.
+PARAGRAPH = [
+    "Heating demand measured in Seoul follows outdoor temperature closely.",
+    "Occupants override thermostats during cold mornings.",
+    "Ventilation losses dominate older apartment blocks.",
+    "Retrofitted windows cut infiltration by nearly half.",
+]
+
+
 def align(rows, first):
     """An align environment of rows numbered from first, each row its own line."""
     return (
@@ -348,10 +399,50 @@ class DiffFollow(unittest.TestCase):
         beta's image line, which occurs once, so lines inserted above carry it."""
         self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 13, 13), (38, 38))
 
+    def test_a_cell_that_reads_as_its_neighbours_follows_between_two_lines_that_stay(self):
+        """In a Word or HWP document each cell is a line, and a row of a form reads 0, 0, 0. Nothing between the names
+        of two rows changed, so each cell is the one it was, at the end of the document as well."""
+        row = ["0"] * 7
+        prev = ["Before the table.", "Heating", *row, "Cooling", *row]
+        for now in (["New.", *prev], ["Before the table.", "New.", *prev[1:]]):
+            got = [position.follow_by_diff(prev, now, n, n) for n in range(2, len(prev) + 1)]
+            self.assertEqual(got, [(n + 1, n + 1) for n in range(2, len(prev) + 1)])
+        self.assertEqual(position.follow_by_diff(prev, [*prev, "New."], 6, 6), (6, 6))
+        now = ["New first line.", *prev[1:]]
+        self.assertEqual(position.follow_by_diff(prev, now, 5, 7), (5, 7))
+
+    def test_a_cell_at_the_edge_of_the_document_follows_when_that_edge_stays(self):
+        """No line before the first cell, or behind the last one, is there to tell it by: the document's own edge is."""
+        prev = [*["0"] * 6, "A line", "0", "B line"]
+        self.assertEqual(position.follow_by_diff(prev, [*prev, "New."], 1, 1), (1, 1))
+        prev.reverse()
+        self.assertEqual(position.follow_by_diff(prev, ["New.", *prev], 9, 9), (10, 10))
+
+    def test_a_cell_that_reads_as_its_neighbours_is_lost_when_their_number_changes(self):
+        """One 0 of the row is gone, or one more is there, and nothing says which: a cell in the middle is lost."""
+        prev = ["Before the table.", "Heating", *["0"] * 7, "Cooling", "After."]
+        for number in (6, 8):
+            now = ["Before the table.", "Heating", *["0"] * number, "Cooling", "After."]
+            self.assertIsNone(position.follow_by_diff(prev, now, 6, 6))
+            self.assertIsNone(position.follow_by_diff(prev[:9], now[: number + 2], 6, 6))
+            self.assertIsNone(position.follow_by_diff(prev[2:], now[2:], 4, 4))
+
     def test_a_moved_block_is_found_where_it_arrived(self):
         """The middle paragraph cut and pasted after the closing paragraph: found where it arrived."""
         now = DOC[:9] + DOC[11:] + [MIDDLE]
         self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (len(now), len(now)))
+
+    def test_a_figure_that_changes_places_with_another_is_followed(self):
+        """Alpha and beta change places. The lines every figure holds stay paired where they were, so the diff sees two
+        figures replaced in place, but each stands whole in one other place: its pin goes there."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:]
+        self.assertEqual(position.follow_by_diff(DOC, now, 12, 16), (4, 8))
+        self.assertEqual(position.follow_by_diff(DOC, now, 4, 8), (12, 16))
+
+    def test_a_figure_moved_beside_a_copy_of_itself_is_lost(self):
+        """Beta moved to two places at once: nothing tells which of the copies is the pin's."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:] + ["", *BETA]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
 
     def test_a_block_that_already_had_a_twin_is_not_relocated(self):
         """The middle paragraph also stood after the closing one; deleting the pinned one leaves the twin, which is
@@ -405,11 +496,11 @@ class DiffFollow(unittest.TestCase):
         self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
 
     def test_a_reworded_line_vouches_only_from_inside_the_answer(self):
-        """The first line is reworded and a sentence arrives after it in the same stretch: the range starts at the
-        new sentence, as lines that arrive are placed, and the reworded line, left outside, cannot vouch for it."""
-        prev = ["Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
-        now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives here.", *prev[1:]]
-        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+        """The first line and the neighbour above it are replaced by three: the range starts at the last of them, as
+        lines that arrive are placed, and the line that keeps its words, left outside, cannot vouch for it."""
+        prev = ["Solar panels made power.", "Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
+        now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives.", "One more here.", *prev[2:]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 3))
 
     def test_a_neighbour_reworded_alike_does_not_take_the_pin(self):
         """Two sentences that differ in their subject are rewritten as three: the pinned control-group sentence keeps
@@ -855,7 +946,7 @@ class DiffFollow(unittest.TestCase):
                 diff = position.line_diff(prev, now)
                 started = time.process_time()  # a busy machine lengthens the wait, not the work
                 self.assertEqual(position.follow_by_diff(prev, now, 1, half, diff), follows)
-                self.assertLess(time.process_time() - started, 3.0)
+                self.assertLess(time.process_time() - started, cpu_budget(1.8))
 
     def test_a_row_edited_above_a_long_table_is_told_from_its_rows_quickly(self):
         """A pinned row takes a word of the rows of a long table below it, in the save that rewrites that table:
@@ -870,7 +961,7 @@ class DiffFollow(unittest.TestCase):
         diff = position.line_diff(prev, now)
         started = time.process_time()
         self.assertEqual(position.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
-        self.assertLess(time.process_time() - started, 1.5)
+        self.assertLess(time.process_time() - started, cpu_budget(0.9))
 
     def test_a_pin_is_lost_when_the_steps_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no steps left to tell it from them, the same
@@ -880,13 +971,20 @@ class DiffFollow(unittest.TestCase):
         with mock.patch.object(position, "REWORDING_STEPS", 2):
             self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 2))
 
-    def test_a_reworded_edge_with_a_line_added_inside_is_lost(self):
-        """The first line is reworded and a sentence arrives between it and the \\medskip that vouches for the range:
-        whether the sentence or the reworded line starts the range, words cannot tell - a neighbour reworded alike
-        looks the same - so the pin is lost rather than started on the new sentence."""
+    def test_a_reworded_edge_keeps_the_range_when_a_line_is_added_inside(self):
+        """The first line is reworded and a sentence arrives between it and the \\medskip. The save replaced no line
+        beside the range, so the line that keeps the old one's words is no neighbour reworded alike: the range starts
+        on it and spans the sentence."""
         prev = ["Heat pumps carry heat from a cold source.", "\\medskip", *FILLER[:2]]
         now = ["Heat pumps carry heat from a colder source.", "Solar panels produce electricity.", *prev[1:]]
-        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+        self.assertEqual(position.follow_by_diff(prev, now, 1, 2), (1, 3))
+
+    def test_a_reworded_edge_beside_a_neighbour_replaced_too_is_lost(self):
+        """The same edit when the line above the range was replaced as well: the line that keeps the words may be the
+        neighbour reworded alike, so the pin is lost rather than started on it."""
+        prev = ["Solar panels made power.", "Heat pumps carry heat from a cold source.", "\\medskip", *FILLER[:2]]
+        now = ["Boilers burn gas.", "Heat pumps carry heat from a colder source.", "Wind drives turbines.", *prev[2:]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 3))
 
     def test_an_edge_both_new_lines_keep_the_words_of_is_lost(self):
         """The first line is reworded and a neighbour sentence of mostly its words arrives after it: both keep most
@@ -894,6 +992,114 @@ class DiffFollow(unittest.TestCase):
         prev = ["Winter heating demand rose", "End of section"]
         now = ["Winter heating demand increased", "Summer heating demand rose", "End of section"]
         self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_paragraph_split_in_two_is_followed_to_both_parts(self):
+        """A paragraph of one line is shortened and the rest of it moved into a new paragraph, behind it or before it,
+        next to it or past a blank line: the pin spans the two, which hold its text."""
+        kept, rest = [PARAGRAPH[0].replace(" closely", ""), PARAGRAPH[1]], PARAGRAPH[2:]
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        for parts in ([kept, rest], [rest, kept]):
+            for between in ([], [""]):
+                with self.subTest(first=parts[0][0], between=between):
+                    lines = [" ".join(parts[0]), *between, " ".join(parts[1])]
+                    now = [*FILLER[:2], *lines, *FILLER[2:4]]
+                    self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (3, 2 + len(lines)))
+
+    def test_a_paragraph_split_in_three_is_followed_to_all_of_it(self):
+        """Each part holds a third of the words, too few to be the paragraph reworded; together they are its text."""
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        parts = [PARAGRAPH[0].replace(" closely", ""), " ".join(PARAGRAPH[1:3]), PARAGRAPH[3]]
+        now = [*FILLER[:2], *parts, *FILLER[2:4]]
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (3, 5))
+
+    def test_a_reworded_paragraph_does_not_take_in_a_new_one_beside_it(self):
+        """A paragraph is reworded and new ones arrive before and behind it: the pin stays on the reworded one, also
+        when a new one is a sentence of its kind that shares half its words."""
+        prev = [*FILLER[:2], PARAGRAPH[0], *FILLER[2:4]]
+        reworded = PARAGRAPH[0].replace("measured", "recorded")
+        sibling = PARAGRAPH[0].replace("Seoul", "Busan").replace("outdoor", "seawater")
+        for beside in ("Solar panels produce electricity on the roof.", sibling):
+            with self.subTest(beside=beside):
+                now = [*FILLER[:2], beside, reworded, *FILLER[2:4]]
+                self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (4, 4))
+                now = [*FILLER[:2], beside, "", reworded, "", "The campaign ended early.", *FILLER[2:4]]
+                self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (5, 5))
+
+    def test_a_paragraph_commented_out_above_its_rewording_is_followed_to_the_rewording(self):
+        """The old text is kept as a comment and rewritten below it: the pin goes to the text, not to the comment that
+        holds its words exactly."""
+        prev = [*FILLER[:2], PARAGRAPH[0], *FILLER[2:4]]
+        now = [*FILLER[:2], "% " + PARAGRAPH[0], PARAGRAPH[0].replace("measured", "recorded"), *FILLER[2:4]]
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (4, 4))
+
+    def test_a_pinned_comment_parted_in_two_is_followed_to_both(self):
+        """The pinned line is a comment itself: the comments that replaced it hold its text."""
+        prev = [*FILLER[:2], "% " + " ".join(PARAGRAPH), *FILLER[2:4]]
+        parts = ["% " + PARAGRAPH[0].replace(" closely", ""), "% " + " ".join(PARAGRAPH[1:])]
+        self.assertEqual(position.follow_by_diff(prev, [*FILLER[:2], *parts, *FILLER[2:4]], 3, 3), (3, 4))
+
+    def test_a_paragraph_of_wrapped_lines_filled_again_keeps_its_last_line(self):
+        """A sentence is put into a paragraph of wrapped lines and all of it is filled again: every line changed and
+        one arrived, and the pin still spans the paragraph from its first line to its last."""
+        words = " ".join(PARAGRAPH).split()
+        prev = [*FILLER[:2], "", *textwrap.wrap(" ".join(words), 60), "", *FILLER[2:4]]
+        longer = textwrap.wrap(
+            " ".join([*words[:12], *["in", "every", "household", "that", "answered"], *words[12:]]), 60
+        )
+        now = [*FILLER[:2], "", *longer, "", *FILLER[2:4]]
+        old = len(prev) - 6
+        self.assertGreater(len(longer), old)
+        self.assertEqual(position.follow_by_diff(prev, now, 4, 3 + old), (4, 3 + len(longer)))
+
+    def test_a_paragraph_cut_short_or_written_out_is_followed(self):
+        """A paragraph of four sentences is cut to one and a word of its own, and one sentence is written out to four: the
+        shorter text stands in the longer, so it is the same paragraph."""
+        cut = PARAGRAPH[0].replace("closely", "tightly")
+        for old, new in ((" ".join(PARAGRAPH), cut), (cut, " ".join(PARAGRAPH))):
+            with self.subTest(old=old):
+                prev = [*FILLER[:2], old, *FILLER[2:4]]
+                self.assertEqual(position.follow_by_diff(prev, [*FILLER[:2], new, *FILLER[2:4]], 3, 3), (3, 3))
+
+    def test_a_few_words_left_of_a_long_paragraph_do_not_take_the_pin(self):
+        """A heading of words of the paragraph, less than a fifth of it, or a sentence that shares two words of three
+        with it stands in its place: neither is the paragraph cut short."""
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        for new in ("Heating demand measured", "Heating demand measured in Oslo rose during every summer month."):
+            with self.subTest(new=new):
+                self.assertIsNone(position.follow_by_diff(prev, [*FILLER[:2], new, *FILLER[2:4]], 3, 3))
+
+    def test_a_paragraph_replaced_by_others_is_lost(self):
+        """Two paragraphs on something else stand where the pinned one stood, holding nothing of its text or a few
+        words of it: neither is the paragraph."""
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        for first in ("Solar panels produce electricity.", "Retrofitted windows cut infiltration."):
+            with self.subTest(first=first):
+                now = [*FILLER[:2], first, "Wind drives the turbines offshore.", *FILLER[2:4]]
+                self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
+
+    def test_a_line_of_another_place_put_where_the_pinned_one_stood_does_not_take_the_pin(self):
+        """A pinned list item is deleted, and an item from further down is edited and moved there with a new line
+        behind it. The item that moved keeps half the pinned one's words and is nearer to its own old self."""
+        prev = [FILLER[0], ITEMS[1], FILLER[1], ITEMS[2], FILLER[2]]
+        now = [FILLER[0], ITEMS[2].replace("40", "42"), "Solar panels produce electricity.", FILLER[1], FILLER[2]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
+
+    def test_two_lines_replaced_by_two_keep_the_range_of_two(self):
+        """A pinned pair of lines is replaced by a pair, the first reworded and the second on something else: no line
+        arrived, so each stands for the one in its place and the range keeps both."""
+        long = " ".join(PARAGRAPH[1:])
+        prev = [*FILLER[:2], long, PARAGRAPH[0], *FILLER[2:4]]
+        now = [*FILLER[:2], long.replace("nearly", "about"), "Wind drives the turbines.", *FILLER[2:4]]
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (3, 4))
+
+    def test_a_paragraph_replaced_by_a_great_many_lines_is_not_read_through(self):
+        """More lines than GROWN_LINES stand where the pinned one stood: they are not compared one by one under the
+        pin lock, and the edge the words would settle stays in doubt."""
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        now = [*FILLER[:2], PARAGRAPH[0], PARAGRAPH[1], PARAGRAPH[3], *FILLER[2:4]]
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (3, 5))
+        with mock.patch.object(position, "GROWN_LINES", 3):
+            self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
 
     def test_a_line_kept_on_the_file_s_first_line_vouches(self):
         """The pinned range starts on the file's first line, which is kept, and loses its last line: its pair is
@@ -1187,6 +1393,211 @@ class ResyncPaths(unittest.TestCase):
         self.assertEqual((new["lo"], new["hi"]), (2, 4))
         self.assertEqual(new["anchor"]["head_off"], 1)
         self.assertEqual(new["anchor"]["tail"], "Beta sentence of the pin, reworded slightly.")
+
+
+# A document of one line a paragraph, and an edit of its third line that keeps none of the line's words.
+PARAGRAPHS = [
+    "The opening paragraph names the building and its site.",
+    "",
+    "Savings were quite big overall.",
+    "",
+    "The closing paragraph thanks the operators.",
+]
+REWRITTEN = "Annual electricity use fell by eighteen percent against the metered baseline."
+# A document with a paragraph wrapped over four lines, lines 3 to 6.
+WRAPPED = [
+    PARAGRAPHS[0],
+    "",
+    "Savings were measured in twelve buildings",
+    "over two winters, with the meters read",
+    "every hour by the operators and checked",
+    "against the bills of the utility.",
+    "",
+    PARAGRAPHS[4],
+]
+
+
+class SuggestionApplied(unittest.TestCase):
+    """resync of a pin whose own suggested edit was put in as it stands: its text is where the pin's lines are."""
+
+    def after(self, now, text=REWRITTEN, prev=PARAGRAPHS, later=None):
+        """(lo, hi, sync) of the pin on the third line of PARAGRAPHS that suggests text, once the file reads now; with
+        later, once it reads later in the save after that one."""
+        return self.saved(PARAGRAPHS, (3, 3), text, [now] if later is None else [now, later], prev)
+
+    def saved(self, before, span, text, versions, prev):
+        """(lo, hi, sync) of the pin on the lines span of before that suggests text, re-synced at each of versions. prev
+        is the copy the run holds of before; None for none, then or at a later save."""
+        lo, hi = span
+        record = {"id": 1, "file": "/ms/main.tex", "lo": lo, "hi": hi, "anchor": anchor_of(before, lo, hi)}
+        record.update(synced_at=100.0, rev=2, suggest={"base": "\n".join(before[lo - 1 : hi]), "text": text})
+        held = prev
+        for at, now in enumerate(versions, start=2):
+            new = resync_record(record, now, [norm(line) for line in now], at * 100.0, "/ms/main.tex", held)
+            record, held = new or record, None if prev is None else now
+        return record["lo"], record["hi"], record["sync"]
+
+    def test_a_suggestion_put_in_as_it_stands_keeps_its_pin(self):
+        """The line is replaced by the suggested one, which shares no word with it, below a line that came in the
+        same save: the pin goes with it, and stays there at the next save."""
+        now = ["A new title", ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now), (5, 5, "moved +2"))
+        self.assertEqual(self.after(now, later=["% note", *now]), (6, 6, "moved +1"))
+
+    def test_without_the_version_before_a_suggestion_is_not_looked_for(self):
+        """After a restart nothing tells a text that was put in from one that always stood there. A pin whose lines are
+        as they were stays on them when its suggested text stands elsewhere, is a part of them, or was put in the place
+        of an equal paragraph; one whose lines are gone is lost."""
+        for name, before, span, text, now, want in (
+            ("elsewhere", [*PARAGRAPHS, "", REWRITTEN], (3, 3), REWRITTEN, None, (4, 4, "moved +1")),
+            ("a part", WRAPPED, (3, 6), "\n".join(WRAPPED[3:6]), None, (4, 7, "moved +1")),
+            (
+                "a twin",
+                [*PARAGRAPHS, "", PARAGRAPHS[2]],
+                (7, 7),
+                REWRITTEN,
+                [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[3:], "", PARAGRAPHS[2]],
+                (7, 7, "ok"),
+            ),
+            ("gone", PARAGRAPHS, (3, 3), REWRITTEN, [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[3:]], (3, 3, "lost")),
+        ):
+            with self.subTest(name=name):
+                versions = [["% note", *before] if now is None else now]
+                self.assertEqual(self.saved(before, span, text, versions, None), want)
+
+    def test_a_suggestion_of_several_lines_is_taken_whole(self):
+        """The suggested edit parts the paragraph in two with a blank line between: the pin takes all three lines."""
+        lines = [REWRITTEN, "", "Peak demand did not change."]
+        now = PARAGRAPHS[:2] + lines + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now, "\n".join(lines)), (3, 5, "moved +0"))
+
+    def test_a_suggestion_wrapped_anew_keeps_its_pin(self):
+        """The suggested line is put in broken over two lines, as an editor that fills paragraphs leaves it."""
+        first, second = REWRITTEN[:30], REWRITTEN[31:]
+        now = PARAGRAPHS[:2] + [first, second] + PARAGRAPHS[3:]
+        self.assertEqual(" ".join([first, second]), REWRITTEN)
+        self.assertEqual(self.after(now)[:2], (3, 4))
+
+    def test_another_edit_than_the_suggested_one_is_judged_as_before(self):
+        """The line is replaced by other words than the suggested ones: nothing says they are the pin's."""
+        now = PARAGRAPHS[:2] + ["Nobody measured anything during that winter."] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now), (3, 3, "lost"))
+
+    def test_a_suggestion_the_file_says_elsewhere_too_keeps_its_pin_where_it_was_put_in(self):
+        """A heading renamed to one that another part has, and a value set to what other cells of the table say: only
+        what stands between the pin's neighbours is asked, so the copies above and below do not matter - whether they
+        were there before or came in with the same save."""
+        heading = [*PARAGRAPHS[:2], "## Outcome", "", PARAGRAPHS[2], "", "## Results", "", PARAGRAPHS[4]]
+        cells = ["steel", "TBD", "brick", "4.2", "glass", "TBD"]
+        for name, before, at, text in (("heading", heading, 3, "## Results"), ("cell", cells, 4, "TBD")):
+            with self.subTest(name=name):
+                now = [*before[: at - 1], text, *before[at:]]
+                self.assertEqual(self.saved(before, (at, at), text, [now], before)[:2], (at, at))
+                later = [now, ["% note", *now]]
+                self.assertEqual(self.saved(before, (at, at), text, later, before), (at + 1, at + 1, "moved +1"))
+        both = [REWRITTEN, ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(both), (5, 5, "moved +2"))
+
+    def test_text_that_stands_twice_in_its_place_or_stood_before_does_not_take_the_pin(self):
+        """The suggested line stands at two places between the pin's neighbours, or stood elsewhere before the edit
+        deleted the pinned one: the pin is lost, and no later save puts it there."""
+        twice = PARAGRAPHS[:2] + [REWRITTEN, "", REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(twice)[2], "lost")
+        before = PARAGRAPHS + ["", REWRITTEN]
+        gone = before[:2] + before[4:]
+        self.assertEqual(self.after(gone, prev=before)[2], "lost")
+        self.assertEqual(self.after(gone, prev=before, later=["% note", *gone])[2], "lost")
+
+    def test_a_suggestion_that_is_a_part_of_the_pins_lines_does_not_shrink_it(self):
+        """The suggested text is some of the pin's own lines, as they stand or joined into one. A line added elsewhere
+        leaves the pin on all of them, since the text stood there before; once the edit is made the pin has the lines
+        that are left."""
+        joined = " ".join(WRAPPED[2:4])
+        for text in ("\n".join(WRAPPED[3:6]), "\n".join(WRAPPED[2:4]), joined):
+            with self.subTest(text=text):
+                now = ["% note", *WRAPPED]
+                self.assertEqual(self.saved(WRAPPED, (3, 6), text, [now], WRAPPED), (4, 7, "moved +1"))
+        cut = [*WRAPPED[:2], *WRAPPED[3:]]
+        self.assertEqual(self.saved(WRAPPED, (3, 6), "\n".join(WRAPPED[3:6]), [cut], WRAPPED)[:2], (3, 5))
+
+    def test_a_suggestion_the_pins_own_lines_said_does_not_shrink_it_when_they_are_broken_anew(self):
+        """The suggested text is a part of what the pin's lines say, and a save that breaks those lines elsewhere puts it
+        on lines of its own: the end of a one-line paragraph parted in two, and two lines filled into one beside a sign
+        that starts a comment in LaTeX. Nothing the pin is on has gone, so it spans all of it."""
+        said = ["Savings were quite big overall.", "The meters agreed.", "Nobody complained about it."]
+        whole, end = " ".join(said), " ".join(said[1:])
+        share = [WRAPPED[2], "over two winters, by 18\\% on average, read", *WRAPPED[4:6]]
+        for name, lines, text, now, want in (
+            ("parted", [whole], end, [said[0], "", end], (3, 5)),
+            ("filled", share, " ".join(share[:2]), [" ".join(share[:2]), *share[2:]], (3, 5)),
+        ):
+            with self.subTest(name=name):
+                before, after = ([*PARAGRAPHS[:2], *rows, *PARAGRAPHS[3:]] for rows in (lines, now))
+                span = (3, 2 + len(lines))
+                self.assertEqual(self.saved(before, span, text, [after], before)[:2], want)
+                self.assertEqual(self.saved(before, span, text, [after, ["% note", *after]], before)[:2], (4, 6))
+
+    def test_a_suggestion_put_in_as_it_was_keeps_its_pin_though_the_document_said_its_words_before(self):
+        """The edit made as suggested: a one-line paragraph cut to its first sentence, that one with nothing else in the
+        file, and a heading given a name that the text below already uses in the middle of a line. All that stands in the
+        place of the pin's lines is the suggested text, so the pin is on it, at this save and the next one."""
+        first = "Savings were quite big overall."
+        rest = (
+            " The meters in the cellar agreed with the bills of the utility to within three percent."
+            " Two flats on the north side stood empty during the second winter and were left out."
+            " Nobody complained about cold rooms, although the set point was lowered by two degrees at night."
+            " A longer study would have to follow the same families through more than one mild winter."
+        )
+        body = ["", "본 연구 방법은 두 단계로 이루어진다.", "", *PARAGRAPHS]
+        for name, above, line, text, below in (
+            ("cut", PARAGRAPHS[:2], first + rest, first, PARAGRAPHS[3:]),
+            ("alone in its file", [], first + rest, first, []),
+            ("heading", PARAGRAPHS[:2], "방법", "연구 방법", body),
+        ):
+            with self.subTest(name=name):
+                before, now = ([*above, own, *below] for own in (line, text))
+                at = len(above) + 1
+                self.assertEqual(self.saved(before, (at, at), text, [now], before)[:2], (at, at))
+                later = [now, ["% note", *now]]
+                self.assertEqual(self.saved(before, (at, at), text, later, before)[:2], (at + 1, at + 1))
+
+    def test_a_suggestion_written_beside_the_pins_line_does_not_take_it(self):
+        """The suggested text was written above the pinned line, which stands as it was: the pin stays on its line, or
+        on more, and is not carried to the text alone."""
+        now = [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[2:]]
+        self.assertEqual(self.after(now), (4, 4, "moved +1"))
+
+    def test_a_suggestion_put_in_on_another_cell_of_the_same_value_does_not_take_the_pin(self):
+        """A table with a cell on each line, in which the pinned value stands in other rows too. The save adds a row and
+        gives the suggested value to one of those others, the pin's cell standing as it was: the pin stays on its cell,
+        though its line occurs twice in the file."""
+        before = ["Material", "Value", "steel", "4.1", "brick", "TBD", "glass", "TBD"]
+        now = ["Material", "Value", "timber", "4.3", "steel", "4.1", "brick", "TBD", "4.3", "glass", "TBD"]
+        self.assertEqual(self.saved(before, (6, 6), "4.3", [now], before), (8, 8, "moved +2"))
+
+    def test_text_put_in_past_another_paragraph_does_not_take_the_pin(self):
+        """The suggested line was written behind the closing paragraph and the pinned one is gone: the text is not
+        where the pin's lines were, at this save or a later one."""
+        now = PARAGRAPHS[:2] + PARAGRAPHS[4:] + ["", REWRITTEN]
+        self.assertEqual(self.after(now)[2], "lost")
+        self.assertEqual(self.after(now, later=["% note", *now])[2], "lost")
+
+    def test_a_suggestion_to_delete_leaves_nothing_to_follow(self):
+        """An empty suggestion deletes the lines: once they are gone the pin is lost, not on a blank line."""
+        self.assertEqual(self.after(PARAGRAPHS[:2] + PARAGRAPHS[3:], "")[2], "lost")
+
+    def test_looking_for_a_long_suggestion_is_bounded(self):
+        """A suggestion of thousands of equal lines, wrapped otherwise than the as many that the same save put in, is
+        not compared line by line at each of them: the pin is judged as if it had none, and at once."""
+        now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + ["x"] * 60_000
+        started = time.perf_counter()
+        new = self.after(now, "x\n" * 7_000 + "x x")
+        self.assertEqual(new[2], "lost")
+        self.assertLess(time.perf_counter() - started, 5)
+
+    def test_a_text_of_one_word_is_followed_too(self):
+        """A suggested line of one word that no line of the version before was is the pin's, however little it says."""
+        self.assertEqual(self.after(PARAGRAPHS[:2] + ["}"] + PARAGRAPHS[3:], "}"), (3, 3, "ok"))
 
 
 class SelectionRelation(unittest.TestCase):

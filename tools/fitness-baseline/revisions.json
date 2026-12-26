@@ -5,7 +5,7 @@
   },
   "revisions/core.py": {
     "role-unknown": 1,
-    "isinstance": 23
+    "isinstance": 21
   },
   "revisions/execution.py": {
     "role-unknown": 1,

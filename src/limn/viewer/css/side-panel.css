@@ -131,4 +131,4 @@ body.lay-wide #c-actions{padding-bottom:calc(var(--space-2) + env(safe-area-inse
 body.lay-wide #composer:not([hidden]){flex-shrink:1;min-height:0}
 body.lay-wide #composer:not([hidden])~#list{flex:1 0 min(22vh,180px)}
 body.lay-wide #composer[hidden]~#list{padding-bottom:calc(var(--list-end) + env(safe-area-inset-bottom))}   /* only when the action row is not below it */
-body.lay-wide:not(.side-open) #right{bottom:calc(var(--space-3) + env(safe-area-inset-bottom))}
+body.lay-wide:not(.side-open) #right{bottom:calc(var(--space-3) + env(safe-area-inset-bottom) + var(--cards-up,0px))}

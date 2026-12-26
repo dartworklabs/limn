@@ -267,6 +267,35 @@ class SaveTokenFile(SandboxTest):
         self.assertNotIn(self.box.token_file.read_text(encoding="utf-8").strip(), r.stdout)
 
 
+class MissingStateFolder(SandboxTest):
+    """An instance that was never started, or whose drive is not mounted, has no state folder."""
+
+    def test_a_list_says_that_the_folder_is_not_there(self):
+        """There is nothing to list, which is no failure, and the answer says why."""
+        folder = self.box.root.resolve() / "never" / "started"
+        for command, answer in (("token", "no tokens in"), ("member", "no members in")):
+            with self.subTest(command):
+                r = self.limn(command, "list", "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn(f"{answer} {folder} - that folder is not there", r.stdout)
+                self.assertFalse(folder.exists())
+
+    def test_nothing_is_said_to_be_gone_without_naming_the_missing_folder(self):
+        """A token or a person that comes back with the drive must not be taken for one that was never there."""
+        folder = self.box.root / "drive" / "state"
+        for command in (
+            ("token", "revoke", "ci"),
+            ("member", "remove", "alice@example.com"),
+            ("member", "role", "alice@example.com", "viewer"),
+        ):
+            with self.subTest(command):
+                r = self.limn(*command, "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stdout), (1, ""))
+                self.assertIn("that folder is not there", r.stderr)
+                self.assertNotIn("Errno", r.stderr)
+                self.assertFalse(folder.exists())
+
+
 class SaveTokenFileReview(SandboxTest):
     """Review findings on --save (PR #26): the repository check, symlinks, and failures that must not leave a live token
     nobody holds or a stray copy of it."""
@@ -805,11 +834,12 @@ entry()
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
 
     def test_start_stops_waiting_at_a_401(self):
-        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at once instead of waiting out LIMN_WAIT."""
+        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at the 401 instead of waiting out LIMN_WAIT, which asks the
+        server once for each of its seconds. The questions are counted: how long the command takes is the machine's load."""
         self.serve(loopback_agent=False)
-        t0 = time.monotonic()
         r = self.limn("start", "paper", "--no-serve")
-        self.assertLess(time.monotonic() - t0, 15)
+        asked = self.curl_log.read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(asked), int(self.box.env["LIMN_WAIT"]), asked)
         self.assertIn("answers 401", r.stderr)
         self.assertIn("limn token create paper --save", r.stderr)
         self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)

@@ -10,11 +10,12 @@ themselves are described in docs/handbook/domain.md.
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
 
+from limn.platform.paragraph_parts import holds_paragraphs
 from limn.platform.text import flat as flat, truncate_quote as truncate_quote
 from limn.platform.values import is_int
 
@@ -24,8 +25,6 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 # A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
 TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
-# A word too short for a word token: two or three letters of any script but Hangul, whose two syllables are one.
-SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])")
 # A number as a table prints it, and what held_share reads of a drag's text: such a number, or three letters or more.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _HELD_RE = re.compile(_NUMBER_RE.pattern + r"|[^\W\d_]{3,}")
@@ -55,21 +54,29 @@ def is_comment(line: str, marker: str = "%") -> bool:
 
 
 def comment_marker(path: str) -> str:
-    """The whole-line comment prefix to skip when anchoring a source range."""
+    """The whole-line comment prefix to skip when anchoring a source range. A paragraph of a HWP or Word document is
+    never a comment, so for those it is a line end, which no line begins with."""
+    if holds_paragraphs(path):
+        return "\n"
     if path.lower().endswith(".typ"):
         return "//"
     return "#" if path.lower().endswith(".py") else "%"
 
 
 def strip_comment(line: str) -> str:
-    """The line without its trailing LaTeX comment; an escaped \\% stays."""
-    return re.sub(r"(?<!\\)%.*", "", line)
+    """The line without its trailing LaTeX comment. A \\% is printed and stays; the % after a \\\\, which ends a row or a
+    line, starts a comment."""
+    return re.sub(r"(?<!\\)((?:\\\\)*)%.*", r"\1", line) if "%" in line else line
 
 
 # ---------------------------------------------------------------- Reverse mapping: picking lines
 
 
-def densest(values: list[int], gap: int = 30) -> list[int]:
+# Lines of a file farther apart than this, as SyncTeX names them for one box, are two places of it (densest, reaching).
+LINE_GAP = 30
+
+
+def densest(values: list[int], gap: int = LINE_GAP) -> list[int]:
     """Breaks at large gaps and keeps only the densest cluster.
 
     synctex returns the node *closest* to the query coordinate, so even a point inside the selection
@@ -90,13 +97,28 @@ def synctex_range(hits: Sequence[tuple[str, int]]) -> tuple[str, int, int] | Non
     """Choose the file hit by the most sampled PDF points and its densest cluster of source lines.
 
     None means no point mapped to a source. Callers sample points and run SyncTeX; this function only
-    judges its answers. A tie between files has no ranking guarantee, as in the original selection rule.
+    judges its answers. Of files hit by as many points the one hit first, in the order of hits, is chosen: the same
+    points get the same file in every run.
     """
     if not hits:
         return None
-    best = max({file for file, _ in hits}, key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file))
+    best = max(
+        dict.fromkeys(file for file, _ in hits), key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file)
+    )
     lines = densest(sorted(line for file, line in hits if file == best))
     return best, lines[0], lines[-1]
+
+
+def reaching(lo: int, hi: int, named: Collection[int]) -> tuple[int, int]:
+    """The range lo..hi of a drag's points (synctex_range) with the lines named for what the box prints that stand near
+    it, within LINE_GAP of it or of one another. The points of a box can miss the one row of a paragraph or an item at
+    its edge, which a word there names (source.named_lines). A line farther off is another place of the page - the
+    other column, a footnote - and one range cannot hold both."""
+    for line in sorted((k for k in named if k < lo), reverse=True):
+        lo = line if lo - line <= LINE_GAP else lo
+    for line in sorted(k for k in named if k > hi):
+        hi = line if line - hi <= LINE_GAP else hi
+    return lo, hi
 
 
 @dataclass(frozen=True)
@@ -533,16 +555,19 @@ def score_range(
 
 
 def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -> bool:
-    """Whether one word may place a drag: SyncTeX named a line without text (near; a word of the title it names by
-    \\end{frontmatter}) and the word is on exactly one line of the file. A line of text is an answer to weigh, and a word found
-    there or not says too little to overrule it, so a drag on the wrong file keeps its warning."""
-    return (
-        len(tw) == 1
-        and near is not None
-        and 0 < near <= len(lines)
-        and WITHOUT_TEXT_RE.fullmatch(lines[near - 1]) is not None
-        and sum(1 for line in lines if tw[0][0] in line) == 1
-    )
+    """Whether one word may place a drag: SyncTeX named a line that prints no word of its own (near, prints_no_word; it
+    names a word of the title by \\maketitle or \\end{frontmatter}), and the word is on exactly one line of the file and
+    there neither in a command's name nor in a key (keyless). A \\begin line does not count: it prints nothing that is
+    written elsewhere, but TeX often reads one when it puts a page out, and SyncTeX then names a table of another file by
+    it. A line of text is an answer to weigh, and a word found there or not says too little to overrule it, so a drag on
+    the wrong file keeps its warning."""
+    if len(tw) != 1 or near is None or not 0 < near <= len(lines) or not prints_no_word(lines, near, near):
+        return False
+    if "\\begin{" in strip_comment(lines[near - 1]):
+        return False
+    word = tw[0][0]
+    holding = [line for line in lines if word in line]
+    return len(holding) == 1 and word in COMMAND_RE.sub(" ", keyless(holding[0]))
 
 
 def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> tuple[int, int, float] | None:
@@ -722,6 +747,18 @@ def range_pad(rows: Sequence[Box]) -> float:
     return round(_median([row[4] for row in ordered]) * _LONE_LINE_PAD_SHARE, 2)
 
 
+def page_pad(pad: float, line_gap: float | None) -> float:
+    """How far a mark's piece grows on a page whose printed lines stand line_gap points apart (PagesRecord.line_gaps;
+    None when unknown): pad, the range's own padding (range_pad), but no more than half that blank, to 2 decimals and
+    never rounded up.
+
+    The range's own boxes cannot always tell how near the next line of the page is: a single line shows no blank at all
+    and takes a share of its height, and lines of uneven height show a blank between the middle ones only. In tightly set text
+    the padding taken so reached into the lines above and below, and the marks of two neighbouring pins ran into each
+    other. Half the blank on each side lets them meet at most."""
+    return pad if line_gap is None else min(pad, int(line_gap * 50) / 100)
+
+
 def _touch(a: Box, b: Box, pad: float) -> bool:
     """True when a and b are one block: the same column on one page, and the blank between them no wider than the
     one between two lines of this range - 2 * pad (the leading) plus the taller box."""
@@ -736,9 +773,17 @@ def _union(a: Box, b: Box) -> Box:
 
 
 def merge_boxes(
-    rows: Sequence[Box], pad: float, page_w: float, page_h: float, limit: int, *, precision: int = 2
+    rows: Sequence[Box],
+    pad: float,
+    page_w: float,
+    page_h: float,
+    limit: int,
+    *,
+    grow: float | None = None,
+    precision: int = 2,
 ) -> list[Box]:
-    """The mark's pieces: line boxes joined into blocks, grown by pad and cut to the page - or [] over limit boxes.
+    """The mark's pieces: line boxes joined into blocks, grown by `grow` (page_pad; pad when None) and cut to the page -
+    or [] over limit boxes.
 
     Boxes join when they lie on one page, their horizontal spans meet and the blank between them is at most the one
     between two lines of the range (2 * pad plus the taller box). The lines of a paragraph become one block, while a
@@ -769,10 +814,11 @@ def merge_boxes(
         root = find(i)
         groups[root] = _union(groups[root], row) if root in groups else row
     blocks = list(groups.values())
+    margin = pad if grow is None else grow
     grown: list[Box] = []
     for page, x, y, w, h in blocks:
-        x0, y0 = max(0.0, x - pad), max(0.0, y - pad)
-        x1, y1 = min(page_w, x + w + pad), min(page_h, y + h + pad)
+        x0, y0 = max(0.0, x - margin), max(0.0, y - margin)
+        x1, y1 = min(page_w, x + w + margin), min(page_h, y + h + margin)
         grown.append(
             (page, round(x0, precision), round(y0, precision), round(x1 - x0, precision), round(y1 - y0, precision))
         )
@@ -781,8 +827,8 @@ def merge_boxes(
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 
-def typst_mark(pieces: Sequence[MarkPiece]) -> tuple[MarkPiece, ...]:
-    """Apply the same block and scatter rules to normalized Typst fragments. Bound the pairwise join."""
+def line_map_mark(pieces: Sequence[MarkPiece]) -> tuple[MarkPiece, ...]:
+    """Apply the same block and scatter rules to the normalized fragments of a line map. Bound the pairwise join."""
     if len(pieces) > 256:
         return ()
     rows = [(page, *frac) for page, frac in pieces]
@@ -980,8 +1026,23 @@ MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
 TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
 BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
 BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# The \end line of an environment TeX reads whole and sets there, so that SyncTeX names it for each word of the
+# environment (last_words_above): a beamer frame, a verbatim block, a display or a table.
+WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
+# What prints the title a manuscript gives above it (whole_blocks): the command, or the environment holding \title.
+MAKES_TITLE_RE = re.compile(r"\\(?:maketitle|titlepage)(?![A-Za-z@])")
+TITLE_RE = re.compile(r"\\title(?![A-Za-z@])")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
+# What stands beside an environment's \\begin or \\end and puts no ink on the page (sets_no_ink): a size, shape, family or
+# alignment declaration, a label, a space, a length given a value and the options of the captions.
+NO_INK_RE = re.compile(
+    r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
+    r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|centering|raggedright|raggedleft|noindent|par"
+    r"|smallskip|medskip|bigskip|hfill|vfill|relax)(?![A-Za-z@])"
+    r"|" + SPACE_RE.pattern + r"|\\label\s*\{[^{}]*\}|\\captionsetup\*?\s*(?:\[[^][]*\]\s*)?\{[^{}]*\}"
+    r"|\\(?:setlength|addtolength)\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)\s*\{[^{}]*\}"
+)
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
@@ -1040,6 +1101,8 @@ SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|pa
 RUN_IN_HEADING_RE = re.compile(r"\s*\\(?:sub)?paragraph(?![A-Za-z@])")
 # A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
 ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
+# A line that only names a place, which belongs to the heading above it (heading_piece).
+LABEL_LINE_RE = re.compile(r"\s*\\label\s*\{[^{}]*\}\s*")
 # Environments whose lines TeX prints as they are written: an \item at the head of one of their lines is text, not a list
 # item (rung_ladder).
 VERBATIM_ENVS = frozenset(
@@ -1458,6 +1521,140 @@ def ends_body(line: str) -> bool:
     return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
 
 
+def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None:
+    """The line (1-based) above line number of a file whose last words are all a drag printed (text), where SyncTeX names
+    line number alone for the drag and that line does not hold them; None where the line above, comments left out, ends
+    with other words, or the drag printed none.
+
+    TeX sets a paragraph's last printed line when it reads what ends the paragraph - a blank line, the next \\item, a
+    formula's \\begin, an environment's \\end - and one word alone on that line has nothing beside it that SyncTeX could
+    name instead. The \\end line of an environment TeX reads whole is left as it is (WHOLE_END_RE), as it stands for all
+    the environment prints (rung_ladder)."""
+    said = _printed(text)
+    if not said or not 1 <= number <= len(lines) or WHOLE_END_RE.fullmatch(strip_comment(lines[number - 1])):
+        return None
+    if set(said) <= set(_printed(printable(lines[number - 1]))):
+        return None
+    above = number - 1
+    while above and lines[above - 1].strip() and not strip_comment(lines[above - 1]).strip():
+        above -= 1
+    return above if above and _printed(printable(lines[above - 1]))[-len(said) :] == said else None
+
+
+def whole_blocks(lines: Sequence[str], number: int) -> list[tuple[int, int]]:
+    """The lines (1-based, inclusive) TeX read before it set any of them at line number of a file, so that SyncTeX names
+    that line for each word they print; the block to look in first comes first, and the list is empty where line number
+    is no such line.
+
+    They are the environment that closes on the line, where TeX reads it whole (WHOLE_END_RE) or it holds the \\title,
+    and all that stands above a command that prints the title (MAKES_TITLE_RE), on the line or in that environment (a
+    beamer frame's \\titlepage)."""
+    if not 1 <= number <= len(lines):
+        return []
+    code = strip_comment(lines[number - 1])
+    blocks: list[tuple[int, int]] = []
+    if ENV_TOK_RE.search(code):
+        closing = [(a, b) for a, b, name in env_spans(lines) if b == number and name != "document"]
+        blocks = [
+            (a, b)
+            for a, b in closing[-1:]
+            if WHOLE_END_RE.fullmatch(code) or any(TITLE_RE.search(strip_comment(line)) for line in lines[a - 1 : b])
+        ]
+    first = blocks[0][0] if blocks else number
+    if any(MAKES_TITLE_RE.search(strip_comment(line)) for line in lines[first - 1 : number]):
+        blocks.append((1, number))
+    return blocks
+
+
+def said_once(lines: Sequence[str], blocks: Sequence[tuple[int, int]], text: str) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) that write what a drag printed (text) in the first of blocks that writes it at all,
+    None where it writes it twice, no block does, or the drag printed no word.
+
+    What was printed is sought whole, the shortest words and the numbers too: its words in their order with nothing
+    printed between them. Of several words the first and the last may be cut, as a box cuts them; a word alone is a word
+    of its own. Where no block writes it whole - names a class sets side by side stand in commands of their own, and a
+    mark is printed after them - its runs of two words or more that a block writes once are its places, all of them
+    together, if they hold most of its words. A place in an option ([Short title], which a page's header prints) counts
+    only where there is no other, and a word printed in capitals is sought in any case, as a class prints a name
+    written otherwise."""
+    said = _PRINTED_RE.findall(text)
+    written = [_Written.of(lines, *block, read) for block in blocks for read in (strip_options, str)]
+    for place in written if said else ():
+        found = place.places(said)
+        if found:
+            return found[0] if len(found) == 1 else None
+    return next((runs for place in written if (runs := _runs_said(place, said)) is not None), None)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """The words some lines of a file print, in order and each followed by a space (words), first the number (1-based) of
+    the first of the lines, and starts where in words each line begins."""
+
+    words: str
+    first: int
+    starts: Sequence[int]
+
+    @classmethod
+    def of(cls, lines: Sequence[str], first: int, last: int, read: Callable[[str], str]) -> "_Written":
+        """The words lines first..last print (printable) as read takes each line."""
+        words = ""
+        starts: list[int] = []
+        for line in lines[first - 1 : last]:
+            starts.append(len(words))
+            words += "".join(m.group() + " " for m in _PRINTED_RE.finditer(printable(read(line))))
+        return cls(words, first, starts)
+
+    def places(self, said: Sequence[str]) -> list[tuple[int, int]]:
+        """The lines (1-based, inclusive) of each place that writes the words said in their order (said_once)."""
+        asked = " ".join(f"(?i:{re.escape(w)})" if len(w) > 1 and w.isupper() else re.escape(w) for w in said)
+        if len(said) == 1:
+            asked = r"(?<!\S)" + asked + r"(?!\S)"
+        spans = (m.span() for m in re.finditer(asked, self.words))
+        return [(self._line(start), self._line(end - 1)) for start, end in spans]
+
+    def _line(self, at: int) -> int:
+        """The number of the line that holds index at of words."""
+        return self.first + bisect_right(self.starts, at) - 1
+
+
+def _runs_said(written: _Written, said: Sequence[str]) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) from the first to the last of the runs of said, of two words or more and each as
+    long as it can be, that written holds at one place, None where they hold no more than half of said's words."""
+    found: list[tuple[int, int]] = []
+    held = start = 0
+    while start < len(said) - 1:
+        end = start + 2
+        while end < len(said) and written.places(said[start : end + 1]):
+            end += 1
+        places = written.places(said[start:end])
+        if len(places) == 1:
+            found += places
+            held += end - start
+        start = end if places else start + 1
+    return (min(a for a, _ in found), max(b for _, b in found)) if held * 2 > len(said) else None
+
+
+_PRINTED_RE = re.compile(r"[^\W_]+")  # a word or a number, the shortest too
+
+
+def _printed(text: str) -> list[str]:
+    """The words and numbers of a text in order, in lower case, the shortest too."""
+    return [m.group().lower() for m in _PRINTED_RE.finditer(text)]
+
+
+def leaves_paragraph(lines: Iterable[str]) -> bool:
+    """Whether source lines that follow each other may hold more than the text of one paragraph: an \\item, a heading,
+    either end of an environment, or a line that prints no text of its own (BARE_RE: a blank one, a picture)."""
+    return any(
+        ITEM_RE.match(line)
+        or SECTION_RE.match(line)
+        or ENV_TOK_RE.search(line)
+        or BARE_RE.fullmatch(printable(strip_options(line)))
+        for line in lines
+    )
+
+
 def dragged_body(
     printed: Mapping[str, int],
     lines: Sequence[str],
@@ -1512,6 +1709,7 @@ def drop_closing_lines(
     lines: Sequence[str],
     lo: int,
     hi: int,
+    named: Collection[int] = (),
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1522,6 +1720,14 @@ def drop_closing_lines(
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
     The lines beside a display or a table that the drag is on go before this is asked (dragged_body).
+
+    named is the lines SyncTeX names for what the box prints (limn.pins.location.source.named_lines), empty when that
+    is not known. An end line that is not one of them, while the rest of the range holds one, was named for white space:
+    the gap between two printed lines or the end of a short one, which SyncTeX names by whatever TeX set near it, a
+    picture at the top of the column among them. It goes, unless a line beyond it is one of them - the last line of a
+    block that TeX read whole is named for all of the block, a verbatim's \\end - or it holds a word the drag printed
+    more often than the lines of the rest print it for sure - the points of a box may miss a line it holds. It is asked
+    of the lines that what follows leaves, which holds for the ends of a range whose named lines are not known as well.
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -1680,13 +1886,34 @@ def drop_closing_lines(
         rest_words = held(rest)
         return any(w in printed and rest_words.get(w, 0) < printed[w] for w in above)
 
+    def prints_none(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, prints nothing of the drag's (bare) and is none of the lines that
+        never go (stays). A last line in math is where the drag went on; a first line may be where SyncTeX names a drag
+        below it for."""
+        return bare(i) and not stays(i) and not (i >= rest.stop and in_math(i))
+
+    def beside(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, was named for white space alone: SyncTeX names a line of rest for
+        what the box prints but neither line i nor one beyond it, and the lines of rest print every word of line i that
+        the drag printed, as often as it did."""
+        if ends_above(i, rest):
+            return False
+        if prints_none(i, rest):
+            return True
+        if not any(j in named for j in rest):
+            return False
+        first, last = min(named), max(named)
+        if first <= i <= last or (i == first - 1 and not lines[i].strip()):
+            return False  # a blank line is named for the last word of the paragraph above it
+        rest_words = held(rest)
+        return all(rest_words.get(w, 0) >= printed[w] for w in loose[i - lo] if w in printed)
+
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
         if stays(i) or ends_above(i, rest):
             return False
-        # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
-        if bare(i) and not (i >= rest.stop and in_math(i)):
+        if prints_none(i, rest):
             return True
         mine = [w for w in loose[k] if w in printed]
         if i < rest.start and any(w in printed for w in firm[k]):
@@ -1694,14 +1921,21 @@ def drop_closing_lines(
         accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
         return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
-    a, b = lo, hi
-    while a < b:
-        if goes(b, range(a, b)):
-            b -= 1
-        elif goes(a, range(a + 1, b + 1)):
-            a += 1
-        else:
-            break
+    def without(a: int, b: int, gone: Callable[[int, range], bool]) -> tuple[int, int]:
+        """a..b without the lines at its ends that are gone while the rest stays; one line is left at least."""
+        while a < b:
+            if gone(b, range(a, b)):
+                b -= 1
+            elif gone(a, range(a + 1, b + 1)):
+                a += 1
+            else:
+                break
+        return a, b
+
+    a, b = without(lo, hi, goes)
+    # The named lines only take more off what is left: a line SyncTeX names stays where it would without them.
+    if named:
+        a, b = without(a, b, beside)
     if a > 1 and not lines[a - 1].strip() and ends_above(a, range(a + 1, b + 1)):
         a -= 1
     return a, b
@@ -1711,19 +1945,21 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     """Expands the selected lines to the enclosing environment named in envs (--float-envs) or paragraph boundary. Used to determine the default level.
 
     An environment must be closed by a \\end of the same name - without matching the name, the selection
-    leaks into an adjacent float (observed: selecting one table pulled in 109 lines)."""
+    leaks into an adjacent float (observed: selecting one table pulled in 109 lines). A \\begin or \\end in a comment
+    opens and closes nothing."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
+    code = [strip_comment(line) for line in lines]
     lo, hi = max(1, min(lo, n)), max(lo, min(hi, n))
     alt = "|".join(re.escape(e) for e in envs)
     b_re = re.compile(r"\\begin\{(" + alt + r")(\*?)\}")
     e_re = re.compile(r"\\end\{(" + alt + r")(\*?)\}")
 
     for i in range(lo - 1, -1, -1):
-        if e_re.search(lines[i]) and i < lo - 1:
+        if e_re.search(code[i]) and i < lo - 1:
             break
-        m = b_re.search(lines[i])
+        m = b_re.search(code[i])
         if not m:
             continue
         env = m.group(1) + m.group(2)
@@ -1731,9 +1967,9 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
         opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
         depth = 0
         for j in range(i + 1, n):
-            if opens.search(lines[j]):
+            if opens.search(code[j]):
                 depth += 1
-            if close.search(lines[j]):
+            if close.search(code[j]):
                 if depth:
                     depth -= 1
                     continue
@@ -1786,6 +2022,85 @@ def para_bounds(lines: Sequence[str], lo: int, hi: int, *, verbatim: bool = Fals
     while b < len(lines) and not edges(b)[1] and not SECTION_RE.match(lines[b]) and not edges(b + 1)[0]:
         b += 1
     return a, b
+
+
+def title_line(lines: Sequence[str], spans: Sequence[tuple[int, int, str]]) -> int:
+    """The line (1-based) down to which a file gives its front matter, 0 for none: the last command that prints the title
+    (MAKES_TITLE_RE) or the \\end of an environment that holds the \\title, and the line above the document's \\begin
+    where neither is. spans are the file's environments (env_spans)."""
+    code = [strip_comment(line) for line in lines]
+    made = [n for n, line in enumerate(code, 1) if MAKES_TITLE_RE.search(line)]
+    made += [b for a, b, name in spans if name != "document" and any(map(TITLE_RE.search, code[a - 1 : b]))]
+    return max(made or [a - 1 for a, _b, name in spans if name == "document"], default=0)
+
+
+def command_piece(lines: Sequence[str], first: int, number: int) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) of the commands, with their options and arguments, that line number holds a part
+    of, where nothing else is written on them; None where text stands beside a command there. first is a line at or
+    above number that no group opened above it runs on to.
+
+    A title, an author and an affiliation are such commands: each is set by itself, though no blank line parts them."""
+    start = first
+    while start <= number:
+        end, depth = start, brace_depth(lines[start - 1])[0]
+        while depth > 0 and end < len(lines):
+            depth += brace_depth(lines[end])[0]
+            end += 1
+        if number <= end:
+            beside = _outside_groups("\n".join(strip_comment(line) for line in lines[start - 1 : end]))
+            written = COMMAND_RE.sub("", strip_options(beside)).strip(" \t\n*")
+            return (start, end) if beside.lstrip().startswith("\\") and not written else None
+        start = end + 1
+    return None
+
+
+def _outside_groups(code: str) -> str:
+    """A source text without its groups in braces, each left as an empty one; an escaped brace is left out too."""
+    kept: list[str] = []
+    depth = 0
+    for char in re.sub(r"\\[{}]", " ", code):
+        if char == "}":
+            depth = max(depth - 1, 0)
+        elif not depth and char != "{":
+            kept.append(char)
+        depth += char == "{"
+    return "".join(kept)
+
+
+def heading_piece(lines: Sequence[str], number: int) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) of the heading line number holds a part of, down to the \\label lines right below
+    it; None where that line is no heading's, or the heading is run in with the text after it."""
+    first = number
+    while first > 1 and lines[first - 1].strip() and not SECTION_RE.match(lines[first - 1]):
+        first -= 1
+    heads = SECTION_RE.match(lines[first - 1]) and not RUN_IN_HEADING_RE.match(lines[first - 1])
+    piece = command_piece(lines, first, first) if heads else None
+    if piece is None:
+        return None
+    last = piece[1]
+    while last < len(lines) and LABEL_LINE_RE.fullmatch(strip_comment(lines[last])):
+        last += 1
+    return (first, last) if number <= last else None
+
+
+def _own_piece(
+    lines: Sequence[str], spans: Sequence[tuple[int, int, str]], a: int, b: int, lo: int, hi: int
+) -> tuple[int, int]:
+    """The paragraph a..b around the lines lo..hi without what is set apart from them though no blank line parts it: what
+    stands above a heading that lo is on, and below it where it is set on lines of its own (heading_piece) that hold hi
+    too; and in the front matter
+    (title_line) the commands above lo's and below hi's (command_piece). The line that prints the title stands for all
+    of it, and keeps the paragraph."""
+    heading = heading_piece(lines, lo)
+    if heading is not None:
+        return heading[0], (heading[1] if hi <= heading[1] else b)
+    if SECTION_RE.match(lines[lo - 1]):
+        return lo, b
+    end = title_line(lines, spans)
+    if hi > end or MAKES_TITLE_RE.search(strip_comment(lines[hi - 1])):
+        return a, b
+    above, below = command_piece(lines, a, lo), command_piece(lines, a, hi)
+    return (above[0] if above else a), (min(b, below[1]) if below else b)
 
 
 def item_bounds(
@@ -2001,13 +2316,17 @@ def holding_default(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequen
     return para, "paragraph" if para["level"] == "para" else kind
 
 
+_END_ALONE_RE = re.compile(r"\s*\\end\{[^{}]*\}\s*")
+
+
 def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[list[Level], Level, str]:
     """The range ladder as values: every rung, the default rung, and the kind.
 
     The rungs are the dragged line / the paragraph (trailing comments excluded) / the enclosing environments,
     innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to by
     default. In a list the paragraph rung never runs past the items the drag is on (item_bounds), and it is the default
-    there, the list being the environment rung above it.
+    there, the list being the environment rung above it. A drag on an environment's \\end line alone defaults to that
+    environment: TeX sets one it reads whole (a beamer frame) at that line, which tells none of its paragraphs.
 
     Snippets are included up front so the client can switch levels without a server round trip. There is no
     section level - that would easily produce hundred-line ranges, against the "hand over only a line range" principle."""
@@ -2079,6 +2398,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         elif a > raw_hi and a <= pb and (pb < b or ends_paragraph(lines, spans, k, raw_lo, start)):
             pb = a - 1
     pa, pb = min(pa, raw_lo), max(pb, raw_hi)
+    pa, pb = _own_piece(lines, spans, pa, pb, raw_lo, raw_hi) if not verbatim else (pa, pb)
     pa, pb = trim_comments(lines, pa, pb)
     add("para", pa, pb, "문단")
     # If the outer environment wraps the inner one by exactly one line on each side (a single tabular inside
@@ -2102,6 +2422,8 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
                 break
         if default is None:
             default = next((lv for lv in levels if lv["level"].startswith("env")), None)
+    elif encl and raw_lo == raw_hi and _END_ALONE_RE.fullmatch(strip_comment(lines[raw_lo - 1])):
+        default, kind = find_level(levels, "env"), "block"
     if default is None:
         default = find_level(levels, "para")
         kind = "paragraph"
@@ -2115,10 +2437,12 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 # ---------------------------------------------------------------- Choosing a selection's range
 
 # How a selection's range was found: SyncTeX's answer for the box, the rendered text's tokens (by_text), or - on a
-# figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py).
-Via: TypeAlias = Literal["synctex", "text", "map", "typst"]
+# figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py). bib: the printed text of
+# a bibliography named the entry (entry_service.entry_at).
+Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word", "bib"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
+PART_SCORE_MAX = 0.99  # the most that a match says of itself whose selection may hold words of another file
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing
 
 
@@ -2132,7 +2456,8 @@ class Traced:
     names the winner's and the loser's first lines when both paths scored within SPLIT_MARGIN and the loser's line lies
     outside the chosen range - the two paths point at different places. When the text path won and no such loser is
     named, split names the text answer's first line and another place outside the chosen range that holds the drag's
-    words about as well (text_rival): the words point at two places. by_macro says that part of score is the text of
+    words about as well (text_rival): the words point at two places. The caller, which knows the page, names
+    a far place the box prints as well (resolve._beside_far). by_macro says that part of score is the text of
     macros the range calls (MacroCalls), which prints alike wherever they are called (stands_beside)."""
 
     via: Via
@@ -2596,6 +2921,57 @@ def _with_words(lines: Sequence[str], words: Mapping[int, str]) -> list[str]:
     return [strip_comment(line) + " " + words[n] if n in words else line for n, line in enumerate(lines, 1)]
 
 
+def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], default: tuple[int, int]) -> bool:
+    """Whether a box goes on out of default, the lines (1-based, inclusive) of its answer's default rung: SyncTeX names
+    lines outside it for what the box prints (named), and those hold more of the drag's words tw than it does, or as much
+    beside it as would place a drag on its own (WEAK_SCORE) - the second of two minipages set side by side."""
+    outside = [line for line in named if not default[0] <= line <= default[1]]
+    if not outside:
+        return False
+    first, last = min(outside), max(outside)
+    inside = score_range(tw, lines, *default)
+    if inside < score_range(tw, lines, first, last):
+        return True
+    return score_range(tw, lines, min(first, default[0]), max(last, default[1])) - inside >= WEAK_SCORE
+
+
+def known_range(
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    envs: Sequence[str],
+    held: Callable[[int, int], float],
+    also: int | None = None,
+    is_part: bool = False,
+) -> Traced:
+    """The range ladder around lines lo..hi that every word of a selection is known to come from: nothing is weighed, so
+    no match is weak. held answers the share of the selection's letters that come from a range of lines, the score of
+    each rung. also: the first line of another place the selection is on; split names it where the default range does
+    not hold it. is_part: whether the selection may hold words of another file: then the match is weak, and no score says
+    that these lines hold all of it, unless a line of this file is named already."""
+    levels, _, _ = rung_ladder(lines, lo, hi, envs)
+    for level in levels:
+        level["score"] = round(held(*_ends(level)), 2)
+    default, kind = holding_default(lines, lo, hi, envs)
+    first, last = _ends(default)
+    split = None if also is None or first <= also <= last else (lo, also)
+    weak = is_part and split is None
+    score = min(held(first, last), PART_SCORE_MAX) if weak else held(first, last)
+    return Traced("synctex", lo, hi, score, first, last, kind, levels, _name(default), weak, split)
+
+
+def _ends(level: Mapping[str, object]) -> tuple[int, int]:
+    """The first and the last line of a rung, which rung_ladder always puts in."""
+    first, last = level["lo"], level["hi"]
+    assert is_int(first) and is_int(last)
+    return first, last
+
+
+def _name(level: Mapping[str, object]) -> str:
+    """What a rung is called, which rung_ladder always puts in."""
+    return str(level["level"])
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
@@ -2622,7 +2998,8 @@ def trace_range(
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
     named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
-    display of symbols may be answered with the text beside it.
+    display of symbols may be answered with the text beside it, and one around a line of text with the figure in the
+    column beside it.
 
     A line of SyncTeX's range that calls a macro is weighed with the text called gives it as well as its own
     (macro_calls). drop_closing_lines judges a line of running text with it too, and one of a display or a table that the
@@ -2646,7 +3023,9 @@ def trace_range(
         printing = [*called.prose.values(), *called.alone.values(), *set(body.values())]
         telling = [(t, w) for t, w in tw if sum(t in text for text in printing) <= 1]
         whole = _with_words(lines, prints) if prints else lines
-        trimmed = drop_closing_lines(telling, words, whole, first, last)
+        # SyncTeX names the text beside a display or a table by its \end line too: there named tells of the body alone.
+        by_body = any(BODY_END_RE.match(strip_comment(line)) for line in lines[max(0, synctex[0] - 1) : synctex[1]])
+        trimmed = drop_closing_lines(telling, words, whole, first, last, () if by_body else named)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []
@@ -2691,8 +3070,11 @@ def trace_range(
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
     # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
     # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
-    # line of the range, is the default, as on main.
-    if via == "synctex" and synctex and raw_lo < synctex[0]:
+    # line of the range, is the default, as on main. So it is where the box goes on out of the environment its range begins
+    # in (goes_beyond).
+    rung: tuple[int, int] = (lad["lo"], lad["hi"])
+    beyond = goes_beyond(tw, texts, [line for line in named if raw_lo <= line <= raw_hi], rung)
+    if via == "synctex" and synctex and (raw_lo < synctex[0] or beyond):
         default, kind = holding_default(lines, raw_lo, raw_hi, envs)
         lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind
     lo, hi = lad["lo"], lad["hi"]
@@ -2785,6 +3167,12 @@ def sets_nothing(line: str) -> bool:
     """Whether a source line sets nothing by itself: a blank one, or one that opens an environment. SyncTeX names what
     stands beside it by such a line."""
     return OPENS_OR_BLANK_RE.match(strip_comment(line)) is not None
+
+
+def sets_no_ink(code: str) -> bool:
+    """Whether a piece of a source line, its comment stripped, holds nothing but commands that put no ink on the page
+    (NO_INK_RE), or nothing at all. A command not known to print nothing counts as ink."""
+    return not NO_INK_RE.sub("", code).strip()
 
 
 def drawing_lines(lines: Mapping[int, str]) -> set[int]:

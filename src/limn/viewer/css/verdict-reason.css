@@ -31,7 +31,7 @@
 /* The popover (.pv-pop): inside its line, laid above it - never pushing the page down or making the floating line taller -
    from the line's start, no wider than the line or about forty Hangul letters. The field grows with its lines up to five
    (verdict/flow-reason.ts growReasonField); one row under it says whose reason it is, the draft's state ('저장 안 됨' in the warning
-   colour, '저장됨' with a check), the keys, and [지우기] [닫기] [저장]. */
+   colour, '저장됨' with a check, why a write failed in the destructive one), the keys, and [지우기] [닫기] [저장]. */
 .pv>.pv-pop{position:absolute;left:0;bottom:calc(100% + var(--space-2));z-index:5;box-sizing:border-box;width:min(100%,36rem);
   display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid var(--border-strong);border-radius:var(--radius);
   background:var(--popover);color:var(--popover-foreground);box-shadow:var(--shadow);user-select:text;-webkit-user-select:text;cursor:auto}
@@ -42,6 +42,7 @@
 .pv .pv-pop-to{color:var(--foreground);font-weight:600}
 .pv .pv-pop-from{font-weight:400;color:var(--muted-foreground)}
 .pv .pv-pop-st.warn{color:var(--warning);font-weight:600}
+.pv .pv-pop-st.err{color:var(--destructive);font-weight:600}
 .pv .pv-pop-st.ok{color:var(--success)}
 .pv .pv-pop-h:empty,.pv .pv-pop-st:empty{display:none}
 .pv .pv-pop-acts{display:flex;gap:var(--space-1);margin-left:auto}
@@ -55,13 +56,21 @@
   .pv .pv-pop-acts button{min-height:var(--ctl-touch-sm)}}
 /* The pressed word's check (a selected mark besides the fill) and its context: '지금 삭제 판정 · 다시 누르면 판정 취소' over the
    word group, out of the line's flow (the line keeps its height), while the pressed word is hovered or has the keyboard's
-   focus and for a few seconds after a press made it the verdict (.pv-onshow); always its description (aria-describedby). */
+   focus and for a few seconds after a press on it (.pv-onshow); always its description (aria-describedby). It steps aside
+   while a confirm word waits ('다시 누르면' over '삭제 확정' read as that word's) and, on touch, where the line shows
+   [판정 취소], which says it without lying over the figure. In a row the words stand at the line's end, and so does it; a
+   stacked line's run across the line, and it stands over the pressed one, as far along as that is among them (--pv-on-at,
+   fillPageLine): at the line's end it read as the last word's. */
 .pv .vd-b[aria-pressed=true] .ic{width:1em;height:1em;margin-right:var(--space-1)}
 .pv .pv-onhint{display:none}
 .pv>.pv-onhint{position:absolute;right:0;bottom:calc(100% + var(--space-1));z-index:5;padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);
   background:var(--popover);color:var(--popover-foreground);border:1px solid var(--border-strong);font-size:var(--text-xs);white-space:nowrap;box-shadow:var(--shadow-sm);pointer-events:none}
-.pv:is(.pv-onshow,:has(.vd-b[aria-pressed=true]:focus-visible)):not(.pv-pop-open)>.pv-onhint{display:block}
-@media (hover:hover){.pv:has(.vd-b[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover):not(.pv-pop-open)>.pv-onhint{display:block}}
+.pgw>.pv.pv-stack>.pv-onhint{right:auto;left:calc(var(--pv-on-at,1) * 100%);transform:translateX(calc(var(--pv-on-at,1) * -100%));
+  width:max-content;max-width:100%;white-space:normal}   /* no wider than its line: a narrow page's box went off the screen */
+.pv:is(.pv-onshow,:has(.vd-b[aria-pressed=true]:focus-visible)):not(.pv-pop-open,:has(.vd-b.armed))>.pv-onhint{display:block}
+@media (hover:hover){.pv:has(.vd-b[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover):not(.pv-pop-open,:has(.vd-b.armed))>.pv-onhint{display:block}}
+@media (pointer:coarse){#doc .pv:not(.pv-lean):has(>.pv-t>.pv-cancel)>.pv-onhint,
+  body:not(.band-phone) #doc .pv:has(>.pv-t>.pv-cancel:not(.pv-low))>.pv-onhint{display:none}}
 /* A long press's description box is up (html.tip-press, platform/tooltip.ts): it says what the context says, so the context steps aside. */
 html.tip-press #doc .pv>.pv-onhint{display:none}
 /* A saved reason the person may change: its pencil after the text. */

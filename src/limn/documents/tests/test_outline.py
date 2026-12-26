@@ -124,10 +124,17 @@ class TocLabels(unittest.TestCase):
         self.assertEqual(rows[0], {"number": "", "title": "", "page": "p" * 40, "level": "section", "anchor": "s.3"})
         self.assertEqual(rows[1]["number"], "4")
 
+    def test_every_heading_the_viewer_lists_has_its_row(self):
+        """The viewer lists the first 2,000 entries of a PDF's outline, and numbers an entry from its row here: the
+        2,000th heading of a long document has its row, as the first has."""
+        aux = "".join(toc("section", r"\numberline {%d}Heading %d" % (n, n)) for n in range(1, 2001))
+        rows = toc_labels(aux)
+        self.assertEqual([row["number"] for row in rows], [str(n) for n in range(1, 2001)])
+
     def test_anchor_is_cut_and_rows_are_capped(self):
-        """An anchor keeps 200 characters; at most 200 rows are read."""
+        """An anchor keeps 200 characters; no more rows are read than the viewer lists."""
         self.assertEqual(len(toc_labels(toc("section", "T", "1", "x" * 300))[0]["anchor"]), 200)
-        self.assertEqual(len(toc_labels(toc("section", "T") * 250)), 200)
+        self.assertEqual(len(toc_labels(toc("section", "T") * 2050)), 2000)
 
     def test_empty_source_has_no_rows(self):
         """Nothing written, nothing shown."""

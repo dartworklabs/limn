@@ -239,6 +239,24 @@ class Log(unittest.TestCase):
         self.assertIn("failed to write events.jsonl", err.getvalue())
         self.assertFalse(self.log.path.exists())
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 0")
+    def test_a_file_that_cannot_be_read_gives_no_events_and_is_never_replaced(self):
+        """A log this process may not read (restored by another user) reads as empty, and a notice is dropped with a
+        warning rather than written over the records that are there."""
+        self.log.emit([{"type": "a"}])
+        kept = self.log.path.read_bytes()
+        self.log.cache.clear()  # as after a restart
+        self.log.path.chmod(0)
+        self.assertEqual(self.log.read(), ([], None))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.log.emit([{"type": "b"}])
+        self.assertIn("events.jsonl", err.getvalue())
+        self.log.path.chmod(0o600)
+        self.assertEqual(self.log.path.read_bytes(), kept)
+        self.log.emit([{"type": "c"}])
+        self.assertEqual([(e["seq"], e["type"]) for e in self.log.read()[0]], [(1, "a"), (2, "c")])
+
     def test_the_stored_lines_are_compact_json_with_non_ascii_kept(self):
         """One JSON object per line, ensure_ascii off."""
         self.log.emit([{"type": "mention", "excerpt": "한글"}])

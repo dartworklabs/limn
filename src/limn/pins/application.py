@@ -287,12 +287,19 @@ def assemble_pins(
         with resources().pin_lock:
             commands.render_pins_md(commands.pin_store().read_pins()[0])
 
+    def before_lock() -> None:
+        """What an upkeep pass reads before it holds the pin lock: where files that are gone went, and the pairs."""
+        try:
+            commands.look_for_files()
+        finally:
+            commands.pairs.refresh()
+
     view = PinReadView(commands.read_pins, commands.snapshot_pins, commands.pin_doc_key, locate)
     maintenance = PinMaintenance(
         commands.pin_store,
         commands.retention_days,
         commands.maintenance_files,
-        before_lock=commands.pairs.refresh,
+        before_lock=before_lock,
         before_lock_files=commands.pairs.watched,
         due=commands.pairs.lag_due,
     )
