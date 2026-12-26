@@ -122,9 +122,6 @@ the operator can list one or more existing owners in a single command, for examp
 Either owner can approve an update that restarts the account’s running servers. Each command replaces the list.
 Use `limn auto-update deny-viewer` to revoke access for everyone.
 
-If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
-The updater checks each running version without an agent token.
-
 ## Run one server
 
 Not sure which file is the main one, or what is missing? In the manuscript folder, run `limn doctor`. It changes
