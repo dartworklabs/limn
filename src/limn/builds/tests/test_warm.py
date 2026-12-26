@@ -23,7 +23,7 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
+from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
 from helpers_cpu import cpu_budget
@@ -61,6 +61,7 @@ class WarmDoc:
     watches_files: bool = False
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
+    freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property
@@ -829,6 +830,28 @@ class Warm(unittest.TestCase):
         self.assertIsInstance(again, BuildOk)
         self.assertNotEqual(again.build, first.build)
 
+    def test_an_edit_of_a_file_it_does_not_read_runs_nothing(self):
+        """A note beside the manuscript, new or edited, is no part of the document: latexmk does not run again and the
+        pages on screen stay."""
+        first = self.tracked()
+        for text in ("a note\n", "another\n"):
+            (self.D.src / "1st" / "notes.tex").write_text(text, encoding="utf-8")
+            again = self.tracked()
+            self.assertIsInstance(again, BuildUnchanged)
+            self.assertEqual(again.build, first.build)
+        self.assertEqual(self.latexmk_runs(), ["cold"])
+
+    def test_a_file_the_text_asks_for_is_built_in_once_it_is_there(self):
+        """The recorder file does not say that TeX looked for local.cfg in vain, and neither the fingerprint nor latexmk
+        sees it come. The text names it, so the rebuild runs; the one after it answers unchanged again."""
+        self.D.main.write_text("\\InputIfFileExists{local.cfg}{}{}\n", encoding="utf-8")
+        reads = {"LIMN_TEST_INPUTS": "INPUT ./local.cfg\n"}
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertIsInstance(self.tracked(), BuildUnchanged)
+        (self.D.src / "1st" / "local.cfg").write_text("x\n", encoding="utf-8")
+        self.assertIsInstance(self.tracked(**reads), BuildOk)
+        self.assertIsInstance(self.tracked(**reads), BuildUnchanged)
+
     def test_an_edited_latexmkrc_is_rebuilt(self):
         """A latexmkrc beside the main file and a .latexmkrc in the build root are read by latexmk: editing either makes
         the rebuild run; leaving both alone skips it."""
@@ -1105,6 +1128,38 @@ class WarmWithLatexmk(unittest.TestCase):
         self.assertNotIsInstance(self.tracked(), BuildUnchanged)
         own.write_text("Hangul, edited.\n", encoding="utf-8")
         self.assertIsInstance(self.tracked(), BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_document_of_included_chapters_is_unchanged_too(self):
+        """Every run writes a chapter's .aux and reads it back, and the copy drops it as no file of the manuscript. That
+        is no change: a rebuild with nothing edited, or with a note edited, makes no new pages."""
+        (self.main.parent / "one.tex").write_text("Chapter.\n", encoding="utf-8")
+        self.edit("WORD.", "\\include{one}")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertIsInstance(self.tracked(), BuildUnchanged)
+        (self.main.parent / "notes.tex").write_text("A note.\n", encoding="utf-8")
+        self.assertIsInstance(self.tracked(), BuildUnchanged)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_file_tex_finds_first_once_it_is_there_is_printed(self):
+        """An optional chapter appears, and a local copy of a package, both saved long before the last build: latexmk
+        alone finds its PDF up to date. The rebuild prints both."""
+        folder = self.main.parent
+        self.edit("WORD.", "\\InputIfFileExists{extra.tex}{}{}")
+        self.edit("\\begin{document}", "\\usepackage{verbatim}\\begin{document}")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertIsInstance(self.tracked(), BuildUnchanged)
+        for name, text, word in (
+            ("extra.tex", "OPTIONALWORD\n", "OPTIONALWORD"),
+            ("verbatim.sty", "\\AtBeginDocument{PACKAGEWORD}\n", "PACKAGEWORD"),
+        ):
+            with self.subTest(name):
+                (folder / name).write_text(text, encoding="utf-8")
+                os.utime(folder / name, (1_000_000_000, 1_000_000_000))
+                res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertIn(word, self.text_of(res))
+                self.assertIsInstance(self.tracked(), BuildUnchanged)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex", "lualatex")
     def test_the_engine_a_latexmkrc_chooses_makes_the_pdf(self):

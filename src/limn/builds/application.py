@@ -32,7 +32,7 @@ from limn.builds.contracts import (
     PinBuildQueries,
     RevisionBuildQueries,
 )
-from limn.builds.engine import Checkout, asked_engine
+from limn.builds.engine import Checkout, asked_engine, outdated
 from limn.builds.engine_ask_parse import EngineName
 from limn.builds.figure import LocalPublication
 from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
@@ -203,6 +203,7 @@ def assemble_builds(
         marks,
         lambda: owned_pages() if callable(owned_pages) else owned_pages,
         compute_entry_marks=entry_marks,
+        judge=outdated,
     )
     return BuildSubsystem(
         queries.documents(),

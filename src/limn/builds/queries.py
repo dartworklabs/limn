@@ -220,6 +220,8 @@ class BuildQueries:
 
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
     compute_entry_marks: EntryMarkComputation = no_entry_marks
+    judge: artifacts.Judge = artifacts.by_times_alone
+    """Tells whether a build is outdated; the run gives limn.builds.engine.outdated."""
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -233,12 +235,12 @@ class BuildQueries:
         """Read what a brief of doc holds, each fact once: the build state from memory, the page pointer (one read,
         handed on to the staleness check and to whoever counts or sizes the pages), the manuscript's mtime as the
         manuscript watch keeps it (artifacts.shown_src_mtime: measured here only when the watch does not keep this
-        document) and whether that same value is newer than the build on screen. No stamp file is read - neither built_at.txt nor head.txt is
+        document) and whether the build on screen is outdated. No stamp file is read - neither built_at.txt nor head.txt is
         in a brief - and built_src_mtime.txt only when the history does not name the build on screen."""
         b = artifacts.build_state(doc)
         pages = artifacts.cur_pages(doc)
         sm = artifacts.shown_src_mtime(doc, state)
-        stale = doc.builds_from_source and artifacts.shown_source_newer(doc, pages, sm) > 0
+        stale = doc.builds_from_source and artifacts.shown_outdated(doc, pages, sm, self.judge)
         fields: Json = {
             "key": doc.key,
             "name": doc.name,
@@ -336,7 +338,7 @@ class BuildQueries:
             pages,
             pdf,
             region or doc.main,
-            artifacts.source_newer(doc, state, name) > 0,
+            artifacts.is_outdated(doc, state, pages, self.judge),
             running,
             running and b["phase"] == "latex",
             sources.lines,

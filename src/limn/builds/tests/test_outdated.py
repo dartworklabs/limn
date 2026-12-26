@@ -1,0 +1,440 @@
+"""Is the PDF on screen older than its manuscript (docs/handbook/build-sync.md §원고 변화 감지)?
+
+The build on screen keeps what it read. engine.outdated makes that record again over the manuscript and compares; the
+summaries (limn.builds.queries) say it as stale_build. The `tex` cases build one manuscript that reads a file in every
+way with the real latexmk; the others use a latexmk stand-in that writes the recorder file it is told to. Typst, HWP and
+Word documents keep no such record: the process that built them remembers what their pages were made from.
+
+Run: uv run pytest -q src/limn/builds/tests/test_outdated.py
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from limn.builds import artifacts as build, assemble_builds, engine, run as build_run
+from limn.builds.answer import build_failure_log
+from limn.builds.artifacts import BuildFailed, BuildOk, BuildUnchanged
+from limn.builds.service import BuildRequests
+from limn.runtime.documents import Doc, RunPaths
+
+from helpers import needs_tex, opened
+
+LATEXMK = """#!/bin/sh
+for a; do main=$a; done
+stem=${main%.tex}
+echo "$@" >> "$LIMN_TEST_CALLS"
+[ -n "$LIMN_TEST_DURING" ] && sh -c "$LIMN_TEST_DURING"
+[ -f fail ] && exit 12
+cp "$main" "$stem.pdf"
+for s in synctex.gz log aux; do echo x > "$stem.$s"; done
+{ printf 'PWD %s\\nINPUT %s\\n' "$PWD" "$main"; for f in $LIMN_TEST_READS; do [ -f "$f" ] && echo "INPUT $f"; done; } > "$stem.fls"
+exit 0
+"""
+PDFTOPPM = "#!/bin/sh\nprintf 'P6\\n2 1\\n255\\n\\377\\377\\377\\0\\0\\0'\n"
+PDFINFO = "#!/bin/sh\necho 'Pages:          1'\n"
+HOUR = 3600
+
+
+class Built(unittest.TestCase):
+    """One LaTeX document in a folder of its own, saved hours ago."""
+
+    def setUp(self):
+        """The folders and the document; no build yet."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.ms, self.state = self.top / "ms", self.top / "state"
+        self.ms.mkdir()
+        self.write("main.tex", "\\documentclass{article}\\begin{document}A\\end{document}\n")
+        self.doc = self.document("ms", "main.tex")
+        self.cfg = build.BuildConfig(state=self.state, dpi=36, timeout=120)
+
+    def document(self, key: str, main: str) -> Doc:
+        """A LaTeX document of the folder."""
+        folder = self.state / key
+        folder.mkdir(parents=True)
+        return Doc(key, key, "tex", self.ms, self.ms / main, paths=RunPaths(self.ms, self.ms / main, folder))
+
+    def write(self, name: str, text: str, ago: float = 5 * HOUR) -> Path:
+        """Save a manuscript file so that it bears a time `ago` seconds back."""
+        path = self.ms / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (time.time() - ago,) * 2)
+        return path
+
+    def rebuild(self, doc: Doc | None = None):
+        """One tracked build, as a rebuild request makes it."""
+        doc = doc or self.doc
+        return build_run.run_tracked(
+            doc, self.state, lambda: engine.compile_tex(doc, self.cfg, None), "t0", build_failure_log
+        )
+
+    def outdated(self, doc: Doc | None = None) -> bool | None:
+        """engine.outdated for the pages on screen."""
+        doc = doc or self.doc
+        return engine.outdated(doc, build.cur_pages(doc))
+
+
+class StandIn(Built):
+    """The rules, with a latexmk that reads what LIMN_TEST_READS names."""
+
+    def setUp(self):
+        """The stand-ins first on PATH."""
+        super().setUp()
+        tools = self.top / "bin"
+        tools.mkdir()
+        for name, text in (("latexmk", LATEXMK), ("pdftoppm", PDFTOPPM), ("pdfinfo", PDFINFO)):
+            (tools / name).write_text(text, encoding="utf-8")
+            (tools / name).chmod(0o755)
+        self.calls = self.top / "calls"
+        env = {
+            "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+            "LIMN_TEST_CALLS": str(self.calls),
+            "LIMN_TEST_READS": "a.tex data.csv local.cfg linked.tex main.aux",
+            "LIMN_TEST_DURING": "",
+        }
+        patched = mock.patch.dict(os.environ, env)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_a_file_that_came_and_would_be_read_is_built_in(self):
+        """The text asks for local.cfg if it exists. Once it is there the PDF is out of date, and the rebuild runs
+        latexmk with -g - latexmk itself knows of no such file - instead of answering that nothing changed."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        first = self.rebuild()
+        self.assertIsInstance(first, BuildOk)
+        self.assertIs(self.outdated(), False)
+        self.write("local.cfg", "x\n")
+        self.assertIs(self.outdated(), True)
+        again = self.rebuild()
+        self.assertIsInstance(again, BuildOk)
+        self.assertIn("-g", self.calls.read_text().splitlines()[-1].split())
+        self.assertIs(self.outdated(), False)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+
+    def test_a_file_no_build_read_makes_nothing_new(self):
+        """A new note and an edited one leave the PDF up to date, and a rebuild answers so without running latexmk,
+        also when a build of the folder's other document made none of it."""
+        self.write("notes.tex", "a\n")
+        self.rebuild()
+        self.write("notes.tex", "b\n", ago=0)
+        self.write("more.tex", "c\n", ago=0)
+        self.assertIs(self.outdated(), False)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_a_file_saved_through_a_link_while_the_build_reads_it_counts_as_changed(self):
+        """A linked file lies outside the build copy, so the build reads it in place. Saved while latexmk runs, it is
+        not known which text was printed: the PDF is out of date until a build runs undisturbed."""
+        far = self.top / "far.tex"
+        far.write_text("AAA\n")
+        (self.ms / "linked.tex").symlink_to(far)
+        with mock.patch.dict(os.environ, {"LIMN_TEST_DURING": "echo BBB > '%s'" % far}):
+            self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_the_run_wrote_is_not_part_of_the_manuscript(self):
+        """The .aux a run writes and reads back is in the recorder file; that the manuscript has none, or an old one,
+        says nothing about the PDF."""
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.write("main.aux", "old\n")
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+
+    def test_a_failed_build_leaves_the_question_to_the_pages_on_screen(self):
+        """An edit that does not build, then the text as it was: the PDF on screen is right again."""
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        self.write("a.tex", "BBB\n", ago=0)
+        self.write("fail", "")
+        self.assertIsInstance(self.rebuild(), BuildFailed)
+        self.assertIs(self.outdated(), True)
+        self.write("a.tex", "AAA\n", ago=0)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_build_that_kept_no_record_is_judged_by_times(self):
+        """Without a recorder file or a recipe there is nothing to compare."""
+        self.rebuild()
+        pages = build.cur_pages(self.doc)
+        (pages / "main.fls").unlink()
+        self.assertIsNone(engine.outdated(self.doc, pages))
+
+    def test_an_unchanged_file_is_read_once(self):
+        """The digest of a file is kept while its stamp stands, so asking again opens the build's own record alone. A
+        file changed a moment ago is read again: a second save could leave the same stamp."""
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        with mock.patch.object(engine, "SETTLED_S", -1.0):
+            self.outdated()
+        with mock.patch.object(engine, "file_digest", side_effect=AssertionError("read again")):
+            self.assertIs(self.outdated(), False)
+        self.doc.freshness = type(self.doc.freshness)()
+        with mock.patch.object(engine, "SETTLED_S", 60.0):
+            self.outdated()
+        self.assertIsNone(self.doc.freshness.file(str(self.ms / "a.tex")))
+
+    def test_the_run_judges_its_documents_by_what_they_read(self):
+        """The queries a run is composed with say stale_build of an old-dated chapter and not of a new note."""
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        settings = SimpleNamespace(state=self.state, dpi=36)
+        builds = assemble_builds(lambda: settings, lambda: {}, lambda: [self.doc], lambda: "T")
+
+        def said() -> bool:
+            """stale_build of the document's summary, measured now."""
+            self.doc.freshness.forget()
+            return builds.documents.summary(self.doc, self.state, 36).brief["stale_build"]
+
+        self.write("notes.tex", "b\n", ago=0)
+        self.assertFalse(said())
+        self.write("a.tex", "BBB\n", ago=9 * HOUR)
+        self.assertTrue(said())
+
+    def test_the_watch_keeps_the_answer_for_the_summaries(self):
+        """A round of the manuscript watch judges a document somebody looks at; a summary then reads no manuscript
+        file, and an old-dated edit is said after the next round."""
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        requests = BuildRequests(
+            lambda: SimpleNamespace(state=self.state), lambda: {}, lambda: [self.doc], lambda: "T", lambda result: ""
+        )
+
+        def said() -> bool:
+            """What a summary says now."""
+            mtime = build.shown_src_mtime(self.doc, self.state)
+            return build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated)
+
+        self.assertFalse(said())
+        requests.watch_sources_round(threading.Event())
+        self.write("a.tex", "BBB\n", ago=9 * HOUR)
+        paths, answer = opened(said, self.ms)
+        self.assertEqual((paths, answer), ([], False))
+        requests.watch_sources_round(threading.Event())
+        self.assertTrue(said())
+
+
+LIMN_TYPST = """#!%s
+import hashlib, json, os, pathlib, sys
+main, out = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+if "broken" in main.read_text():
+    sys.exit("main.typ:1: broken")
+pdf = b"%%PDF-1.4 " + main.read_bytes()
+(out / "document.pdf").write_bytes(pdf)
+told = dict(version=1, pages=1, marks=[], inputs=["main.typ", "read.json"], pdf_sha256=hashlib.sha256(pdf).hexdigest())
+(out / "typst.json").write_text(json.dumps(told))
+"""
+
+
+class WatchedKinds(Built):
+    """Typst, HWP and Word documents, which the manuscript watch builds by itself."""
+
+    def setUp(self):
+        """A Typst document that reads one of two data files, with a limn-typst stand-in, built once."""
+        super().setUp()
+        tools = self.top / "bin"
+        tools.mkdir()
+        helper = LIMN_TYPST % sys.executable
+        for name, text in (("limn-typst", helper), ("pdftoppm", PDFTOPPM), ("pdfinfo", PDFINFO)):
+            (tools / name).write_text(text, encoding="utf-8")
+            (tools / name).chmod(0o755)
+        patched = mock.patch.dict(os.environ, {"PATH": str(tools) + os.pathsep + os.environ["PATH"]})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.write("main.typ", "= One\n")
+        self.write("read.json", "1\n")
+        self.write("package.json", "2\n")
+        folder = self.state / "ty"
+        folder.mkdir()
+        main = self.ms / "main.typ"
+        self.typst = Doc("ty", "Typst", "typst", self.ms, main, paths=RunPaths(self.ms, main, folder))
+        settings = SimpleNamespace(state=self.state, dpi=36, timeout=60, git_pull=False)
+        self.requests = BuildRequests(
+            lambda: settings, lambda: {}, lambda: [self.typst], lambda: "T", build_failure_log
+        )
+        self.assertIsInstance(self.requests.build_all(self.typst), BuildOk)
+
+    def round_builds(self) -> int:
+        """How many builds one round of the watch starts; each is run at once."""
+        with mock.patch.object(self.requests, "build_async", side_effect=self.requests.build_all) as started:
+            self.requests.watch_sources_round(threading.Event())
+        return started.call_count
+
+    def test_only_a_file_its_pages_were_made_from_is_built(self):
+        """A package.json, a new table and a chapter saved without an edit lie in the folder and start no build; the
+        data the document reads does, whatever time it bears, and once."""
+        self.assertEqual(self.round_builds(), 0)
+        self.write("package.json", "3\n", ago=0)
+        self.write("new.csv", "x\n", ago=0)
+        self.write("main.typ", "= One\n", ago=0)
+        self.assertEqual(self.round_builds(), 0)
+        self.assertIs(self.outdated(self.typst), False)
+        self.write("read.json", "4\n", ago=9 * HOUR)
+        self.assertIs(self.outdated(self.typst), True)
+        self.assertEqual((self.round_builds(), self.round_builds()), (1, 0))
+        self.assertIs(self.outdated(self.typst), False)
+
+    def test_a_file_that_became_a_link_is_gone(self):
+        """A build takes no file through a link, so the same bytes behind one are not the file it read."""
+        (self.ms / "read.json").rename(self.top / "away.json")
+        (self.ms / "read.json").symlink_to(self.top / "away.json")
+        self.assertIs(self.outdated(self.typst), True)
+
+    def test_after_a_failed_build_any_change_is_built(self):
+        """What a failed build would have read is not known, and its message stands until one succeeds: the text put
+        back as it was is built too."""
+        self.write("main.typ", "broken\n", ago=0)
+        self.assertEqual(self.round_builds(), 1)
+        self.assertTrue(build.last_build_failed(self.typst))
+        self.write("main.typ", "= One\n", ago=0)
+        self.assertEqual(self.round_builds(), 1)
+        self.assertFalse(build.last_build_failed(self.typst))
+
+    def test_pages_of_another_process_are_judged_by_times(self):
+        """What the pages were made from is remembered by the process that made them, and for those pages alone."""
+        self.assertIsNone(engine.outdated(self.typst, self.typst.dir / "pages-20200101000000"))
+
+    def test_a_word_document_counts_its_file_and_its_fonts(self):
+        """A Word document is made from its file and the fonts beside it: an edit, a changed font and a font that came
+        or went count, and nothing else does."""
+        main = self.write("a.docx", "AAA")
+        font = self.write("fonts/f.ttf", "font")
+        folder = self.state / "wo"
+        folder.mkdir()
+        doc = Doc("wo", "Word", "word", self.ms, main, paths=RunPaths(self.ms, main, folder))
+        pages = folder / "pages-20260101000000"
+        files = {name: engine.file_digest(self.ms / name) or b"" for name in ("a.docx", "fonts/f.ttf")}
+        doc.freshness.keep_made_from(pages.name, files)
+        self.write("notes.txt", "x", ago=0)
+        self.write("a.docx", "AAA", ago=0)
+        self.assertIs(engine.outdated(doc, pages), False)
+        came = self.write("fonts/g.ttf", "other", ago=9 * HOUR)
+        self.assertIs(engine.outdated(doc, pages), True)
+        came.unlink()
+        self.assertIs(engine.outdated(doc, pages), False)
+        font.write_text("FONT")
+        self.assertIs(engine.outdated(doc, pages), True)
+
+
+MAIN = r"""\documentclass{house}
+\usepackage{graphicx,verbatim,local}
+\graphicspath{{fig/new/}{fig/}}
+\InputIfFileExists{extra.tex}{}{}
+\begin{document}
+\include{ch/one}
+\input{table.csv} \verbatiminput{run.dat} \input{linked.tex} \includegraphics{pic} \cite{k}
+\bibliographystyle{own} \bibliography{refs}
+\end{document}
+"""
+
+
+STYLE = r"""ENTRY{title}{}{}
+FUNCTION{begin}{"\begin{thebibliography}{9}" write$ newline$}
+FUNCTION{misc}{"\bibitem{" cite$ * "}" * write$ newline$ title write$ newline$}
+FUNCTION{end}{"\end{thebibliography}" write$ newline$}
+READ
+EXECUTE{begin}
+ITERATE{call.type$}
+EXECUTE{end}
+"""
+
+
+class RealTex(Built):
+    """What the real latexmk's record tells of each way a manuscript reads a file."""
+
+    def setUp(self):
+        """A manuscript with a class, a package, a chapter, data, a link out of the folder, a picture and a
+        bibliography, built once."""
+        super().setUp()
+        self.write("main.tex", MAIN)
+        self.write("house.cls", "\\ProvidesClass{house}\n\\LoadClass{article}\n")
+        self.write("local.sty", "\\ProvidesPackage{local}\n")
+        self.write("ch/one.tex", "Chapter AAA.\n")
+        self.write("table.csv", "Table AAA\n")
+        self.write("run.dat", "Data AAA\n")
+        self.write("refs.bib", "@misc{k, title={Entry AAA}}\n")
+        self.write("own.bst", STYLE)
+        self.write("notes.tex", "No part of it.\n")
+        self.far = self.top / "far.tex"
+        self.far.write_text("Far AAA\n")
+        (self.ms / "linked.tex").symlink_to(self.far)
+        self.picture("fig/pic.pdf", 40)
+        self.picture("fig/other.pdf", 60)
+
+    def picture(self, name: str, side: int) -> None:
+        """A one-page PDF picture of the given side."""
+        objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]>>" % (side, side)]  # fmt: skip
+        out, at = "%PDF-1.4\n", []
+        for number, body in enumerate(objs, 1):
+            at.append(len(out))
+            out += "%d 0 obj%s endobj\n" % (number, body)
+        table = "".join("%010d 00000 n \n" % a for a in at)
+        self.write(name, "%sxref\n0 4\n0000000000 65535 f \n%strailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (out, table, len(out)))  # fmt: skip
+
+    def swap(self, name: str) -> Callable[[], object]:
+        """AAA becomes BBB in a file, which keeps its size and its time."""
+
+        def change() -> None:
+            """Make the edit."""
+            path = self.ms / name
+            st = path.stat()
+            path.write_text(path.read_text().replace("AAA", "BBB"))
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+        return change
+
+    @needs_tex("latexmk", "bibtex", "pdftoppm", "pdfinfo")
+    def test_every_change_of_what_was_read_is_said_and_no_other(self):
+        """One build, then each change on its own, taken back after it. What the PDF is made from counts whatever time
+        it bears and however it was read; what it is not made from does not count however new it is."""
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+        ms = self.ms
+        changes: list[tuple[str, bool, Callable[[], object]]] = [
+            ("a chapter keeps its size and time", True, self.swap("ch/one.tex")),
+            ("data read by \\input", True, self.swap("table.csv")),
+            ("data read by \\verbatiminput", True, self.swap("run.dat")),
+            ("the bibliography", True, self.swap("refs.bib")),
+            ("the bibliography style", True, lambda: self.write("own.bst", "READ\n")),
+            ("a file a link leads to", True, lambda: self.far.write_text("Far BBB\n")),
+            ("the class", True, lambda: self.write("house.cls", "\\LoadClass{report}\n")),
+            ("a picture replaced by an older one", True, lambda: os.replace(ms / "fig/other.pdf", ms / "fig/pic.pdf")),
+            ("a chapter deleted", True, lambda: (ms / "ch/one.tex").unlink()),
+            ("a chapter renamed", True, lambda: (ms / "ch/one.tex").rename(ms / "ch/uno.tex")),
+            ("an optional file appears", True, lambda: self.write("extra.tex", "x\n")),
+            ("a picture in a folder searched first", True, lambda: self.picture("fig/new/pic.pdf", 50)),
+            ("a local copy of a package", True, lambda: self.write("verbatim.sty", "x\n")),
+            ("a latexmkrc", True, lambda: self.write("latexmkrc", "$max_repeat = 7;\n")),
+            ("a chapter saved as it was", False, lambda: self.write("ch/one.tex", "Chapter AAA.\n", ago=0)),
+            ("a note", False, lambda: self.write("notes.tex", "Another.\n", ago=0)),
+            ("a picture nobody prints", False, lambda: self.picture("fig/other.pdf", 70)),
+            ("a new chapter nobody reads", False, lambda: self.write("ch/two.tex", "x\n", ago=0)),
+            ("a picture searched for later", False, lambda: self.picture("fig/pic.png", 50)),
+        ]
+        keep = self.top / "keep"
+        shutil.copytree(ms, keep, symlinks=True)
+        for what, counts, change in changes:
+            with self.subTest(what):
+                change()
+                self.assertIs(self.outdated(), counts)
+            shutil.rmtree(ms)
+            shutil.copytree(keep, ms, symlinks=True)
+            self.far.write_text("Far AAA\n")
+            os.utime(self.far, ns=(0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

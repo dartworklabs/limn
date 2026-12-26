@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeAlias
 
+from limn.platform.tex_names import Names
 from limn.security.values import AuthorityScope
 
 MAP_SUFFIX = ".limnmap.json"
@@ -173,6 +174,9 @@ INPUT_CACHE_MAX = (
 )
 
 
+FRESH_FILES_MAX = 4096  # manuscript files one document remembers the digest of
+
+
 class MemoClock:
     """The two clocks a document's manuscript-mtime memo is read against (limn.builds.artifacts owns the rules): the
     wall clock, which dates a measurement for the 2 second memo, and a clock that never goes back, on which the times
@@ -222,6 +226,82 @@ class InputSetCache:
         """How many parsed recorder files the memo holds now: at most `limit`."""
         with self._lock:
             return len(self._entries)
+
+
+FileStamp: TypeAlias = tuple[int, int, int, int, int]
+"""Device, inode, size, mtime_ns and ctime_ns of a file: a write, a replacement and a set-back mtime all change it."""
+
+
+@dataclass(frozen=True)
+class KeptFile:
+    """What was read of one manuscript file while it had this stamp: its digest, and the names of files it asks for."""
+
+    stamp: FileStamp
+    digest: bytes
+    names: Names | None
+
+
+@dataclass(frozen=True)
+class GivenVerdict:
+    """Whether the pages of one build were found outdated - None for a build that does not say what it read - when that
+    was measured on the steady clock, and whether the manuscript watch did it."""
+
+    outdated: bool | None
+    at: float
+    by_watch: bool
+
+
+@dataclass
+class FreshnessMemo:
+    """One document's memo of whether its PDF is outdated and of the files read to tell (limn.builds.engine.outdated has
+    the rules). A file's entry is a function of its bytes under one stamp. All of it is under the lock."""
+
+    epoch: int = 0
+    _files: dict[str, KeptFile] = field(default_factory=dict)
+    _given: tuple[str, GivenVerdict] | None = None
+    _made_from: tuple[str, Mapping[str, bytes]] | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def file(self, path: str) -> KeptFile | None:
+        """What is kept of the file at path."""
+        with self._lock:
+            return self._files.get(path)
+
+    def keep_file(self, path: str, kept: KeptFile) -> None:
+        """Keep what was read of the file at path; the entries of the oldest files go first."""
+        with self._lock:
+            self._files.pop(path, None)
+            self._files[path] = kept
+            while len(self._files) > FRESH_FILES_MAX:
+                del self._files[next(iter(self._files))]
+
+    def given(self, pages: str) -> GivenVerdict | None:
+        """The last verdict on the build of page folder `pages`, when that is the one kept."""
+        with self._lock:
+            return self._given[1] if self._given is not None and self._given[0] == pages else None
+
+    def give(self, pages: str, outdated: bool | None, at: float, by_watch: bool, epoch: int) -> None:
+        """Keep a verdict, unless forget was called since epoch was read, when its measurement began."""
+        with self._lock:
+            if self.epoch == epoch:
+                self._given = (pages, GivenVerdict(outdated, at, by_watch))
+
+    def made_from(self, pages: str) -> Mapping[str, bytes] | None:
+        """The digest of each file the build of page folder `pages` was made from, by its path below the build root;
+        None when this process did not make it, or it is a LaTeX build, which keeps its record with its pages."""
+        with self._lock:
+            return self._made_from[1] if self._made_from is not None and self._made_from[0] == pages else None
+
+    def keep_made_from(self, pages: str, files: Mapping[str, bytes]) -> None:
+        """Keep what a build that writes a line map was made from; it is about to be the one on screen."""
+        with self._lock:
+            self._made_from = (pages, files)
+
+    def forget(self) -> None:
+        """Drop the verdict, and every one still being measured."""
+        with self._lock:
+            self.epoch += 1
+            self._given = None
 
 
 def _parts_below(root: Path, path: Path) -> tuple[str, ...] | None:
@@ -392,6 +472,7 @@ class Doc:
         self.mcache_watched: float = float("-inf")
         self.mcache_measuring: threading.Lock = threading.Lock()
         self.input_sets = InputSetCache()
+        self.freshness: FreshnessMemo = FreshnessMemo()
         # Set only at startup if this key's last publication belongs to another registration.
         # Keep the old folder for history, but show an empty one until pages.cur advances.
         self.withheld_pages: tuple[str, Path] | None = None
