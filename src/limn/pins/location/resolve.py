@@ -430,7 +430,8 @@ def _pick_by_points(
     x0, y0, x1, y1 = request.box
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
-
+    if sy is not None:
+        sy = source.beside_blank(pdf, page, sy, answers, partial(_held, ctx, pdf, page, request, turned))
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
