@@ -171,6 +171,16 @@ def test_a_recovery_that_failed_for_good_says_what_to_do(fake_account, monkeypat
         assert step in said
 
 
+def test_a_check_during_a_manual_update_is_no_failure(fake_account, monkeypatch, capsys):
+    """The timer's unit was failed with a traceback when somebody ran `limn update` at that minute."""
+    state, tools, _ = fake_account
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn), str(tools.uv)])
+    monkeypatch.setattr(os, "execv", lambda *args: pytest.fail("checked beside another update"))
+    with account_lock(state):
+        schedule.scheduled()
+    assert "the next check comes within an hour" in capsys.readouterr().out
+
+
 def test_lock_and_unsafe_state(fake_account, tmp_path):
     state, _, _ = fake_account
     with account_lock(state), pytest.raises(RuntimeError, match="another"), account_lock(state):

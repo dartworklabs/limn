@@ -13,7 +13,7 @@ from pathlib import Path
 from .update_artifacts_service import latest_version, verify_installed
 from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
-from .update_journal_store import account_lock, owned, private_dir, read, state_dir, user_units, write
+from .update_journal_store import UpdateInProgress, account_lock, owned, private_dir, read, state_dir, user_units, write
 from .update_systemd_service import reload_units
 from .update_transaction_service import Tools, cause, recover, repair_steps, run_update
 
@@ -153,11 +153,17 @@ def scheduled() -> None:
     """Run from the independent archive even when a previous swap removed the limn executable."""
     binary, uv = map(Path, sys.argv[1:])
     state = state_dir()
-    with account_lock(state):
-        if owned(state / "pending.json"):
-            recover(state, Tools(uv, binary, Path(sys.executable)))
-            print(read(state / "last"))
-            return
+    try:
+        with account_lock(state):
+            if owned(state / "pending.json"):
+                recover(state, Tools(uv, binary, Path(sys.executable)))
+                print(read(state / "last"))
+                return
+    except UpdateInProgress as busy:
+        print(f"{busy}; the next check comes within an hour")  # a person's own update is no failure of this one
+        return
+    except RuntimeError as error:
+        raise SystemExit(f"limn: {error}") from None
     os.execv(binary, [str(binary), "auto-update", "_run"])
 
 
