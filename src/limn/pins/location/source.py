@@ -38,7 +38,7 @@ from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report, special_pages
 from limn.platform.synctex import PageShipped, PagesRecord, read_pages
 from limn.platform.synctex_pieces import piece_of_line, piece_of_page
-from limn.platform.tool_route import run_text_tool
+from limn.platform.tool_route import run_text_tool, run_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 # SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
@@ -93,10 +93,11 @@ def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
 def _synctex(*asked: str) -> str | None:
     """What SyncTeX prints when asked so, or None when it is missing or runs out of its 10 s. At most SYNCTEX_PROCESSES
     run at one time: a call waits for its turn first, which is not part of the 10 s. A turn is held for one run alone
-    and nothing is asked during it, so every turn ends and no two calls wait for each other."""
+    and nothing is asked during it, so every turn ends and no two calls wait for each other. The names in it are read as
+    the file system's are (os.fsdecode), so one that is not UTF-8 still names its file."""
     with _synctex_turns:
         try:
-            return run_text_tool(["synctex", *asked], 10).stdout
+            return os.fsdecode(run_tool(["synctex", *asked], 10).stdout)
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return None
 
@@ -109,7 +110,7 @@ def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | 
     if out is None:
         return None
     inp = line = None
-    for ln in out.splitlines():
+    for ln in out.split("\n"):  # a name may hold a character that str.splitlines ends a line at
         if ln.startswith("Input:"):
             inp = ln[6:].strip()
         elif ln.startswith("Line:"):
@@ -142,7 +143,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     if out is None:
         return []
     records: list[dict[str, str]] = []
-    for ln in out.splitlines():
+    for ln in out.split("\n"):
         key, _, value = ln.partition(":")
         if key == "Output":
             records.append({})

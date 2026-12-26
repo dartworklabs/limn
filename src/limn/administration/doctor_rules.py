@@ -62,6 +62,8 @@ from limn.administration.doctor_values import (
     ViewOnlyPdf,
     Word,
 )
+from limn.platform.tex_names import main_name_fault
+from limn.platform.text import name_fault
 
 MAIN_KEY = DocKey("main")  # the document of a run that serves one
 LATEXMK = Tool("latexmk")
@@ -126,8 +128,11 @@ def place(document: Candidate, reads: Sequence[Path], repository: Path | None, h
                 return ReadsTooFarUp(file, root)
             if file.name.startswith("-"):
                 return NameRefused(file, Reason("its name starts with `-`, which TeX and Typst take for an option"))
+            if document.kind == Latex() and (fault := main_name_fault(file.name)) is not None:
+                return NameRefused(file, Reason("its name " + fault))
             found = MainFile(file) if root == file.parent else MainBelow(root, file)
-    refused = refused_path(file.relative_to(root))
+    fault = name_fault(str(file))
+    refused = refused_path(file.relative_to(root)) if fault is None else Reason("its path " + fault)
     return NameRefused(file, refused) if refused is not None else found
 
 

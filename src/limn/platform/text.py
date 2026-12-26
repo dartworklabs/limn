@@ -43,6 +43,31 @@ _ENCODINGS = {
 }
 
 
+def is_utf8(name: str) -> bool:
+    """Whether a file's name can be written as UTF-8: False for one named in another encoding, which the file system hands
+    over with lone surrogates. No JSON answer and no pins.md can hold such a name."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def name_fault(name: str) -> str | None:
+    """What about a path keeps Limn from telling it to the viewer and to agents, None for nothing: every JSON answer is
+    UTF-8, and a reader of pins.md, one line for a pin, may end a line wherever str.splitlines does. Pure."""
+    if not is_utf8(name):
+        return "is not valid UTF-8"
+    end = next((char for char in name if len(("a%sb" % char).splitlines()) > 1), None)
+    return None if end is None else "holds a line break (U+%04X)" % ord(end)
+
+
+def on_one_line(text: str) -> str:
+    """The text with what name_fault finds in a name written as an escape (\\u2028, \\udce9), so that it prints on any
+    terminal and as one line. Pure."""
+    return "".join(ascii(char)[1:-1] if name_fault(char) is not None else char for char in text)
+
+
 def manuscript_text(raw: bytes) -> str | None:
     """The text of a TeX file by its bytes; None for bytes that are no text, a picture's.
 

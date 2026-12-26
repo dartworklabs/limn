@@ -27,18 +27,29 @@ cmd_run() {
         IFS=';' read -ra doc_specs <<< "$C_DOCS"
         await_maps_of "$C_DOC_BUILDS"  # their figure maps may not exist yet (ADR-0059 D8)
         validate_doc_specs "$C_MANUSCRIPT" "${doc_specs[@]}"
-        for d in "${doc_specs[@]}"; do args+=(--doc "$d"); done
+        for d in "${doc_specs[@]}"; do
+            option_args --doc "$d"
+            args+=("${OPTION_ARGS[@]}")
+        done
         validate_doc_builds "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$C_DOC_BUILDS"
         IFS=';' read -ra builds <<< "$C_DOC_BUILDS"
-        for d in "${builds[@]+"${builds[@]}"}"; do args+=(--doc-build "$d"); done
+        for d in "${builds[@]+"${builds[@]}"}"; do
+            option_args --doc-build "$d"
+            args+=("${OPTION_ARGS[@]}")
+        done
         validate_pairs "$C_DOCS" "$C_PAIRS"
         IFS=';' read -ra pairs <<< "$C_PAIRS"
-        for d in "${pairs[@]+"${pairs[@]}"}"; do args+=(--pair "$d"); done
-    else
-        [[ -n "$C_MAIN" ]] && args+=(--main "$C_MAIN")
+        for d in "${pairs[@]+"${pairs[@]}"}"; do
+            option_args --pair "$d"
+            args+=("${OPTION_ARGS[@]}")
+        done
+    elif [[ -n "$C_MAIN" ]]; then
+        option_args --main "$C_MAIN"
+        args+=("${OPTION_ARGS[@]}")
     fi
     [[ "$C_GIT_PULL" == 1 ]] && args+=(--git-pull)
-    [[ -n "$C_LABEL" ]] && args+=(--label "$C_LABEL")
+    option_args --label "$C_LABEL"
+    [[ -n "$C_LABEL" ]] && args+=("${OPTION_ARGS[@]}")
     [[ -n "$C_ACCENT" ]] && args+=(--accent "$C_ACCENT")
     [[ -n "$C_UI_LANG" ]] && args+=(--ui-lang "$C_UI_LANG")
     access_args
@@ -248,7 +259,7 @@ cmd_add() {
     ((${#docs[@]} == 0)) || docs_str=$(join_semi "${docs[@]}")
     local v
     for v in "$manuscript" "$main" "$label" "$state" "$extra_args" "$docs_str"; do
-        safe_value "$v" || die "contains characters not allowed in a config file (quote/backslash/\$/backtick/newline): $v"
+        safe_value "$v" || die "contains characters not allowed in a config file (quote/backslash/\$/backtick/line break, or bytes that are not UTF-8): $v"
     done
     [[ "$state" == /* ]] || die "--state-dir must be an absolute path: $state"
 

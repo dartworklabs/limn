@@ -180,8 +180,8 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
-    (refused when it holds a served document or cannot be made, warned about on stderr when it lies inside the manuscript, and created
-    here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
+    (refused when no answer can tell its name, when it holds a served document or when it cannot be made, warned about on
+    stderr when it lies inside the manuscript, and created here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
     limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
@@ -200,6 +200,8 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     for line in claims.notes:
         print(line)
     state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
+    if (unnamed := startup.name_refusal("the state folder", state)) is not None:
+        return unnamed
     placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed

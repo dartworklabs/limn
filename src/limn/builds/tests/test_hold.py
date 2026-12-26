@@ -18,7 +18,7 @@ from limn.builds import build_history_store, document_store, hold_store, page_fo
 from limn.builds.values import BuildOk
 from limn.pins.location import source as pick_source
 from limn.platform import files, synctex_pieces
-from limn.platform.tool_route import run_text_tool
+from limn.platform.tool_route import run_tool
 
 from helpers import blank_png, needs_tex, pick, ps
 from helpers_access import CAROL, TS_HOST, AccessBase
@@ -595,7 +595,7 @@ class HeldPick(AccessBase):
             """Note the path SyncTeX is asked with, and run it."""
             if command[0] == "synctex":
                 asked.append(command[-1])
-            return run_text_tool(command, timeout)
+            return run_tool(command, timeout)
 
         def ninth(name):
             """The lines of a pick on the words of page 9 of the build `name`, and what SyncTeX was asked with for it."""
@@ -607,7 +607,7 @@ class HeldPick(AccessBase):
             mock.patch.object(synctex_pieces, "_long_enough", return_value=True),
             mock.patch.object(synctex_pieces, "PIECE_PAGES", 4),
             mock.patch.object(synctex_pieces, "PIECE_SHARED", 1),
-            mock.patch.object(pick_source, "run_text_tool", run),
+            mock.patch.object(pick_source, "run_tool", run),
         ):
             self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
             b1 = document_store.cur_pages(D).name

@@ -179,6 +179,14 @@ rc=$?
 chk "run and snippet take EXTRA_ARGS of only spaces" \
     "[[ $rc -eq 0 ]] && grep -qx 'EXTRA_ARGS=\"  \"' '$T/src/blank-x.env' && grep -qx -- --port <<< \"\$argv\" && ! grep -q unbound '$T/blank.out' && '$PV' snippet blank-x >/dev/null 2>&1"
 "$PV" remove blank-x > /dev/null 2>&1
+cp "$ms/main.tex" "$ms/-draft.tex"
+"$PV" add dash-x --manuscript "$ms" --main -draft.tex --no-start > "$T/dash.out" 2>&1
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run dash-x 2>> "$T/dash.out")
+rc=$?
+chk "run gives a main file that begins with a dash in one word with --main" \
+    "[[ $rc -eq 0 ]] && grep -qxF -- '--main=-draft.tex' <<< \"\$argv\""
+"$PV" remove dash-x > /dev/null 2>&1
+rm -f "$ms/-draft.tex"
 # A port an older limn took: the server reads it as a decimal number, and so does every command.
 cp "$T/src/paper-b.env" "$T/paper-b.env"
 sed -e 's/^TS_PORT=.*/TS_PORT=021900/' "$T/paper-b.env" > "$T/src/paper-b.env"

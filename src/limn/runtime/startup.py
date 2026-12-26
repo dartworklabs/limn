@@ -38,7 +38,7 @@ from typing import NamedTuple
 
 from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
-from limn.platform.text import truncate_quote
+from limn.platform.text import is_utf8, name_fault, truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
 from limn.security.access import (
     AUTH_PROVIDERS,
@@ -285,12 +285,32 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
     return None
 
 
+# ---------------------------------------------------------------- names
+
+
+def name_refusal(what: str, path: Path) -> StartupRefused | None:
+    """The refusal of a folder or a document whose path no answer can tell (limn.platform.text.name_fault), or None. what
+    says which one it is. Pure."""
+    fault = name_fault(str(path))
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of %s %s, so it cannot be told to the viewer and to agents: %s\n"
+        "Rename it, and start again." % (what, fault, ascii(str(path)))
+    )
+
+
 # ---------------------------------------------------------------- state folder (§Multiple documents)
 
 
+NAME_BYTES_MAX = 255  # of one name in a folder, on every file system Limn is likely to meet
+
+
 def state_slug(src: Path) -> str:
-    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins."""
-    return "%s-%s" % (src.name, hashlib.sha1(str(src).encode()).hexdigest()[:8])
+    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins. A folder whose name
+    leaves no room for the mark after it (NAME_BYTES_MAX) gives the beginning of its name."""
+    mark = "-" + hashlib.sha1(str(src).encode()).hexdigest()[:8]
+    return src.name.encode()[: NAME_BYTES_MAX - len(mark)].decode(errors="ignore") + mark
 
 
 def data_home(environment: Mapping[str, str]) -> Path:
@@ -479,22 +499,26 @@ def repo_name_from_url(url: str) -> str:
 
 
 def default_label(src: Path, repo_url: str | None) -> str:
-    """Default label used when --label is absent: the git repo name, or the manuscript folder name if none."""
+    """Default label used when --label is absent: the git repo name, or the manuscript folder name if none. What of the
+    repo name is not UTF-8 stands as U+FFFD: nobody chose it for a label, so it does not halt the startup."""
     if repo_url:
         name = repo_name_from_url(repo_url)
         if name:
-            return name
+            return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return src.name
 
 
 def clean_label(v: object) -> str | StartupRefused:
-    """Validate a label. Newlines and excessive length are blocked here since they'd break the tool bar / tab title."""
+    """Validate a label. Newlines and excessive length are blocked here since they'd break the tool bar / tab title, and
+    bytes that are not UTF-8 since no answer can hold them."""
     v = "" if v is None else str(v).strip()
     v = " ".join(v.split())  # collapse newlines/tabs/repeated whitespace to a single space
     if not v:
         v = "원고"
     if len(v) > LABEL_MAX:
         return StartupRefused("--label must be %d characters or fewer: %r" % (LABEL_MAX, v))
+    if not is_utf8(v):
+        return StartupRefused("--label is not valid UTF-8: %r" % v)
     return v
 
 

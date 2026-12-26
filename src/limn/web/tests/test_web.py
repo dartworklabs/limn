@@ -551,6 +551,7 @@ class Answers(unittest.TestCase):
                     pick_resolve.GeneratedFile(".bbl"),
                     pick_resolve.SynctexOutside(Path("/elsewhere/x.tex")),
                     pick_resolve.SourceUnreadable(Path("/ms/bin.tex")),
+                    pick_resolve.SourceNotNamed(Path("/ms/r\udce9sum\udce9.tex")),
                     pick_resolve.NoSourceHere(),
                 )
             ],
@@ -564,6 +565,11 @@ class Answers(unittest.TestCase):
                     "reason": "synctex_outside",
                 },
                 {"error": "원문 파일을 읽지 못했습니다: /ms/bin.tex", "reason": "source_unreadable"},
+                {
+                    "error": "원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다(/ms/r\ufffdsum\ufffd.tex). "
+                    "이름을 바꾸고 다시 빌드한 뒤 고르세요.",
+                    "reason": "source_unreadable",
+                },
                 {
                     "error": "그 자리에서 원문을 되짚지 못했습니다. 글자가 있는 쪽으로 조금 넓게 잡아 보세요.",
                     "reason": "no_source_here",

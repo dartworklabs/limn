@@ -415,9 +415,13 @@ def test_a_folder_with_a_long_name_gets_a_short_instance_name(account):
     assert added.returncode == 0, added.stdout + added.stderr
 
 
-def test_a_name_that_no_server_takes_is_to_be_changed_first(account):
+@pytest.mark.parametrize("name", ["a::b.md", "a\nb.md", "a\u2028b.md", os.fsdecode(b"r\xe9sum\xe9.md")])
+def test_a_name_that_no_server_takes_is_to_be_changed_first(account, name):
     """No command is better than one that fails."""
-    (account.paper / "notes.md").rename(account.paper / "a::b.md")
+    try:
+        (account.paper / "notes.md").rename(account.paper / name)
+    except OSError:
+        pytest.skip("this disk takes no such name")
     found = account.doctor()
     assert (found.status, "Rename it" in found.section("Next")) == (1, True)
     assert "limn serve" not in found.text

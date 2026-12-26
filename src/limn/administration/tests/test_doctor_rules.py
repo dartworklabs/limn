@@ -1,5 +1,6 @@
 """The decisions of `limn doctor`: which document is meant, which folder it needs, and what comes next."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -196,6 +197,11 @@ def test_a_main_in_the_home_folder_itself_has_to_move(repository: Path | None) -
         (Candidate(REPO / "a::b.md", BrowserText()), ()),
         (Candidate(REPO / ".notes.md", BrowserText()), ()),
         (Candidate(REPO / " a.pdf", ViewOnlyPdf()), ()),
+        (Candidate(REPO / "a\nb.pdf", ViewOnlyPdf()), ()),
+        (Candidate(REPO / "a\u2028b" / "notes.md", BrowserText()), ()),
+        (Candidate(REPO / os.fsdecode(b"r\xe9sum\xe9.md"), BrowserText()), ()),
+        (Candidate(REPO / "a`b.tex", Latex()), ()),
+        (Candidate(REPO / ("a" * 242 + ".tex"), Latex()), ()),
         (Candidate(REPO / ".old" / "main.tex", Latex()), (REPO / "a.pdf",)),
     ],
 )

@@ -403,14 +403,27 @@ char_count() {
     )
 }
 
-safe_value() { # is this value safe to write to a config file?
+# safe_value <value> — is this value safe to write to a config file? Not one with a sign the config's readers take for their
+# own, nor one the server refuses in a name (startup.name_refusal): bytes that are not UTF-8, or a character that Python
+# ends a line at.
+safe_value() {
     # '\' below is a pattern for one literal backslash, not an attempt to escape a quote.
     # shellcheck disable=SC1003
     case "$1" in
         *'"'* | *"'"* | *'\'* | *'$'* | *'`'* | *$'\n'* | *$'\r'*) return 1 ;;
     esac
-    return 0
+    matches_ascii "$1" '[^ -~]' || return 0
+    "$PYTHON" -S -X utf8 -c 'import sys
+text = sys.argv[1]
+sys.exit(len(text.splitlines()) > 1 or text != text.encode("utf-8", "replace").decode())' "$1"
 }
+
+# option_args <option> <value> — fills OPTION_ARGS with the two as the server's parser takes them: in one word
+# (--main=-x.tex) for a value that begins with a dash, which it reads as another option when it stands alone.
+option_args() {
+    if [[ "$2" == -* ]]; then OPTION_ARGS=("$1=$2"); else OPTION_ARGS=("$1" "$2"); fi
+}
+
 emit() { # emit <KEY> <value> — emits no line at all if empty
     [[ -n "$2" ]] || return 0
     # Values containing whitespace or `#` get quoted (some parsers read `#` as a comment).
@@ -709,9 +722,13 @@ doc_server_args() {
     SERVER_ARGS+=(--manuscript "$1")
     if [[ -n "$2" ]]; then
         IFS=';' read -ra specs <<< "$2"
-        for d in "${specs[@]}"; do SERVER_ARGS+=(--doc "$d"); done
+        for d in "${specs[@]}"; do
+            option_args --doc "$d"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     elif [[ -n "$3" ]]; then
-        SERVER_ARGS+=(--main "$3")
+        option_args --main "$3"
+        SERVER_ARGS+=("${OPTION_ARGS[@]}")
     fi
 }
 
@@ -734,11 +751,17 @@ config_server_args() {
     fi
     if [[ -n "$docs" && -n "$C_DOC_BUILDS" ]]; then
         IFS=';' read -ra builds <<< "$C_DOC_BUILDS"
-        for b in "${builds[@]}"; do SERVER_ARGS+=(--doc-build "$b"); done
+        for b in "${builds[@]}"; do
+            option_args --doc-build "$b"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     fi
     if [[ -n "$docs" && -n "$C_PAIRS" ]]; then
         IFS=';' read -ra pairs <<< "$C_PAIRS"
-        for b in "${pairs[@]}"; do SERVER_ARGS+=(--pair "$b"); done
+        for b in "${pairs[@]}"; do
+            option_args --pair "$b"
+            SERVER_ARGS+=("${OPTION_ARGS[@]}")
+        done
     fi
     while IFS= read -r line; do
         [[ -n "$line" ]] && SERVER_ARGS+=("$line")
