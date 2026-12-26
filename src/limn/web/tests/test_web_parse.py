@@ -681,6 +681,28 @@ class Locations(Tree):
         plain = editing_location.parse_loc({"file": "main.tex", "lo": 1, "hi": 1}, self.facts)
         self.assertNotIn("fill", plain.to_record())
 
+    def test_each_field_of_a_line_location_is_refused_with_its_own_reason(self):
+        """A field of another type or past its limit is refused under its name, a kind up to its limit is stored, and a
+        quote of one letter more than a pin keeps is cut."""
+        place = {"file": "main.tex", "lo": 1, "hi": 1}
+        for sent, reason in (
+            ({"lo": "x"}, "not_integer"),
+            ({"hi": "x"}, "not_integer"),
+            ({"page": "x"}, "not_integer"),
+            ({"page": 0}, "bad_page"),
+            ({"raw_lo": "x"}, "not_integer"),
+            ({"raw_hi": "x"}, "not_integer"),
+            ({"kind": 3}, "bad_kind"),
+            ({"kind": "k" * 81}, "bad_kind"),
+            ({"score": "x"}, "not_number"),
+            ({"scope": "x"}, "bad_scope"),
+            ({"quote": 3}, "bad_quote"),
+        ):
+            with self.subTest(sent=sent):
+                self.assertEqual(editing_location.parse_loc({**place, **sent}, self.facts).reason, reason)
+        loc = editing_location.parse_loc({**place, "kind": "k" * 80, "quote": "q" * 161}, self.facts)
+        self.assertEqual((loc.kind, len(loc.quote)), ("k" * 80, 160))
+
     def test_region_location_is_typed_and_stored_in_the_old_key_order(self):
         """parse_region gives a RegionLoc; its record is pdf, name, kind region, page, frac, then quote and pdf_build
         only when present."""
@@ -938,6 +960,23 @@ class EditAddParsing(Base):
         self.assertTrue(unknown.message.startswith("담당(assignee) 'carol@example.com'"))
         # note_append alone needs no base_rev
         self.assertIsNone(editing_input.parse_edit({"note_append": "x"}, ()).request.base_rev)
+
+    def test_parse_edit_refuses_each_field_with_its_own_reason(self):
+        """A field of another type or past its limit is refused under its name, and one at its limit is taken."""
+        for sent, reason in (
+            ({"note_append": 3}, "bad_note_append"),
+            ({"note_append": "n" * 2001}, "note_append_too_long"),
+            ({"loc": []}, "bad_loc"),
+            ({"lo": "x"}, "not_integer"),
+            ({"hi": "x"}, "not_integer"),
+            ({"scope": "x"}, "bad_scope"),
+            ({"kind": 3}, "bad_kind"),
+            ({"kind": "k" * 81}, "bad_kind"),
+        ):
+            with self.subTest(sent=sent):
+                self.assertEqual(editing_input.parse_edit({"base_rev": 1, **sent}, ()).reason, reason)
+        request = editing_input.parse_edit({"base_rev": 1, "note_append": "n" * 2000, "kind": "k" * 80}, ()).request
+        self.assertEqual((request.note_append, request.kind), ("n" * 2000, "k" * 80))
 
     def test_parse_assignee_checks_known_people_only_for_a_person(self):
         """ "agent" needs no lookup; a person must be among the known logins; local is never an assignee."""
