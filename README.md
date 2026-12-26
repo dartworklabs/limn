@@ -140,6 +140,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **Open the address.** Leave the terminal open. Open the URL next to `address` in your browser and wait for the PDF.
+   Use Safari 17.4 (iOS 17.4), Chrome or Edge 119, Firefox 122 or newer. In an older one, pages stay blurred and
+   search finds nothing.
 
    <img src="docs/assets/walkthrough/terminal.en.png" width="376" alt="The terminal after limn serve starts, with the URL next to address framed.">
 

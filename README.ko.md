@@ -138,6 +138,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **주소를 엽니다.** 터미널은 열어 둡니다. `address` 옆의 주소를 브라우저에서 열고 PDF가 뜰 때까지 기다립니다.
+   Safari 17.4(iOS 17.4), Chrome·Edge 119, Firefox 122나 그보다 새 브라우저를 쓰세요. 더 옛 브라우저에서는 쪽이
+   흐린 채 남고 검색이 아무것도 찾지 못합니다.
 
    <img src="docs/assets/walkthrough/terminal.ko.png" width="376" alt="limn serve를 실행한 터미널에서 address 옆의 주소에 테두리를 둘렀습니다.">
 
