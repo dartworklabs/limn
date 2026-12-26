@@ -149,6 +149,17 @@ class ReadLate(unittest.TestCase):
             told(log, files)[0], (2, "one.tex: LaTeX Error: \\begin{center} on input line 2 ended by \\end{document}.")
         )
 
+    def test_an_environment_opened_in_another_file_is_found_there(self):
+        """The \\end that TeX stops at stands in a file whose line of that number opens nothing."""
+        log = (
+            "./main.tex:4: LaTeX Error: \\begin{itemize} on input line 2 ended by \\end{center}.\n\nl.4 \\end{center}\n"
+        )
+        main = "\\begin{document}\n\\begin{center}\n\\input{one}\n\\end{center}\n\\end{document}\n"
+        files = {"main.tex": main, "one.tex": "One.\n\\begin{itemize}\n\\item Two.\n"}
+        self.assertEqual(
+            told(log, files)[0], (2, "one.tex: LaTeX Error: \\begin{itemize} on input line 2 ended by \\end{center}.")
+        )
+
     def test_the_text_of_a_command_of_the_manuscript(self):
         """An error in what a command prints is in the line that defines it, not where the command is used."""
         log = (

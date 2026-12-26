@@ -233,6 +233,14 @@ def test_a_hwp_paragraph_without_a_character_has_no_text_record():
     assert [tag for tag, _, _ in rest] == [68]
 
 
+def test_a_hwp_paragraph_too_long_for_a_short_record_can_be_changed():
+    """A record of 4,095 bytes or more, 2,047 characters here, has its length in a word of its own."""
+    for count in (2045, 2046, 2047, 5000):
+        long = "가" * count
+        new, _ = changed("a.hwp", hwp(["앞", "짧다", "뒤"]), SetWording(2, "짧다", long))
+        assert texts("a.hwp", new) == ["앞", long, "뒤"], count
+
+
 def test_a_new_hwp_paragraph_looks_as_the_one_before_it():
     """Its shape and style are taken over; its page break and its number are not, and the last one of a row says so."""
     new, number = changed("a.hwp", hwp_with([(0, 1), (2, 5)]), InsertParagraph(1, "새 글"))
