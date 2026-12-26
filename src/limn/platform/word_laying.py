@@ -11,7 +11,6 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain, pairwise
-from types import MappingProxyType
 from typing import TypeAlias
 
 from limn.platform.page_nodes import WordLines
@@ -119,10 +118,10 @@ class Bounds:
     command of a note, the list that the note is, where its number is printed too, by a run of `counted`."""
 
     jumps: Collection[int] = ()
-    rows: Mapping[int, float] = MappingProxyType({})
+    rows: Mapping[int, float] = field(default_factory=dict)
     full: Collection[tuple[int, int]] = ()
-    homes: Mapping[int, int] = MappingProxyType({})
-    labels: Mapping[int, int] = MappingProxyType({})
+    homes: Mapping[int, int] = field(default_factory=dict)
+    labels: Mapping[int, int] = field(default_factory=dict)
     counted: Collection[int] = ()
 
     def home(self, number: int, atom: int) -> int:
