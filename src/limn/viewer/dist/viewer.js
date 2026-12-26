@@ -26933,7 +26933,7 @@ async function pollHiddenNotifyOnce() {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery('?light=1&nopages=1') + pinNotifications().query(),
         what: '알림 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -26965,7 +26965,7 @@ async function pollLightOnce(editing = false) {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
+        query: withDocQuery((editing ? '?light=0' : '?light=1') + '&nopages=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,

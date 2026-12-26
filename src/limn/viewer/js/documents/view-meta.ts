@@ -17,7 +17,7 @@ function builtAtEpoch(builtAt: string) {
 // The "manuscript modified" badge - judged only from numbers the server provides (stale_build, src_age_s), independent
 // of the browser's clock/timezone. Only a legacy response with no stale_build falls back to comparing
 // src_mtime/build_src_mtime (both server epochs).
-function updateStaleBadge(meta: Meta) {
+function updateStaleBadge(meta: PolledMeta) {
   const badge = $('#meta-stale'),
     rebuildButton = $('#btn-rebuild');
   let stale;
