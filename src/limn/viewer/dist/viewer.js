@@ -10400,7 +10400,7 @@ function searchSpaced(text) {
   return text.replace(run, (whole, head, word) => {
     const parts = word.split(' '),
       pairs = parts.filter((part) => /../u.test(part)).length;
-    return pairs * 3 > parts.length || (pairs && parts.length < 4) ? whole : head + parts.join(SEARCH_BREAK.CJK);
+    return pairs * 3 > parts.length || (pairs && parts.length < 5) ? whole : head + parts.join(SEARCH_BREAK.CJK);
   });
 }
 function searchFlow(lines) {
@@ -10423,7 +10423,9 @@ function searchFlow(lines) {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
+          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
+              searchRagged(page, place),
+            )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;

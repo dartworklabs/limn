@@ -1016,10 +1016,31 @@ class SearchLogic(unittest.TestCase):
         self.assertGreater(within, 3)
         self.assertEqual((over, back, joined), (2, 1, 0))
 
+    def test_a_line_read_from_the_right_runs_on_into_the_next_one(self):
+        """A paragraph of two lines of Hebrew, and an item's second line under its text: each reaches the left edge or
+        starts at the right one as an English line does at the other side. A line that starts further in, and one below a
+        line that ends short, begins something else."""
+        first, second = "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5", "\u05d6\u05d7\u05d8 \u05d9\u05db\u05dc"
+        query = "\u05d3\u05d4\u05d5 \u05d6\u05d7\u05d8"
+        for case, (one, two), want in (
+            ("two full lines", ((72, 500), (72, 500)), 1),
+            ("a short last line", ((72, 500), (300, 500)), 1),
+            ("a first line set in", ((72, 488), (72, 500)), 1),
+            ("a line set in further", ((72, 500), (72, 440)), 0),
+            ("below a short line", ((300, 500), (72, 500)), 0),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.counts([(first, *one, 700), (second, *two, 686)], [query]), {query: want})
+
     def test_a_word_set_wide_is_found_where_a_kern_brings_two_of_its_letters_together(self):
-        """A pair among single letters is part of the word; where pairs are many they are words of their own."""
-        lines = [("wa l l s o f s t o n e", 72, 300, 700), ("it is a no go", 72, 300, 600)]
-        want = {"walls of stone": 1, "walls": 1, "wall sof": 1, "itis": 0, "it is a no go": 1}
+        """A pair among single letters is part of the word; where pairs are many, or the letters few enough to be words
+        of a sentence, they are words of their own."""
+        lines = [
+            ("wa l l s o f s t o n e", 72, 300, 700),
+            ("it is a no go", 72, 300, 600),
+            ("i am a b test in a b c", 72, 300, 500),
+        ]
+        want = {"walls of stone": 1, "walls": 1, "wall sof": 1, "itis": 0, "it is a no go": 1, "iama": 0, "inab": 0}
         self.assertEqual(self.counts(lines, list(want)), want)
 
     def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):

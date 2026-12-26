@@ -648,8 +648,9 @@ function searchJoin(
 }
 /** A line's folded text with the spaces inside its letter-spaced words as SEARCH_BREAK.CJK marks, a space or nothing: a
  * heading set wide comes as single letters with a space between each, and is found as the word it is and as it stands.
- * Such a run is three letters or more, a pair that a kern brings together ("wa l l") counted as one of them where most
- * stand alone, or a whole line of Hangul or CJK letters. As long as the text. Pure. */
+ * Such a run is three letters or more, or a whole line of Hangul or CJK letters. A pair that a kern brings together
+ * ("wa l l s o") counts as one of them where most stand alone and there are five or more: "am a b" is a sentence's.
+ * As long as the text. Pure. */
 function searchSpaced(text: string): string {
   const letters = text.split(' ');
   if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
@@ -658,7 +659,7 @@ function searchSpaced(text: string): string {
   return text.replace(run, (whole, head: string, word: string) => {
     const parts = word.split(' '),
       pairs = parts.filter((part) => /../u.test(part)).length;
-    return pairs * 3 > parts.length || (pairs && parts.length < 4) ? whole : head + parts.join(SEARCH_BREAK.CJK);
+    return pairs * 3 > parts.length || (pairs && parts.length < 5) ? whole : head + parts.join(SEARCH_BREAK.CJK);
   });
 }
 // A page's lines as one flow of text, so a query may run over a line's end: each line's folded text (searchLines),
@@ -688,7 +689,9 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
+          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
+              searchRagged(page, place),
+            )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
