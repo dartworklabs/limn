@@ -8,11 +8,12 @@ version. A page that is still waiting for its script holds nothing a person wrot
 
 from limn.web.reply import Reply
 
-# How long after it loaded the page again a tab does not do so by itself once more, in milliseconds.
+# For how long a tab that has loaded the page again does not do so once more, in milliseconds.
 AGAIN_MS = 60_000
 
-# Written for the browsers of every released page. A tab that was loaded again less than AGAIN_MS ago, or that cannot
-# remember it (session storage refused), says a sentence in place of the page: it must not load for ever.
+# Written for the browsers of every released page. A tab that loaded the page again less than AGAIN_MS ago, or that cannot
+# remember it (session storage refused), must not load for ever: it runs this version's script after all, asked for
+# without a key. Most of a page works with it, and its status line says that the page is older than the server.
 PAGE_AGAIN = """(function () {
   var again = false;
   try {
@@ -26,14 +27,9 @@ PAGE_AGAIN = """(function () {
     location.reload();
     return;
   }
-  var said = document.createElement('p');
-  said.setAttribute('role', 'alert');
-  said.style.padding = '24px';
-  said.textContent = window.LIMN_LANG === 'en'
-    ? 'Limn was updated while this page was loading. Reload the page.'
-    : '페이지를 여는 사이에 Limn이 업데이트됐습니다. 페이지를 새로 고치세요.';
-  document.body.textContent = '';
-  document.body.appendChild(said);
+  var script = document.createElement('script');
+  script.src = '/viewer.js';
+  document.body.appendChild(script);
 })();
 """ % (AGAIN_MS,)
 

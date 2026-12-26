@@ -218,9 +218,9 @@ class ViewerScriptRoute(Base):
         self.assertEqual(self.get("/viewer.js")[2].decode("utf-8"), VIEWER_FILES.script)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_a_page_is_opened_again_once_and_then_told(self):
-        """Loaded again within the minute, or with a session storage the browser refuses, the page says in the page's
-        language what to do instead of loading for ever. A minute later it may load again by itself."""
+    def test_a_page_is_opened_again_once_and_then_gets_the_script_there_is(self):
+        """Loaded again within the minute, or with a session storage the browser refuses, the page runs this version's
+        script instead of loading for ever. A minute later it may load again by itself."""
         js = (
             """
             const kept = {}, out = [];
@@ -231,21 +231,19 @@ class ViewerScriptRoute(Base):
               setItem: (k, v) => { kept[k] = v; },
             };
             const location = {reload: () => out.push('reload')};
-            const window = {LIMN_LANG: 'ko'};
             const document = {
-              createElement: () => ({setAttribute() {}, style: {}}),
-              body: {appendChild: p => out.push(p.textContent)},
+              createElement: name => ({name}),
+              body: {appendChild: made => out.push(made.name + ' ' + made.src)},
             };
             const run = () => { %s };
-            run(); now += 5000; run(); window.LIMN_LANG = 'en'; run(); now += 60000; run(); now -= 9e6; run();
+            run(); now += 5000; run(); now += 60000; run(); now -= 9e6; run();
             refused = true; run();
             console.log(JSON.stringify(out));
             """
             % PAGE_AGAIN
         )
-        ko = "페이지를 여는 사이에 Limn이 업데이트됐습니다. 페이지를 새로 고치세요."
-        en = "Limn was updated while this page was loading. Reload the page."
-        self.assertEqual(json.loads(run_node(js)), ["reload", ko, en, "reload", "reload", en])
+        script = "script /viewer.js"
+        self.assertEqual(json.loads(run_node(js)), ["reload", script, "reload", "reload", script])
 
 
 class ViewerTransfer(Base):

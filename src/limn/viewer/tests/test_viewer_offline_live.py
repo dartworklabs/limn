@@ -166,6 +166,17 @@ class FirstVisit(Deploys):
         self.assertEqual(asked.count(came[0]), 1, asked)
         self.assertEqual(tab.page.url.split("#")[0].rstrip("/"), self.base)
 
+    def test_a_tab_that_was_just_opened_again_runs_the_script_there_is(self):
+        """The new version comes between the page and its script once more within the minute: the tab does not load for
+        ever, it draws the document with the new version's script."""
+        first = script_address(ps.APP.RT.viewer.page)
+        self.updated_at(first)
+        asked = self.requests()
+        tab = self.open_live(init="sessionStorage.setItem('limnPageAgain', String(Date.now()))")
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK||null"), "second")
+        # what comes after the two is the worker putting the new version by
+        self.assertEqual([url for url in asked if url.startswith("/viewer.js")][:2], [first, "/viewer.js"], asked)
+
 
 class FileOpenedByItself(LiveBase):
     """A file of the document opened in a tab of its own is that file, not the viewer."""
