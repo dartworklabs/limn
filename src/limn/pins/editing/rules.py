@@ -3,7 +3,7 @@
 All external facts arrive as values; records preserve their field insertion order.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from posixpath import isabs
 from typing import Literal, TypeAlias, TypeGuard
@@ -39,6 +39,7 @@ from limn.pins.pages import PAGE_FIELDS, page_fields_kept
 from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
 from limn.pins.verdict import verdict_of
+from limn.platform.text import is_text
 from limn.platform.values import is_finite_num, is_int
 
 # A line re-placement replaces these fields as a whole; unnamed fields are dropped (a figure pin's el too).
@@ -123,6 +124,70 @@ def _is_finite_frac(v: object) -> TypeGuard[Sequence[float]]:
     return is_list(v) and len(v) == 4 and all(is_finite_num(n) for n in v)
 
 
+@dataclass(frozen=True)
+class _FieldRule:
+    """What one optional field of a place must be when the place has it: holds tells, must is how a refusal says it."""
+
+    key: str
+    holds: Callable[[object], bool]
+    must: str
+
+
+def _is_text_up_to(most: int) -> Callable[[object], bool]:
+    """Whether a value is a string of at most `most` characters."""
+    return lambda v: isinstance(v, str) and len(v) <= most
+
+
+# The optional fields a line and a region both may have, and then those of a line, each in the order they are checked.
+_SHARED_FIELD_RULES = (
+    _FieldRule("quote", _is_text_up_to(PDF_QUOTE_MAX), "must be a short string"),
+    _FieldRule("pdf_build", lambda v: isinstance(v, str) and bool(v), "must be a nonempty string"),
+    _FieldRule("el", _is_placeable_el, "must be a figure element"),
+)
+_LINE_FIELD_RULES = (
+    _FieldRule("raw_lo", is_int, "must be an integer"),
+    _FieldRule("raw_hi", is_int, "must be an integer"),
+    _FieldRule("kind", _is_text_up_to(KIND_MAX), "must be a short string"),
+    _FieldRule("via", lambda v: v in VIAS, "must name a location method"),
+    _FieldRule("score", is_finite_num, "must be a finite number"),
+    _FieldRule("fill", is_finite_num, "must be a finite number"),
+    _FieldRule("rival", lambda v: isinstance(v, bool), "must be true or false"),
+    _FieldRule("frac", _is_finite_frac, "must contain four finite numbers"),
+    _FieldRule("scope", is_scope, "must name a range level"),
+    *_SHARED_FIELD_RULES,
+)
+
+
+def _check_sent(fields: Record, place: str, rules: Sequence[_FieldRule]) -> None:
+    """Raise ValueError for the first of rules that a field of the place breaks; a field that is not there breaks none.
+    place is what the refusal calls it."""
+    for rule in rules:
+        if rule.key in fields and not rule.holds(fields[rule.key]):
+            raise ValueError(f"{place} {rule.key} {rule.must}")
+
+
+@dataclass(frozen=True)
+class _NamedLines:
+    """The lines a line place is about: an absolute file and 1 <= lo <= hi."""
+
+    file: str
+    lo: int
+    hi: int
+
+
+def _named_lines(fields: Record, *, paged: bool) -> _NamedLines | None:
+    """The lines the fields every line place must have name, or None when one is missing or wrong: the file and its
+    name, lo and hi, and - in a document with pages (paged) - a page from 1 on."""
+    file, name, lo, hi, page = (fields.get(key) for key in ("file", "name", "lo", "hi", "page"))
+    if not (isinstance(file, str) and isabs(file) and isinstance(name, str) and name):
+        return None
+    if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi):
+        return None
+    if paged and not (is_int(page) and page >= 1):
+        return None
+    return _NamedLines(file, lo, hi)
+
+
 @dataclass(frozen=True, init=False)
 class LinePlace:
     """A line pin's location with required local fields; the boundary also checks file existence and line count.
@@ -158,52 +223,19 @@ class LinePlace:
             raise ValueError("line place contains fields outside its location")
         if "frac" in named and "frac" not in fields:
             raise ValueError("a named frac requires replacement coordinates")
-        if not isinstance(pages, bool):
-            raise ValueError("line place pages must be true or false")
         if counted_in is not None and not is_finite_num(counted_in):
             raise ValueError("line place counted_in must be a finite number")
         if not pages and fields.keys() & set(PAGE_FIELDS):
             raise ValueError("a line place on a document without pages has no page, frac or pdf_build")
-        file, name, lo, hi, page = (fields.get(key) for key in ("file", "name", "lo", "hi", "page"))
-        if not (
-            isinstance(file, str)
-            and isabs(file)
-            and isinstance(name, str)
-            and bool(name)
-            and is_int(lo)
-            and is_int(hi)
-            and 1 <= lo <= hi
-            and (not pages or (is_int(page) and page >= 1))
-        ):
+        lines = _named_lines(fields, paged=pages)
+        if lines is None:
             raise ValueError("line place requires an absolute file, name, ordered positive lines and page")
-        for key in ("raw_lo", "raw_hi"):
-            if key in fields and not is_int(fields[key]):
-                raise ValueError(f"line place {key} must be an integer")
-        if "kind" in fields and (not isinstance(fields["kind"], str) or len(fields["kind"]) > KIND_MAX):
-            raise ValueError("line place kind must be a short string")
-        if "via" in fields and fields["via"] not in VIAS:
-            raise ValueError("line place via must name a location method")
-        if "score" in fields and not is_finite_num(fields["score"]):
-            raise ValueError("line place score must be a finite number")
-        if "fill" in fields and not is_finite_num(fields["fill"]):
-            raise ValueError("line place fill must be a finite number")
-        if "rival" in fields and not isinstance(fields["rival"], bool):
-            raise ValueError("line place rival must be true or false")
-        if "frac" in fields and not _is_finite_frac(fields["frac"]):
-            raise ValueError("line place frac must contain four finite numbers")
-        if "scope" in fields and not is_scope(fields["scope"]):
-            raise ValueError("line place scope must name a range level")
-        if "quote" in fields and (not isinstance(fields["quote"], str) or len(fields["quote"]) > PDF_QUOTE_MAX):
-            raise ValueError("line place quote must be a short string")
-        if "pdf_build" in fields and (not isinstance(fields["pdf_build"], str) or not fields["pdf_build"]):
-            raise ValueError("line place pdf_build must be a nonempty string")
-        if "el" in fields and not _is_placeable_el(fields["el"]):
-            raise ValueError("line place el must be a figure element")
+        _check_sent(fields, "line place", _LINE_FIELD_RULES)
         object.__setattr__(self, "_items", _place_items(fields))
         object.__setattr__(self, "named", frozenset(named))
-        object.__setattr__(self, "file", file)
-        object.__setattr__(self, "lo", lo)
-        object.__setattr__(self, "hi", hi)
+        object.__setattr__(self, "file", lines.file)
+        object.__setattr__(self, "lo", lines.lo)
+        object.__setattr__(self, "hi", lines.hi)
         object.__setattr__(self, "pages", pages)
         object.__setattr__(self, "counted_in", counted_in)
 
@@ -249,12 +281,7 @@ class RegionPlace:
             and y + h <= 1 + eps
         ):
             raise ValueError("region place must have positive area inside the page")
-        if "quote" in fields and (not isinstance(fields["quote"], str) or len(fields["quote"]) > PDF_QUOTE_MAX):
-            raise ValueError("region place quote must be a short string")
-        if "pdf_build" in fields and (not isinstance(fields["pdf_build"], str) or not fields["pdf_build"]):
-            raise ValueError("region place pdf_build must be a nonempty string")
-        if "el" in fields and not _is_placeable_el(fields["el"]):
-            raise ValueError("region place el must be a figure element")
+        _check_sent(fields, "region place", _SHARED_FIELD_RULES)
         object.__setattr__(self, "_items", _place_items(fields))
 
     @property
@@ -318,11 +345,7 @@ class EditRequest:
 
     def __post_init__(self) -> None:
         """Reject locally invalid edit fields even when a caller bypasses the HTTP parser."""
-        if self.suggest is not None and not isinstance(self.suggest, (Suggestion, RemoveSuggestion)):
-            raise ValueError("suggest must set or remove a suggested edit")
-        if not isinstance(self.verdict_sent, bool):
-            raise ValueError("verdict_sent must be a boolean")
-        if not isinstance(self.sent_null, frozenset) or not self.sent_null <= NULLABLE_TARGETS:
+        if not self.sent_null <= NULLABLE_TARGETS:
             raise ValueError("sent_null names target fields")
         values: dict[str, object] = {
             "loc": self.place,
@@ -336,27 +359,23 @@ class EditRequest:
             raise ValueError("a field sent as null carries no value")
         if self.base_rev is not None and not is_int(self.base_rev):
             raise ValueError("base_rev must be an integer")
-        if self.note is not None and (not isinstance(self.note, str) or len(self.note) > NOTE_MAX):
+        if self.note is not None and (not is_text(self.note) or len(self.note) > NOTE_MAX):
             raise ValueError("note must be a short string")
         if self.note_append is not None and (
-            not isinstance(self.note_append, str)
-            or not self.note_append.strip()
-            or len(self.note_append) > NOTE_APPEND_MAX
+            not is_text(self.note_append) or not self.note_append.strip() or len(self.note_append) > NOTE_APPEND_MAX
         ):
             raise ValueError("note_append must be a short nonblank string")
-        if self.place is not None and not isinstance(self.place, (LinePlace, RegionPlace, UnreadLoc)):
-            raise ValueError("place must be a pin location or an unread loc")
         if any(value is not None and not is_int(value) for value in (self.lo, self.hi)):
             raise ValueError("lo and hi must be integers")
         if self.scope is not None and not is_scope(self.scope):
             raise ValueError("scope must name a range level")
-        if self.kind is not None and (not isinstance(self.kind, str) or len(self.kind) > KIND_MAX):
+        if self.kind is not None and (not is_text(self.kind) or len(self.kind) > KIND_MAX):
             raise ValueError("kind must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
     def reshapes(self) -> bool:
@@ -902,19 +921,13 @@ class AddRequest:
         """Keep an internally constructed add's place and local fields in the same shapes as parsed input."""
         if self.idem is not None and not is_idem(self.idem):
             raise ValueError("idem must be an idempotency key")
-        if self.suggest is not None and not isinstance(self.suggest, Suggestion):
-            raise ValueError("suggest must be a suggested edit")
-        if self.verdict is not None and not isinstance(self.verdict, (str, NonStringVerdict)):
-            raise ValueError("verdict must be the string sent or NonStringVerdict")
-        if not isinstance(self.place, (LinePlace, RegionPlace)):
-            raise ValueError("place must be a pin location")
-        if not isinstance(self.note, str) or len(self.note) > NOTE_MAX:
+        if not is_text(self.note) or len(self.note) > NOTE_MAX:
             raise ValueError("note must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
 

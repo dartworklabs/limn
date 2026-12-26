@@ -1,12 +1,12 @@
 """HTTP response contract for POST /api/pick."""
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Protocol, TypeAlias
+from collections.abc import Sequence
+from typing import Protocol, TypeAlias
 
 from limn.pins.location import input as pick_input
 from limn.pins.location.figure import PickedElement, Rung
 from limn.pins.location.mark_boxes import mark_wire
-from limn.pins.location.pick_values import WEAK_SCORE, Level, MarkPiece
+from limn.pins.location.pick_values import WEAK_SCORE
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -24,7 +24,7 @@ from limn.pins.location.resolve import (
 from limn.pins.location.service import PinLocationService
 from limn.runtime.documents import Doc
 from limn.web.answers import accepted
-from limn.web.parse import DocumentFacts, Query, parse_flag
+from limn.web.parse import DocumentFacts, Json, Query, parse_flag
 
 Body: TypeAlias = dict[str, object]
 
@@ -39,7 +39,7 @@ class LocationApp(Protocol):
         ...
 
 
-def pick(app: LocationApp, doc: Doc, body: Mapping[str, Any]) -> Body:
+def pick(app: LocationApp, doc: Doc, body: Json) -> Body:
     """Parse one selection and return its contract body after common request guards."""
     selection = pick_input.parse_pick(body, app.document_facts(doc))
     if isinstance(selection, pick_input.PickBuildGone):
@@ -189,7 +189,7 @@ def _picked_body(p: Picked) -> Body:
         "snippet": p.snippet,
         "frac": p.frac,
         "quote": p.quote,
-        "levels": _levels_with_boxes(t.levels, t.default_level, p.boxes),
+        "levels": _levels_with_boxes(p),
         "default_level": t.default_level,
         "overlaps": p.overlaps,
         "pdf_build": p.pdf_build,
@@ -197,8 +197,8 @@ def _picked_body(p: Picked) -> Body:
     }
 
 
-def _levels_with_boxes(levels: list[Level], default: str, boxes: Sequence[MarkPiece]) -> list[Level]:
-    """The range ladder a pick answers: the rungs as traced, the one named `default` carrying the mark's pieces as
+def _levels_with_boxes(p: Picked) -> Sequence[object]:
+    """The range ladder a pick answers: the rungs as traced, the one its default level names carrying the mark's pieces as
     [{"page", "frac"}, ...].
 
     Only that rung gets them. A pick runs the forward pass for its default range alone, because each call costs a
@@ -208,10 +208,11 @@ def _levels_with_boxes(levels: list[Level], default: str, boxes: Sequence[MarkPi
     is copied rather than written into: the list belongs to the resolver's Traced, and turning a body is not permission
     to change the value it was given. With no pieces the key is left out rather than answered empty, so a client reads
     "no mark for this range" and not "a mark of no pieces", and there is then nothing to copy."""
-    if not boxes:
-        return levels
-    pieces = mark_wire(boxes)
-    return [{**level, "boxes": pieces} if level["level"] == default else level for level in levels]
+    t = p.traced
+    if not p.boxes:
+        return t.levels
+    pieces = mark_wire(p.boxes)
+    return [{**level, "boxes": pieces} if level["level"] == t.default_level else level for level in t.levels]
 
 
 def pick_warning(p: Picked) -> str:

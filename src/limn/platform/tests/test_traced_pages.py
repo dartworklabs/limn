@@ -8,6 +8,8 @@ import gzip
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from limn.platform.traced_pages import TracedPage, TracedPages
 
 from helpers_model_tex import Word
@@ -17,11 +19,14 @@ HEAT = Word(10.0, 12.0, 30.0, 22.0, "heat", frozenset({3}))
 
 
 def write_record(folder: Path, line: int) -> None:
-    """The SyncTeX file of a build of one page, whose one row was made as TeX read line."""
+    """The SyncTeX file of a build of one page, whose one row was made as TeX read line. It takes the place of the one
+    before, as a build's does: one written over it within a tick of the disk's clock would look like the same file."""
     height, at = int(8 * SP), f"{int(10 * SP)},{int(20 * SP)}"
     page = f"[1,99:0,0:39468956,52625274,0\n(1,{line}:{at}:{int(100 * SP)},{height},0\ng1,{line}:{at}\n)\n]\n"
     head = "SyncTeX Version:1\nInput:1:/copy/main.tex\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n"
-    (folder / "main.synctex.gz").write_bytes(gzip.compress(f"{head}{{1\n{page}}}1\nPostamble:\n".encode()))
+    written = folder / "new.synctex.gz"
+    written.write_bytes(gzip.compress(f"{head}{{1\n{page}}}1\nPostamble:\n".encode()))
+    written.replace(folder / "main.synctex.gz")
 
 
 def answered(pages: TracedPages, folder: Path, source: Sequence[str]) -> TracedPage | None:
@@ -76,3 +81,23 @@ def test_a_page_of_a_build_that_is_replaced_while_it_is_read_is_not_kept(tmp_pat
     assert pages.read(pdf, 1, lambda: [HEAT], read) is None
     after = answered(pages, tmp_path, source)
     assert after is not None and after.came[0] is not None and after.came[0].at == ((1, 4),)
+
+
+@pytest.mark.parametrize(("slides", "words", "kept"), [(300, 1, True), (40, 500, False)])
+def test_more_slides_than_pages_of_a_manuscript_are_kept(tmp_path, slides, words, kept):
+    """The pins of a deck ask for each of its slides at once, and a slide has few words: three hundred are kept, where
+    forty full pages are not."""
+    pages, source, asked = TracedPages(), ["\\begin{document}", "heat", "\\end{document}"], []
+
+    def ask(number: int) -> None:
+        """Ask for the page of build `number`, and note it when its words are read."""
+        folder = tmp_path / str(number)
+        if not folder.exists():
+            folder.mkdir()
+            write_record(folder, 2)
+            (folder / "main.pdf").touch()
+        pages.read(folder / "main.pdf", 1, lambda: asked.append(number) or [HEAT] * words, lambda _: source)
+
+    for number in (*range(slides), 0):
+        ask(number)
+    assert (asked.count(0) == 1) is kept

@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple, final
+from typing import NamedTuple, TypeAlias, final
 
 from limn.builds import (
     build_history_store,
@@ -53,6 +53,7 @@ from limn.builds.values import (
     BuildUnchanged,
     CopyFailed,
     FinishedBuild,
+    Json,
     LatexError,
     OutputFailureKind,
     PagesNotRendered,
@@ -61,6 +62,7 @@ from limn.platform import synctex_pieces
 from limn.platform.files import atomic_write, folder_below, opened_below, read_below, stat_below
 from limn.platform.process import run_logged
 from limn.platform.text import split_lines
+from limn.runtime.documents import GoodByproducts
 
 
 def _untold(_told: object) -> None:
@@ -394,6 +396,529 @@ def _signature_below(D: BuildDoc, name: str) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
+def _elapsed(t0: float) -> float:
+    """The seconds since t0, as an outcome tells them."""
+    return round(time.time() - t0, 1)
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """The manuscript as this build took it: the record of the pull before it (None without one) and the commit checked out
+    then, its mtime right before the copy (the files another document owns apart, each with its own), the signature of
+    the files taken and the byproducts of the last build that the copy kept (_kept)."""
+
+    pulled: Json | None
+    head: str
+    src_mtime: float
+    apart_mtimes: Mapping[str, float]
+    signature: bytes
+    kept: tuple[str, ...]
+
+
+def _take_copy(
+    D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, attempted: Callable[[bytes], None], t0: float
+) -> _Copy | CopyFailed:
+    """Pull when there is a pull, and copy the manuscript to the build folder; attempted hears the signature right before
+    the copy. t0: when the build began.
+
+    --git-pull fast-forwards to remote main before the copy step (docs/handbook/build-sync.md §pull 단계), and no other
+    pull moves the checkout until the copy is made: the commit read here is the one this build compiles."""
+    if pull is not None:
+        document_store.state_update(D, phase="pull")
+    with pull() if pull is not None else contextlib.nullcontext(None) as pulled:
+        if pull is not None:
+            document_store.state_update(D, phase="copy")
+        head = checked_out_head(D)
+        # mtime of the manuscript this build will actually compile - after the pull if there was one (a
+        # fast-forward can bump the .tex mtime), otherwise measured now (right before the copy). run_tracked()
+        # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
+        # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
+        # badge on even right after a success.
+        # The files another document owns count only once latexmk has said this build read them (_as_read), not
+        # because the build on screen read them.
+        src_mtime, apart_mtimes = source_mtime_store.src_mtime_reading_none_apart(D, cfg.state)
+        kept = _kept(D)
+        taken = copied_signature(D, cfg.state)  # before the copy: an edit during it is another input
+        attempted(taken)
+        try:
+            copy_manuscript(D.src, D.build, cfg.state, kept)
+        except ManuscriptCopyError as e:
+            return CopyFailed(str(e), _elapsed(t0), pulled, src_mtime)
+    return _Copy(pulled, head, src_mtime, apart_mtimes, taken, kept)
+
+
+_Scan: TypeAlias = Mapping[str, source_scan_queries.ScannedSource]
+"""The manuscript's files by their path below the copy."""
+
+
+def _scan_copy(D: BuildDoc, cfg: BuildConfig) -> _Scan | None:
+    """The files this build compiles, as the copy holds them (the original can still change meanwhile); None when they
+    cannot be read. The files another document owns are among them, because which of them the build reads is only known
+    after latexmk; the fingerprint and the baseline are chosen from this scan (_as_read)."""
+    try:
+        return source_scan_queries.scan_sources(D, D.build, cfg.state, keep_apart=True, mtimes_from=D.src)
+    except OSError:
+        return None
+
+
+def _as_read(D: BuildDoc, scan: _Scan, reads: frozenset[str], src_mtime: float) -> tuple[float, str]:
+    """The mtime and the fingerprint of the manuscript that a build which read `reads` compiled, src_mtime being the
+    newest of the manuscript's own files: a file another document owns counts only when the build read it."""
+    in_scan = source_scan_queries.read_in_scan(scan, reads)
+    return (
+        max(src_mtime, source_scan_queries.newest_read_apart(D, scan, in_scan)),
+        source_scan_queries.fingerprint_of(source_scan_queries.without_apart(D, scan, in_scan)),
+    )
+
+
+@dataclass(frozen=True)
+class _OnScreen:
+    """The build on screen, as its page folder tells of it: the folder, its recipe (None: it left none, as an older Limn
+    did) and the files it read (None also without its .fls: the recorder was off)."""
+
+    folder: Path
+    stored: warm.Recipe | None
+    reads: warm.Reads | None
+
+
+def _on_screen(D: BuildDoc) -> _OnScreen:
+    """The build whose pages D shows now."""
+    folder = document_store.cur_pages(D)
+    stored = stored_recipe(folder)
+    recorded = (folder / (D.main.stem + ".fls")).is_file()
+    return _OnScreen(folder, stored, stored.reads if stored is not None and recorded else None)
+
+
+def _held_digest(D: BuildDoc, screen: _OnScreen) -> str | None:
+    """The digest of the files the build on screen read, when the copy holds them as that build read them and no file came
+    that it would have read instead; None when that is not so, or not known.
+
+    latexmk cannot tell by itself: it knows no file that a run looked for in vain, so a warm copy with a new one would be
+    up to date to it, and it can skip hashing a source whose size and whole-second mtime match its database."""
+    if screen.stored is None or screen.reads is None:
+        return None
+    digest = reads_digest(D.build, screen.reads, digest=copy_digest(D))
+    if digest != screen.stored.digest or came_in_copy(D, screen.reads, screen.stored.unread):
+        return None
+    return digest
+
+
+@dataclass(frozen=True)
+class _Setup:
+    """What latexmk runs with besides the manuscript's text: the engine line of the main file (magic_mode), its switches,
+    and the cold_digest of what it does not track."""
+
+    magic: int | None
+    args: tuple[str, ...]
+    cold: str
+
+
+def _setup(D: BuildDoc, stored: warm.Recipe | None) -> _Setup:
+    """The setup of a latexmk that ran on the copy now, with the side tools' styles of the stored recipe."""
+    magic = magic_mode(D)
+    cold = cold_digest(D, () if stored is None else stored.styles, magic)
+    return _Setup(magic, latexmk_args(D, magic), cold)
+
+
+def _main_rel(D: BuildDoc) -> PurePosixPath:
+    """The main file below the build root, as a recipe names it."""
+    return PurePosixPath(D.main_rel.as_posix())
+
+
+def _page_count(folder: Path) -> int:
+    """How many page pictures a page folder holds."""
+    return len(list(folder.glob("page-*.png")))
+
+
+def _still_stands(D: BuildDoc, dpi: int, screen: _OnScreen, setup: _Setup, held: str) -> bool:
+    """Whether the pages on screen are what this build would make, whatever else changed in the folder: the recipe of the
+    build on screen (dpi, main file, switches, and the files it read, whose digest `held` is) holds over the copy and
+    the machine now, that build was the last one and ok, and its PDF and SyncTeX are plain files. A build on screen
+    without a .fls or a recipe is rebuilt."""
+    return (
+        warm.recipe_matches(screen.stored, dpi, _main_rel(D), setup.args, held, setup.cold)
+        and any(screen.folder.glob("page-*.png"))
+        and signature(screen.folder / D.pdf_name) is not None
+        and signature(screen.folder / (D.main.stem + ".synctex.gz")) is not None
+        and warm.made_last(build_history_store.load_builds(D), screen.folder.name)
+    )
+
+
+def _keep_pages(
+    D: BuildDoc, copy: _Copy, scan: _Scan, screen: _OnScreen, src_mtime: float, t0: float
+) -> BuildUnchanged:
+    """Leave the pages on screen standing for the commit and the manuscript of this copy."""
+    built_mtime, seen = _as_read(D, scan, build_inputs_queries.build_inputs(D, screen.folder.name), src_mtime)
+    head = keep_head(D, copy.head)
+    D.freshness.forget()  # the copy moved on without new pages
+    return BuildUnchanged(
+        _elapsed(t0), copy.pulled, built_mtime, seen, head, screen.folder.name, _page_count(screen.folder)
+    )
+
+
+def _meet_byproducts(D: BuildDoc, good: GoodByproducts | None, copy: _Copy, screen: _OnScreen, setup: _Setup) -> bool:
+    """Make the byproducts the copy kept fit to start from; whether those of the last good build (`good`, None when the last
+    build was it) were given back to it.
+
+    Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
+    style file - differs from the build on screen (or that build left no recipe), so the kept byproducts may not meet
+    this run: latexmk would find its targets up to date and keep the old PDF. The same when the text prints a picture of
+    the PDF's name: TeX would find the last build's PDF before it.
+    Only for a copy that kept byproducts: without them (the manuscript ships a file of a byproduct's name, a main.bbl or
+    main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's."""
+    stored = screen.stored
+    if (
+        stored is None
+        or warm.goes_cold(stored, setup.cold)
+        or prints_its_own_name(D, screen.reads)
+        or good is None
+        and _left_unfinished(D, screen.folder)
+    ):
+        clear_byproducts(D)
+        return False
+    if good is None:
+        hold(D, copy.kept, stored.styles, stored.cold, copy.signature)
+        return False
+    if good.taken == copy.signature or good.cold != cold_digest(D, good.styles, setup.magic):
+        return False
+    give_back(D, good.files, copy.kept)
+    give_back(D, good.files, _kept(D))  # its chapters, which the main file's .aux names
+    return True
+
+
+class _Ended(NamedTuple):
+    """How a latexmk ended: its exit code, what it printed, and whether it ran out of time."""
+
+    rc: int | None
+    printed: str
+    timed_out: bool
+
+
+@dataclass(frozen=True)
+class _Latexmk:
+    """latexmk on one build's copy, with the switches and the time that build gives it. A single document runs in the build
+    root; a --doc document runs in the folder holding its main .tex (Doc.out)."""
+
+    doc: BuildDoc
+    args: tuple[str, ...]
+    timeout: int
+    waiting: _Waiting
+
+    def __call__(self, *force_rules: str) -> _Ended:
+        """Run it. Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do."""
+        return _Ended(
+            *run_logged(
+                ["latexmk", *self.args, *force_rules, main_argument(self.doc.main.name)],
+                self.doc.out,
+                self.timeout,
+                env=latexmk_env(self.doc),
+                stdin=subprocess.DEVNULL,
+                give_up=self.waiting,
+            )
+        )
+
+
+_Signature: TypeAlias = tuple[int, int, int]
+"""A file's mtime in nanoseconds, its size and its inode (signature)."""
+
+_OUTPUT_SUFFIXES = (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")
+
+
+@dataclass(frozen=True)
+class _Start:
+    """What the copy held when latexmk began: whether it kept byproducts, and the signature of each output of the main file
+    by its suffix (None: there was none). The copy can hold the last build's (warm), so "written by this run" is a
+    changed file, not a recent mtime - a build that fails a second after the last one must not pass its PDF off."""
+
+    warm_copy: bool
+    outputs: Mapping[str, _Signature | None]
+
+
+def _vouched(D: BuildDoc, start: _Start, ended: _Ended, pdf_now: _Signature | None) -> bool:
+    """What latexmk printed vouches for the PDF that was in the copy before the run (warm.vouched)."""
+    return warm.vouched(
+        ended.printed,
+        D.main.stem,
+        start.warm_copy,
+        ended.rc,
+        ended.timed_out,
+        start.outputs[".pdf"],
+        pdf_now,
+        is_file_in(D.out),
+    )
+
+
+@dataclass(frozen=True)
+class _RunOutputs:
+    """What a latexmk run left of the main file, by suffix (_OUTPUT_SUFFIXES), against what the copy held before it.
+
+    settled: a warm copy where latexmk compiled nothing. The PDF, SyncTeX and .aux in it are the last run's, which matched
+    the manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
+    proves nothing: this run must have left the PDF untouched, and latexmk's target must be exactly <main>.pdf
+    (warm.vouched; an $out_dir or -jobname names another)."""
+
+    stem: str
+    before: Mapping[str, _Signature | None]
+    taken: Outputs
+    settled: bool
+
+    def file(self, suffix: str) -> Path:
+        """Where the output is, or would be: taken out of the copy, so the manuscript's code cannot put a link in its place."""
+        return self.taken.folder / (self.stem + suffix)
+
+    def has(self, suffix: str) -> bool:
+        """Whether the copy held the output after the run."""
+        return self.stem + suffix in self.taken.signatures
+
+    def wrote(self, suffix: str) -> bool:
+        """Whether the output is a plain file this run wrote: new, or changed since before the run."""
+        now = self.taken.signatures.get(self.stem + suffix)
+        return now is not None and now != self.before[suffix]
+
+    def current(self, suffix: str) -> bool:
+        """Whether the output is a plain file this run wrote, or one that latexmk vouched for (settled)."""
+        return self.wrote(suffix) or (self.settled and self.has(suffix))
+
+
+@dataclass(frozen=True)
+class _Run:
+    """A latexmk run that ended by itself or by its time: how, what it left, what it says of itself, and TeX's own errors
+    in that."""
+
+    ended: _Ended
+    outputs: _RunOutputs
+    said: _RunSaid
+    tex: list[tex_log_parse.LoggedError]
+
+
+def _run_of(D: BuildDoc, start: _Start, ended: _Ended) -> _Run:
+    """The run that ended so, read from its outputs, which are taken out of the copy first."""
+    stem = D.main.stem
+    taken = _take_outputs(D, [stem + suffix for suffix in _OUTPUT_SUFFIXES])
+    settled = _vouched(D, start, ended, taken.signatures.get(stem + ".pdf"))
+    outputs = _RunOutputs(stem, start.outputs, taken, settled)
+    said = _RunSaid(
+        printed=ended.printed,
+        log=outputs.file(".log") if outputs.wrote(".log") else None,
+        recorder=build_inputs_queries.read_recorder(outputs.file(".fls")) if outputs.wrote(".fls") else None,
+        bibliography=read_text(outputs.file(".blg")) if outputs.wrote(".blg") else None,
+        entries=read_text(outputs.file(".bbl")) if outputs.has(".bbl") else None,
+    )
+    return _Run(ended, outputs, said, _tex_errors(D, said))
+
+
+def _run_once(D: BuildDoc, latexmk: _Latexmk, start: _Start, proven: bool) -> _Ended:
+    """Run latexmk over the copy as it is, from its byproducts where they serve. proven: the copy is known to hold what the
+    build on screen read (_held_digest).
+
+    When it does not, a file changed in a way latexmk may not see, so its rules are forced: -g keeps warm byproducts, and
+    dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling. latexmk does not track SyncTeX
+    either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex, so a missing SyncTeX
+    also forces rules. A latexmk that compiled nothing and does not say of what in words known here (4.67 names no target
+    at all) is asked to compile: then the PDF is this run's or there is none."""
+    if not proven or start.outputs[".synctex.gz"] is None:
+        return latexmk("-g")
+    ended = latexmk()
+    idle = start.warm_copy and ended.rc == 0 and not ended.timed_out and not warm.ran_a_rule(ended.printed)
+    if idle and not latexmk.waiting.ended and not _vouched(D, start, ended, _signature_below(D, D.main.stem + ".pdf")):
+        return latexmk("-g")
+    return ended
+
+
+def _was_misled(D: BuildDoc, copy: _Copy, start: _Start, run: _Run, given_back: bool) -> bool:
+    """Whether the byproducts a run started from are another manuscript's, so that its errors or its pages may be theirs:
+    the .aux of a package that is gone, or a table of contents with a command of its headings, is an error in one that is
+    right. The .bbl of a .bib that is gone hides one that is wrong. So it is a run that failed over them, that failed
+    from those given back, or that printed such a .bbl. A run whose time is up is not asked for another."""
+    if start.outputs[".aux"] is None or run.ended.timed_out:
+        return False
+    old_entries = (
+        start.warm_copy and start.outputs[".bbl"] is not None and tex_log_parse.lacks_a_database(run.ended.printed)
+    )
+    return (given_back and run.ended.rc != 0) or old_entries or _over_byproducts(D, copy.kept, run.tex)
+
+
+def _run_latexmk(
+    D: BuildDoc, latexmk: _Latexmk, copy: _Copy, start: _Start, proven: bool, given_back: bool
+) -> _Run | _MadeWay:
+    """Compile the copy: the run whose outputs count. One that its byproducts misled (_was_misled) is made once more from
+    nothing, and only what is then wrong is told. given_back: the byproducts are those of the last good build."""
+    ended = _run_once(D, latexmk, start, proven)
+    if latexmk.waiting.ended:
+        return _MadeWay()
+    run = _run_of(D, start, ended)
+    if not _was_misled(D, copy, start, run, given_back):
+        return run
+    clear_byproducts(D)
+    D.good.take()
+    ended = latexmk()
+    return _MadeWay() if latexmk.waiting.ended else _run_of(D, start, ended)
+
+
+def _last_lines(printed: str) -> str:
+    """The last lines of what latexmk printed, as an outcome carries them, with the advice on what the TeX container lacks."""
+    tail = "\n".join(printed.splitlines()[-40:])[-4000:]
+    advice = lacking_advice(printed)
+    return tail if advice is None else "%s\n%s" % (tail, advice)
+
+
+def _recorder_of(outputs: _RunOutputs, screen: _OnScreen) -> Path | None:
+    """The recorder file that says what this run read, or None. Only one this run wrote does - a main.fls shipped with the
+    manuscript is the copy's, not latexmk's. When latexmk vouched for the copy, its kept .fls counts only if it has the
+    bytes of the one published with the build on screen; otherwise none is published, and the next rebuild cannot skip."""
+    fls = outputs.file(".fls")
+    if outputs.wrote(".fls"):
+        return fls
+    try:
+        kept = outputs.settled and fls.read_bytes() == (screen.folder / fls.name).read_bytes()
+    except OSError:
+        return None
+    return fls if kept else None
+
+
+def _apart_reads(D: BuildDoc, recorder: Path | None) -> frozenset[str]:
+    """The files this run read of those another document owns, among others: a figure-set file, another LaTeX document's
+    main file count as part of the manuscript that uses them. None when nothing is set apart.
+
+    Without a recorder file the run is read as a query will read its pages (build_inputs_queries.unrecorded_inputs). A
+    damaged one must not fail a build that made its pages."""
+    if D.apart.empty:
+        return frozenset()
+    if recorder is not None:
+        with contextlib.suppress(OSError, ValueError):
+            return build_inputs_queries.recorded_inputs(D, recorder)
+    return build_inputs_queries.unrecorded_inputs(D)
+
+
+@dataclass(frozen=True)
+class _Compiled:
+    """What every outcome after latexmk tells: when the build began, the pull before it and the commit it compiled,
+    latexmk's last lines, the errors of the run, and the mtime and the fingerprint (None: the copy could not be scanned)
+    of the manuscript compiled."""
+
+    t0: float
+    pulled: Json | None
+    head: str
+    tail: str
+    errors: list[LatexError]
+    src_mtime: float
+    src_hash: str | None
+
+    def failed(self, kind: OutputFailureKind, detail: str = "") -> BuildFailed:
+        """This build's failure of `kind`."""
+        return BuildFailed(
+            kind, detail, self.tail, self.errors, _elapsed(self.t0), self.pulled, self.src_mtime, self.src_hash
+        )
+
+    def published(self, head: str, folder: Path) -> BuildOk | BuildOkWithErrors:
+        """This build's success: its pages are in `folder`, whose head.txt names `head`."""
+        pages = _page_count(folder)
+        elapsed_s = _elapsed(self.t0)
+        if self.errors:
+            return BuildOkWithErrors(
+                self.errors,
+                self.tail,
+                elapsed_s,
+                self.pulled,
+                self.src_mtime,
+                self.src_hash,
+                head,
+                folder.name,
+                pages,
+            )
+        return BuildOk(self.tail, elapsed_s, self.pulled, self.src_mtime, self.src_hash, head, folder.name, pages)
+
+
+@dataclass(frozen=True)
+class _Recorded:
+    """What the run's recorder file says: the file, its text, the files the build read, and those of them outside the copy
+    that were saved while it ran."""
+
+    file: Path
+    text: str
+    reads: warm.Reads
+    late: frozenset[str]
+
+
+def _recorded(D: BuildDoc, recorder: Path | None, began: int) -> _Recorded | None:
+    """What the recorder file says of the run that started at the change time `began` (run_mark); None without one, or for
+    one that cannot be read."""
+    text = None if recorder is None else build_inputs_queries.read_recorder(recorder)
+    if recorder is None or text is None:
+        return None
+    reads, late = build_reads(D, text, began)
+    return _Recorded(recorder, text, reads, late)
+
+
+def _files_beside(D: BuildDoc, outputs: _RunOutputs, recorded: _Recorded | None) -> list[Path]:
+    """The outputs kept with the pages, besides the PDF: SyncTeX, the .aux, what this build read
+    (build_inputs_queries.build_inputs reads it back), and the bibliography it printed, for a drag on an entry
+    (built_source.references_of). That one is asked of the .fls and not of what the run wrote: a run that prints the last
+    run's .bbl again starts no bibtex."""
+    files = [outputs.file(".synctex.gz")]
+    if outputs.current(".aux"):
+        files.append(outputs.file(".aux"))
+    if recorded is not None:
+        files.append(recorded.file)
+        if outputs.has(".bbl") and warm.fls_lists(recorded.text, D.out, D.main.stem + ".bbl"):
+            files.append(outputs.file(".bbl"))
+    return files
+
+
+def _recipe_of(
+    D: BuildDoc, dpi: int, setup: _Setup, outputs: _RunOutputs, recorded: _Recorded | None, began: int
+) -> dict[str, object]:
+    """How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
+    warm on .tex edits), and what it read only with its .fls (no skip without one)."""
+    logs = [read_text(outputs.file(suffix)) for suffix in (".ilg", ".blg")]
+    made = None if recorded is None else recorded.reads
+    styles = resolve_styles(D, warm.log_styles(*logs), frozenset() if made is None else made.inside)
+    return warm.recipe(
+        dpi,
+        _main_rel(D),
+        setup.args,
+        made,
+        None if recorded is None else reads_digest(D.build, recorded.reads, recorded.late, copy_digest(D)),
+        styles,
+        cold_digest(D, styles, setup.magic),
+        None if made is None else seen_unread(D, made, began),
+    )
+
+
+def _source_lines(D: BuildDoc, outputs: _RunOutputs, scan: _Scan, made: warm.Reads | None) -> str:
+    """The lines SyncTeX numbers, for later picks: the copy's files as latexmk left them - the manuscript's text sources
+    this build read (`made`), and whatever else its SyncTeX names as an input."""
+    inputs = synctex_named(D, outputs.file(".synctex.gz"), scan)
+    kept = built_source.collect(D.build, sources_read(D, scan, made), inputs)
+    return built_source.encode(kept, inputs)
+
+
+def _publish(
+    D: BuildDoc,
+    cfg: BuildConfig,
+    outputs: _RunOutputs,
+    files: list[Path],
+    notes: Mapping[str, str],
+    compiled: _Compiled,
+) -> BuildOk | BuildOkWithErrors | BuildFailed:
+    """Render the run's PDF into a new page folder with `files` and `notes` and swap the pointer to it."""
+    syn = outputs.file(".synctex.gz")
+    newdir = render_pages(
+        D,
+        outputs.file(".pdf"),
+        files,
+        cfg.dpi,
+        notes=notes,
+        remember_geometry=cfg.remember_geometry,
+        beside=lambda folder: synctex_pieces.write_pieces(syn, folder),
+    )
+    if isinstance(newdir, PagesNotRendered):
+        return compiled.failed(newdir.kind, newdir.detail)
+    # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
+    head = commit_pages(D, newdir, lambda: source_mtime_store.expire_src_mtime(D), head=compiled.head)
+    return compiled.published(head, newdir)
+
+
 def _compile(
     D: BuildDoc,
     cfg: BuildConfig,
@@ -410,291 +935,56 @@ def _compile(
     """
     t0 = time.time()
     D.build.mkdir(parents=True, exist_ok=True)
+    match _take_copy(D, cfg, pull, attempted, t0):
+        case CopyFailed() as failed:
+            return failed
+        case _Copy() as copy:
+            pass
+    scan = _scan_copy(D, cfg)
+    src_mtime = (
+        copy.src_mtime if scan is None else source_scan_queries.newest_copied(D, scan, cfg.state, copy.src_mtime)
+    )
 
-    # --git-pull fast-forwards to remote main before the copy step (docs/handbook/build-sync.md §pull 단계), and no other
-    # pull moves the checkout until the copy is made: the commit read here is the one this build compiles.
-    if pull is not None:
-        document_store.state_update(D, phase="pull")
-    with pull() if pull is not None else contextlib.nullcontext(None) as pulled:
-        if pull is not None:
-            document_store.state_update(D, phase="copy")
-        built_head = checked_out_head(D)
-        # mtime of the manuscript this build will actually compile - after the pull if there was one (a
-        # fast-forward can bump the .tex mtime), otherwise measured now (right before the copy). run_tracked()
-        # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
-        # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
-        # badge on even right after a success.
-        # The files another document owns count only once latexmk has said this build read them (newest_read_apart
-        # below), not because the build on screen read them.
-        compiled_at, apart_mtimes = source_mtime_store.src_mtime_reading_none_apart(D, cfg.state)
-        waiting = _Waiting(D, cfg.state, compiled_at, patience_s)
+    screen = _on_screen(D)
+    held = _held_digest(D, screen)
+    setup = _setup(D, screen.stored)
+    if not force and scan is not None and held is not None and _still_stands(D, cfg.dpi, screen, setup, held):
+        return _keep_pages(D, copy, scan, screen, src_mtime, t0)
 
-        keep = _kept(D)
-        cur = document_store.cur_pages(D)
-        stored = stored_recipe(cur)
-        recorded_reads = (cur / (D.main.stem + ".fls")).is_file()
-        stored_reads = stored.reads if stored is not None and recorded_reads else None
-        taken = copied_signature(D, cfg.state)  # before the copy: an edit during it is another input
-        attempted(taken)
-        try:
-            copy_manuscript(D.src, D.build, cfg.state, keep)
-        except ManuscriptCopyError as e:
-            return CopyFailed(str(e), round(time.time() - t0, 1), pulled, compiled_at)
-    # The scan is taken from the copy - these are exactly the files this build actually compiles (the original can still
-    # change meanwhile). The files another document owns are scanned too, because which of them the build reads is only
-    # known after latexmk; the fingerprint and the baseline are chosen from this scan below.
-    scan: dict[str, source_scan_queries.ScannedSource] | None
-    try:
-        scan = source_scan_queries.scan_sources(D, D.build, cfg.state, keep_apart=True, mtimes_from=D.src)
-    except OSError:
-        scan = None
-    else:
-        compiled_at = source_scan_queries.newest_copied(D, scan, cfg.state, compiled_at)
-    main_rel = PurePosixPath(D.main_rel.as_posix())
-
-    # The no-change skip: the recipe of the build on screen (its page folder's recipe.json: dpi, main file, switches, and
-    # the files it read with their digest) still holds over the copy and the machine now, and no file came that it
-    # would have read instead, after an ok last build - so its pages are what this build would make, whatever else
-    # changed in the folder. The published PDF and SyncTeX must also be plain files. A build on screen without a .fls or
-    # a recipe (recorder off, an older Limn) is rebuilt.
-    digest_now = reads_digest(D.build, stored_reads, digest=copy_digest(D)) if stored_reads is not None else None
-    # latexmk knows no file that a run looked for in vain, so a warm copy with a new one would be up to date to it.
-    changed_reads = stored is not None and digest_now is not None and stored.digest != digest_now
-    unread = None if stored is None else stored.unread
-    came = stored_reads is not None and not changed_reads and came_in_copy(D, stored_reads, unread)
-    magic = magic_mode(D)
-    cold_now = cold_digest(D, () if stored is None else stored.styles, magic)
-    args = latexmk_args(D, magic)
-    pages = len(list(cur.glob("page-*.png")))
-    holds = digest_now is not None and warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
-    if not force and scan is not None and holds and not came:
-        cur_reads = source_scan_queries.read_in_scan(scan, build_inputs_queries.build_inputs(D, cur.name))
-        seen = source_scan_queries.fingerprint_of(source_scan_queries.without_apart(D, scan, cur_reads))
-        if (
-            pages
-            and signature(cur / D.pdf_name) is not None
-            and signature(cur / (D.main.stem + ".synctex.gz")) is not None
-            and warm.made_last(build_history_store.load_builds(D), cur.name)
-        ):
-            compiled_at = max(compiled_at, source_scan_queries.newest_read_apart(D, scan, cur_reads))
-            head = keep_head(D, built_head)
-            D.freshness.forget()  # the copy moved on without new pages
-            return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, seen, head, cur.name, pages)
-
-    # Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
-    # style file - differs from the build on screen (or that build left no recipe), so the kept byproducts may not meet
-    # this run: latexmk would find its targets up to date and keep the old PDF.
-    # Only a copy that kept byproducts holds any: without them (the manuscript ships a file of a byproduct's name, a
-    # main.bbl or main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's.
-    # The same when the text prints a picture of the PDF's name: TeX would find the last build's PDF before it.
     good, given_back = D.good.take(), False
-    if not force and keep:
-        if (
-            stored is None
-            or warm.goes_cold(stored, cold_now)
-            or prints_its_own_name(D, stored_reads)
-            or good is None
-            and _left_unfinished(D, cur)
-        ):
-            clear_byproducts(D)
-        elif good is None:
-            hold(D, keep, stored.styles, stored.cold, taken)
-        elif good.taken != taken and good.cold == cold_digest(D, good.styles, magic):
-            give_back(D, good.files, keep)
-            give_back(D, good.files, _kept(D))  # its chapters, which the main file's .aux names
-            given_back = True
-
-    names = [D.main.stem + suffix for suffix in (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")]
-    # What the outputs were before latexmk: the copy can hold the last build's (warm), so "written by this run" is a
-    # changed file, not a recent mtime - a build that fails a second after the last one must not pass its PDF off.
-    before = {name: _signature_below(D, name) for name in names}
-
+    if copy.kept and not force:
+        given_back = _meet_byproducts(D, good, copy, screen, setup)
+    start = _Start(bool(copy.kept), {suffix: _signature_below(D, D.main.stem + suffix) for suffix in _OUTPUT_SUFFIXES})
     document_store.state_update(D, phase="latex")
-    # latexmk can skip hashing a source whose size and whole-second mtime match its database. Limn's recorded-input
-    # digest compares the copy's bytes, so a changed digest must force rules even for that metadata collision. Without
-    # trusted reads (recorder off or a shipped .fls), the same shortcut is unproven and must also force rules. -g keeps
-    # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling. latexmk does
-    # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
-    # so a missing SyncTeX also forces rules.
-    lost_synctex = before[D.main.stem + ".synctex.gz"] is None
-    rerun = ["-g"] if digest_now is None or changed_reads or came or lost_synctex else []
     began = run_mark(D)
-
-    # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
-    # Without a standard input TeX ends when it is interrupted, where it would ask a terminal what to do.
-    def latexmk(*force_rules: str) -> tuple[int | None, str, bool]:
-        """Run latexmk on the copy: its exit code, what it printed, and whether it ran out of time."""
-        return run_logged(
-            ["latexmk", *args, *force_rules, main_argument(D.main.name)],
-            D.out,
-            cfg.timeout,
-            env=latexmk_env(D),
-            stdin=subprocess.DEVNULL,
-            give_up=waiting,
-        )
-
-    def vouches(printed: str, rc: int | None, timed_out: bool, pdf_now: tuple[int, int, int] | None) -> bool:
-        """What latexmk printed vouches for the PDF that was in the copy before the run (warm.vouched)."""
-        return warm.vouched(
-            printed, D.main.stem, bool(keep), rc, timed_out, before[D.main.stem + ".pdf"], pdf_now, is_file_in(D.out)
-        )
-
-    rc, out, timed_out = latexmk(*rerun)
-    # A latexmk that compiled nothing and does not say of what in words known here (4.67 names no target at all) is asked
-    # to compile: then the PDF is this run's or there is none.
-    idle = bool(keep) and not rerun and rc == 0 and not timed_out and not warm.ran_a_rule(out)
-    if idle and not waiting.ended and not vouches(out, rc, timed_out, _signature_below(D, D.main.stem + ".pdf")):
-        rc, out, timed_out = latexmk("-g")
-    if waiting.ended:
-        return _MadeWay()
-
-    def written(f: Path) -> bool:
-        """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
-        now = outputs.signatures.get(f.name)
-        return now is not None and now != before[f.name]
-
-    def told() -> _RunSaid:
-        """What the latexmk that just ended says of itself, read from what was taken of it."""
-        return _RunSaid(
-            printed=out,
-            log=texlog if written(texlog) else None,
-            recorder=build_inputs_queries.read_recorder(fls) if written(fls) else None,
-            bibliography=read_text(blg) if written(blg) else None,
-            entries=read_text(bbl) if bbl.name in outputs.signatures else None,
-        )
-
-    # From here on every output is read where the manuscript's code cannot put a link in its place.
-    outputs = _take_outputs(D, names)
-    pdf, syn, texlog, aux, fls, bbl, ilg, blg = (outputs.folder / name for name in names)
-    said = told()
-    tex = _tex_errors(D, said)
-    # The kept byproducts are another manuscript's: the .aux of a package that is gone, or a table of contents with a
-    # command of its headings, is an error in one that is right. The .bbl of a .bib that is gone hides one that is wrong.
-    # So a run that failed over them, that failed from those given back, or that printed such a .bbl is made once more
-    # from nothing, and only what is then wrong is told.
-    started_warm = before[D.main.stem + ".aux"] is not None
-    old_entries = bool(keep) and before[bbl.name] is not None and tex_log_parse.lacks_a_database(out)
-    misled = (given_back and rc != 0) or old_entries or _over_byproducts(D, keep, tex)
-    if started_warm and misled and not timed_out:
-        clear_byproducts(D)
-        D.good.take()
-        rc, out, timed_out = latexmk()
-        if waiting.ended:
-            return _MadeWay()
-        outputs = _take_outputs(D, names)
-        said = told()
-        tex = _tex_errors(D, said)
+    latexmk = _Latexmk(D, setup.args, cfg.timeout, _Waiting(D, cfg.state, copy.src_mtime, patience_s))
+    match _run_latexmk(D, latexmk, copy, start, held is not None, given_back):
+        case _MadeWay() as made_way:
+            return made_way
+        case _Run() as run:
+            pass
     with contextlib.suppress(OSError):
-        atomic_write(D.dir / "build.log", out)
-    tail = "\n".join(out.splitlines()[-40:])[-4000:]
-    if (advice := lacking_advice(out)) is not None:
-        tail = "%s\n%s" % (tail, advice)
-    errors = _errors_of_run(D, scan or {}, said, tex)
+        atomic_write(D.dir / "build.log", run.ended.printed)
 
-    # A warm copy where latexmk compiled nothing: the PDF, SyncTeX and .aux it left are the last run's, which matched the
-    # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
-    # proves nothing: this run must have left the PDF untouched, and latexmk's target must be exactly <main>.pdf
-    # (warm.vouched; an $out_dir or -jobname names another).
-    settled = vouches(out, rc, timed_out, outputs.signatures.get(pdf.name))
+    errors = _errors_of_run(D, scan or {}, run.said, run.tex)
+    outputs = run.outputs
+    recorder = _recorder_of(outputs, screen)
+    apart = _apart_reads(D, recorder)
+    if scan is None:  # no scan to take the mtimes from: those measured when the build started
+        newest = max([src_mtime, *(copy.apart_mtimes[rel] for rel in apart if rel in copy.apart_mtimes)])
+        src_hash = None
+    else:
+        newest, src_hash = _as_read(D, scan, apart, src_mtime)
+    compiled = _Compiled(t0, copy.pulled, copy.head, _last_lines(run.ended.printed), errors, newest, src_hash)
+    if run.ended.timed_out or not outputs.current(".pdf"):
+        return compiled.failed("timeout" if run.ended.timed_out else "no_pdf")
+    if not outputs.current(".synctex.gz"):
+        return compiled.failed("no_synctex")
 
-    def current(f: Path) -> bool:
-        """f is a plain file this run wrote, or one that latexmk vouched for (settled)."""
-        return written(f) or (settled and f.name in outputs.signatures)
-
-    def as_on_screen(f: Path) -> bool:
-        """f has the bytes of the file of its name published with the build on screen."""
-        try:
-            return f.read_bytes() == (cur / f.name).read_bytes()
-        except OSError:
-            return False
-
-    # What this run read: the files of another document that the manuscript uses - a figure-set file, another LaTeX
-    # document's main file - count as part of it. Only a recorder file this run wrote says so - a main.fls shipped with
-    # the manuscript is the copy's, not latexmk's - and only the files the scan before latexmk had. When latexmk vouched
-    # for the copy, its kept .fls counts only if it is the one published with the build on screen; otherwise none is
-    # published, and the next rebuild cannot skip. Without one the run is read as a query will read its pages
-    # (build_inputs_queries.unrecorded_inputs). A damaged recorder file must not fail a build that made its pages.
-    recorder: Path | None = fls if written(fls) or (settled and as_on_screen(fls)) else None
-    recorded: frozenset[str] = frozenset()
-    if not D.apart.empty:
-        try:
-            recorded = (
-                build_inputs_queries.recorded_inputs(D, recorder)
-                if recorder is not None
-                else build_inputs_queries.unrecorded_inputs(D)
-            )
-        except (OSError, ValueError):
-            recorded = build_inputs_queries.unrecorded_inputs(D)
-    src_hash = None
+    recorded = _recorded(D, recorder, began)
+    notes = {warm.RECIPE_NAME: json.dumps(_recipe_of(D, cfg.dpi, setup, outputs, recorded, began), ensure_ascii=False)}
+    if outputs.current(".aux") and (rows := _contents(D, outputs.file(".aux"))):
+        notes[page_folder_store.CONTENTS_NAME] = rows
     if scan is not None:
-        reads = source_scan_queries.read_in_scan(scan, recorded)
-        compiled_at = max(compiled_at, source_scan_queries.newest_read_apart(D, scan, reads))
-        src_hash = source_scan_queries.fingerprint_of(source_scan_queries.without_apart(D, scan, reads))
-    else:  # no scan to take the mtimes from: those measured when the build started
-        compiled_at = max([compiled_at, *(apart_mtimes[rel] for rel in recorded if rel in apart_mtimes)])
-
-    def failed(kind: OutputFailureKind, detail: str = "") -> BuildFailed:
-        """This build's failure of `kind`, with latexmk's last lines and what it compiled."""
-        return BuildFailed(kind, detail, tail, errors, round(time.time() - t0, 1), pulled, compiled_at, src_hash)
-
-    if timed_out or not current(pdf):
-        return failed("timeout" if timed_out else "no_pdf")
-    if not current(syn):
-        return failed("no_synctex")
-    extra = [syn]
-    if current(aux):
-        extra.append(aux)
-    fls_text = build_inputs_queries.read_recorder(recorder) if recorder is not None else None
-    made: warm.Reads | None = None
-    late: frozenset[str] = frozenset()
-    if recorder is not None and fls_text is not None:
-        # what this build read, kept with its pages (build_inputs_queries.build_inputs reads it back)
-        extra.append(recorder)
-        made, late = build_reads(D, fls_text, began)
-        # The bibliography this build printed, for a drag on an entry (built_source.references_of). Asked of the .fls and not
-        # of `written`: a run that prints the last run's .bbl again starts no bibtex.
-        if warm.fls_lists(fls_text, D.out, bbl.name) and bbl.name in outputs.signatures:
-            extra.append(bbl)
-    # How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
-    # warm on .tex edits), and what it read only with its .fls (no skip without one).
-    logs = [read_text(log) for log in (ilg, blg)]
-    styles = resolve_styles(D, warm.log_styles(*logs), made.inside if made is not None else frozenset())
-    recipe = warm.recipe(
-        cfg.dpi,
-        main_rel,
-        args,
-        made,
-        reads_digest(D.build, made, late, copy_digest(D)) if made is not None else None,
-        styles,
-        cold_digest(D, styles, magic),
-        seen_unread(D, made, began) if made is not None else None,
-    )
-    notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
-    if current(aux):
-        rows = _contents(D, aux)
-        if rows:
-            notes[page_folder_store.CONTENTS_NAME] = rows
-    if scan is not None:
-        # The lines SyncTeX numbers: the copy's files as latexmk left them, kept with the pages for later picks - the
-        # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
-        inputs = synctex_named(D, syn, scan)
-        kept = built_source.collect(D.build, sources_read(D, scan, made), inputs)
-        notes[built_source.SOURCE_NAME] = built_source.encode(kept, inputs)
-    newdir = render_pages(
-        D,
-        pdf,
-        extra,
-        cfg.dpi,
-        notes=notes,
-        remember_geometry=cfg.remember_geometry,
-        beside=lambda folder: synctex_pieces.write_pieces(syn, folder),
-    )
-    if isinstance(newdir, PagesNotRendered):
-        return failed(newdir.kind, newdir.detail)
-    # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
-    head_short = commit_pages(D, newdir, lambda: source_mtime_store.expire_src_mtime(D), head=built_head)
-    pages = len(list(newdir.glob("page-*.png")))
-    elapsed_s = round(time.time() - t0, 1)
-    if errors:
-        return BuildOkWithErrors(errors, tail, elapsed_s, pulled, compiled_at, src_hash, head_short, newdir.name, pages)
-    return BuildOk(tail, elapsed_s, pulled, compiled_at, src_hash, head_short, newdir.name, pages)
+        notes[built_source.SOURCE_NAME] = _source_lines(D, outputs, scan, None if recorded is None else recorded.reads)
+    return _publish(D, cfg, outputs, _files_beside(D, outputs, recorded), notes, compiled)

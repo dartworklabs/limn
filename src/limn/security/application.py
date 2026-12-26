@@ -64,7 +64,7 @@ class RequestGuards:
         operation, _ = access.post_operation(path)
         if doc is not None and not any(doc is served for served in self.documents()):
             raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
-        return access._authorize_post(
+        return access.issue_post_authority(
             principal,
             path,
             self.authority_scope(operation),

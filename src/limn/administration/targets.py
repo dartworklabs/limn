@@ -6,7 +6,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple, TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from limn.administration.instance_config_store import (
     CliError as CliError,
@@ -17,8 +17,6 @@ from limn.administration.instance_config_store import (
 )
 from limn.security.audit import append_audit, audit_action, audit_entry, os_actor
 
-OptionSpec: TypeAlias = tuple[tuple[str, ...], dict[str, Any]]
-
 # One CLI state change audit: (action, details) -> append to audit.jsonl as the OS account.
 # The state writer calls it under its lock after the file change; I/O failure only warns.
 AuditSink: TypeAlias = Callable[[str, Mapping[str, object]], object]
@@ -26,13 +24,19 @@ AuditSink: TypeAlias = Callable[[str, Mapping[str, object]], object]
 
 class Target(NamedTuple):
     """What a `limn token` or `limn member` command line names: the state folder to work on, the words after the
-    instance, the instance (None with --state-dir: a plain `limn serve` has none, so no token file either), and the
-    command's own options."""
+    instance, and the instance (None with --state-dir: a plain `limn serve` has none, so no token file either)."""
 
     state: Path
     operands: list[str]
     instance: str | None
-    options: argparse.Namespace
+
+
+class TargetOptions(argparse.Namespace):
+    """The options every such command has, as argparse fills them in; a command with options of its own adds them in a
+    subclass. args is no list while it is empty: before Python 3.12 parse_intermixed_args warns of one."""
+
+    state_dir: str | None = None
+    args: Sequence[str] = ()
 
 
 def instance_state_dir(name: str) -> Path:
@@ -57,19 +61,10 @@ def unknown_command(group: str, given: str, takes: str) -> int:
     return 2
 
 
-def split_target(
-    prog: str,
-    description: str,
-    argv: Sequence[str],
-    operands: Sequence[str] = (),
-    extra: Sequence[OptionSpec] | None = None,
-) -> Target:
-    """Parses '<instance> <positionals...> [options]' or '--state-dir DIR <positionals...> [options]'
-    -> Target. operands names the positionals after the instance and description says what the command does, for its
-    usage text. extra adds options (OptionSpec).
-
-    -h and --help print the usage and exit 0. Wrong usage - no instance, or not one positional per operand - exits through argparse (usage on stderr, status 2);
-    an invalid or unconfigured instance name raises CliError."""
+def target_parser(prog: str, description: str, operands: Sequence[str] = ()) -> argparse.ArgumentParser:
+    """The parser of '<instance> <operands...> [options]' or '--state-dir DIR <operands...> [options]', to which a
+    command adds its own options. operands names the words after the instance and description says what the command
+    does, for the usage text."""
     after = "".join(f" {operand}" for operand in operands)
     ap = argparse.ArgumentParser(
         usage=f"{prog} <instance>{after} [options]\n       {prog} --state-dir <dir>{after} [options]",
@@ -78,15 +73,22 @@ def split_target(
     ap.add_argument(
         "--state-dir", metavar="<dir>", help="state directory of a plain `limn serve` instead of an instance name"
     )
-    for args, kw in extra or []:
-        ap.add_argument(*args, **kw)
     ap.add_argument("args", nargs="*", help=argparse.SUPPRESS)
-    ns = ap.parse_intermixed_args(argv)
-    pos: list[str]
+    return ap
+
+
+def read_target(
+    ap: argparse.ArgumentParser, argv: Sequence[str], options: TargetOptions, operands: Sequence[str] = ()
+) -> Target:
+    """Parse argv with target_parser's ap -> Target; what was given of the options is in options afterwards.
+
+    -h and --help print the usage and exit 0. Wrong usage - no instance, or not one positional per operand - exits through argparse (usage on stderr, status 2);
+    an invalid or unconfigured instance name raises CliError."""
+    ap.parse_intermixed_args(argv, options)
     instance = None
-    pos = list(ns.args)
-    if ns.state_dir:
-        state = Path(ns.state_dir).expanduser().resolve()
+    pos = list(options.args)
+    if options.state_dir:
+        state = Path(options.state_dir).expanduser().resolve()
     else:
         if not pos:
             ap.error("an instance name (or --state-dir <dir>) is required")
@@ -97,7 +99,12 @@ def split_target(
             "expected %d argument(s) after the instance, got %d: %s"
             % (len(operands), len(pos), " ".join(pos) or "(none)")
         )
-    return Target(state, pos, instance, ns)
+    return Target(state, pos, instance)
+
+
+def split_target(prog: str, description: str, argv: Sequence[str], operands: Sequence[str] = ()) -> Target:
+    """The target of a command without options of its own: target_parser and read_target in one."""
+    return read_target(target_parser(prog, description, operands), argv, TargetOptions(), operands)
 
 
 def missing_note(state: Path) -> str:

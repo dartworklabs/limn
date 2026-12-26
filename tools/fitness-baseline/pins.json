@@ -23,14 +23,15 @@
   "pins/editing/fields.py": {
     "role-unknown": 1,
     "web-import": 1,
-    "isinstance": 6
+    "isinstance": 5
   },
   "pins/editing/http.py": {
     "role-imports": 1
   },
   "pins/editing/input.py": {
     "role-imports": 4,
-    "io": 2
+    "io": 2,
+    "branches": 2
   },
   "pins/editing/location.py": {
     "role-unknown": 1,
@@ -39,8 +40,9 @@
   },
   "pins/editing/rules.py": {
     "role-imports": 7,
-    "isinstance": 50,
-    "primitive": 76
+    "isinstance": 29,
+    "primitive": 76,
+    "branches": 2
   },
   "pins/editing/service.py": {
     "role-imports": 8,
@@ -58,11 +60,11 @@
     "role-imports": 1
   },
   "pins/lifecycle/input.py": {
-    "io": 3
+    "io": 2
   },
   "pins/lifecycle/rules.py": {
     "role-imports": 1,
-    "isinstance": 8,
+    "isinstance": 2,
     "primitive": 26
   },
   "pins/lifecycle/service.py": {
@@ -89,13 +91,19 @@
     "role-imports": 3
   },
   "pins/location/anchor_resync.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 16
   },
   "pins/location/anchor_search.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 20
+  },
+  "pins/location/box_lines_rules.py": {
+    "branches": 11
   },
   "pins/location/drag_edges.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 46
   },
   "pins/location/estimation.py": {
     "role-unknown": 1,
@@ -128,10 +136,14 @@
   },
   "pins/location/lookup.py": {
     "role-unknown": 1,
-    "isinstance": 7
+    "isinstance": 5,
+    "branches": 17
   },
   "pins/location/mark_boxes.py": {
     "role-unknown": 1
+  },
+  "pins/location/moved_service.py": {
+    "branches": 10
   },
   "pins/location/other_files.py": {
     "role-unknown": 1
@@ -144,47 +156,58 @@
     "role-unknown": 1
   },
   "pins/location/range_choice.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 43
   },
   "pins/location/resolve.py": {
     "role-unknown": 1,
-    "isinstance": 2
+    "isinstance": 2,
+    "branches": 38
   },
   "pins/location/rewordings.py": {
     "role-unknown": 1
+  },
+  "pins/location/rows_rules.py": {
+    "branches": 50
   },
   "pins/location/service.py": {
     "role-imports": 4
   },
   "pins/location/source.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 39
   },
   "pins/location/synctex_lines.py": {
     "role-unknown": 1
   },
   "pins/location/tex_blocks.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 18
   },
   "pins/location/tex_lines.py": {
     "role-unknown": 1
   },
   "pins/location/tex_macros.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 6
   },
   "pins/location/tex_math.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 6
   },
   "pins/location/tex_words.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 27
   },
   "pins/maintenance.py": {
     "role-unknown": 1
   },
   "pins/mentions.py": {
-    "role-unknown": 1
+    "role-unknown": 1,
+    "branches": 5
   },
   "pins/model.py": {
-    "isinstance": 8,
+    "isinstance": 7,
     "primitive": 75
   },
   "pins/needs.py": {
@@ -221,7 +244,7 @@
   },
   "pins/suggestion.py": {
     "role-unknown": 1,
-    "isinstance": 4
+    "isinstance": 2
   },
   "pins/thread.py": {
     "role-unknown": 1,

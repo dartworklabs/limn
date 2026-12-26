@@ -12,7 +12,8 @@ import {
 import { html, setHtml } from '../platform/markup.ts';
 import type { Html } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { api } from '../platform/api.ts';
+import { api, isApiError } from '../platform/api.ts';
+import { sourceOk } from '../platform/notices.ts';
 import { elementName, isFrac, isPiece, rungHasElement, rungTip } from '../pdf/view-figure.ts';
 import { quoteDrag, dragPieces } from '../pdf/view-quote.ts';
 import { snapSelectionBox } from '../pdf/input-selection.ts';
@@ -59,6 +60,25 @@ function sameVersion(owner: RangeOwner, answer: SnippetAnswer): boolean {
 // have been read.
 function sourceReads(owner: LineOwner) {
   return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
+}
+/** A read of an owner's source lines that got no answer, and how to ask it again. */
+type UnreadLines = { owner: LineOwner; ask: () => void };
+let UNREAD_LINES: UnreadLines[] = [];
+// Keeps a read of the owner's lines that failed (error) without an answer, to be asked again once the server answers
+// (readUnreadLines). A refusal is an answer: asked again it would be refused again, so it is not kept.
+function keepUnread(owner: LineOwner, error: unknown, ask: () => void) {
+  if (!isApiError(error)) UNREAD_LINES.push({ owner, ask });
+}
+// The server answers again (documents/flow-polling.ts): asks each kept read once more while its owner is on screen, so
+// neither its '…' nor the message of the failure stands until the next press. An owner that is gone needs no lines, and
+// the message of its read ends. A read that fails again is kept again, for the next answered poll.
+function readUnreadLines() {
+  const unread = UNREAD_LINES;
+  UNREAD_LINES = [];
+  const isShown = ({ owner }: UnreadLines) =>
+    owner === COMPOSE.current || owner === EDITOR.current || (!!REPICK && REPICK.cand === owner);
+  unread.filter((read) => !isShown(read)).forEach((read) => sourceOk(sourceReads(read.owner)));
+  unread.filter(isShown).forEach((read) => read.ask());
 }
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
@@ -509,6 +529,7 @@ function refetchSnip(owner: LineOwner, after: () => void) {
       }
     } catch (error) {
       ended();
+      if (stillOwns(owner, role, visit)) keepUnread(owner, error, () => refetchSnip(owner, after));
       if (question.isAwaited && stillOwns(owner, role, visit)) after(); // the redraw asks again
     }
   }, 250);
@@ -584,10 +605,12 @@ export type { LineOwner, RangeOwner };
 export {
   drawLadder,
   followRange,
+  keepUnread,
   kindFor,
   levelLabel,
   onLines,
   rangeCap,
+  readUnreadLines,
   refetchSnip,
   scopeLabel,
   revealSegment,

@@ -548,7 +548,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 `verbatim`·`lstlisting`에서 바뀐 줄 앞에 latexdiff가 붙이는 `%DIF >`는 목록의 꾸밈이 감춘다. 새로 더한 빈 줄에서는 감춰지지 않으므로 그 표시를 지운다.
 
-latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
+latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. beamer 덱에서는 오버레이를 적은 명령(`\only<2>{…}`)과 슬라이드·블록의 제목(`\begin{frame}{…}`)도 그렇게 바뀌므로 `\only`·`\begin{frame}`으로 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
 
 새로 쓰거나 지운 문장의 수식 안에 배열 환경이 있으면 latexdiff는 그 수식을 상자에 넣는다. `ulem`이 배열을 가를 수 없어 컴파일이 멈추기 때문이다. latexdiff가 모르는 `mathtools`·`nicematrix` 등의 환경(`psmallmatrix`·`dcases`·`pNiceMatrix`)과 원고가 `\newenvironment`로 배열을 감싸 정의한 환경을 `ARRENV` 설정으로 넘긴다(`revisions/array_parse.py`).
 
@@ -1769,7 +1769,7 @@ GET /api/pair-place?doc=ms&file=paper_kr.tex&lo=48&hi=48
 | `suggest` | LaTeX·Typst·HWP·Word·Markdown·텍스트 문서의 줄 핀만 가진다. 제안 수정 `{base, text}`(§제안 수정 (`suggest`))이고 두 값은 `\r` 이 없는 문자열이다. 모양이 틀리면 그 줄은 깨진 줄이다. 모양이 틀린 경우는 객체가 아니거나, `base`·`text` 가 문자열이 아닌 때다. 그 안의 이 버전이 모르는 키는 그대로 둔다. 이 필드를 모르는 0.4.x 서버는 모르는 필드로 지나치고, 되쓸 때 그대로 둔다 |
 | `verdict` | 판정 핀만 가진다. 만든 때의 판정 낱말 `key` 문자열이다(§판정 핀 (`verdict`)). 문자열이 아니거나 `key` 규칙에 맞지 않는 값은 판정으로 치지 않고 저장된 그대로 두며, 그 줄은 깨진 줄이 아니다. 이 필드를 모르는 0.4.x 서버는 모르는 필드로 지나치고, 되쓸 때 그대로 둔다 |
 | `idem` | `POST /api/pin` 이 받은 멱등 키다(§멱등 키 (`idem`)). 키를 보낸 핀만 가지며 만들 때 레코드의 마지막에 적는다. 저장 전용이라 응답과 `pins.md` 에 싣지 않는다. 키 형식이 아닌 값(손으로 고친 줄)은 키로 치지 않고 저장된 그대로 두며, 그 줄은 깨진 줄이 아니다. 이 필드를 모르는 옛 서버는 모르는 필드로 지나치고 되쓸 때 그대로 둔다. 그 서버의 응답에는 이 필드가 그대로 보인다 |
-| `quote` | 선택. 호출자가 붙인 짧은 인용이다. 뷰어는 pick 의 `quote`(드래그한 PDF 글자)를 넣는다. 한글·한자·가나 낱말은 하이픈 없이 줄 끝에서 끊긴다. 그 자리는 원고가 붙여 쓴 곳이면 붙이고, 띄어 쓴 곳이거나 알 수 없으면 한 칸 띄운다(`row_ends.py`). 160자에서 자른다. `GET /api/pins` 는 저장값 그대로 돌려주고, pins.md 의 `«…»` 는 60자다(§메모 칸의 덧붙임) |
+| `quote` | 선택. 호출자가 붙인 짧은 인용이다. 뷰어는 pick 의 `quote`(드래그한 PDF 글자)를 넣는다. 한글·한자·가나 낱말은 하이픈 없이 줄 끝에서 끊기고, 한자·가나 옆에는 쪽에만 있는 틈이 있다(`4 文字`, 폭을 채우려 글자마다 벌린 줄). 그런 자리는 원고가 붙여 쓴 곳이면 붙이고, 띄어 쓴 곳이거나 알 수 없으면 한 칸 띄운다(`row_ends.py`). 160자에서 자른다. `GET /api/pins` 는 저장값 그대로 돌려주고, pins.md 의 `«…»` 는 60자다(§메모 칸의 덧붙임) |
 | `pdf_build` | `frac` 을 찍은 빌드 id(쪽 디렉토리 이름). 없으면 옛 핀이다. 옛 필드명 `frac_build` 도 같은 뜻으로 읽는다([build-sync.md](build-sync.md) §위치 추정 (`est`)). Markdown 핀에는 `page`·`frac` 과 함께 없다(§Markdown 문서의 핀) |
 | `anchor` | `{head, tail, head_off, tail_off}`. 줄 맞춤의 기준이다. `*_off` 가 없는 옛 앵커는 0으로 본다. 줄 맞춤이 핀을 따라 옮기면 지금 줄에서 다시 뜬 값으로 바뀐다([domain.md](domain.md) §줄 번호 재동기화) |
 | `stale`·`sync` | 줄 맞춤의 결과다. `stale: true` 는 자리를 잃었다는 뜻이고 그때만 있다. 글을 찾지 못했거나 파일이 사라졌다. 파일이 사라졌으면 `file`·`lo`·`hi` 는 마지막 자리이고 응답에 `rel_path` 가 없다. `sync` 는 `ok`, `moved ±N`, `lost` 다([domain.md](domain.md) §줄 번호 재동기화 (`anchor`), §파일이 사라진 핀) |

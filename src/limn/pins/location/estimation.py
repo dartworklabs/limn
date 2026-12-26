@@ -2,14 +2,10 @@
 placed on (pdf_build) against the current one, and whether the two came from the same manuscript. The wall clock is never
 read; the facts arrive as an EstContext from the build owner."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, TypeAlias
 
-# One stored pin record as JSON gives it (estimation still reads the record).
-Row: TypeAlias = Mapping[str, Any]
-
+from limn.pins.model import Record
 
 #
 # A mark is fixed to frac (the ratio relative to the page) at the moment the pin was placed. If those coordinates might
@@ -34,7 +30,7 @@ def epoch(s: object) -> float | None:
         return None
 
 
-def pin_build(r: Row) -> str | None:
+def pin_build(r: Record) -> str | None:
     """The name of the build a pin's coordinates belong to, or None for a pin that never recorded one. frac_build is
     the field name older records carry, with the same meaning; pdf_build wins when both are set."""
     for k in ("pdf_build", "frac_build"):
@@ -58,7 +54,7 @@ class EstContext:
     built_src_mtime: float | None
 
 
-def legacy_est(r: Row, ctx: EstContext) -> bool:
+def legacy_est(r: Record, ctx: EstContext) -> bool:
     """Fallback for a legacy pin without pdf_build, in epoch seconds: estimated if the pin was placed before the
     current PDF, and the manuscript that produced the current PDF (src_mtime at start) changed after the pin.
 
@@ -70,7 +66,7 @@ def legacy_est(r: Row, ctx: EstContext) -> bool:
     return ctx.built_src_mtime is not None and ctx.built_src_mtime > pa
 
 
-def pin_est(r: Row, ctx: EstContext) -> bool:
+def pin_est(r: Record, ctx: EstContext) -> bool:
     """Is pin r's mark only an estimate on the current PDF? True when its anchor moved or was lost (stale, or a sync
     other than "ok"); otherwise by build identity (pdf_build against ctx.cur and ctx.exact_builds), or legacy_est for a pin
     that recorded no build."""

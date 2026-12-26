@@ -10,7 +10,7 @@ from limn.pins.retention import TRASH_DAYS, TRASH_HOLD_S, expires_ts
 from limn.pins.store import line_value
 from limn.runtime.documents import DOC_KEY_RE
 from limn.runtime.trouble import Trouble
-from limn.security.people_store import is_actor
+from limn.security.people_parse import is_actor
 
 
 def _live(text: str) -> PinLine | None:

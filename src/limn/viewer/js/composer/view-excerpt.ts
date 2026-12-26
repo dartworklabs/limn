@@ -8,7 +8,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
-import { onLines, refetchSnip, sameVersion, sourceReads } from './view-levels.ts';
+import { keepUnread, onLines, refetchSnip, sameVersion, sourceReads } from './view-levels.ts';
 import type { LineOwner, RangeOwner } from './view-levels.ts';
 import { recomputeOverlap } from './view-overlap.ts';
 import { snippetLines } from '../markdown/rules-location.ts';
@@ -67,6 +67,7 @@ function excerptTake(owner: RangeOwner, snip: string | undefined) {
 // Fetches the lines the excerpt shows that the owner's cache lacks - its ends and their neighbours - in at most two
 // windows of /api/snippet, then redraws the owner's panel. A line the server did not give is cached as null ('…'), so a
 // failure never loops; so is one it gave from another version of the file than the owner's lines are of (sameVersion).
+// Lines nobody gave because the server did not answer are asked for again once it does (keepUnread).
 async function excerptFetch(owner: LineOwner, redraw: () => void) {
   const lineCount = owner.n_lines || owner.hi,
     want = new Set<number>();
@@ -93,7 +94,14 @@ async function excerptFetch(owner: LineOwner, redraw: () => void) {
       excerptTake(owner, data.snippet);
       if (data.n_lines) owner.n_lines = data.n_lines;
     }
-  } catch (error) {}
+  } catch (error) {
+    keepUnread(owner, error, () => {
+      miss.forEach((line) => {
+        if (lines.get(line) === null) lines.delete(line);
+      });
+      excerptRedraw(owner, redraw); // the redraw asks for the lines it lacks
+    });
+  }
   miss.forEach((line) => {
     if (!lines.has(line)) lines.set(line, null);
   });

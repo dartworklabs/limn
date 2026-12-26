@@ -3,12 +3,32 @@
 
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias, TypedDict
 
 from limn.pins.model import LineSpan, OpenPin, Pin
 
 # How one range relates to another: a lies inside b, a contains b, or they overlap in part.
 RangeRel: TypeAlias = Literal["inside", "contains", "partial"]
+# The same of a selection, which has no id to tell two equal ranges apart by.
+SelectionRel: TypeAlias = Literal["equal"] | RangeRel
+
+
+class PinOverlap(TypedDict):
+    """An open pin whose lines another one meets, as GET /api/pins lists it under that one's `rel`: its id and how the
+    range of the pin it is listed under relates to its own."""
+
+    id: int
+    rel: RangeRel
+
+
+class RangeOverlap(TypedDict):
+    """An open pin whose lines a selection meets, as a pick and GET /api/overlaps answer it: its id and lines, and how the
+    selection relates to them."""
+
+    id: int
+    lo: int
+    hi: int
+    rel: SelectionRel
 
 
 def range_rel(a_lo: int, a_hi: int, b_lo: int, b_hi: int) -> RangeRel | None:
@@ -43,7 +63,7 @@ def _meeting(spans: Sequence[LineSpan]) -> list[tuple[int, int]]:
     )
 
 
-def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[int, list[dict[str, Any]]]:
+def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[int, list[PinOverlap]]:
     """The relationship of every pair of open line pins on the same file (never stored): {id: [{"id", "rel"}, ...]},
     with an entry (possibly empty) for every open pin, in the pins' order.
 
@@ -51,7 +71,7 @@ def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[i
     after a move of the checkout are one file; it is called once per open line pin, in order. When two ranges are
     exactly equal, the one with the smaller id is treated as the outer one (contains) - since neither is truly nested
     inside the other, a single deterministic rule is needed."""
-    out: dict[int, list[dict[str, Any]]] = {}
+    out: dict[int, list[PinOverlap]] = {}
     by_file: dict[str, list[tuple[int, LineSpan]]] = {}
     for pin in pins:
         if not isinstance(pin, OpenPin):
@@ -73,7 +93,7 @@ def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[i
     return out
 
 
-def selection_rel(lo: int, hi: int, b_lo: int, b_hi: int) -> Literal["equal"] | RangeRel | None:
+def selection_rel(lo: int, hi: int, b_lo: int, b_hi: int) -> SelectionRel | None:
     """The relationship between a not-yet-saved selection (lo..hi) and a saved pin (b_lo..b_hi) - from the
     selection's point of view.
 
@@ -88,14 +108,14 @@ def selection_rel(lo: int, hi: int, b_lo: int, b_hi: int) -> Literal["equal"] | 
 
 def overlaps_for_range(
     file: str, lo: int, hi: int, pins: Sequence[Pin], file_of: Callable[[Pin], str]
-) -> list[dict[str, Any]]:
+) -> list[RangeOverlap]:
     """The overlap relationships between a not-yet-saved range lo..hi of file and the open line pins counted in that
     file (file_of, as in overlaps_by_id): [{"id", "lo", "hi", "rel"}] in the pins' order. Nothing is saved.
 
     Between saved pins (overlaps_by_id), equal ranges are split into inner/outer by id, but a new selection
     has no id yet, so an identical range is reported separately as 'equal' - the viewer surfaces all four
     relationships via a banner with wording that spells out the relationship."""
-    out = []
+    out: list[RangeOverlap] = []
     for pin in pins:
         span = pin.core.place
         if not isinstance(pin, OpenPin) or not isinstance(span, LineSpan):

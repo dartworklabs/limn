@@ -111,11 +111,13 @@ class _Measure:
 
 
 def _measure(head: bytes) -> _Measure:
-    """The measure that the head of a SyncTeX file gives."""
+    """The measure that the head of a SyncTeX file gives. \\mag makes the letters and boxes larger, and jsarticle and
+    jsbook set every size but 10pt by it; the origin stays an inch from the edges of the sheet, so the offsets are not
+    magnified."""
     numbers = {b"Magnification": 1000, b"Unit": 1, b"X Offset": 0, b"Y Offset": 0}
     numbers.update((given[1], int(given[2])) for given in _HEAD.finditer(head))
-    unit = _POINTS_PER_SP * numbers[b"Unit"] * numbers[b"Magnification"] / 1000
-    return _Measure(unit, numbers[b"X Offset"] * unit, numbers[b"Y Offset"] * unit)
+    unit = _POINTS_PER_SP * numbers[b"Unit"]
+    return _Measure(unit * numbers[b"Magnification"] / 1000, numbers[b"X Offset"] * unit, numbers[b"Y Offset"] * unit)
 
 
 def _nodes(text: bytes, measure: _Measure) -> Iterator[Node]:

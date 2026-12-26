@@ -72,6 +72,33 @@ class AddAndEdit(ServiceBase):
         )
         self.assertEqual(self.add(), 2)
 
+    def test_a_pin_handed_to_an_agent_assigns_nobody(self):
+        """An agent is no person to tell: neither a new pin for one nor an edit that hands a person's pin to one makes an
+        assigned notice."""
+        place = LinePlace(
+            {"file": str(self.tex), "name": "main.tex", "lo": 2, "hi": 3, "page": 1},
+            frozenset({"file", "lo", "hi", "page"}),
+        )
+
+        def add(assignee: str) -> int:
+            """The id of a new pin handed to assignee."""
+            author = post_authority(self.ctx.store, ALICE_ACTOR, "add", self.doc)
+            request = AddRequest(place, "note", assignee=assignee)
+            return add_edit.add_pin(self.ctx, self.doc, request, author).record["id"]
+
+        def assigned() -> list[list[str]]:
+            """Whom the assigned notices of the last action go to."""
+            return [event["to"] for event in self.rec.emitted[-1] if event and event["type"] == "assigned"]
+
+        add("agent")
+        self.assertEqual(assigned(), [])
+        pid = add("bob@example.com")
+        self.assertEqual(assigned(), [["bob@example.com"]])
+        editor = post_authority(self.ctx.store, ALICE_ACTOR, "edit", pid)
+        add_edit.edit_pin(self.ctx, pid, EditRequest(base_rev=0, assignee="agent"), editor)
+        self.assertEqual(self.pin(pid)["assignee"], "agent")
+        self.assertEqual(assigned(), [])
+
     def python_script(self):
         """A drawing script figs/a.py in the manuscript folder whose lines 2 and 4 are # comments -> its LinePlace
         builder: place(lo, hi) is the place of lines lo..hi."""

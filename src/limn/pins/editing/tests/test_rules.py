@@ -455,6 +455,18 @@ class NewPins(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 EditRequest(**changes)
 
+    def test_no_request_takes_text_that_no_file_can_hold(self):
+        """Half of a surrogate pair is no character: a store that wrote it would fail, or set the pin aside when it
+        reads it back. A direct caller is refused as the request's parser refuses the body."""
+        place = LinePlace({"file": "/ms/main.tex", "name": "main.tex", "lo": 4, "hi": 5, "page": 1}, frozenset())
+        half = "a\ud800"
+        for changes in ({"note": half}, {"assignee": half}, {"hints": (half,)}):
+            with self.subTest(add=changes), self.assertRaises(ValueError):
+                AddRequest(place=place, **({"note": "valid"} | changes))
+        for changes in ({"note": half}, {"note_append": half}, {"kind": half}, {"assignee": half}, {"hints": (half,)}):
+            with self.subTest(edit=changes), self.assertRaises(ValueError):
+                EditRequest(**changes)
+
     def test_new_line_pin(self):
         """Location, kind default, note, at, id, author, kind_req, mentions, assignee, anchor, synced_at, pdf_build,
         doc, rev 0, then where the file is (file rewritten in place, file_rel last)."""

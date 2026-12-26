@@ -297,6 +297,23 @@ class Attribution(unittest.TestCase):
                 pin["anchor"].update(head=mark + "Tiny.", tail=mark + "Tiny.")
                 self.assertEqual(self.blocks_for(pin), ("inferred", [(0, 1, 0, 1)]))
 
+    def test_an_anchor_is_found_in_a_manuscript_of_before_utf8(self):
+        """The pin's text was read in the encoding of the file, and so is each side of the commit: the change to the end of
+        its line is the pin's, not the lines put in above it, where its number stands now."""
+        for text, encoding in (("東京の実験の結果を述べる" * 5, "cp932"), ("실험의 결과를 적는다 " * 5, "cp949")):
+            with self.subTest(encoding=encoding):
+                old = "a\nb\n%s first\nc\n" % text
+                change = fc(
+                    old,
+                    "n\nn\nn\n" + old.replace("first", "second"),
+                    b"@@ -0,0 +1,3 @@\n+n\n+n\n+n\n@@ -3 +6 @@\n-x\n+y\n",
+                )
+                sides = (
+                    tuple(line.decode("utf-8").encode(encoding) for line in side) for side in (change.old, change.new)
+                )
+                self.files = [change._replace(**dict(zip(("old", "new"), sides, strict=True)))]
+                self.assertEqual(self.blocks_for(anchored(3, 3, text=old)), ("inferred", [(2, 1, 5, 1)]))
+
     def test_pin_lines_are_mapped_to_git_numbering(self):
         """Review finding: a lone CR ends a pin's line and not git's; it must not shift attribution. A form feed ends
         neither."""

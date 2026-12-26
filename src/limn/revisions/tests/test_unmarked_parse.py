@@ -127,8 +127,31 @@ class UnmarkedText(unittest.TestCase):
             with self.subTest(diff=diff):
                 self.assertEqual(unmarked_text(diff.encode(), [b"code"]), want)
 
+    def test_the_words_of_a_deck_that_have_no_mark_are_named(self):
+        """latexdiff replaces a command with slides in its call (\\only<2>) and the title of a slide or a block whole."""
+        for diff, want in (
+            (r"\DIFaddbegin \DIFadd{Same. }\only<2>{Then a word} \DIFaddend", ["\\only"]),
+            (r"\DIFaddbegin \uncover<2->{word} \alert<+->{word} \DIFaddend", ["\\uncover", "\\alert"]),
+            ("\\DIFaddbegin \\begin{frame}{A new title}\n\\DIFadd{Text}\\DIFaddend", ["\\begin{frame}"]),
+            ("\\DIFaddbegin \\begin{frame}<1->[fragile]{A title}\n\\DIFaddend", ["\\begin{frame}"]),
+            ("%DIFDELCMD < \\begin{block}<2->{Old title}\n%DIFDELCMD < %%%\n", ["\\begin{block}"]),
+            ("\\DIFaddbegin \\begin{frame}[fragile]\n\\only<2>{\\DIFadd{word}}\\DIFaddend", []),
+            ("\\DIFaddbegin \\begin{itemize}\n\\item<2-> \\DIFadd{word}\n\\end{itemize}\\DIFaddend", []),
+        ):
+            with self.subTest(diff=diff):
+                self.assertEqual(unmarked_text(diff.encode(), [b"code"]), want)
+
     def test_a_torn_source_costs_one_pass(self):
         """Openers that never close, a repository's to write in any number, are read once and not once for each."""
-        for piece in ("\\a{word", "\\begin{tabular}", "$", "\\a[", "{", "\\DIFaddbegin \\a{"):
+        for piece in (
+            "\\a{word",
+            "\\begin{tabular}",
+            "$",
+            "\\a[",
+            "\\a<",
+            "\\begin{frame}{word",
+            "{",
+            "\\DIFaddbegin \\a{",
+        ):
             with self.subTest(piece=piece), within_cpu(10):
                 unmarked_text(("\\DIFaddbegin " + piece * 60000 + " \\DIFaddend").encode(), [b"code"])

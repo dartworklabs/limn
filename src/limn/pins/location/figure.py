@@ -17,10 +17,11 @@ an edit made since - with or without a new render - does not put the answer on w
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias
 
 from limn.pins.element import ElementImpl, PinElement
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.overlaps import RangeOverlap
 from limn.pins.location.synctex_lines import carry_range, paired_lines
 from limn.pins.location.tex_blocks import snippet
 from limn.pins.needs import ElementChoice, FigureElement, FigureMapUnavailable
@@ -77,7 +78,7 @@ class PickedElement:
     rungs: tuple[Rung, ...]
     quote: str
     el: PinElement
-    overlaps: list[dict[str, Any]]
+    overlaps: list[RangeOverlap]
     pdf_build: str
     redrawing: bool
     path_names: tuple[str, ...] = ()
@@ -206,7 +207,7 @@ def pick_figure(
     selection: ElementChoice | FigureMapUnavailable,
     root: Path,
     state: Path,
-    overlaps: Callable[[str, int, int], list[dict[str, Any]]],
+    overlaps: Callable[[str, int, int], list[RangeOverlap]],
     redrawing: bool,
     built_lines: Callable[[Path], Sequence[str] | None],
     counted: SyncedCopies,

@@ -11,7 +11,12 @@ from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import ReadingOrder, reading_order
 
+# The pages kept: any PAGES_KEPT, and more of them while their words together are at most WORDS_KEPT, which is what they
+# take memory for. The marks of a deck ask for every slide a pin prints on, and a deck has more slides than a manuscript
+# has pages that one reader drags on, with a tenth of the words on each.
 PAGES_KEPT = 32
+SMALL_PAGES_KEPT = 1024
+WORDS_KEPT = 16_000
 ORDERS_KEPT = 4  # the reading order of a long manuscript takes some megabytes
 
 # The lines of an input as the build read them, by the name TeX recorded; None for one that is not the manuscript's.
@@ -48,7 +53,7 @@ def _version(pdf: Path) -> _Version | None:
 
 @dataclass
 class TracedPages:
-    """One run's last PAGES_KEPT pages, each page of each version of a build its own entry, and the reading orders of its
+    """One run's last pages (PAGES_KEPT, WORDS_KEPT), each page of each version of a build its own entry, and the reading orders of its
     last ORDERS_KEPT sets of inputs. What a build is replaced by has another version, so nothing here grows old."""
 
     _pages: dict[tuple[_Version, int], TracedPage] = field(default_factory=dict)
@@ -90,6 +95,9 @@ class TracedPages:
             return None
         with self._lock:
             self._pages[version, page] = traced
-            if len(self._pages) > PAGES_KEPT:
+            while len(self._pages) > PAGES_KEPT and (
+                len(self._pages) > SMALL_PAGES_KEPT
+                or sum(len(kept.words) for kept in self._pages.values()) > WORDS_KEPT
+            ):
                 del self._pages[next(iter(self._pages))]
         return traced

@@ -205,7 +205,21 @@ class Bounds:
                 break
             since, until = box.at - 1, box.at + size_of(box)
             box = above
-        return self._window(row, box, lasts, firsts, unit.at) if lasts or text or self._beside(box) else None
+        if lasts or text:
+            return self._window(row, box, lasts, firsts, unit.at)
+        top = self._in_column(box)
+        return None if top is None else self._window(row, top, lasts, firsts, self.paragraph(top)[0].at)
+
+    def _in_column(self, box: Node) -> Node | None:
+        """box, or the box around it that stands in a column beside rows of text (_beside); None for one in no such column,
+        a head or a foot. TeX sets a display it reads whole at its last line: where the page is put out there, each box of
+        its rows names the line the page was put out at, and only the rows above them in the column tell that they are
+        no foot."""
+        while not self._beside(box):
+            if box.parent is None:
+                return None
+            box = box.parent
+        return box
 
     def _is_last_row(self, box: Node) -> bool:
         """Whether box, whose own line is the one the page was put out at, is a row of a paragraph that ended there."""

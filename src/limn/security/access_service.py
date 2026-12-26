@@ -404,6 +404,62 @@ def _stamp(now: float) -> str:
     return datetime.fromtimestamp(now).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+@dataclass(frozen=True)
+class _RowEdits:
+    """What _make_rows_match did: the logins it added, removed and gave another role, and the audit change of each, the
+    removals first."""
+
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+    changed: tuple[str, ...]
+    changes: tuple[MemberChange, ...]
+
+
+def _make_rows_match(rows: list[PersonRow], wanted: Mapping[str, str]) -> _RowEdits:
+    """Edit rows in place until its viewer and editor rows are wanted ({login: role}): whoever is not in it goes, then
+    each of its logins gets a row or its role. A login with an owner or agent row stays as it is, whatever other row it
+    has (_judge_against). Takes no lock."""
+    added: list[str] = []
+    removed: list[str] = []
+    changed: list[str] = []
+    changes: list[MemberChange] = []
+    fixed = _member_logins([x for x in rows if _is_fixed(x)])
+    for login in deciding_rows(rows):
+        if login not in wanted and login not in fixed:
+            _, gone = remove_member(rows, login)
+            if gone is not None:
+                removed.append(login)
+                changes.append(gone)
+    for login, role in wanted.items():
+        hit = deciding_rows(rows).get(login)
+        if hit is None:
+            _, new = add_member(rows, login, role, None)
+            added.append(login)
+            changes.append(new)
+        elif not _is_fixed(hit) and role_value(hit.get("role")) != role:
+            _, edit = set_member_role(rows, login, role)
+            if edit is not None:
+                changed.append(login)
+                changes.append(edit)
+    return _RowEdits(tuple(added), tuple(removed), tuple(changed), tuple(changes))
+
+
+@contextlib.contextmanager
+def _flag_beside(path: Path, managed: bool, stamp: str, requester: str) -> Generator[Callable[[], None], None, None]:
+    """The new flag written beside its place at path, and the step that puts it there: FlagNotWritten when that fails,
+    because the member list it governs has changed by then."""
+    with staged_access(path, managed, stamp, requester) as put:
+
+        def put_or_say() -> None:
+            """The step, its failure named."""
+            try:
+                put()
+            except OSError as e:
+                raise FlagNotWritten(e) from e
+
+        yield put_or_say
+
+
 def apply_managed(
     state: Path,
     targets: Sequence[TargetMember] | None,
@@ -476,48 +532,15 @@ def apply_managed(
             members_only=members_only,
         )
         before = admitted_now(_member_logins(rows))
-        added: list[str] = []
-        removed: list[str] = []
-        changed: list[str] = []
-        changes: list[MemberChange] = []
-        # A login with an owner or agent row stays as it is, whatever other row it has (_judge_against).
-        fixed = _member_logins([x for x in rows if _is_fixed(x)])
-        for login in deciding_rows(rows):
-            if login not in wanted and login not in fixed:
-                _, gone = remove_member(rows, login)
-                if gone is not None:
-                    removed.append(login)
-                    changes.append(gone)
-        for login, role in wanted.items():
-            hit = deciding_rows(rows).get(login)
-            if hit is None:
-                _, new = add_member(rows, login, role, None)
-                added.append(login)
-                changes.append(new)
-            elif not _is_fixed(hit) and role_value(hit.get("role")) != role:
-                _, edit = set_member_role(rows, login, role)
-                if edit is not None:
-                    changed.append(login)
-                    changes.append(edit)
+        edits = _make_rows_match(rows, wanted)
         after = _admitted(managed, allow, members_only, _member_logins(rows))
-        newly = () if after is None or before is None else tuple(sorted(x for x in after - before if valid_login(x)))
+        newly = () if after is None or before is None else _listed(after - before)
         kept = tuple(sorted(row_login(x) for x in rows if _is_fixed(x)))
-        return ManagedResult(tuple(added), tuple(removed), tuple(changed), kept, newly, managed), changes
+        return ManagedResult(edits.added, edits.removed, edits.changed, kept, newly, managed), list(edits.changes)
 
-    @contextlib.contextmanager
-    def flag() -> Generator[Callable[[], None], None, None]:
-        """The new flag beside its place, and the step that puts it there: FlagNotWritten when that fails, because the
-        member list it governs has changed by then."""
-        with staged_access(state / ACCESS_FILE, managed, _stamp(now), requester) as put:
-
-            def put_or_say() -> None:
-                """The step, its failure named."""
-                try:
-                    put()
-                except OSError as e:
-                    raise FlagNotWritten(e) from e
-
-            yield put_or_say
+    def flag() -> contextlib.AbstractContextManager[Callable[[], None]]:
+        """The new flag beside its place, and the step that puts it there."""
+        return _flag_beside(state / ACCESS_FILE, managed, _stamp(now), requester)
 
     change = MemberChange(FLAG_AUDIT_ACTION, {"managed": managed, "by": requester})
     return people_transaction(state, step, audit, SecondFile(flag, change, refused))

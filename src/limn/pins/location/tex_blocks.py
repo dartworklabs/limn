@@ -3,9 +3,9 @@ drag offers (compute_levels), from its own lines to the environments around them
 
 import re
 from collections.abc import Sequence
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias, TypedDict
 
-from limn.pins.location.pick_values import Level
+from limn.pins.location.mark_boxes import PieceWire
 from limn.pins.location.tex_lines import (
     COMMAND_RE,
     ENV_TOK_RE,
@@ -28,6 +28,39 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 # What block expansion found around a selection (expand_block()): a float environment (FLOAT_KINDS), another listed
 # environment, the paragraph - or nothing, for an empty file. compute_levels() answers it as the pick's `kind`.
 BlockKind: TypeAlias = Literal["float", "block", "paragraph", "none"]
+
+
+class _Rung(TypedDict):
+    """The fields every rung of the range ladder has (a TypedDict base, since 3.10 has no NotRequired)."""
+
+    level: str
+    lo: int
+    hi: int
+    label: str
+    n: int
+    snippet: str
+
+
+class Level(_Rung, total=False):
+    """One rung of the range ladder as an answer carries it, its keys in the order they were put in (rung_ladder): its
+    name, the lines lo..hi, what the viewer calls it, how many lines it has and their text. env names the environment of
+    an environment rung, merged the names of the rungs with the same lines, score the share of a drag's words in its
+    lines (None when nothing was weighed), and boxes where its lines print, left out when there is no answer."""
+
+    env: str
+    merged: list[str]
+    score: float | None
+    boxes: list[PieceWire]
+
+
+class Ladder(TypedDict):
+    """The range ladder as an answer's fields: every rung, the name of the default rung, its lines and the kind."""
+
+    levels: list[Level]
+    default_level: str
+    lo: int
+    hi: int
+    kind: str
 
 
 def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) -> tuple[int, int, BlockKind]:
@@ -384,12 +417,9 @@ def find_level(levels: Sequence[Level], key: str) -> Level | None:
     return None
 
 
-def compute_levels(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> dict[str, Any]:
+def compute_levels(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> Ladder:
     """The range ladder as an answer's fields: rung_ladder's rungs, the name of the default rung, its lines and the
-    kind - what a pick's body and GET /api/snippet?levels=1 carry.
-
-    A caller that works with the rungs themselves takes rung_ladder instead: read back out of this mapping every rung
-    is Any, and a rung's own line numbers are what the snippet asks its marks by (limn.pins.location.range)."""
+    kind - what a pick's body and GET /api/snippet?levels=1 carry."""
     levels, default, kind = rung_ladder(lines, raw_lo, raw_hi, envs)
     return {"levels": levels, "default_level": default["level"], "lo": default["lo"], "hi": default["hi"], "kind": kind}
 
@@ -517,3 +547,22 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
     # "para" was added above; a later rung with the same range keeps it in its merged list, so find_level() finds it.
     assert default is not None
     return levels, default, kind
+
+
+_FRAME_RE = re.compile(r"\\begin\s*\{frame\}")
+_FRAME_LABEL_RE = re.compile(r"\blabel\s*=\s*\{?([^],}]+)")
+_AGAIN_RE = re.compile(r"\\againframe[^{%]*\{([^}]+)\}")
+
+
+def again_lines(lines: Sequence[str], lo: int) -> frozenset[int]:
+    """The lines (1-based) that print the beamer frame around line lo once more: every \\againframe of the label that
+    stands on the line of its \\begin{frame}."""
+    for line in range(min(lo, len(lines)), 0, -1):
+        begun = _FRAME_RE.search(lines[line - 1])
+        if begun is not None:
+            label = _FRAME_LABEL_RE.search(lines[line - 1], begun.end())
+            if label is None:
+                break
+            calls = ((n, _AGAIN_RE.search(text)) for n, text in enumerate(lines, 1))
+            return frozenset(n for n, call in calls if call is not None and call[1].strip() == label[1].strip())
+    return frozenset()

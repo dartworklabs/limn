@@ -479,6 +479,99 @@ def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_
     ]
 
 
+@pytest.mark.parametrize(
+    "label", ["第3章", "第 3 章", "第三章", "3", "图 3"], ids=lambda label: label.replace(" ", "_")
+)
+def test_an_entry_in_japanese_or_chinese_is_told_its_heading_however_the_page_parts_it(label):
+    """The page sets a space beside Latin letters that the source has not, and gives a justified row letter by letter; a
+    heading that a command no table knows wrote is found so too. An entry that shares only its end with a heading is not of it."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{PDF文字列用の文字命令}",
+        "\\chapter{論}",
+        "\\mychapter{表面の温度とLaTeXの測定方法}",
+        "\\chapter{命令}",
+        "\\end{document}",
+    ]
+    rows = [
+        (2, 1, label + " PDF 文字列用の文 字命令 2"),
+        (2, 2, label + " 論 4"),
+        (2, 3, label + " 表 面 の 温 度 と LaTeX の測定方法 5"),
+        (2, 4, label + " 未知の命令 9"),
+    ]
+    assert _rows_told(rows, source) == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 5, 2), strict=True)
+    ]
+
+
+def test_a_late_page_in_japanese_is_told_its_lines_where_it_is_given_letter_by_letter():
+    """As one whose words the page gives whole: the manuscript holds the letters."""
+    source = ["\\begin{document}", "外壁の温度を冬に測定した。", "\\end{document}"]
+    assert _rows_told([(1, 3, "外 壁 の 温 度 を 冬 に 測 定 し た")], source, late=True) == [[("written", (2,))] * 12]
+
+
+def test_an_exponent_that_no_row_holds_leaves_two_matrices_of_a_slide_beside_each_other_in_their_order():
+    """TeX reads a slide whole, so its rows name one line, and their order alone tells which of two like matrices a number
+    is of. An exponent raised out of every row is no reason to read the slide as the eye does, a row of both at a time."""
+    source = [
+        "\\begin{frame}",
+        "given $x^2$",
+        "$1 & 2",
+        "3 & 4$",
+        "$1 & 5",
+        "3 & 6$",
+        "\\end{frame}",
+        "\\end{document}",
+    ]
+    sheet = Node("[", 1, 7, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None, True)
+    nodes, words = [sheet], [Word(48.0, 2.0, 52.0, 6.0, "2", frozenset({2}))]
+    for left, top, texts, lines in (
+        (10.0, 30.0, ("given", "x"), (2, 2)),
+        (10.0, 60.0, ("1", "2"), (3, 3)),
+        (10.0, 80.0, ("3", "4"), (4, 4)),
+        (210.0, 60.0, ("1", "5"), (5, 5)),
+        (210.0, 80.0, ("3", "6"), (6, 6)),
+    ):
+        row = Node("(", 1, 7, left, top, 60.0, 8.0, 0.0, len(nodes), sheet, True)
+        sheet.kids.append(row)
+        nodes.append(row)
+        for at, (text, line) in enumerate(zip(texts, lines, strict=True)):
+            row.kids.append(Node("$", 1, 7, left + 30 * at, top, 0.0, 0.0, 0.0, len(nodes), row, True))
+            nodes.append(row.kids[-1])
+            words.append(Word(left + 30 * at + 1, top - 8, left + 30 * at + 28, top, text, frozenset({line})))
+    words.sort(key=lambda word: (word.top // 10, word.left))
+    words.insert(2, words.pop(0))  # a viewer reads the exponent behind its base
+    record = PageRecord(tuple(nodes), {1: "/copy/main.tex"})
+    came = printed_lines(words, record, reading_order(record.names, lambda _name: source))
+    told = [(word.text, at and {line for _tag, line in at.at}) for word, at in zip(words, came, strict=True)]
+    assert told == [(word.text, word.truth) for word in words]
+
+
+def test_the_labels_of_a_picture_on_a_slide_are_not_told_the_line_of_a_path():
+    """A path of TikZ prints nothing but the texts of its nodes. Taken for a command that may print any word, one \\draw
+    holds all short labels of a picture at once, side by side, better than the nodes that they are in."""
+    nodes = {"H": 5, "K": 6, "5cm": 8, "7cm": 9}
+    source = [
+        "\\begin{frame}",
+        "outer walls lose much heat",
+        "\\begin{tikzpicture}",
+        "\\draw (0,0) -- (4,0);",
+        "\\node[draw] at (1,0) {H};",
+        "\\node[draw] at (3,1) {K};",
+        "\\fill (2,0) circle (2pt);",
+        "\\node at (2,1) {5cm};",
+        "\\node at (2,3) {7cm};",
+        "\\end{tikzpicture}",
+        "thin panes lose much more",
+        "\\end{frame}",
+    ]
+    rows = [(1, 12, "outer walls lose much heat"), (1, 12, " ".join(nodes)), (1, 12, "thin panes lose much more")]
+    above, labels, below = _rows_told(rows, source, late=True)
+    assert (above, below) == ([("written", (2,))] * 5, [("written", (11,))] * 5)
+    assert all(told is not None and line in told[1] for told, line in zip(labels, nodes.values(), strict=True)), labels
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]

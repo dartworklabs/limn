@@ -1,6 +1,5 @@
 """Input for closing and reopening a pin, including the close change path boundary."""
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -148,7 +147,7 @@ def parse_close_changes(v: object, root: Path, state: Path) -> tuple[CloseChange
             return InputRejected(
                 "%s 의 lo·hi 는 1 ≤ lo ≤ hi ≤ %d 인 정수여야 합니다." % (what, CHANGE_LINE_MAX), "bad_changes"
             )
-        rel = tree_part(Path(f) if os.path.isabs(f) else base / f, base, state)
+        rel = tree_part(base / f, base, state)
         if rel is None:
             return InputRejected(
                 "%s.file 은 원고 폴더(--manuscript) 안의 파일이어야 합니다." % what, "change_outside_manuscript"

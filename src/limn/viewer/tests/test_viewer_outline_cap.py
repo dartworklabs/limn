@@ -105,6 +105,29 @@ class OutlineLogic(unittest.TestCase):
             [["1", "1"], ["1.1", "2"], ["", "3"], ["", "iv"], ["9", "5"], ["8", "6"], ["2", "7"], ["", ""], ["3", "3"]],
         )
 
+    def test_a_number_of_several_words_is_not_said_twice(self):
+        """Chinese classes number a chapter '第 1 章' or '附录 A', and one writes '5 . 1' where its bookmark has '5.1': an
+        entry whose title says such a number gets none, also where the server read no title. One whose title says another
+        number, or none, has its own."""
+        entries = [
+            ("第 1 章 简介", "第 1 章", "简介", ""),
+            ("附录 A 补充内容", "附录 A", "补充内容", ""),
+            ("5.1 脚注", "5 . 1", "脚注", ""),
+            ("附录 B 程序 x", "附录 B", "", ""),
+            ("第 2 章简介", "第 3 章", "简介", "第 3 章"),
+            ("绪论", "第 1 章", "绪论", "第 1 章"),
+        ]
+        rows = [{"title": e[0], "page": 1, "depth": 0, "anchor": str(i)} for i, e in enumerate(entries)]
+        labels = [
+            {"number": e[1], "title": e[2], "page": "1", "level": "chapter", "anchor": str(i)}
+            for i, e in enumerate(entries)
+        ]
+        got = self.run_js(
+            ["outlineTitleKey", "outlineTitleNumbered", "mergeOutlineLabels"],
+            "mergeOutlineLabels(%s,%s).map(e=>e.number)" % (json.dumps(rows), json.dumps(labels)),
+        )
+        self.assertEqual(got, [e[3] for e in entries])
+
     def test_the_finder_finds_an_entry_however_it_is_spelt(self):
         """outlineFound(entries, query) compares as the other finds do: Hangul in jamo (a file name of macOS, a pasted
         title), an accent of its own, full-width letters, curly quotes, a dash for a hyphen, a no-break or double space

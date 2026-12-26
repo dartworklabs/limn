@@ -38,11 +38,53 @@ def test_a_word_that_a_row_breaks_is_whole_again_where_the_manuscript_has_it_so(
     assert joined_rows(printed, SOURCE) == said
 
 
+JAPANESE = (
+    "255の和文文字は、次の行へ続く。JFM ファイルを読む。",
+    "本文を解説する",
+    "（内部コード）である．便宜のため",
+)
+
+
+@pytest.mark.parametrize(
+    ("printed", "said"),
+    [
+        (
+            "255 の和文文字は、\n次の行",
+            "255の和文文字は、次の行",
+        ),  # a quarter of a letter, and a row that ends behind a stop
+        ("続く。JFM ファイルを", "続く。JFM ファイルを"),  # the manuscript has this space itself
+        ("本 文 を 解 説 す る", "本文を解説する"),  # a row set out to its full width
+        ("（内部コード） である． 便宜", "（内部コード）である．便宜"),
+        ("和文 値", "和文 値"),  # two cells of a table: the manuscript does not hold them side by side
+        ("本 文 を\n解 説 す る 255 の 和", "本文を解説する 255の和"),
+    ],
+)
+def test_a_space_that_only_the_page_has_beside_kana_and_chinese_letters_goes(printed, said):
+    """The quote is spaced as the manuscript is, so that it is found there."""
+    assert joined_rows(printed, JAPANESE) == said
+
+
+def test_only_the_spaces_of_the_part_that_is_asked_for_are_looked_at():
+    """A drag over a page of letters set apart is not looked up to its end for a quote of a few."""
+    assert joined_rows("本 文 を 解 説", JAPANESE, 2) == "本文 を 解 説"
+
+
+def test_korean_beside_chinese_letters_keeps_its_spaces():
+    """Hangul has spaces of its own, also beside a word in Chinese letters."""
+    lines = ("韓國 사람은 漢字를 쓴다",)
+    assert joined_rows("韓國 사람은 漢 字를\n쓴다", lines) == "韓國 사람은 漢字를 쓴다"
+
+
 def test_a_row_end_that_may_be_either_keeps_its_space():
     """The manuscript holds the same letters as one word and as two."""
     assert joined_rows("한\n번", ("한번 더", "단 한 번")) == "한 번"
     assert joined_rows("단 한\n번", ("한번 더", "단 한 번")) == "단 한 번"
     assert joined_rows("한\n번 더", ("한번 더", "단 한 번")) == "한번 더"
+
+
+def test_a_space_kept_for_want_of_an_answer_tells_nothing_of_the_next():
+    """The first end may be either, so its space is no part of what the manuscript is asked for the second."""
+    assert joined_rows("가\n가\n가 가가 가", ("가가 가", "가가 가")) == "가 가 가 가가 가"
 
 
 @given(st.lists(st.text("가나다 ", min_size=1, max_size=12), min_size=1, max_size=4), st.data())

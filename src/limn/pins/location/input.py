@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeGuard
 
 from limn.pins.location.range import SourceRange
+from limn.platform.json_parse import is_list
 from limn.platform.values import is_finite_num
 from limn.web.errors import InputRejected
 from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Json, Query, int_field, num_field, query_first, source_file
@@ -33,6 +34,11 @@ class PickBuildGone:
     """The selection names a page directory that is gone: the viewer re-reads /api/meta and asks again (a 200)."""
 
 
+def _is_numbers(v: object) -> TypeGuard[list[float]]:
+    """A JSON list of finite numbers."""
+    return is_list(v) and all(is_finite_num(n) for n in v)
+
+
 def parse_pick(d: Json, facts: DocumentFacts) -> PickRequest | PickBuildGone | InputRejected:
     """A POST /api/pick body, in the order the server has always checked it: pdf_build (the build on screen at drag
     time) must be a page directory name, and a gone one is answered at once; then page within that build's pages,
@@ -59,7 +65,7 @@ def parse_pick(d: Json, facts: DocumentFacts) -> PickRequest | PickBuildGone | I
     x0, x1 = sorted(clamped[:2])
     y0, y1 = sorted(clamped[2:])
     frac = d.get("frac")
-    if frac is not None and not (isinstance(frac, list) and len(frac) == 4 and all(is_finite_num(v) for v in frac)):
+    if frac is not None and not (_is_numbers(frac) and len(frac) == 4):
         return InputRejected("frac 은 숫자 4개 목록입니다.", "bad_frac")
     return PickRequest(pdir, page, (x0, y0, x1, y1), (pw, ph), frac, tuple(pages))
 

@@ -13,13 +13,14 @@ no file itself apart from resolving a named path against the manuscript tree.
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard
+from typing import NamedTuple, Protocol, TypeAlias, TypeGuard
 
 from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
+from limn.platform.json_parse import is_list
 from limn.platform.values import is_finite_num
 from limn.web.errors import InputRejected
 
-Json: TypeAlias = Mapping[str, Any]  # a request's JSON object
+Json: TypeAlias = Mapping[str, object]  # a request's JSON object
 Query: TypeAlias = Mapping[str, list[str]]  # parse_qs() of a query string
 
 MENTION_MAX = 10  # cap on mention hints per post
@@ -94,7 +95,7 @@ class DocumentFacts(Protocol):
         """The name of the page directory on screen."""
         ...
 
-    def valid_build_name(self, value: object) -> bool:
+    def valid_build_name(self, value: object) -> TypeGuard[str]:
         """Whether ``value`` is a page directory name accepted by the build artifact boundary."""
         ...
 
@@ -106,7 +107,7 @@ class DocumentFacts(Protocol):
 
 def _is_str_list(v: object) -> TypeGuard[list[str]]:
     """A JSON list of strings."""
-    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+    return is_list(v) and all(isinstance(x, str) for x in v)
 
 
 def query_first(q: Query, key: str, default: str | None = None) -> str | None:

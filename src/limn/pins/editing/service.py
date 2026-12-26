@@ -80,13 +80,85 @@ def _on_lines_now(
     return SourceChanged() if counted is None else moved_place(place, followed_from(counted, lines))
 
 
-def _saved(pin: _SavedPin, place: LinePlace | None, mtime: float) -> _SavedPin | MovedPin:
+def _saved(pin: _SavedPin, place: LinePlace, mtime: float) -> _SavedPin | MovedPin:
     """pin as a save answers it: with the lines it was written on when its place was counted in another version of the
-    file than the one read at mtime (MovedPin), alone otherwise. place is the place it was written with, None for a
-    save that placed no lines."""
-    if place is None or place.counted_in is None or place.counted_in == mtime:
+    file than the one read at mtime (MovedPin), alone otherwise. place is the place it was written with."""
+    if place.counted_in is None or place.counted_in == mtime:
         return pin
     return MovedPin(pin, LineSpan(place.file, place.lo, place.hi))
+
+
+@dataclass(frozen=True)
+class _ReadPlace:
+    """The place of a new pin on the lines its file has now, and the one read of that file: where it is, its lines and
+    its mtime. A region is read from no file: location is None and there are no lines."""
+
+    place: LinePlace | RegionPlace
+    location: PinLocation | None = None
+    lines: Sequence[str] = ()
+    mtime: float = 0.0
+
+
+def _read_place(ctx: PinContext, place: LinePlace | RegionPlace) -> _ReadPlace | SourceChanged:
+    """Read the file a new pin's place names and put the place on its lines (_on_lines_now). A failed checked read
+    propagates."""
+    match place:
+        case RegionPlace():
+            return _ReadPlace(place)
+        case LinePlace():
+            location = ctx.locate({"file": place.file})
+            lines, mtime = ([], 0.0) if location is None else location.source.snapshot_checked()
+            match _on_lines_now(ctx, place, location, lines, mtime):
+                case SourceChanged() as refusal:
+                    return refusal
+                case LinePlace() as now:
+                    return _ReadPlace(now, location, lines, mtime)
+
+
+@dataclass(frozen=True)
+class _Settled:
+    """What the transaction settles of a new pin before its record is made: its id, the time, whom its note tags, the
+    build on screen it is recorded with and the verdict it was accepted with, None without one."""
+
+    pid: int
+    at: str
+    mentions: Sequence[str]
+    on_screen: str
+    verdict: str | None
+
+
+def _new_pin(
+    ctx: PinContext, D: Doc, request: AddRequest, read: _ReadPlace, actor: PostAuthority, new: _Settled
+) -> tuple[OpenPin, OpenPin | MovedPin]:
+    """The record of a new pin at the place read, and the pin as the save answers it. A line pin gets its anchor from
+    the lines read, and where its file is now is looked up again."""
+    place = read.place
+    match place:
+        case LinePlace():
+            line_pin = new_line_pin(
+                place,
+                request,
+                new.pid,
+                new.at,
+                actor,
+                new.mentions,
+                Anchoring(anchor_of(read.lines, place.lo, place.hi, comment_marker(place.file)), read.mtime),
+                new.on_screen,
+                D.key,
+                located(ctx.locate({"file": place.file})),
+                new.verdict,
+            )
+            return line_pin, _saved(line_pin, place, read.mtime)
+        case RegionPlace():
+            region_pin = new_region_pin(
+                place, request, new.pid, new.at, actor, new.mentions, new.on_screen, D.key, new.verdict
+            )
+            return region_pin, region_pin
+
+
+def _assigned_person(assignee: str | None) -> str | None:
+    """The login a pin is handed to when that is a person, None for an agent's pin and for one handed to nobody."""
+    return None if assignee == ASSIGNEE_AGENT else assignee
 
 
 def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) -> AddOutcome:
@@ -126,33 +198,21 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
     snapshot of lines read before the lock; a refusal there writes nothing of its own (a re-sync may still be written,
     as for a verdict's refusal). A request without a key takes exactly the path it always has."""
     require_authority(actor, ctx.authority_scope, "add", document_authority_target(D))
-    place = request.place
     # Manuscript text is read before taking the pin lock, as it was for line pins before this shared transaction.
-    location, line_place = None, None
-    lines: Sequence[str] = []
-    mtime = 0.0
-    match place:
-        case LinePlace():
-            location = ctx.locate({"file": place.file})
-            if location is not None:
-                lines, mtime = location.source.snapshot_checked()
-            match _on_lines_now(ctx, place, location, lines, mtime):
-                case SourceChanged() as refusal:
-                    return _held_or(ctx, request.idem, refusal)
-                case LinePlace() as line_place:
-                    place = line_place
-                    request = replace(request, place=place)
-        case RegionPlace():
-            pass
+    match _read_place(ctx, request.place):
+        case SourceChanged() as refusal:
+            return _held_or(ctx, request.idem, refusal)
+        case _ReadPlace() as read:
+            request = replace(request, place=read.place)
     suggests = request.suggest is not None and request.verdict is None
     if suggests and request.idem is None:
-        refused = _suggestion_refused(request, D, lines)
+        refused = _suggestion_refused(request, D, read.lines)
         if refused is not None:
             return refused
     author = actor.principal.authors_verdicts()
     # A verdict's facts are read before taking the pin lock, so a word file or map copy that stalls holds up only
     # this request.
-    reads = None if request.verdict is None else _read_verdict(ctx, D, place, request.verdict, author)
+    reads = None if request.verdict is None else _read_verdict(ctx, D, read.place, request.verdict, author)
     evs: list[Event | None] = []
 
     def fn(pins: list[Pin]) -> tuple[AddOutcome, bool]:
@@ -161,7 +221,7 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         The build on screen is read once: a pin without pdf_build records the build its whole figure was checked on
         (read with that check, before the lock), not one published in between."""
         if request.idem is not None and suggests:
-            refused = _suggestion_refused(request, D, lines)
+            refused = _suggestion_refused(request, D, read.lines)
             if refused is not None:
                 return refused, False
         # The viewer echoes pdf_build from pick; an agent request without it uses the current build.
@@ -176,31 +236,14 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         at = ctx.now()
         pid = ctx.store.next_id(pins)
         tags = ctx.note_tags(request.note, "", pins, request.hints, actor, pid)
-        match place:
-            case LinePlace():
-                anchoring = Anchoring(anchor_of(lines, place.lo, place.hi, comment_marker(place.file)), mtime)
-                pin = new_line_pin(
-                    place,
-                    request,
-                    pid,
-                    at,
-                    actor,
-                    tags.mentions,
-                    anchoring,
-                    on_screen,
-                    D.key,
-                    located(ctx.locate({"file": place.file})),
-                    verdict,
-                )
-            case RegionPlace():
-                pin = new_region_pin(place, request, pid, at, actor, tags.mentions, on_screen, D.key, verdict)
+        pin, answer = _new_pin(ctx, D, request, read, actor, _Settled(pid, at, tags.mentions, on_screen, verdict))
         pins.append(pin)
-        if location is not None:
-            ctx.synced.put(str(location.path), mtime, lines)
+        if read.location is not None:
+            ctx.synced.put(str(read.location.path), read.mtime, read.lines)
         evs.append(ctx.make_event("mention", pin, actor, tags.notify, text=request.note))
-        if request.assignee is not None and request.assignee != ASSIGNEE_AGENT:
-            evs.append(ctx.make_event("assigned", pin, actor, [request.assignee], text=request.note))
-        return _saved(pin, line_place, mtime), True
+        if (person := _assigned_person(request.assignee)) is not None:
+            evs.append(ctx.make_event("assigned", pin, actor, [person], text=request.note))
+        return answer, True
 
     with ctx.store.lock:  # re-entrant: the key lookup and the transaction that creates the pin hold it together
         if request.idem is not None:
@@ -324,59 +367,44 @@ def edit_pin(
             return found, False
         i, pin = found
         # ADR-0006: an edit records where the file is now
-        where = None if region else ctx.locate(file_after(pin.record, request))
-        asked, counted, changed = _edit_on_lines_now(ctx, request, where)
-        reads = asked.sets_lines() or asked.sets_suggestion()  # one read serves both checks
-        if counted is not None:
-            source = counted.lines
-        else:
-            source = tex_lines(where.source) if where is not None and reads else None
-        count = len(source) if source is not None and asked.sets_lines() else None
-        facts = (
-            SuggestFacts(suggestions, None if source is None else tuple(source)) if asked.sets_suggestion() else None
-        )
+        read = _read_for_edit(ctx, request, None if region else ctx.locate(file_after(pin.record, request)))
         event = decide_edit(
             pin,
-            asked,
+            read.asked,
             typed_actor(actor),
             ctx.now(),
             clock,
-            count,
+            read.line_count(),
             NOTE_MAX,
-            facts,
+            read.suggest_facts(suggestions),
             pages=pages,
-            source_changed=changed,
+            source_changed=read.changed,
         )
         if not isinstance(event, PinEdited):
             return event, False
-        span = event.span()
-        anchoring = None
-        if span is not None and where is not None:
-            lines, mtime = where.source.snapshot_checked() if counted is None else (counted.lines, counted.mtime)
-            anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
-            ctx.synced.put(str(where.path), mtime, lines)
+        anchoring = _anchored(ctx, event, read)
         tags = (
             None
             if event.note is None
             else ctx.note_tags(event.note, pin.core.note or "", pins, request.hints, actor, pid)
         )
-        assigns = request.assignee not in (None, ASSIGNEE_AGENT) and pin.core.assignee != request.assignee
+        person = None if pin.core.assignee == request.assignee else _assigned_person(request.assignee)
         edited = _with_edit(
             pin,
             event,
-            located(where),
+            located(read.where),
             anchoring,
             None if tags is None else tags.mentions,
-            ctx.person_name(request.assignee, pins) if assigns and request.assignee is not None else None,
+            None if person is None else ctx.person_name(person, pins),
         )
         pins[i] = edited
         if tags is not None:
             evs.append(ctx.make_event("mention", edited, actor, tags.notify, text=edited.core.note))
-        if assigns:
-            evs.append(ctx.make_event("assigned", edited, actor, [request.assignee], text=edited.core.note))
-        if counted is None:
+        if person is not None:
+            evs.append(ctx.make_event("assigned", edited, actor, [person], text=edited.core.note))
+        if read.counted is None:
             return edited, True
-        return _saved(edited, counted.place, counted.mtime), True
+        return _saved(edited, read.counted.place, read.counted.mtime), True
 
     with ctx.store.lock:
         out = ctx.store.transact(fn)[1]
@@ -413,6 +441,51 @@ def _edit_on_lines_now(
                     return replace(request, place=now), _CountedRead(lines, mtime, now), None
         case RegionPlace() | UnreadLoc() | None:
             return request, None, None
+
+
+@dataclass(frozen=True)
+class _EditRead:
+    """What one edit is decided and written on, read under the pin lock: the request with its re-placement on the lines
+    of now (asked), where the pin's file will be, the read its counted lines were found in, SourceChanged when they
+    could not be, and the file's lines when the decision needs them (None: not read, or no file)."""
+
+    asked: EditRequest
+    where: PinLocation | None
+    counted: _CountedRead | None
+    changed: SourceChanged | None
+    lines: Sequence[str] | None
+
+    def line_count(self) -> int | None:
+        """How many lines the file has, for an edit that sets lo or hi."""
+        return len(self.lines) if self.lines is not None and self.asked.sets_lines() else None
+
+    def suggest_facts(self, taken: bool) -> SuggestFacts | None:
+        """What an edit that sets a suggested edit is judged by; taken: the pin's document takes such edits."""
+        if not self.asked.sets_suggestion():
+            return None
+        return SuggestFacts(taken, None if self.lines is None else tuple(self.lines))
+
+
+def _read_for_edit(ctx: PinContext, request: EditRequest, where: PinLocation | None) -> _EditRead:
+    """Read the file at where as far as the edit needs it: once, for its counted lines or else for the line count and
+    the suggestion's base."""
+    asked, counted, changed = _edit_on_lines_now(ctx, request, where)
+    if counted is not None:
+        return _EditRead(asked, where, counted, changed, counted.lines)
+    reads = where is not None and (asked.sets_lines() or asked.sets_suggestion())
+    return _EditRead(asked, where, None, changed, tex_lines(where.source) if where is not None and reads else None)
+
+
+def _anchored(ctx: PinContext, event: PinEdited, read: _EditRead) -> Anchoring | None:
+    """The new anchor of an accepted edit that changed the pin's lines, kept with the version it was taken on for the
+    next re-sync; None for another edit and for a pin without a file. A failed checked read propagates."""
+    span, where = event.span(), read.where
+    if span is None or where is None:
+        return None
+    lines, mtime = where.source.snapshot_checked() if read.counted is None else (read.counted.lines, read.counted.mtime)
+    anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
+    ctx.synced.put(str(where.path), mtime, lines)
+    return anchoring
 
 
 def _with_edit(

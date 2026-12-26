@@ -6,6 +6,8 @@ import unicodedata
 from collections.abc import Iterable
 from typing import NewType, TypeAlias, TypeGuard
 
+from limn.platform.east_asian_text import east_asian, escaped_japanese
+
 SourceLine = NewType("SourceLine", int)
 PageNumber = NewType("PageNumber", int)
 
@@ -78,11 +80,12 @@ def manuscript_text(raw: bytes) -> str | None:
     """The text of a TeX file by its bytes; None for bytes that are no text, a picture's.
 
     TeX reads bytes, whatever they are, so a manuscript of before UTF-8 builds and has lines like any other. Bytes that
-    are not UTF-8 are read as the encoding the file declares, as Korean (CP949) where that makes Hangul of them, and else as
-    Western European; the numbers of the lines hold in each. A few stray bytes do not make a UTF-8 file one of
-    those. Pure."""
+    are not UTF-8 are read as the encoding the file declares, as the Korean, Japanese or Chinese that their letters tell,
+    as Korean (CP949) where that makes Hangul of them, and else as Western European; the numbers of the lines hold in
+    each. A few stray bytes do not make a UTF-8 file one of those. Pure."""
     try:
-        return raw.decode("utf-8")
+        text = raw.decode("utf-8")
+        return escaped_japanese(raw) or text if text.isascii() else text
     except UnicodeDecodeError:
         pass
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or _CONTROL.search(raw.rstrip(b"\x1a")) is not None:
@@ -92,6 +95,9 @@ def manuscript_text(raw: bytes) -> str | None:
     if sum(letter > "\x7f" for letter in text) > 2 * stray:
         return text
     declared = _DECLARED.search(raw)
+    told = None if declared is not None else east_asian(raw)
+    if told is not None:
+        return told
     if declared is None and all(len(found[0]) % 2 == 0 for found in _HIGH.finditer(raw)):
         with contextlib.suppress(UnicodeDecodeError):
             korean = raw.decode("cp949")

@@ -20,6 +20,7 @@ import pytest
 
 from limn.administration import serve_documents
 from limn.administration.serve_documents import (
+    DocExtendedMalformed,
     DocExtendedWrongKind,
     DocFileMissing,
     DocKindUnknown,
@@ -467,6 +468,14 @@ class FigureRegistration(unittest.TestCase):
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
         self.assertIsInstance(got, dict)
         self.assertEqual(got["kind"], "text")  # type: ignore[index]
+
+    def test_the_root_form_has_one_root_and_one_main_file(self):
+        """A second '::' and a side left empty are refused with the path as it was written."""
+        for path in (".::sub::main.tex", "::main.tex", ".::", " :: "):
+            with self.subTest(path):
+                got = serve_documents.parse_doc_arg("a=본문:" + path, self.ms)
+                self.assertIsInstance(got, DocExtendedMalformed)
+                self.assertEqual(got.path.strip(), path.strip())
 
     def test_the_root_form_takes_latex_or_a_map_and_refuses_a_pdf(self):
         """'::' is for a document with a folder of its own: a LaTeX main or a figure map, never a view-only PDF."""

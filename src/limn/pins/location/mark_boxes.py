@@ -1,7 +1,7 @@
 """The boxes a range of source lines takes on the pages of the PDF, padded and merged into the mark of a pin."""
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TypeAlias
+from typing import TypeAlias, TypedDict
 
 from limn.pins.location.pick_values import MarkPiece
 from limn.pins.location.synctex_lines import paired_lines
@@ -171,6 +171,8 @@ def merge_boxes(
     from the foot of column 1 into the head of column 2 answers the column 2 piece first, because that piece starts
     higher on the page. Reading order would need the columns told apart, which no box here says; the order is the one
     the viewer's pieces are pinned to, so changing it moves a badge and is a change of its own."""
+    # `synctex view` answers one box once for each node in it: a display's last line gives each printed line many times over.
+    rows = list(dict.fromkeys(rows))
     parent = list(range(len(rows)))
 
     def find(i: int) -> int:
@@ -187,8 +189,13 @@ def merge_boxes(
     for i, row in enumerate(rows):
         root = find(i)
         groups[root] = _union(groups[root], row) if root in groups else row
-    blocks = list(groups.values())
-    margin = pad if grow is None else grow
+    grown = grown_boxes(list(groups.values()), pad if grow is None else grow, page_w, page_h, precision)
+    return [] if len(grown) > limit else grown
+
+
+def grown_boxes(blocks: Sequence[Box], margin: float, page_w: float, page_h: float, precision: int = 2) -> list[Box]:
+    """blocks, each grown by margin on every side and cut to its page of page_w x page_h, rounded to precision decimals and
+    sorted by (page, y, x)."""
     grown: list[Box] = []
     for page, x, y, w, h in blocks:
         x0, y0 = max(0.0, x - margin), max(0.0, y - margin)
@@ -196,8 +203,6 @@ def merge_boxes(
         grown.append(
             (page, round(x0, precision), round(y0, precision), round(x1 - x0, precision), round(y1 - y0, precision))
         )
-    if len(grown) > limit:
-        return []
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 
@@ -253,7 +258,14 @@ def without_text_above(first: Sequence[Box], above: Sequence[Box], rest: Sequenc
     return [row for row in first if row not in theirs]
 
 
-def mark_wire(pieces: Sequence[MarkPiece]) -> list[dict[str, int | list[float]]]:
+class PieceWire(TypedDict):
+    """One piece of a mark as an answer carries it: the page (1-based) and the box as [x, y, w, h], fractions of it."""
+
+    page: int
+    frac: list[float]
+
+
+def mark_wire(pieces: Sequence[MarkPiece]) -> list[PieceWire]:
     """A mark on the wire: [{"page": <1-based>, "frac": [x, y, w, h]}, ...] in the order the pieces came.
 
     Every answer that carries a mark sends this one shape - a pick's default rung (limn.pins.location.http) and each

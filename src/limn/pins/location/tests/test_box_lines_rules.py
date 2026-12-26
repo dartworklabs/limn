@@ -233,6 +233,14 @@ def test_a_file_read_in_the_middle_of_a_sentence_is_told_by_the_line_that_reads_
     assert isinstance(got, OnLines) and (got.input, got.lo, got.hi) == (2, 1, 1)
 
 
+def test_a_box_answered_in_a_file_read_within_a_sentence_holds_the_line_of_that_sentence_too():
+    """The words of the sentence are told by the line that reads the file only where the answer is on that line."""
+    order = order_of(["The wall loses", "\\input{a} of its heat", "today."], ["twelve percent", "of a table"])
+    sentence, table = [word(1, of=5), word(1, tag=2, of=5)], [word(2, tag=2, of=6)] * 4
+    got = box_lines([*sentence, *table], order)
+    assert isinstance(got, OnLines) and (got.input, got.lo, got.hi, got.is_part) == (2, 1, 2, True)
+
+
 INCLUDED = order_of([*LINES[:6], "\\input{a}", *LINES[7:]], ["cells", "of a table"])
 PLACES = st.sampled_from([(1, line) for line in range(1, 11)] + [(2, 1), (2, 2)])
 

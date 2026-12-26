@@ -315,8 +315,19 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         maps=lambda: resources().figure_maps,
         pages=lambda: resources().page_folders,
         figure_shown=lambda: pins.commands.refresh_pins_md(),
-        marks=lambda doc, file, built, now, pdf, pages, names, line_boxes: range_boxes(
-            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, line_boxes=line_boxes
+        marks=lambda doc, file, built, now, pdf, pages, names, line_boxes, built_lines: range_boxes(
+            doc,
+            file,
+            built,
+            now,
+            pdf,
+            pages,
+            names,
+            line_boxes,
+            built_lines,
+            geometry_cache=pins.commands.geometry,
+            page_words=pins.commands.page_words,
+            traced_pages=pins.commands.traced_pages,
         ),
         entry_marks=lambda references, pdf, pages: entry_marks(
             references, pdf, pages, geometry_cache=pins.commands.geometry
@@ -354,7 +365,6 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         row_admits=lambda login: security.row_admits(login),
         events_path=lambda: settings().events_file,
         events_lock=lambda: resources().events_lock,
-        cache=lambda: resources().events_cache,
         clock=lambda: time.time(),
         stamp=lambda: pins.commands.now_str(),
         docs=lambda: docs,

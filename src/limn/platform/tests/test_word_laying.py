@@ -584,3 +584,84 @@ def test_a_word_between_rows_read_in_the_other_order_is_told_every_line_it_may_b
     """The row above was read after the row below, so no line lies between them: the word is not left without one."""
     came = told(["walls of", "balance", "heat balance"], "heat balance", "", "walls of")
     assert came[2] == ("balance", "between 1")
+
+
+PICTURE = (
+    "\\node (a) at (0,0) {Read input};",
+    "\\node (b) at (4,0) {Clean rows};",
+    "\\draw (a) -- node[above] {raw} (b);",
+)
+
+
+def test_the_labels_of_a_picture_are_told_the_lines_that_hold_them_and_not_those_between_their_neighbours():
+    """What stands beside a label on the page does not tell when TeX read it. The unit of words of which only the box
+    around them is known is below 0."""
+    came = dict(told(["read raw clean", "input rows"], *PICTURE, unit=-1))
+    assert came == {
+        "read": "written 1",
+        "raw": "written 3",
+        "clean": "written 2",
+        "input": "written 1",
+        "rows": "written 2",
+    }
+
+
+def test_a_text_that_was_moved_as_one_is_told_by_its_order():
+    """A coloured box holds a paragraph, whose words stand in the order that TeX read them in: a word it repeats is told
+    by those beside it."""
+    came = told(["wall paper heat", "wall water"], "wall paper", "heat", "wall water", unit=-1)
+    assert [how for _, how in came] == ["written 1", "written 1", "written 2", "written 3", "written 3"]
+
+
+def test_a_word_printed_out_of_its_turn_does_not_make_a_picture_of_the_text_in_a_box():
+    """A box may print a word at its head that the source holds at its end. The numbers in the paragraph below are still
+    told by the words beside them."""
+    lines = ("walls hold 6 long rows", "made with plain brick beside", "paper and 6 wide doors answer")
+    came = told(["answer", *lines[:2], "paper and 6 wide doors"], *lines, unit=-1)
+    assert [how for word, how in came if word == "6"] == ["written 1", "written 3"]
+
+
+def test_labels_that_say_nothing_on_their_own_may_be_of_every_line_of_the_picture():
+    """Nothing tells whether the letters of a circuit stand in the order of the source."""
+    circuit = ("\\draw (0,0) to[l=$V_0$] (0,3)", "to[l=$R_1$] (3,3)", "to[l=$C_2$] (3,0)", "-- (0,0);")
+    came = told(["R 1", "V 0 C 2"], *circuit, unit=-1)
+    assert [how for _, how in came] == ["between 1 2 3 4"] * 6
+
+
+def test_a_clause_beside_a_letter_that_is_left_out_for_its_many_places_is_told_its_line():
+    """A page of a's on a manuscript of a's has too many pairs to weigh, so that letter is laid nowhere. The word that
+    holds it beside a clause, which the source writes in two, is laid by the clause all the same."""
+    came = told(["a " * 500, "a-東京大学研究所"], *["a"] * 500, "東京大学 研究所", window=(1, 500))
+    assert came[-1] == ("a-東京大学研究所", "written 500 501")
+
+
+def test_a_clause_is_not_told_a_note_that_other_words_of_the_page_are():
+    """What an unknown command prints holds the letters of a note. The note stands on the page once, and its own words are
+    there, so these are not told its line."""
+    lines = ["本文です\\footnote{東京大学研究}。", "\\externalmacro"]
+    order = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get)
+    window = Window(order.first(1, 2), order.last(1, 2))
+    words = [
+        PlacedWord(at, text, unit=1, row=1, baseline=12.0, order=(1, float(at)), window=window, line=1)
+        for at, text in enumerate(("東京大学", "研究"))
+    ]
+    (note,) = {home for home in order.atoms.homes if home}
+    for claims, line in (({}, 1), ({note: 1}, 2)):
+        came = Laying(order, words).lines(claims)
+        assert [at.at for at in came] == [((1, line),)] * 2
+
+
+def test_a_note_that_other_words_of_the_page_are_does_not_hide_a_clause_with_its_letters():
+    """A heading of two lines has the letters of a note whose words stand elsewhere on the page. A clause of these letters
+    is told the heading's lines, however the page parts it, as if there were no note."""
+    lines = ["\\section{東京大学", "研究機関}", "本文です\\footnote{東京大学研究機関}。", "\\externalmacro"]
+    order = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get)
+    (note,) = {home for home in order.atoms.homes if home}
+    window = Window(order.first(1, 4), order.last(1, 4))
+    for printed in (["東京大学研究機関"], ["東京", "大学研究機関"], ["東京大学", "研究機関"]):
+        words = [
+            PlacedWord(at, text, unit=1, row=1, baseline=12.0, order=(1, float(at)), window=window, line=1)
+            for at, text in enumerate(printed)
+        ]
+        told_lines = {line for came in Laying(order, words).lines({note: 1}) for _, line in came.at}
+        assert told_lines == {1, 2}, printed

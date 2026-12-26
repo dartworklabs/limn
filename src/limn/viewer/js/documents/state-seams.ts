@@ -177,6 +177,8 @@ interface DocumentWork {
   editDirty(): boolean;
   /** Closes the edit card. */
   cancelEdit(): void;
+  /** Asks again for the source lines whose read got no answer; for when the server answers again. */
+  readUnreadLines(): void;
   /** The text field of a reply box. */
   replyNote(reply: ReplyBox): HTMLTextAreaElement;
 }

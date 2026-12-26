@@ -2,7 +2,7 @@
 
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.collaboration import events
@@ -17,18 +17,18 @@ Json = dict[str, object]
 
 @dataclass(frozen=True)
 class Notices:
-    """The run's event file, recipient facts and clock."""
+    """The run's event file, recipient facts and clock, with what was read of the file last (cache)."""
 
     path: Callable[[], Path]
     lock: Callable[[], threading.Lock]
-    cache: Callable[[], events.ReadCache]
     clock: Callable[[], float]
     stamp: Callable[[], str]
     docs: Callable[[], Sequence[Doc]]
+    cache: events.ReadCache = field(default_factory=dict)
 
     def log(self) -> events.EventLog:
-        """Create a log view with this run's shared lock and read cache."""
-        return events.EventLog(self.path(), self.lock(), self.cache(), self.clock, self.stamp)
+        """Create a log view with this run's shared lock and the one read cache."""
+        return events.EventLog(self.path(), self.lock(), self.cache, self.clock, self.stamp)
 
     def read(self) -> tuple[list[EventRow], events.Signature | None]:
         """Read the current event file through the run's cache."""

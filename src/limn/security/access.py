@@ -222,7 +222,7 @@ class WarnOnce:
         """The warning text, without the "warning: " prefix that is printed before it."""
         self._text: str = text
         self._lock: threading.Lock = threading.Lock()
-        self._done = False
+        self._done: bool = False
 
     def __call__(self) -> None:
         """Print "warning: <text>" on stderr and flush, unless it was printed before."""
@@ -281,9 +281,9 @@ def _identity_login(value: str) -> str:
     login = value
     if "=?" in login:
         try:
+            parts: list[tuple[bytes | str, str | None]] = decode_header(login)
             login = "".join(
-                part.decode(charset or "ascii") if isinstance(part, bytes) else part
-                for part, charset in decode_header(login)
+                part.decode(charset or "ascii") if isinstance(part, bytes) else part for part, charset in parts
             )
         except (HeaderParseError, LookupError, UnicodeError, ValueError):
             raise HTTPError(401, UNAUTHENTICATED, reason="unauthenticated") from None
@@ -918,6 +918,19 @@ class PostAuthority(Mapping[str, str]):
         """Return the number of attribution fields."""
         return len(self._actor)
 
+    def allows(self, scope: object, operation: str, target: object) -> bool:
+        """Whether this value was issued for exactly this effect: operation on target in scope. A document is the
+        target by its resources (_same_scope), a pin by its number."""
+        return (
+            _same_scope(self._scope, scope)
+            and self._operation == operation
+            and (
+                _same_scope(self._target, target)
+                if operation in DOCUMENT_OPERATIONS.values()
+                else self._target == target
+            )
+        )
+
     @property
     def principal(self) -> Principal:
         """Return a detached identity projection for human/review decisions."""
@@ -933,24 +946,16 @@ def checked_authority(authority: object, scope: object, operation: str, target: 
     """authority itself when it is a PostAuthority minted at the HTTP boundary for operation on target in scope; for
     a slice that holds the authority only as an object (it may not import this module). Anything else is 403
     invalid_authority."""
-    if (
-        type(authority) is not PostAuthority
-        or not _same_scope(authority._scope, scope)
-        or authority._operation != operation
-        or (
-            not _same_scope(authority._target, target)
-            if operation in DOCUMENT_OPERATIONS.values()
-            else authority._target != target
-        )
-    ):
+    if type(authority) is not PostAuthority or not authority.allows(scope, operation, target):
         raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
     return authority
 
 
-def _authorize_post(
+def issue_post_authority(
     principal: Principal, path: str, scope: object, document: object | None, trash_days: int
 ) -> PostAuthority:
-    """Issue authority after admission, role policy and final document selection."""
+    """Issue authority after admission, role policy and final document selection. Only the request guards
+    (limn.security.application) call this; test_authority.py refuses any other production module that names it."""
     check_role(principal, path, trash_days)
     operation, pin = post_operation(path)
     target = document if path in DOCUMENT_OPERATIONS else pin
@@ -1056,7 +1061,7 @@ def bearer_of(headers: Message) -> str | None:
 
 def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
     """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
-    return isinstance(v, str) and v in AUTH_PROVIDERS
+    return v in AUTH_PROVIDERS
 
 
 def roles_of(rows: Sequence[PersonRow]) -> dict[str, Role]:

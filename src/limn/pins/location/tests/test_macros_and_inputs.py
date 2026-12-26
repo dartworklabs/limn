@@ -188,6 +188,10 @@ class MacroWords(unittest.TestCase):
             {5: ("alone", False), 7: ("prose", False), 9: ("alone", False)},
         )
 
+    def test_a_range_past_the_end_of_the_file_calls_nothing(self):
+        """A file cut short since a build that kept no record of its lines: SyncTeX's numbers are past its end."""
+        self.assertEqual(tex_macros.calling_lines(self.LONE, (len(self.LONE) + 40, len(self.LONE) + 44)), {})
+
     def test_a_macro_on_a_source_line_of_its_own_within_a_sentence_is_a_word_of_the_sentence(self):
         """What stands alone is a text, not a line: a paragraph broken over lines, one of which is the macro."""
         lines = (*self.LONE[:4], "Measurements at the", r"\plantname", "started early in the season.", "")

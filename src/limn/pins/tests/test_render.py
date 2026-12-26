@@ -321,6 +321,13 @@ class OpenRows(unittest.TestCase):
         self.assertIn("핀 1건은 담당이 사람인 핀이다", md)
         self.assertIn(render.LEGEND, md)
 
+    def test_a_rendered_quote_alone_brings_the_legend(self):
+        """The legend explains «…» too, so a sheet whose one pin has a quote and no marker shows it; without the quote it
+        does not."""
+        r = line_pin(1, lo=4, hi=4, quote="q")
+        self.assertIn(render.LEGEND, pins_md_text(page([r], {1: facts(line_len=700)})))
+        self.assertNotIn(render.LEGEND, pins_md_text(page([r], {1: facts(line_len=600)})))
+
     def test_claim_is_measured_against_the_input_clock(self):
         """An expired claim (claim_until <= now) shows no marker; a passed estimate shows '예상 초과'."""
         r = line_pin(1, claimed_by={"name": "Kim"}, claim_until=T + 60, eta_ts=T + 30)

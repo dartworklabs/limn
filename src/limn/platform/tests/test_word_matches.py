@@ -7,7 +7,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_word_matches.py
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
-from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_of, word_for_word
+from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_alone, weight_of, word_for_word
 
 
 def order_of(*lines: str) -> ReadingOrder:
@@ -66,7 +66,29 @@ def test_a_heading_of_one_word_is_told_by_that_word(text, said):
 def test_a_long_word_weighs_no_more_than_eight_letters_and_a_hangul_syllable_two():
     """The rest of a long word says no more about its place."""
     assert (weight_of("of"), weight_of("conductivity"), weight_of("벽"), weight_of("열전도율은")) == (2, 8, 2, 8)
+    assert (weight_alone("conductivity"), weight_alone("열전도율은"), weight_alone("外壁の温度を測定した")) == (
+        8,
+        8,
+        12,
+    )
     assert runs_in("열-손실 (a_1) ∑ 5%") == ["열", "손실", "a", "1", "∑", "5"]
+
+
+@pytest.mark.parametrize(
+    ("clause", "said"),
+    [("外壁の温度を測定した", [[1]]), ("測定した", []), ("열전도율은", [])],
+    ids=["several words", "one short word", "a word of a script with spaces"],
+)
+def test_a_clause_without_spaces_is_told_where_it_stands_within_a_text(clause, said):
+    """One run of letters holds several words there, so it says as much as two do elsewhere."""
+    order = order_of("冬に、%s、結果。" % clause)
+    pairs = [[(atom, weight_alone(clause)) for atom in order.atoms.where[clause]]]
+    matches = word_for_word(pairs, order.atoms)
+    assert [
+        [line for _, line in order.named(order.atoms.places[atom] for atom in path)]
+        for match in matches
+        for path in match.places
+    ] == said
 
 
 def test_a_text_of_many_short_stretches_is_told_all_of_them():

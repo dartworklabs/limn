@@ -181,8 +181,10 @@ class CoveredMarks(BrowserBase):
     def test_the_pass_stays_cheap_with_three_hundred_badges(self):
         """300 badges on two pages, about half of them on screen around the open tablet sheet: a pass, run as a scroll
         runs it, takes at most a fifth of the time that a hit test for each badge takes after the same scroll, on this
-        machine at this moment, in the medians of 40 of each run in turn. The badges are copies of one real pin's mark
-        spread over the pages - the pass reads only their boxes - so the fixture does not save 300 pins."""
+        machine at this moment, in the medians of ten rounds of each run in turn. A round is eight scrolls with what
+        follows each: Firefox's clock counts whole milliseconds, more than one pass takes. The badges are copies of one
+        real pin's mark spread over the pages - the pass reads only their boxes - so the fixture does not save 300
+        pins."""
         self.pins((0.5,))
         page = self.open(1, **TABLET)
         page.tap("#btn-side")
@@ -196,9 +198,10 @@ class CoveredMarks(BrowserBase):
               const L = document.querySelector('#left'), runs = [], hits = [];
               const hitEach = () => {for (const b of document.querySelectorAll('.mark button.mark-jump')) {
                 const r = b.getBoundingClientRect(); document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);}};
-              for (let k = 0; k < 80; k++) {L.scrollTop += k % 4 > 1 ? -7 : 7; const t = performance.now();
-                k % 2 ? hitEach() : markCoverSkip(); (k % 2 ? hits : runs).push(performance.now() - t);}
-              const median = list => list.sort((a, b) => a - b)[20];
+              for (let k = 0; k < 20; k++) {const t = performance.now();
+                for (let n = 0; n < 8; n++) {L.scrollTop += n % 2 ? -7 : 7; k % 2 ? hitEach() : markCoverSkip();}
+                (k % 2 ? hits : runs).push(performance.now() - t);}
+              const median = list => list.sort((a, b) => a - b)[5];
               const on = [...document.querySelectorAll('.mark button.mark-jump')].filter(b => {const r = b.getBoundingClientRect();
                 return r.top >= 0 && r.bottom <= innerHeight;}).length;
               return {n: document.querySelectorAll('.mark button.mark-jump').length, on, median: median(runs), hits: median(hits)};}"""

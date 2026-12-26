@@ -10,13 +10,14 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import chain, pairwise, zip_longest
-from typing import TypeAlias
+from itertools import chain, groupby, pairwise, zip_longest
+from typing import NamedTuple, TypeAlias
 
 from limn.platform.page_nodes import WordLines
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
+from limn.platform.unspaced_words import cuts, is_unspaced, may_adjoin, pieces, reworded
 from limn.platform.word_matches import (
     APART_WEIGHT_MIN,
     NEXT_BONUS,
@@ -24,6 +25,7 @@ from limn.platform.word_matches import (
     Match,
     Pair,
     runs_in,
+    weight_alone,
     weight_of,
     word_for_word,
 )
@@ -37,6 +39,7 @@ JUMP_COST = 8.0  # what a way weighs less for each row at which it goes on with 
 # is never laid there at the cost of a word that stands where it may have been read.
 UNWRITTEN_WEIGHT, UNWRITTEN_WEIGHT_OF_HELD = 1.0, 0.5
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
+TEXT_ORDER_MIN = 0.9  # the share of the words in a box that are laid in their order at least where it holds a text
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
 SOLID_WEIGHT_MIN = 18.0  # what words laid right beside each other weigh at least that no text elsewhere is looked for
 # What a text elsewhere weighs more at least than its words where they are laid on others that TeX kept: two pairs in a row.
@@ -443,6 +446,14 @@ def claimed(texts: Sequence[Text]) -> dict[int, int]:
     return Counter(home for text in left for home in text.lists if home)
 
 
+class _Clause(NamedTuple):
+    """A text of the source without spaces that a page prints in parts of its own: how many letters it has, and for each
+    of its words the numbers of the printed runs that have letters of it, and the atoms it may be."""
+
+    letters: int
+    parts: list[tuple[tuple[int, ...], tuple[int, ...]]]
+
+
 class Laying:
     """Lays the words of one unit on the atoms of the source between their windows."""
 
@@ -473,6 +484,9 @@ class Laying:
         ] = {}  # by row, the lists of the page that a text with a word laid in it may be of
         self._is_legible: bool = True  # whether the page gives the words as the source has them (_weigh)
         self._in_pieces: bool = False  # and whether most of them are a letter or two
+        self._is_scattered: bool = (
+            False  # whether they stand on the page in another order than TeX read them (_is_drawn)
+        )
 
     def _settle(self, claims: Mapping[int, int]) -> None:
         """Tell the runs by what each text may be."""
@@ -577,7 +591,8 @@ class Laying:
                 owner.append(number)
                 if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
-        broken = self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
+        unspaced = self._unspaced(texts, pairs, owner)
+        broken = unspaced | self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
         cut = self._cut_off(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner, counted, cut)
         base = self._atoms.start
@@ -810,6 +825,74 @@ class Laying:
                 out.add((number, atom))
         return out
 
+    def _unspaced(self, texts: list[str], pairs: list[list[Pair]], owner: list[int]) -> set[tuple[int, int]]:
+        """Let runs of a script without spaces (unspaced_words) that are printed one after the other, over the end of a row
+        too, be what the source holds of their letters: some of them one clause, and one of them the end of a line of the
+        file and the beginning of the next, which is two runs from here on. The number of each run that goes on with the
+        atom of the one before it, and that atom."""
+        out: set[tuple[int, int]] = set()
+        if len(self._atoms) > PART_ATOMS_MAX or not any(map(is_unspaced, texts)):
+            return out
+        new_texts, new_pairs, new_owner = list[str](), list[list[Pair]](), list[int]()
+        for runs in self._adjoining(texts, owner):
+            found = self._in_clauses(runs, texts, pairs, owner) if any(is_unspaced(texts[at]) for at in runs) else None
+            for text, may, word, goes_on in found or [(texts[at], pairs[at], owner[at], ()) for at in runs]:
+                out.update((len(new_texts), atom) for atom in goes_on)
+                new_texts.append(text)
+                new_pairs.append(may)
+                new_owner.append(word)
+        texts[:], pairs[:], owner[:] = new_texts, new_pairs, new_owner
+        return out
+
+    def _adjoining(self, texts: Sequence[str], owner: Sequence[int]) -> Iterator[range]:
+        """The runs, by their numbers, that are printed one after the other with no sign between them and that the source
+        may write as one word (may_adjoin): all of them, some alone."""
+        start = 0
+        for number in range(1, len(texts)):
+            one, other = self._words[owner[number - 1]], self._words[owner[number]]
+            if one is other:
+                beside = texts[number - 1] + texts[number] in one.text
+            else:
+                beside = one.text.endswith(texts[number - 1]) and other.text.startswith(texts[number])
+            if not beside or one.counts or not may_adjoin(texts[number - 1], texts[number]):
+                yield range(start, number)
+                start = number
+        if texts:
+            yield range(start, len(texts))
+
+    def _in_clauses(
+        self, runs: range, texts: Sequence[str], pairs: Sequence[list[Pair]], owner: Sequence[int]
+    ) -> list[tuple[str, list[Pair], int, set[int]]] | None:
+        """The runs of one text without a sign in it, each cut where the source begins another word: the letters of each part,
+        what it may be, its word, and the atoms that it shares with the part before it. None where they are what they were."""
+        text = "".join(texts[at] for at in runs)
+        if len(runs) == 1 and (len(text) < 2 or any(weight >= weight_of(text) for _, weight in pairs[runs.start])):
+            return None  # it is a word of the source
+        windows = [self._words[owner[at]].window for at in runs]
+        among = self._order.atoms.between(min(one.first for one in windows), max(one.last for one in windows))
+        found = [piece for piece in pieces(text, self._order.atoms, among) if self._is_open(piece.atom)]
+        if not found:
+            return None
+        inner = cuts(found, self._order.atoms)
+        out: list[tuple[str, list[Pair], int, set[int]]] = []
+        begin, above = 0, set[tuple[int, int]]()  # the pieces that the part before is of, by atom and where they begin
+        for at, window in zip(runs, windows, strict=True):
+            end = begin + len(texts[at])
+            held = self._order.atoms.between(window.first, window.last)
+            ends = [begin, *sorted(cut for cut in inner if begin < cut < end), end]
+            for first, last in pairwise(ends):
+                part = text[first:last]
+                may = dict(pairs[at]) if len(ends) == 2 else {}
+                mine = [one for one in found if one.start <= first and last <= one.stop and one.atom in held]
+                for one in mine:
+                    weight = weight_of(part) * (1.0 if one.whole else PART_WEIGHT)
+                    may[one.atom] = max(may.get(one.atom, 0.0), weight)
+                here = {(one.atom, one.start) for one in mine}
+                out.append((part, sorted(may.items()), owner[at], {atom for atom, _ in here & above}))
+                above = here
+            begin = end
+        return out
+
     def _split(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
         """Let a letter that is printed apart from the word it ends in the source be a part of that word, for a part's
         weight, and what stands before it too when it is one letter: a Korean particle after a word in another font, which
@@ -939,6 +1022,8 @@ class Laying:
             for among in (self._read, range(len(self._order.atoms.texts))):
                 for first, last in loose:
                     self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
+                    self._lay_clauses(first, last, among, laid, apart)
+        self._is_scattered = self._is_drawn(laid, apart)
         self._lengthen(laid, apart)
         self._weigh(laid)
         atoms = self._order.atoms
@@ -950,23 +1035,65 @@ class Laying:
                     self._inside(self._words[number], None, None)
                 )
                 yield WordLines(self._order.named(sorted(at)), "between")
+            elif self._is_scattered:
+                at, is_sure = self._drawn_at(self._words[number], held)
+                yield WordLines(self._order.named(sorted(at)), "written" if is_sure else "between")
             elif held:
                 at = self._named(held)
                 lent = all(atoms.lent[atom] for atom in held)
                 unsure = len(at) > 1 and not all(map(self._holds, held))  # as likely a command's as a text's
                 yield WordLines(at, "between" if unsure else "called" if lent else "written")
             elif self._unwritten[number]:
-                # by the command that may print it, or where the source holds it out of its turn
-                written = self._order.atoms.written
-                at = {written[atom] for atom in self._unwritten[number]}
-                taken = {atom for runs in laid for run in runs for atom in run} if self._is_referred(number) else ()
-                at.update(self._out_of_turn(self._words[number], taken))
-                if not self._is_legible:  # a letter of a word the source holds, as likely as what the command prints
-                    at.update(self._inside(self._words[number], before, after))
+                at = self._by_a_command(number, laid, before, after)
                 yield WordLines(self._order.named(sorted(at)), "between")
             else:
                 # Between the words around it that the source holds in its order.
                 yield WordLines(self._order.named(self._inside(self._words[number], before, after)), "between")
+
+    def _by_a_command(
+        self, number: int, laid: Sequence[Sequence[Sequence[int]]], before: int | None, after: int | None
+    ) -> set[int]:
+        """The places a word that no text of the source is laid on may have come from: the commands that may print it, or
+        where the source holds it out of its turn. before, after: the atoms that the words around it were laid on."""
+        written = self._order.atoms.written
+        at = {written[atom] for atom in self._unwritten[number]}
+        taken = {atom for runs in laid for run in runs for atom in run} if self._is_referred(number) else ()
+        at.update(self._out_of_turn(self._words[number], taken))
+        if not self._is_legible:  # a letter of a word the source holds, as likely as what the command prints
+            at.update(self._inside(self._words[number], before, after))
+        return at
+
+    def _is_drawn(self, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
+        """Whether the unit is of the labels of a picture, of which no word says what stands before or behind another: words
+        of which only the box around them is known (their unit is below 0), and nothing says that the source holds them in
+        the order of the page. That is said by those that say something on their own, where nearly all that the source holds
+        (TEXT_ORDER_MIN) are laid in that order: a coloured box that was moved the same way holds a text, and may print a
+        word of it out of its turn. Where there are none of these, it is said by half of the rest."""
+        if self._words[0].unit >= WHOLE_PAGE or self._words[0].furniture:
+            return False
+        held = [
+            (weight_of(run) > LONE_WEIGHT_MAX, bool(atoms) and not apart[number])
+            for number, (word, runs) in enumerate(zip(self._words, laid, strict=True))
+            for run, atoms in zip_longest(runs_in(word.text), runs, fillvalue="")
+            if atoms or self._whole(run, self._atoms)
+        ]
+        telling = [in_order for is_telling, in_order in held if is_telling]
+        return (
+            sum(telling) < TEXT_ORDER_MIN * len(telling)
+            if telling
+            else 2 * sum(in_order for _, in_order in held) < len(held)
+        )
+
+    def _drawn_at(self, word: PlacedWord, held: Iterable[int]) -> tuple[set[int], bool]:
+        """The places a label of a picture may have come from, and whether that is one for sure: those where the source
+        holds it whole, or else the atoms it was laid on (held). What says nothing on its own, a digit or a letter, may be
+        any command's too."""
+        written = self._order.atoms.written
+        whole = [{written[atom] for atom, _ in self._whole(run, self._atoms)} for run in runs_in(word.text)]
+        at = set[int]().union(*whole[:1]).intersection(*whole[1:]) or {written[atom] for atom in held}
+        if at and sum(map(weight_of, runs_in(word.text))) > LONE_WEIGHT_MAX:
+            return at, len(at) == 1
+        return at.union(self._inside(word, None, None)), False
 
     def _weigh(self, laid: Sequence[Sequence[Sequence[int]]]) -> None:
         """Tell whether the page gives the unit's words as the source has them: it holds half of a text's weight. It does
@@ -1106,6 +1233,47 @@ class Laying:
                     self._unsure.add(number)
             for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
                 laid[number][at] = sorted(set(chosen))
+
+    def _lay_clauses(self, first: int, last: int, among: range, laid: list[list[list[int]]], apart: list[int]) -> None:
+        """Lay those of the words first to last that are laid nowhere on the one text among atoms that holds their letters,
+        where it is of a script without spaces (reworded): what _lay_apart does for words that are the source's."""
+        for free, numbers in groupby(range(first, last), key=lambda number: not any(laid[number])):
+            runs = [(number, at, run) for number in numbers for at, run in enumerate(runs_in(self._words[number].text))]
+            text = "".join(run for _, _, run in runs)
+            if not free or not is_unspaced(text):
+                continue
+            for clause in self._clauses([run for _, _, run in runs], among):
+                words = {runs[at][0] for of, _ in clause.parts for at in of}
+                short = 2 * clause.letters < REFERRED_WEIGHT_MAX
+                if short and any(map(self._is_referred, words)):
+                    continue
+                name = max(apart) + 1
+                for number in words:
+                    if not any(laid[number]):  # a run that is left out for its many places has no place in it (_runs)
+                        laid[number] = [[] for _ in runs_in(self._words[number].text)]
+                for of, chosen in clause.parts:
+                    for number, at, _ in (runs[each] for each in of):
+                        laid[number][at] = sorted({*laid[number][at], *chosen})
+                        apart[number] = name
+                        if short and (self._unwritten[number] or self._may_refer(number)):
+                            self._unsure.add(number)
+
+    def _clauses(self, printed: Sequence[str], among: range) -> Iterator[_Clause]:
+        """The clauses of the source, each on one line of it, whose letters are those of the runs printed: words of a
+        script without spaces (reworded), and none that is a short part of the runs it is in."""
+        atoms = self._order.atoms
+        wording = reworded(printed, atoms, among, is_open=self._is_open)
+        pairs = [
+            [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among and self._is_open(atom)]
+            for text, _ in wording
+        ]
+        for match in word_for_word(pairs, atoms):
+            texts = wording[match.start : match.start + match.size]
+            letters = sum(len(text) for text, _ in texts)
+            whole = 2 * letters >= sum(len(printed[at]) for at in {at for _, of in texts for at in of})
+            if whole and len(self._lines(match)) == 1 and any(is_unspaced(text[1:]) for text, _ in texts):
+                parts = zip((of for _, of in texts), zip(*match.places, strict=True), strict=True)
+                yield _Clause(letters, list(parts))
 
     def _is_known(self, first: int, last: int, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
         """Whether the words first to last are explained as they are: some of them are laid where they were read, or on a

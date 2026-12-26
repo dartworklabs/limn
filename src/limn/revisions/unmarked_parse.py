@@ -24,7 +24,10 @@ _PASSED_OVER = re.compile(
 )
 _CLOSES = {"\\[": "\\]", "\\(": "\\)", "$": "$", "$$": "$$"}
 _WORD = re.compile(r"(?<![\\A-Za-z])[^\W\d_]{2,}")
-_OPTION = re.compile(r"[ \t]*(?:\[[^\[\]{}\n]{0,300}\][ \t]*)?\{")
+# What may stand before an argument: the slides of a deck that a command holds on (\only<2->), and options.
+_OPTION = re.compile(r"[ \t]*(?:<[^<>{}\n]{0,100}>[ \t]*)?(?:\[[^\[\]{}\n]{0,300}\][ \t]*)?\{")
+# The environments of a deck whose argument is the title they print.
+_TITLED = frozenset({"frame", "block", "alertblock", "exampleblock"})
 # Commands whose arguments are names, sizes, files or code and not words of the page.
 _SILENT = re.compile(
     r"begin|end|label|ref|eqref|pageref|autoref|cref|Cref|vref|nameref|cite|citep|citet|citealp|citealt|"
@@ -57,9 +60,10 @@ def _added(diff: str) -> str:
 
 
 def _names(text: str, environments: Collection[str]) -> Iterator[str]:
-    """The environments of the given names and the commands with words in an argument, none of them marked, in a piece of
-    latexdiff's output. One pass: an edge that never closes passes over the rest. A command one of whose arguments has a
-    mark, or runs on behind this piece, is one latexdiff marks inside."""
+    """The environments of the given names, and the commands and the titled environments of a deck (\\begin{frame}) with
+    words in an argument, none of them marked, in a piece of latexdiff's output. One pass: an edge that never closes
+    passes over the rest. A command one of whose arguments has a mark, or runs on behind this piece, is one latexdiff
+    marks inside."""
     pairs = brace_pairs(text)
     until = ""  # what ends the piece being passed over
     read = 0  # where the last named command's argument ends
@@ -74,7 +78,11 @@ def _names(text: str, environments: Collection[str]) -> Iterator[str]:
                 yield environment
         elif m[0] in _CLOSES:
             until = _CLOSES[m[0]]
-        elif command and m.start() >= read and not _SILENT.fullmatch(command) and not command.startswith("DIF"):
+        elif m.start() >= read and (
+            (edge == "begin" and environment in _TITLED)
+            or (command and not _SILENT.fullmatch(command) and not command.startswith("DIF"))
+        ):
+            name = m[0] if edge else "\\" + command
             at, words, marked = m.end(), False, False
             while opened := _OPTION.match(text, at):
                 end = pairs.get(opened.end() - 1)
@@ -84,10 +92,10 @@ def _names(text: str, environments: Collection[str]) -> Iterator[str]:
                 if end is None:
                     break
                 at = read = end + 1
-            if "\\" + command == INLINE.decode("ascii"):
+            if name == INLINE.decode("ascii"):
                 yield "\\verb"
-            elif words and not marked and "\\" + command != LENGTH.decode("ascii"):
-                yield "\\" + command
+            elif words and not marked and name != LENGTH.decode("ascii"):
+                yield name
 
 
 def unmarked_text(diff: bytes, environments: Collection[bytes]) -> list[str]:

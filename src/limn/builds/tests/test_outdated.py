@@ -370,9 +370,12 @@ class StandIn(Built):
         self.assertEqual(list(stored.pop("unread")), ["plot.py"])
         recipe.write_text(json.dumps(stored))
         self.assertIs(self.outdated(), False)
-        self.write("local.cfg", "x\n")
+        came = self.write("local.cfg", "x\n")
+        # The clock that stamps files moves some milliseconds at a time, and a file of the same moment did not come after.
+        while came.stat().st_ctime_ns <= recipe.stat().st_ctime_ns:
+            came = self.write("local.cfg", "x\n")
         self.assertIs(self.outdated(), True)
-        (self.ms / "local.cfg").unlink()
+        came.unlink()
         self.assertIsInstance(self.rebuild(), BuildOk)
         self.assertIsInstance(self.rebuild(), BuildUnchanged)
 

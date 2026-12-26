@@ -47,11 +47,27 @@ def test_the_lines_with_their_ends_are_the_text(text):
         ("\\inputencoding{cp1251}\nтепло", "cp1251"),
         ("no declaration: 열이 벽을 지난다", "cp949"),
         ("no declaration: Wärme, größer", "cp1252"),
+        ("\\section{壁の熱}\n熱は壁を通り抜ける。", "euc_jp"),
+        ("\\section{壁の熱}\n熱は壁を通り抜ける。", "cp932"),
+        ("\\section{壁の熱}\n熱は壁を通り抜ける。", "iso2022_jp"),
+        ("\\title{論文のタイトル}", "cp932"),
+        ("\\begin{CJK*}{GBK}{song}\n热量通过墙体，这是我们的结果。", "gb18030"),
+        ("\\begin{CJK*}{Bg5}{ming}\n熱量通過牆體，這是我們的結果。", "big5"),
+        ("부록 초점조절장치 코드", "cp949"),
     ],
 )
 def test_a_tex_file_of_before_utf_8_is_read_as_the_encoding_it_is_in(text, encoding):
-    """The encoding a file declares, Korean where that makes Hangul, else Western European."""
+    """The encoding a file declares, else that of the language its letters tell, Korean where that makes Hangul or nothing
+    tells another, else Western European."""
     assert manuscript_text(text.encode(encoding)) == text
+
+
+@given(st.text("的是不了在有中熱墙壁\n a1", min_size=1, max_size=60))
+def test_no_encoding_of_two_bytes_moves_the_number_of_a_line(text):
+    """The second byte of a letter may be an ASCII one, and none is taken for the end of a line."""
+    for encoding in ("gb18030", "euc_jp", "cp932"):
+        read = manuscript_text(text.encode(encoding, errors="ignore"))
+        assert read is not None and read.count("\n") == text.count("\n")
 
 
 def test_a_stray_byte_makes_no_other_encoding_of_a_utf_8_file():

@@ -118,7 +118,7 @@ def _with_doc_name(e: EventRow, doc_names: Mapping[str, str]) -> Row:
 class EventLog:
     """events.jsonl of one state directory, with the process's write lock and read cache.
 
-    The composition root makes the lock and the cache once and passes them to every value it makes; the clock
+    The composition root makes the lock once and Notices the cache, and both reach every value made of them; the clock
     (epoch seconds and the local wall-clock string the notices carry) comes in the same way, so a frozen clock in a
     test reaches every record."""
 

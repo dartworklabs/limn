@@ -93,6 +93,17 @@ def test_the_words_of_a_drawing_stand_in_its_rows_only_where_it_was_not_moved(do
         assert [spot and spot.row.at for spot in spots] == [row.at for row, printed in rows[:-1] for _ in printed]
 
 
+def test_a_label_that_fits_the_row_it_lies_over_by_chance_is_of_the_drawing_whose_others_lie_over_none():
+    """TeX sets each label of a picture at one place, and XeTeX moves it from there to its own: of the words in the box of
+    the picture's size, one may lie over a row that is another's, and the rest over nothing."""
+    page = Page()
+    outer, held = page.drawing()
+    _, printed = page.row(held, 270.0, (30.0,))
+    apart = [Printed(LEFT + 60.0 * at, 280.0, LEFT + 30.0 + 60.0 * at, 290.0) for at in range(3)]
+    spots = spotted([*printed, *apart], page.record)
+    assert [spot and (spot.row.at, spot.fits) for spot in spots] == [(outer.at, False)] * 4
+
+
 def test_the_text_around_a_moved_drawing_is_told_its_own_rows():
     """Only what is in the drawing was moved; the row above it stands where the record has it."""
     page = Page()
