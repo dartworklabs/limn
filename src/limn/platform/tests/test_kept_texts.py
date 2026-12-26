@@ -117,3 +117,42 @@ def test_a_block_that_the_slide_says_too_is_a_bars_only_where_it_is_printed_twic
 def test_a_block_that_shares_a_few_words_with_the_title_is_no_bars():
     """At least half of its letters are the kept text's."""
     assert bar("heat loss is what every single measured building of our long study shows") == {}
+
+
+NAMED_ALIKE = [
+    "\\begin{document}",
+    "\\section{Outlook}",
+    "\\begin{frame}{Outlook}",
+    "More rooms are measured.",
+    "\\end{frame}",
+    "\\section{Loss files}",
+    "\\begin{frame}",
+    "\\frametitle{Loss files of houses}",
+    "More rooms are measured.",
+    "\\end{frame}",
+    "\\end{document}",
+]
+
+
+def titled(text: str, last: int) -> list[list[int]]:
+    """The lines told for each word of a slide's head, on a slide of NAMED_ALIKE that ended on the line last."""
+    return [[line for _, line in each.at] for each in lines_of_head(order_of(NAMED_ALIKE), words(text, last - 1))]
+
+
+def test_a_slides_title_is_not_the_section_named_alike():
+    """More of the title stands in the slide's own code than in the section's name; where the two are one word, the title
+    may be either's."""
+    assert titled("Loss files of houses", 10) == [[8]] * 4
+    assert titled("Outlook", 5) == [[2, 3]]
+    assert titled("Loss files", 5) == [[]] * 2  # read by then neither here nor as a heading
+    assert titled("Loss files", 10) == [[6, 8]] * 2
+
+
+def test_a_title_of_one_word_that_a_section_has_too_is_a_bars_only_where_it_is_printed_twice():
+    """One word is held by the slide when a line prints it alone: its title."""
+    window = Window(2, 4)
+    once = [words("Outlook", 5), words("More rooms are measured.", 5, 10)]
+    assert beside_slide(order_of(NAMED_ALIKE), once, window) == {}
+    twice = [*once, words("Outlook", 5, 20)]
+    told = beside_slide(order_of(NAMED_ALIKE), twice, window)
+    assert {index: [line for _, line in lines.at] for index, lines in told.items()} == {0: [2, 3], 20: [2, 3]}
