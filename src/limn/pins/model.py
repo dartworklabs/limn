@@ -57,7 +57,8 @@ def is_thread_ev(v: object) -> TypeGuard[ThreadEv]:
 
 def is_object(value: object) -> TypeGuard[Record]:
     """A JSON object of any fields - the stored form of an actor, an anchor, a changed range and a thread entry."""
-    return isinstance(value, Mapping)
+    # dict first: it is what JSON gives, and asking whether it is a Mapping costs several times as much.
+    return isinstance(value, (dict, Mapping))
 
 
 def is_list(value: object) -> TypeGuard[Sequence[object]]:
