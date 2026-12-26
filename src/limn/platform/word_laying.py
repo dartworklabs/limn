@@ -10,14 +10,14 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import chain, pairwise, zip_longest
+from itertools import chain, groupby, pairwise, zip_longest
 from typing import TypeAlias
 
 from limn.platform.page_nodes import WordLines
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
-from limn.platform.unspaced_words import cuts, is_unspaced, may_adjoin, pieces
+from limn.platform.unspaced_words import cuts, is_unspaced, may_adjoin, pieces, reworded
 from limn.platform.word_matches import (
     APART_WEIGHT_MIN,
     NEXT_BONUS,
@@ -25,6 +25,7 @@ from limn.platform.word_matches import (
     Match,
     Pair,
     runs_in,
+    weight_alone,
     weight_of,
     word_for_word,
 )
@@ -1009,6 +1010,7 @@ class Laying:
             for among in (self._read, range(len(self._order.atoms.texts))):
                 for first, last in loose:
                     self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
+                    self._lay_clauses(first, last, among, laid, apart)
         self._lengthen(laid, apart)
         self._weigh(laid)
         atoms = self._order.atoms
@@ -1176,6 +1178,41 @@ class Laying:
                     self._unsure.add(number)
             for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
                 laid[number][at] = sorted(set(chosen))
+
+    def _lay_clauses(self, first: int, last: int, among: range, laid: list[list[list[int]]], apart: list[int]) -> None:
+        """Lay those of the words first to last that are laid nowhere on the one text among atoms that holds their letters,
+        where it is of a script without spaces (reworded): what _lay_apart does for words that are the source's."""
+        atoms = self._order.atoms
+        for free, numbers in groupby(range(first, last), key=lambda number: not any(laid[number])):
+            runs = [(number, at, run) for number in numbers for at, run in enumerate(runs_in(self._words[number].text))]
+            text = "".join(run for _, _, run in runs)
+            if not free or not is_unspaced(text):
+                continue
+            wording = reworded([run for _, _, run in runs], atoms, among)
+            pairs = [
+                [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among]
+                for text, _ in wording
+            ]
+            for match in word_for_word(pairs, atoms):
+                texts = wording[match.start : match.start + match.size]
+                letters = sum(len(text) for text, _ in texts)
+                touched = {at for _, of in texts for at in of}
+                words = {runs[at][0] for at in touched}
+                whole = 2 * letters >= sum(len(runs[at][2]) for at in touched)  # and no short word within a long clause
+                if not whole or len(self._lines(match)) > 1 or not any(is_unspaced(text[1:]) for text, _ in texts):
+                    continue
+                short = 2 * letters < REFERRED_WEIGHT_MAX
+                if short and any(map(self._is_referred, words)):
+                    continue
+                name = max(apart) + 1
+                for number in words:
+                    laid[number] = laid[number] or [[] for _ in runs_in(self._words[number].text)]
+                for (_, of), chosen in zip(texts, zip(*match.places, strict=True), strict=True):
+                    for number, at, _ in (runs[each] for each in of):
+                        laid[number][at] = sorted({*laid[number][at], *chosen})
+                        apart[number] = name
+                        if short and (self._unwritten[number] or self._may_refer(number)):
+                            self._unsure.add(number)
 
     def _is_known(self, first: int, last: int, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
         """Whether the words first to last are explained as they are: some of them are laid where they were read, or on a

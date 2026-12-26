@@ -20,10 +20,11 @@ from limn.platform.word_laying import Laying, PlacedWord, claimed
 LETTERS = "熱流壁厚温度測定結果表面材料係数実験装置方法概要比較考察"  # each once
 
 
-def told(rows: list[str], *lines: str) -> list[str]:
-    """The lines that each word of a paragraph printed in these rows is told, all of them read at any of the lines."""
+def told(rows: list[str], *lines: str, read: range | None = None) -> list[str]:
+    """The lines that each word of a paragraph printed in these rows is told, all of them read at any of the lines, or at
+    those numbered `read` alone."""
     order = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get)
-    window = Window(0, len(lines) - 1)
+    window = Window(read.start - 1, read.stop - 2) if read else Window(0, len(lines) - 1)
     words = [
         PlacedWord(0, folded(text), 1, row, 12.0 * row, (row, float(at)), window, line=row)
         for row, texts in enumerate(rows, 1)
@@ -105,6 +106,30 @@ def test_a_piece_is_letters_that_both_hold(text, lines):
         part = text[piece.start : piece.stop]
         assert part and part in atoms.texts[piece.atom]
         assert piece.whole == (part == atoms.texts[piece.atom])
+
+
+KEPT = (
+    "\\begin{abstract}",
+    "冬の外壁の温度をLaTeXで記録し、",
+    "表面の熱流を比較した。",
+    "\\end{abstract}",
+    "\\maketitle",
+)
+
+
+@pytest.mark.parametrize(
+    ("rows", "said"),
+    [
+        (["冬の外壁の 温度を", "LaTeX で記録し、表面の 熱流を比", "較した。"], ["2", "2", "2", "2 3", "3", "3"]),
+        (["夏の屋根の 湿度を", "計算した。"], ["5"] * 3),
+        (["今日は表面の熱流を比較した方法を新しく考えてみることにした。"], ["5"]),
+    ],
+    ids=["the abstract", "a text of no line", "a longer clause"],
+)
+def test_a_text_that_a_command_prints_is_told_the_lines_that_hold_its_letters(rows, said):
+    """A class keeps the abstract and prints it at \\maketitle, in other pieces than the file has. A clause that only holds
+    some words of it is not of it."""
+    assert told(rows, *KEPT, read=range(5, 6)) == said
 
 
 @pytest.mark.parametrize(
