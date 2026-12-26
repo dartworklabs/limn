@@ -252,6 +252,7 @@ cmd_add() {
     done
     [[ "$state" == /* ]] || die "--state-dir must be an absolute path: $state"
 
+    [[ "$start" == 0 ]] || need_service_manager
     snapshot_serve # before the lock, which remove and the doc commands wait for
     with_lock
     snapshot_ledger
@@ -346,6 +347,7 @@ cmd_start() {
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
     load "$n" || die "no config found — limn add $n ..."
+    need_service_manager
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         refuse_taken_port "$n" "$TS_QUERY_S"
         die "local port $C_PORT is already in use — is an old unit still running? (ss -ltnp 'sport = :$C_PORT')"

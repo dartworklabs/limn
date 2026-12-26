@@ -233,6 +233,19 @@ sysu() {
     systemctl --user "$@"
 }
 
+# need_service_manager — stops where this account has no systemd user service manager, before a command writes or reserves
+# anything for an instance that could not run.
+need_service_manager() {
+    local said
+    if ! command -v systemctl > /dev/null 2>&1; then
+        said="systemctl is not installed"
+    else
+        said=$(sysu show-environment 2>&1 > /dev/null) && return 0
+        said=${said%%$'\n'*}
+    fi
+    die "an instance is a systemd user service, and there is none for this account (${said:-systemctl --user fails}) — run the server in a terminal instead: limn serve (limn doctor <folder> prints the whole command)"
+}
+
 # matches_ascii <text> <regex> — whether the text matches, with [a-z] meaning the 26 letters: in a locale such as en_US.UTF-8 it
 # takes é too, which neither systemd nor the server takes in a name.
 matches_ascii() (
