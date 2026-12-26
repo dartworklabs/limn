@@ -107,7 +107,8 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
         );
     let raw = '',
       parts: { i: number; from: number }[] = [],
-      pieceBox: (SearchPieceBox & { ok: boolean }) | null = null;
+      pieceBox: (SearchPieceBox & { ok: boolean }) | null = null,
+      unspaced = 0; // the size of the piece's Chinese or Japanese letters
     const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw);
@@ -120,13 +121,14 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
           margin,
           box:
             pieceBox && pieceBox.ok
-              ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: pieceBox.size, ang: pieceBox.ang }
+              ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: unspaced || pieceBox.size, ang: pieceBox.ang }
               : null,
         });
       }
       raw = '';
       parts = [];
       pieceBox = null;
+      unspaced = 0;
     };
     rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
@@ -145,6 +147,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
           end();
         if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
           raw += ' ';
+        if (SEARCH_UNSPACED.test(rowItem.it.str)) unspaced = Math.max(unspaced, rowItem.size);
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
