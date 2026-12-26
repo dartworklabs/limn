@@ -182,7 +182,9 @@ class BuildRequests:
         skip); for a document with an element map, its build command and then the import of what it left when the
         instance owner gave it one and no verified pair was handed in (figure.command_build; force: import even an
         unchanged pair), else the import of its map and PDF (figure.import_now, with ready when given); otherwise the
-        render of its view-only PDF."""
+        render of its view-only PDF. force also has every page drawn again."""
+        if force:
+            doc.drawn.forget()
         if doc.builds_from_source:
             return self.compile(doc, force)
         if doc.has_element_map:
@@ -326,6 +328,8 @@ class BuildRequests:
         redraw = (doc.builds_from_source or doc.watches_files) and page_validity.shows_whole_papers(doc, self.config())
         if redraw and not doc.has_element_map:
             page_validity.forget_drawing(doc)
+        if redraw:
+            doc.drawn.forget()
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:

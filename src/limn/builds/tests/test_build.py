@@ -86,7 +86,16 @@ from limn.builds.values import (
 from limn.documents import reads as limn_meta
 from limn.platform import files
 from limn.platform.process import run_logged
-from limn.runtime.documents import NO_APART, ApartPaths, Doc, FreshnessMemo, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import (
+    NO_APART,
+    ApartPaths,
+    Doc,
+    DrawnMemo,
+    FreshnessMemo,
+    InputSetCache,
+    MemoClock,
+    RunPaths,
+)
 from limn.web.errors import HTTPError
 
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req, set_config
@@ -186,6 +195,7 @@ class PlainDoc:
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
     freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
+    drawn: DrawnMemo = field(default_factory=DrawnMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property

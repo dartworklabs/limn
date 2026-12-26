@@ -40,7 +40,7 @@ from limn.builds import (
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.values import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.documents.outline import toc_labels
-from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
+from limn.runtime.documents import NO_APART, ApartPaths, DrawnMemo, FreshnessMemo, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
 from helpers_cpu import cpu_budget
@@ -79,6 +79,7 @@ class WarmDoc:
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
     freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
+    drawn: DrawnMemo = field(default_factory=DrawnMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property

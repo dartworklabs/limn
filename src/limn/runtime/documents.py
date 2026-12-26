@@ -322,6 +322,29 @@ class FreshnessMemo:
             self._given = None
 
 
+@dataclass(frozen=True)
+class DrawnPages:
+    """The page images of one build: the name of the page folder that holds them, what drew them (compared, never read),
+    and what each page shows (limn.builds.pdf_page_parse.page_digests)."""
+
+    folder: str
+    drawn_by: object
+    shows: tuple[bytes | None, ...]
+
+
+class DrawnMemo:
+    """One document's memory of the pages its last render drew, so that the next draws only what looks otherwise. Only
+    this process's own: after a restart every page is drawn once. Used under the document's build lock."""
+
+    def __init__(self) -> None:
+        """Nothing was drawn yet."""
+        self.last: DrawnPages | None = None
+
+    def forget(self) -> None:
+        """Have the next render draw every page."""
+        self.last = None
+
+
 def _parts_below(root: Path, path: Path) -> tuple[str, ...] | None:
     """The parts of `path` below `root`, both with symlinks resolved, when it lies strictly inside; None when it is
     root itself, lies elsewhere or a path cannot be resolved."""
@@ -491,6 +514,7 @@ class Doc:
         self.mcache_measuring: threading.Lock = threading.Lock()
         self.input_sets = InputSetCache()
         self.freshness: FreshnessMemo = FreshnessMemo()
+        self.drawn: DrawnMemo = DrawnMemo()
         # Set only at startup if this key's last publication belongs to another registration.
         # Keep the old folder for history, but show an empty one until pages.cur advances.
         self.withheld_pages: tuple[str, Path] | None = None

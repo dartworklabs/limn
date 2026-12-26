@@ -19,7 +19,7 @@ from limn.builds import build_history_store, document_store, hold_store, page_fo
 from limn.builds.build_history_parse import PAGES_DIR_RE
 from limn.builds.document_store import BuildDoc
 from limn.builds.file_identity_queries import stat_signature
-from limn.builds.page_drawing_service import PART_DIR_RE, draw_pages, render_workers
+from limn.builds.page_drawing_service import PART_DIR_RE, draw_pages, drawn_now, render_workers, same_pages
 from limn.builds.values import Json, PagesNotRendered
 from limn.platform.files import atomic_write, opened_below, settle_tree
 from limn.platform.git import run_git
@@ -118,7 +118,8 @@ def render_pages(
     on a thread of its own while the pages are drawn, and what it raises is raised here. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
     D's build state turns to phase render with no count, then holds the count of pages drawn (draw_pages) under
     "drawn"; state_snapshot answers it as `progress` while the build runs (document_store.render_progress).
-    Pages are drawn in parallel (draw_pages, at most `workers` at once, render_workers() by default) into a hidden
+    A page that shows what a page of the last render showed keeps that image (D.drawn, page_drawing_service.same_pages).
+    The others are drawn in parallel (draw_pages, at most `workers` at once, render_workers() by default) into a hidden
     folder (.<name>.part) that no client can name; only when every page and companion is in place does it get its
     pages-<build> name, in one rename. The screen keeps showing the old directory until commit_pages. Returns the new
     directory, or why there is none: render (a page could not be drawn; detail names it) or pdf_copy (the PDF or a
@@ -141,6 +142,10 @@ def render_pages(
         if on_snapshot is not None:
             on_snapshot(snapshot)
         reports: list[bytes] = []
+        try:
+            now = drawn_now(staged_pdf, name, dpi)
+        except OSError as e:
+            return PagesNotRendered("pdf_copy", str(e))
         with ThreadPoolExecutor(max_workers=1) as aside:
             written = None if beside is None else aside.submit(beside, part)
             why = draw_pages(
@@ -150,6 +155,7 @@ def render_pages(
                 render_workers() if workers is None else workers,
                 lambda c: document_store.state_update(D, drawn=c),
                 reports.append if remember_geometry is not None else None,
+                same_pages(now, D.drawn.last, D.dir),
             )
         if written is not None:
             written.result()
@@ -168,6 +174,7 @@ def render_pages(
             os.rename(part, newdir)
         except OSError as e:
             return PagesNotRendered("render", "page folder not published: %s" % e)
+        D.drawn.last = now
         if reports and remember_geometry is not None:
             remember_geometry(newdir / D.pdf_name, reports[0])
         return newdir
