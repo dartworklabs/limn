@@ -33,6 +33,8 @@ _SYNCTEX_PAGE_LINE = re.compile(
     rb"|(?P<end>[\])]))$",
     re.MULTILINE,
 )
+# The input and the line that a record of any kind names: a box, a glue, a kern, a rule or a formula's edge.
+_SYNCTEX_AT = re.compile(rb"^[\[(a-z$](\d+,\d+)", re.MULTILINE)
 # What stands in a box, one record to a line: a glue, a kern, a rule, a formula's edge or another box, with its place from
 # the left; or the end of a box.
 _SYNCTEX_INSIDE = re.compile(
@@ -102,13 +104,16 @@ class PagesRecord:
     by page number the blank between its printed lines in PDF points, the middle one of the page (`line_gaps`; 0 where
     the lines overlap, and no entry for a page without two lines one under the other), and the horizontal boxes that are
     recorded at their right edge, each as (its lower edge, its right edge, its width) in PDF points from the page's top
-    left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so."""
+    left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so.
+    `lines` are, by the name of an input, those of its lines that any record names, in order: `synctex view` answers for
+    any other with what the nearest of these prints."""
 
     shipped: tuple[PageShipped, ...] = ()
     line_gaps: Mapping[int, float] = field(default_factory=dict[int, float])
     from_right: Mapping[int, tuple[tuple[float, float, float], ...]] = field(
         default_factory=dict[int, tuple[tuple[float, float, float], ...]]
     )
+    lines: Mapping[SyncTeXInputName, tuple[int, ...]] = field(default_factory=dict[SyncTeXInputName, tuple[int, ...]])
 
 
 @dataclass(slots=True)
@@ -236,9 +241,9 @@ def _middle_gap(gaps: Sequence[int], unit: int, magnification: int) -> float:
 
 def read_pages(path: Path) -> PagesRecord:
     """What the SyncTeX file at path (gzip) records of the pages: for each, the line TeX was reading as the page left it,
-    the blank between its lines, and the boxes laid from the right (PagesRecord). The page's outermost box carries that
-    line, and so does everything the output routine makes or completes then: the head, the foot, the struts of a table on
-    the page, in LuaTeX the kerns inside its lines.
+    the blank between its lines and the boxes laid from the right; and the lines that any record names (PagesRecord). The
+    page's outermost box carries the line it left at, and so does everything the output routine makes or completes then:
+    the head, the foot, the struts of a table on the page, in LuaTeX the kerns inside its lines.
 
     A page's line is left out when it has no box or no end, or when the input's name stands for more than one input of the
     file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
@@ -249,6 +254,7 @@ def read_pages(path: Path) -> PagesRecord:
     gaps: list[int] = []
     left: list[tuple[int, bytes, int, bool]] = []
     rights: dict[int, list[tuple[int, int, int]]] = {}
+    named: set[bytes] = set()
     cut: list[tuple[int, _BoxSide]] = []  # boxes whose side the block before did not tell
     page = 0
     stamp = b""
@@ -256,6 +262,7 @@ def read_pages(path: Path) -> PagesRecord:
     open_boxes: list[_SheetBox] = []
     try:
         for block in whole_lines(path):
+            named.update(_SYNCTEX_AT.findall(block))
             sides = [(number, side, 0) for number, side in cut]
             cut = []
             for found in _SYNCTEX_PAGE_LINE.finditer(block):
@@ -316,4 +323,8 @@ def read_pages(path: Path) -> PagesRecord:
         number: tuple((low * to_points, at * to_points, wide * to_points) for low, at, wide in places)
         for number, places in rights.items()
     }
-    return PagesRecord(tuple(pages), blanks, from_right)
+    lines: dict[SyncTeXInputName, set[int]] = {}
+    for tag, _, line in (at.partition(b",") for at in named):
+        if (name := names.get(tag)) is not None:
+            lines.setdefault(SyncTeXInputName(os.fsdecode(name)), set()).add(int(line))
+    return PagesRecord(tuple(pages), blanks, from_right, {name: tuple(sorted(held)) for name, held in lines.items()})

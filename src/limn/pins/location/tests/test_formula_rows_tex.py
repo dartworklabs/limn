@@ -1,16 +1,21 @@
 """A drag on one row of a display that TeX reads whole before it sets any of it, on a real build.
 
 amsmath reads an align to its last line and only then sets its rows, so SyncTeX names that line, the \\end{align}, for
-each of them. A drag on a row has to be answered with a range that holds the row, and never with the \\end alone.
+each of them. A drag on a row has to be answered with a range that holds the row, and never with the \\end alone; and the
+mark of a row is no box of another text.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_formula_rows_tex.py
 """
 
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
 from typing import Any
 
 from limn.builds import document_store
 from limn.builds.values import BuildOk
-from limn.pins.location import source
+from limn.pins.location import mark_boxes, source
 
 from helpers import Base, needs_tex, pick, ps
 
@@ -72,3 +77,39 @@ class RowsOfADisplay(Base):
         for line, answer in self.answers("\n".join([*head, *body]), (-32.0, 0.0, -14.0, 9.0)):
             with self.subTest(line=line):
                 self.assertEqual((answer["raw_lo"], answer["raw_hi"], answer["warn"]), (line, line, ""))
+
+
+class MarksOfRows(unittest.TestCase):
+    """Where the marks of the lines of a display are drawn."""
+
+    @needs_tex("pdflatex", "synctex")
+    def test_a_row_is_not_marked_on_the_paragraph_above_the_display(self):
+        """`synctex view` answers a line that no record names with what the nearest line that has one prints, for the first
+        rows of an align the paragraph above it. The align is marked where it stands, one of its rows nowhere, and the one
+        line of an equation where the equation stands."""
+        rows = ["x_{%d} &= \\alpha + %d \\\\" % (k, k) for k in range(1, 7)] + ["x_7 &= \\beta"]
+        head = ["\\documentclass{article}", "\\usepackage{amsmath}", "\\begin{document}", "The walls keep their heat."]
+        lines = [*head, "\\begin{align}", *rows, "\\end{align}", "It holds.", "", "The other wall."]
+        lines += ["\\begin{equation}", "y = \\gamma + 1", "\\end{equation}", "\\end{document}"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tex = Path(tmp) / "d.tex"
+            tex.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            command = ["pdflatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", tex.name]
+            subprocess.run(command, cwd=tmp, check=True, capture_output=True, timeout=300)
+
+            def mark(lo: int, hi: int) -> list[tuple[float, float]]:
+                """The top and the bottom of each piece of the mark of lines lo..hi, in fractions of the page."""
+                limit, sizes = mark_boxes.BOX_LIMIT, [(612.0, 792.0)]
+                pieces = source.boxes_for_range(tex.with_suffix(".pdf"), str(tex), lines, lines, lo, hi, sizes, limit)
+                return [(top, top + high) for _, (_, top, _, high) in pieces]
+
+            first, last = lines.index("\\begin{align}") + 1, lines.index("\\end{align}") + 1
+            ((_, above),), ((below, _),) = mark(first - 1, first - 1), mark(last + 1, last + 1)
+            for row in range(first + 1, last):
+                with self.subTest(row=row):
+                    self.assertEqual(mark(row, row), [])
+            ((top, bottom),) = mark(first, last)
+            self.assertTrue(above <= top + 1e-9 and bottom <= below + 1e-9, (above, top, bottom, below))
+            one = lines.index("y = \\gamma + 1") + 1
+            self.assertEqual(mark(one, one), mark(one - 1, one + 1))
+            self.assertEqual(len(mark(one, one)), 1)

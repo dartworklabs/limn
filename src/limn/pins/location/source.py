@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -16,6 +17,7 @@ from math import isfinite
 from pathlib import Path
 from typing import TypeAlias, TypeVar
 
+from limn.pins.location.box_lines_rules import sets_nothing as sets_nothing_between
 from limn.pins.location.mark_boxes import (
     ENV_BOX_LIMIT,
     FORWARD_LINES_MAX,
@@ -483,6 +485,42 @@ def _pages_left(record: PagesRecord, spelled: Iterable[str]) -> dict[int, PageSh
     return {left.page: left for left in record.shipped if os.path.normpath(left.name) in own}
 
 
+def _recorded_lines(record: PagesRecord, spelled: Iterable[str]) -> Sequence[int]:
+    """The lines of the file its build knows by the names `spelled` that a record names, in order; none where the record
+    holds nothing of it."""
+    own = {os.path.normpath(name) for name in spelled}
+    return sorted({line for name, lines in record.lines.items() if os.path.normpath(name) in own for line in lines})
+
+
+def _lines_that_print(asked: Sequence[int], lines: Sequence[str], recorded: Sequence[int], last: int) -> list[int]:
+    """The lines to ask for where the lines `asked` of `lines` print: each of the lines `recorded` itself, and for any
+    other the next of these. TeX reads the rows of an align, and all that a macro is given, to the end before it prints
+    them, and records that line; `synctex view` answers such a line with what is nearest, often the paragraph above. A line
+    whose text stands past `last`, the end of the range, is left out where a line that was not asked prints there too:
+    that box holds more than the range."""
+
+    def prints(line: int) -> bool:
+        """Whether a line may put ink on the page: it holds more than an end of an environment and a declaration."""
+        return not sets_nothing_between(lines, line, line) and not sets_no_ink(strip_comment(lines[line - 1]))
+
+    own = set(asked)
+    out: set[int] = set()
+    for line in asked:
+        at = bisect_left(recorded, line)
+        if at == len(recorded) or recorded[at] in out:
+            continue
+        stands, above = recorded[at], recorded[at - 1] if at else 0
+        if stands == line or (
+            prints(line)
+            and (
+                stands <= last
+                or not any(n not in own and prints(n) for n in range(above + 1, min(stands, len(lines)) + 1))
+            )
+        ):
+            out.add(stands)
+    return sorted(out)
+
+
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
     """The (width, height) in points of page `page` (1-based) of a build, or None when the page list has no usable
     size for it: a page number beyond the pages that build left (a .synctex.gz older than the page images), or one the
@@ -636,6 +674,9 @@ def boxes_for_range(
     that page. Without a SyncTeX file beside the PDF every answer is kept. A box of a line that is recorded at its right
     edge is cut there (without_mirror).
 
+    A line that no record names is not asked itself (_lines_that_print): what a row of an align or a table inside another command
+    prints is recorded at the line that ends it. A range without that line has no mark of its own.
+
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
     answered 17 boxes which were the printed lines of the paragraph *before* it (another answered 44, the page and
@@ -660,13 +701,17 @@ def boxes_for_range(
     asked = [i + shift for i in range(lo, hi + 1) if i not in own and strip_comment(now[i - 1]).strip()]
     if not asked or len(asked) > FORWARD_LINES_MAX:
         return ()
+    record = _pages_record(pdf)
+    if recorded := _recorded_lines(record, (tex, *names)):
+        asked = _lines_that_print(asked, now if built is None else built, recorded, hi + shift)
+        if not asked:
+            return ()
     above = text_above_item(now if built is None else built, asked[0])
     line_count = len(asked) + int(above is not None)
     aliases = tuple(dict.fromkeys(name for name in names if name != tex))
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
-    record = _pages_record(pdf)
     left = _pages_left(record, (tex, *names))
 
     def gone(page: int, line: int) -> bool:
