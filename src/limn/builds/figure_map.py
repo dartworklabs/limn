@@ -38,7 +38,7 @@ MAP_MAX_LINE = 1_000_000  # the highest lo or hi of src and impl: a pin stores i
 MAP_MAX_DEPTH = 64  # ids from a page's root down to an element, both counted: a pin stores them as its path
 Frac: TypeAlias = tuple[float, float, float, float]  # x, y, w, h; top-left origin; page fractions
 
-FRAC_EPS = 1e-6  # how far past the page edge a producer's float rounding may put x + w or y + h
+FRAC_EPS = 1e-6  # how far past a page edge a producer's float rounding may put x, y, x + w or y + h
 FULL_PAGE: Frac = (0.0, 0.0, 1.0, 1.0)  # the root element's box: the whole page
 DETAIL_TEXT_MAX = 80  # how much of the map's own text a rejection's detail quotes
 _HEX = frozenset("0123456789abcdef")
@@ -306,7 +306,7 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     for j, e in enumerate(raw_elements):
         el = _element(e, "%s.elements[%d]" % (where, j), ids)
         if isinstance(el, MapRejected):
-            return el
+            return _naming(el, e)
         elements.append(el)
     ordered = _rooted(elements, figure, where)
     if isinstance(ordered, MapRejected):
@@ -315,6 +315,15 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     if broken is not None:
         return broken
     return MapPage(number, figure, title, ordered, v.get("verdict") is not False)
+
+
+def _naming(rejected: MapRejected, element: object) -> MapRejected:
+    """rejected with the id of the element that broke the rule after its detail, when that element has a usable one: a
+    map is generated, so its author knows the id and not the index."""
+    el_id = _name(element.get("id")) if isinstance(element, dict) else None
+    if el_id is None:
+        return rejected
+    return MapRejected(rejected.reason, "%s (element %r)" % (rejected.detail, el_id[:DETAIL_TEXT_MAX]))
 
 
 def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
@@ -331,7 +340,7 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
             "bad_shape", "%s.id must be a non-empty string of at most %d characters" % (where, MAP_MAX_TEXT)
         )
     if el_id in ids:
-        return MapRejected("duplicate_id", "%s.id %r is used earlier in the map" % (where, el_id[:DETAIL_TEXT_MAX]))
+        return MapRejected("duplicate_id", "%s.id is used earlier in the map" % where)
     ids.add(el_id)
     parent: str | None = None
     if v.get("parent") is not None:
@@ -358,14 +367,17 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
 
 def _frac(v: object, where: str) -> Frac | MapRejected:
     """[x, y, w, h] as page fractions with the origin at the top left, or bad_frac: four finite JSON numbers
-    (limn.platform.values.is_finite_num) with 0 <= x, 0 <= y, w > 0, h > 0, x + w <= 1 + FRAC_EPS and
-    y + h <= 1 + FRAC_EPS."""
+    (limn.platform.values.is_finite_num) of a box with an area whose four edges lie on the page, each at most FRAC_EPS
+    past it. A left or top edge past it is put on it, the opposite edge staying where it is: what a pin stores starts
+    at 0 (limn.pins.editing.location.parse_frac)."""
     if not (isinstance(v, list) and len(v) == 4 and all(is_finite_num(n) for n in v)):
         return MapRejected("bad_frac", "%s must be four finite numbers" % where)
     x, y, w, h = float(v[0]), float(v[1]), float(v[2]), float(v[3])
-    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 1 + FRAC_EPS or y + h > 1 + FRAC_EPS:
+    left, top = max(0.0, x), max(0.0, y)
+    on_page = x >= -FRAC_EPS and y >= -FRAC_EPS and x + w <= 1 + FRAC_EPS and y + h <= 1 + FRAC_EPS
+    if not on_page or w <= 0 or h <= 0 or x + w <= 0 or y + h <= 0:
         return MapRejected("bad_frac", "%s = [%g, %g, %g, %g] is not a box on the page" % (where, x, y, w, h))
-    return x, y, w, h
+    return left, top, w if left == x else x + w - left, h if top == y else y + h - top
 
 
 def _source(v: object, where: str) -> SourceRef | None | MapRejected:

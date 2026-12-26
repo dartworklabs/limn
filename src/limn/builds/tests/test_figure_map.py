@@ -38,6 +38,8 @@ from limn.builds.figure_map import (
     parse_map,
 )
 
+from limn.pins.editing.location import parse_frac
+
 from helpers import MINI_PDF, figure_map, map_bytes
 
 FIGMAP_PY = Path(figmap.__file__)
@@ -313,6 +315,26 @@ class Accepted(unittest.TestCase):
         over = parse(changed(lambda m: elements0(m)[1].update(frac=[0.5, 0.5, 0.500002, 0.5])))
         self.assertEqual(over.reason, "bad_frac")
 
+    def test_a_box_at_the_left_or_top_edge_may_be_off_by_rounding_too(self):
+        """1 - y1 / H of a box that touches the top edge is -2.2e-16 as often as 0. Such a box starts at the edge, with
+        its far side where the producer put it, and a pin can store it; one further out is refused."""
+        for given, kept in (
+            ([-2.220446049250313e-16, 0.5, 0.25, 0.25], (0.0, 0.5, 0.25, 0.25)),
+            ([0.5, -5e-7, 0.25, 0.25], (0.5, 0.0, 0.25, 0.25 - 5e-7)),
+            ([-5e-7, 0, 1.0000015, 1], (0.0, 0.0, 1.000001, 1.0)),
+        ):
+            with self.subTest(given=given):
+                got = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+                self.assertIsInstance(got, FigureMap, got)
+                box = got.page(1).elements[1].frac
+                for value, want in zip(box, kept, strict=True):
+                    self.assertAlmostEqual(value, want, places=12)
+                self.assertEqual(parse_frac(list(box)), box)
+        for given in ([-2e-6, 0.5, 0.25, 0.25], [0.5, -2e-6, 0.25, 0.25], [-5e-7, 0.5, 4e-7, 0.25]):
+            with self.subTest(given=given):
+                refused = parse(changed(lambda m, given=given: elements0(m)[1].update(frac=given)))
+                self.assertEqual(refused.reason, "bad_frac")
+
     def test_a_map_without_pages_is_a_map(self):
         """An empty page list is accepted; every lookup answers None."""
         got = parse(changed(lambda m: m.update(pages=[])))
@@ -425,6 +447,17 @@ class Rejected(unittest.TestCase):
         """The detail starts with the path into the map, so a producer can find the element."""
         got = parse(changed(lambda m: elements0(m)[1].update(frac=[0.1, 0.1, 0, 0.5])))
         self.assertTrue(got.detail.startswith("pages[0].elements[1].frac"), got.detail)
+
+    def test_the_detail_names_the_element_whose_rule_broke(self):
+        """An index into a generated map tells its author little: the id says which element to look at."""
+        for change in ({"frac": [0.1, 0.1, 0, 0.5]}, {"src": {"file": "/etc/x", "lo": 1, "hi": 1}}, {"label": 7}):
+            with self.subTest(change=change):
+                got = parse(changed(lambda m, change=change: elements0(m)[2].update(change)))
+                self.assertTrue(got.detail.endswith("(element 'B2/calendar/m07')"), got.detail)
+        got = parse(changed(lambda m: elements0(m)[2].update(id=7)))
+        self.assertNotIn("(element", got.detail)
+        got = parse(changed(lambda m: elements0(m)[2].update(id="x" * 200, frac=[])))
+        self.assertLess(len(got.detail), 200)
 
     def test_a_file_over_the_size_cap_is_refused_before_it_is_decoded(self):
         """MAP_MAX_BYTES + 1 bytes are too_large even though they are not JSON: the size is checked first."""
