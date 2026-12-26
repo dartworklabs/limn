@@ -266,6 +266,8 @@ STRETCHES_CELLS = 5_000_000
 # What reading a line as words costs, and each of its characters.
 LINE_COST = 100
 CHARACTER_COST = 2
+# The most new lines between a range and a line of its own that are read before the range takes that line in (_with_own).
+OWN_REACH = 100
 # The most lines, old and new, of a replaced stretch whose new lines are read for the range's text (_text_kept).
 GROWN_LINES = 1000
 # How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
@@ -596,10 +598,18 @@ def follow_by_diff(
     diff of whole lines answers for (_by_lines); where it cannot vouch for an answer, the words that are sure to have been
     kept do (_by_words, ADR-0110). An answer that the names speak against is none (_says_otherwise).
 
+    A range of several lines is widened to those of its lines that the answer leaves out (_with_own).
+
     diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
+    place = _followed(prev, now, lo, hi, diff)
+    return place if lo == hi else _with_own(diff, lo - 1, hi - 1, place)
+
+
+def _followed(prev: Sequence[str], now: Sequence[str], lo: int, hi: int, diff: LineDiff) -> tuple[int, int] | None:
+    """The answer of follow_by_diff by names, the diff of lines or words, before the range's own lines are counted."""
     named = _by_names(diff, lo - 1, hi - 1)
     if named is not None and not _is_beside_new(diff, named):
         return named
@@ -748,6 +758,64 @@ def _by_names(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
         if any(rewordings.came_from_another(j) for j in brought):
             return None
     return top + 1, bottom + 1
+
+
+def _with_own(diff: LineDiff, first: int, last: int, place: tuple[int, int] | None) -> tuple[int, int] | None:
+    """The 1-based range place, where the previous lines first..last (0-based) were followed to, widened to the lines
+    beside it that are the range's own: their text stood nowhere else before and stands no more often now. Rows that
+    change places, and a row or a copy put in among them, pair one end of a table with a line inside it. A line is
+    taken in only when nothing stands between it and the range but lines of the range and new ones.
+
+    A lost range (place None) is where its lines are when all of them stand, in whatever order, with nothing of another
+    between them."""
+    own: list[int] = []
+    whole = True
+    rewordings = _Rewordings(diff, (first, last))
+    for i in range(first, last + 1):
+        text, pair = diff.before.lines[i], diff.pairs[i]
+        if not text or (place is not None and pair is not None and place[0] - 1 <= pair < place[1]):
+            continue
+        there, before = diff.after.spots.get(text, ()), diff.before.spots[text]
+        only = len(there) <= len(before) and first <= before[0] and before[-1] <= last
+        whole = whole and only and len(there) == len(before)
+        own.extend(there if only else ())
+    if place is None:
+        if not whole or not own:
+            return None
+        top, bottom = min(own), max(own)
+        return (top + 1, bottom + 1) if _is_free(diff, rewordings, range(top, bottom + 1)) else None
+    top, bottom = place[0] - 1, place[1] - 1
+    for j in sorted((j for j in own if j < top), reverse=True):
+        if not _is_free(diff, rewordings, range(j, top)):
+            break
+        top = j
+    for j in sorted(j for j in own if j > bottom):
+        if not _is_free(diff, rewordings, range(bottom + 1, j + 1)):
+            break
+        bottom = j
+    return top + 1, bottom + 1
+
+
+def _is_free(diff: LineDiff, rewordings: "_Rewordings", places: range) -> bool:
+    """Whether none of these lines of now (0-based) was a line outside the range of rewordings: paired, named, of a text
+    that stood outside only, or reworded. False as well for more than OWN_REACH lines that nothing tells the origin of:
+    the search runs under the pin lock."""
+    first, last = rewordings.own
+    new = 0
+    for j in places:
+        was = diff.origin.get(j, diff.named_from.get(j))
+        text = diff.after.lines[j]
+        if was is not None or not text:
+            if not first <= (first if was is None else was) <= last:
+                return False
+        elif text in diff.before.spots:
+            if not any(first <= i <= last for i in diff.before.spots[text]):
+                return False
+        else:
+            new += 1
+            if new > OWN_REACH or rewordings.came_from_another(j):
+                return False
+    return True
 
 
 def _is_beside_new(diff: LineDiff, place: tuple[int, int]) -> bool:

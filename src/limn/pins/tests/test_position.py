@@ -1329,6 +1329,35 @@ class DiffFollow(unittest.TestCase):
         ]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 6), (2, 4))
 
+    def test_a_range_holds_all_of_its_lines_after_an_edit_inside_it(self):
+        """A pinned table of a Word document, a line for each cell: two rows change places, a row is put in that repeats
+        a cell, a copy of a paragraph is put behind it. No line of the range leaves it, so none is left outside."""
+        head, rows = ["Before the table.", ""], ["Name", "Amount", "Pump oil", "12 l", "Filter", "3 pcs"]
+        tail = ["", "After the table."]
+        for name, now in (
+            ("swapped", [*rows[2:4], *rows[:2], *rows[4:]]),
+            ("last swapped with first", [*rows[4:], *rows[2:4], *rows[:2]]),
+            ("row above", [*rows[:4], "Gasket", "12 l", *rows[4:]]),
+            ("row above the last cells", [*rows[:4], "Filter", "4 pcs", *rows[4:]]),
+            ("copy", [*rows[:5], rows[4], *rows[5:]]),
+        ):
+            with self.subTest(name=name):
+                place = position.follow_by_diff([*head, *rows, *tail], [*head, *now, *tail], 3, 8)
+                self.assertEqual(place, (3, 2 + len(now)))
+
+    def test_a_range_takes_in_no_line_of_another_to_hold_its_own(self):
+        """A line of the range that another paragraph stands before now is left where it is, a lost range of which that
+        is true stays lost, and a copy of the whole range behind it stays outside."""
+        rows, end = ["Pump oil", "12 l", "Filter", "3 pcs"], ["After the table.", "The end."]
+        prev = ["Before the table.", *rows, *end]
+        for now, place in (
+            (["Before the table.", rows[1], end[0], rows[0], *rows[2:], end[1]], (4, 6)),
+            (["Before the table.", rows[3], end[0], *rows[:3], end[1]], None),
+            (["Before the table.", *rows, *rows, *end], (2, 5)),
+        ):
+            with self.subTest(now=now):
+                self.assertEqual(position.follow_by_diff(prev, now, 2, 5), place)
+
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
         is the range's would compare every shift with every line, so past a bound the pin is lost, quickly."""
