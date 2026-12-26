@@ -72,7 +72,7 @@ from limn.platform.files import (
 )
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, paper_areas, special_pages
-from limn.platform.process import run_logged
+from limn.platform.process import ends_with_limn, run_logged
 from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
@@ -191,7 +191,27 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
 
 
 COPY_ATTEMPTS = 3
+COPY_TIMEOUT_S = 300  # seconds one pass of rsync may take
 RSYNC_VANISHED = 24  # rsync's exit status when all that went wrong is that files it had listed were gone
+
+
+def _run_rsync(command: list[str]) -> tuple[int, str]:
+    """Run rsync for at most COPY_TIMEOUT_S: its exit status and what it wrote on standard error. It ends with the server
+    (ends_with_limn): one that a stopped server left behind would go on writing an older manuscript into the folder the
+    next server compiles. Raises subprocess.TimeoutExpired, and OSError when it cannot be started."""
+    with ends_with_limn(
+        lambda: subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+    ) as process:
+        _, said = process.communicate(timeout=COPY_TIMEOUT_S)
+    return process.returncode, said
 
 
 def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
@@ -201,28 +221,20 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
     held = state_in_source(src, state)
     try:
         if rs:
-            excl = []
+            excl: list[str] = []
             for d in BUILD_EXCLUDE_DIRS:
                 excl += ["--exclude", d + "/"]
             for parts in held:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in parts) + "/"]
             for rel in keep:  # anchored too: an excluded file is neither sent nor deleted
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in rel.split("/"))]
-            r = subprocess.run(
-                [rs, "-a", "--checksum", "--delete"]
-                + excl
-                + ["--exclude", "*.synctex.gz", str(src) + "/", str(dest) + "/"],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=300,
-                check=False,
-            )
-            if r.returncode == RSYNC_VANISHED:
-                return _vanished(r.stderr, src)
-            if r.returncode != 0:
-                last = (r.stderr.strip().splitlines() or ["(no message)"])[-1]
-                raise ManuscriptCopyError("rsync exit %d: %s" % (r.returncode, last))
+            command = [rs, "-a", "--checksum", "--delete", *excl, "--exclude", "*.synctex.gz"]
+            code, said = _run_rsync([*command, str(src) + "/", str(dest) + "/"])
+            if code == RSYNC_VANISHED:
+                return _vanished(said, src)
+            if code != 0:
+                last = (said.strip().splitlines() or ["(no message)"])[-1]
+                raise ManuscriptCopyError("rsync exit %d: %s" % (code, last))
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
