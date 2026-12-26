@@ -904,7 +904,8 @@ class Warm(unittest.TestCase):
         for name, broken in (("no PDF", {"LIMN_TEST_LATEXMK": "nopdf"}), ("errors", {"LIMN_TEST_LATEXMK": "errors"})):
             with self.subTest(name):
                 self.tracked(force=True)
-                aux.write_text("of the good build\n", encoding="utf-8")
+                for kept in (aux, document_store.cur_pages(self.D) / aux.name):  # as one that wrote it leaves both
+                    kept.write_text("of the good build\n", encoding="utf-8")
                 self.edit("A", "BROKEN")
                 self.assertIsInstance(self.tracked(**broken), BuildFailed | BuildOkWithErrors)
                 self.assertFalse(aux.exists())
@@ -981,6 +982,27 @@ class Warm(unittest.TestCase):
         self.edit("B", "C")
         self.assertIsInstance(self.tracked(**broken), BuildOk)
         self.assertEqual(self.latexmk_runs(), ["cold", "warm", "warm", "cold"])
+
+    def test_what_a_killed_server_left_of_a_build_is_not_started_from(self):
+        """A server that is killed with its LaTeX leaves a .aux cut short: BibTeX, which runs first, finds no bibliography
+        in it, or TeX stops at its last line. That .aux is not the one published with the pages on screen, so the next
+        build starts cold; the one after it is warm again."""
+        self.tracked()
+        aux = self.D.out / "main.aux"
+        aux.write_bytes(aux.read_bytes()[:-1])
+        self.edit("A", "B")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.edit("B", "C")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertEqual(self.latexmk_runs(), ["cold", "cold", "warm"])
+
+    def test_pages_published_without_an_aux_do_not_start_the_next_build_cold(self):
+        """A build on screen that kept no .aux says nothing of the one in the copy, which is used as before."""
+        first = self.tracked()
+        (self.D.dir / first.build / "main.aux").unlink()
+        self.edit("A", "B")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertEqual(self.latexmk_runs(), ["cold", "warm"])
 
     def test_too_many_byproducts_and_those_behind_a_link_are_not_held(self):
         """The build after the failed one is cold then, and reads nothing from outside the copy."""

@@ -263,6 +263,21 @@ def _chapter_aux(D: BuildDoc) -> tuple[str, ...]:
     )
 
 
+def _left_unfinished(D: BuildDoc, on_screen: Path) -> bool:
+    """Whether the main file's .aux in the copy is not the one published with the build on screen: a build that ended well
+    leaves both alike and any other one is cleared up after, so a build that never ended left it - the server was killed
+    with its LaTeX. TeX writes the file from its first page to its last, and one cut short fails a right manuscript with
+    a reason of its own ("I found no \\bibdata command"). False when that build published none."""
+    published = read_below(on_screen, D.main.stem + ".aux", MAIN_AUX_MAX)
+    if published is None:
+        return False
+    try:
+        copied = (D.out.relative_to(D.build) / (D.main.stem + ".aux")).as_posix()
+    except ValueError:
+        return False
+    return read_below(D.build, copied, MAIN_AUX_MAX) != published
+
+
 def _contents(D: BuildDoc, main_aux: Path) -> str:
     """The lines of the table of contents of a book whose main file's .aux (as taken from the copy) names chapters, read
     from the chapters' .aux in the copy, following no link below it (warm.contents); "" for a manuscript that is not
@@ -474,6 +489,8 @@ def _compile(
     good, given_back = D.good.take(), False
     if not force and keep:
         if warm.goes_cold(stored, cold_now) or prints_its_own_name(D, stored_reads):
+            clear_byproducts(D)
+        elif good is None and _left_unfinished(D, cur):
             clear_byproducts(D)
         elif good is None:
             hold(D, keep, stored, taken)
