@@ -34,7 +34,6 @@ from limn.builds.values import (
     BuildBusy,
     BuildSkipped,
     BuildStarted,
-    Describe,
     FailedBuild,
     FinishedBuild,
     ViewOnlyNoRebuild,
@@ -157,9 +156,6 @@ def assemble_builds(
     pull: Checkout,
     docs: Callable[[], Sequence[Doc]],
     now: Callable[[], str],
-    describe: Describe = build_failure_log,
-    header_text: Callable[[object], str] = str,
-    requests: BuildRequests | None = None,
     *,
     maps: BuildMapCache | Callable[[], BuildMapCache] | None = None,
     pages: PageFolderCache | Callable[[], PageFolderCache] | None = None,
@@ -179,25 +175,24 @@ def assemble_builds(
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
     the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests)."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
-    from limn.web.routes import PostDocRoute, RouteBundle
+    from limn.web.routes import PostDocRequest, PostDocRoute, RouteBundle
 
-    commands = BuildCommands(
-        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry, rebuild_asked)
+    requests = BuildRequests(
+        settings, pull, docs, now, build_failure_log, figure_shown, remember_geometry, rebuild_asked
     )
+    commands = BuildCommands(requests)
+
+    def rebuild(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """Answer POST /api/rebuild."""
+        return post(request.query, request.body, request.doc, requests, request.actor)
+
+    def hold(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """Answer POST /api/hold."""
+        return post_hold(request.query, request.body, request.doc, requests, request.actor)
+
     routes = RouteBundle(
-        get=(lambda request: get(request.path, request.query, request.doc, header_text),),
-        post_documents=(
-            PostDocRoute(
-                POST_PATH,
-                lambda request: post(request.query, request.body, request.doc, commands._requests, request.actor),
-            ),
-            PostDocRoute(
-                HOLD_PATH,
-                lambda request: post_hold(
-                    request.query, request.body, request.doc, commands._requests, request.actor, header_text
-                ),
-            ),
-        ),
+        get=(lambda request: get(request.path, request.query, request.doc),),
+        post_documents=(PostDocRoute(POST_PATH, rebuild), PostDocRoute(HOLD_PATH, hold)),
     )
     owned_maps = maps or BuildMapCache()
     owned_marks = RangeBoxCache()

@@ -81,10 +81,9 @@ def default_pretendard_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "vendor" / "pretendard"
 
 
-def read_brand(directory: Path | None = None) -> Brand:
+def read_brand() -> Brand:
     """Read packaged logo files; missing or malformed assets refuse startup."""
-    directory = directory or BRAND_DIR
-    return brand({name: (directory / name).read_bytes() for name in sorted(BRAND_FILES)})
+    return brand({name: (BRAND_DIR / name).read_bytes() for name in sorted(BRAND_FILES)})
 
 
 def read_viewer() -> "ViewerFiles":

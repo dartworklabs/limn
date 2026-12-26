@@ -93,8 +93,8 @@ def under(blocks: Sequence[Block], held: Sequence[frozenset[Token]], head: Block
     return frozenset(bag)
 
 
-def _at_least(value: float, bound: float) -> bool:
-    return round(value, DIGITS) >= bound
+def _reaches_floor(value: float) -> bool:
+    return round(value, DIGITS) >= FLOOR
 
 
 def _over(value: float, bound: float) -> bool:
@@ -230,7 +230,7 @@ def _region(
             continue
         for j, value in row.get(i, {}).items():
             b = at_t.get(j)
-            if b is None or j in torn[1] or not _at_least(value, FLOOR):
+            if b is None or j in torn[1] or not _reaches_floor(value):
                 continue
             scores[(a, b)] = value
     kept = [(a, b) for a, b in _monotone(scores) if _clear(seq_s[a], seq_t[b], scores[(a, b)], row, col)]
@@ -265,7 +265,7 @@ def _strayed(
         for i in sorted(left_s)
         if source[i].kind == "env"
         for j, value in row.get(i, {}).items()
-        if j in left_t and _at_least(value, FLOOR) and _clear(i, j, value, row, col)
+        if j in left_t and _reaches_floor(value) and _clear(i, j, value, row, col)
         if not _names_another(source[i], j, where_t) and not _names_another(translation[j], i, where_s)
     ]
 

@@ -382,13 +382,10 @@ class SupplierAnswers(unittest.TestCase):
     def pick(self, selection):
         """pick_figure for a drag on page 1 of the build `pages` answered with selection; no pin overlaps it, nothing
         is being redrawn and the build kept no lines of the script."""
-        box, size = (0.0, 0.0, 72.0, 48.0), (720.0, 480.0)
         pdir = self.figs / "pages"
         return pick_figure(
             self.doc,
             1,
-            box,
-            size,
             None,
             pdir,
             selection,

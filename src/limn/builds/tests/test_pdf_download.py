@@ -158,7 +158,7 @@ class LargePdf(PdfPages):
         path = self.D.dir / NEW / self.D.pdf_name
         path.write_bytes(b"%PDF-1.4 " + os.urandom(6 << 20))
         self.get("/pdf")  # what a first request loads
-        found = http.pdf(self.D, {}, str)
+        found = http.pdf(self.D, {})
         self.assertEqual(found.data, b"")
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
@@ -172,7 +172,7 @@ class LargePdf(PdfPages):
         """The build is taken away after the answer has begun: the reader still gets the PDF the ETag names."""
         path = self.D.dir / NEW / self.D.pdf_name
         whole = path.read_bytes()
-        found = http.pdf(self.D, {}, str)
+        found = http.pdf(self.D, {})
         path.unlink()
         self.assertEqual(b"".join(found.file.pieces(4)), whole)
         found.file.close()
@@ -181,7 +181,7 @@ class LargePdf(PdfPages):
         """The length is promised with the first byte, so a file that has become shorter ends in an error, never in an
         answer that looks whole."""
         path = self.D.dir / NEW / self.D.pdf_name
-        found = http.pdf(self.D, {}, str)
+        found = http.pdf(self.D, {})
         pieces = found.file.pieces(4)
         next(pieces)
         os.truncate(path, 6)

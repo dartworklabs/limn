@@ -28,6 +28,7 @@ from limn.administration import member_state, token_state
 from limn.platform import files
 from limn.security import access, guidance, people_store as people
 from limn.security.access import AccessLookups, AccessSettings, Principal
+from limn.security.values import is_role
 from limn.web.answers import CONFIRM_BY_HUMAN
 from limn.web.errors import HTTPError
 
@@ -558,9 +559,9 @@ class ClosedValues(unittest.TestCase):
 
     def test_only_the_exact_names_parse(self):
         """No case folding, padding or non-string passes: 'Owner', ' owner', b'owner' and None are not roles."""
-        self.assertTrue(all(access.is_role(r) for r in access.ROLES))
+        self.assertTrue(all(is_role(r) for r in access.ROLES))
         for bad in ("Owner", " owner", "admin", b"owner", None, 1, ["owner"]):
-            self.assertFalse(access.is_role(bad), bad)
+            self.assertFalse(is_role(bad), bad)
         self.assertTrue(all(access.is_auth_provider(a) for a in access.AUTH_PROVIDERS))
         for bad in ("Tailscale", "trusted_proxy", "", None):
             self.assertFalse(access.is_auth_provider(bad), bad)
