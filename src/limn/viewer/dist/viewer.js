@@ -9982,7 +9982,8 @@ function searchLines(items) {
     let raw = '',
       parts = [],
       pieceBox = null,
-      unspaced = 0;
+      unspaced = { size: 0, wide: 0 },
+      spacedWide = 0;
     const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw);
@@ -9995,14 +9996,21 @@ function searchLines(items) {
           margin,
           box:
             pieceBox && pieceBox.ok
-              ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: unspaced || pieceBox.size, ang: pieceBox.ang }
+              ? {
+                  x0: pieceBox.x0,
+                  x1: pieceBox.x1,
+                  y: pieceBox.y,
+                  size: unspaced.size && unspaced.wide >= spacedWide ? unspaced.size : pieceBox.size,
+                  ang: pieceBox.ang,
+                }
               : null,
         });
       }
       raw = '';
       parts = [];
       pieceBox = null;
-      unspaced = 0;
+      unspaced = { size: 0, wide: 0 };
+      spacedWide = 0;
     };
     rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
@@ -10019,7 +10027,9 @@ function searchLines(items) {
           end();
         if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
           raw += ' ';
-        if (SEARCH_UNSPACED.test(rowItem.it.str)) unspaced = Math.max(unspaced, rowItem.size);
+        if (SEARCH_UNSPACED.test(rowItem.it.str))
+          unspaced = { size: Math.max(unspaced.size, rowItem.size), wide: unspaced.wide + rowItem.w };
+        else spacedWide += rowItem.w;
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,

@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
-from limn.platform.text import name_among, split_lines, split_lines_with_ends, without_mark
+from limn.platform.text import manuscript_text, name_among, split_lines, split_lines_with_ends, without_mark
 from limn.revisions.needs import LocatedPin
 from limn.revisions.refusal_values import PinNotInDoc
 
@@ -251,8 +251,10 @@ def pin_range_candidates(f: FileChange, pin: LocatedPin) -> list[Placement]:
 def _pin_lines(lines: tuple[bytes, ...]) -> tuple[list[str], Callable[[int], int]]:
     """(texts, to_git) for one side. A pin's lines are numbered by split_lines (tex_lines), git's by "\\n" only; they
     differ after a lone CR. texts are the pin's lines (what anchors match) and to_git maps a 1-based line number of
-    theirs to git's line number (identity when the two agree)."""
-    text = b"".join(lines).decode("utf-8", "replace")
+    theirs to git's line number (identity when the two agree). A manuscript of before UTF-8 is read in its own encoding,
+    as its pins were (manuscript_text)."""
+    raw = b"".join(lines)
+    text = manuscript_text(raw) or raw.decode("utf-8", "replace")
     texts = split_lines(text)
     if len(texts) == len(lines):
         return texts, lambda n: n

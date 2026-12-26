@@ -83,10 +83,10 @@ def test_a_page_of_a_build_that_is_replaced_while_it_is_read_is_not_kept(tmp_pat
     assert after is not None and after.came[0] is not None and after.came[0].at == ((1, 4),)
 
 
-@pytest.mark.parametrize(("words", "kept"), [(1, True), (500, False)])
-def test_more_slides_than_pages_of_a_manuscript_are_kept(tmp_path, words, kept):
-    """The pins of a deck ask for each of its slides at once, and a slide has few words: forty are kept, where forty full
-    pages are not."""
+@pytest.mark.parametrize(("slides", "words", "kept"), [(300, 1, True), (40, 500, False)])
+def test_more_slides_than_pages_of_a_manuscript_are_kept(tmp_path, slides, words, kept):
+    """The pins of a deck ask for each of its slides at once, and a slide has few words: three hundred are kept, where
+    forty full pages are not."""
     pages, source, asked = TracedPages(), ["\\begin{document}", "heat", "\\end{document}"], []
 
     def ask(number: int) -> None:
@@ -98,6 +98,6 @@ def test_more_slides_than_pages_of_a_manuscript_are_kept(tmp_path, words, kept):
             (folder / "main.pdf").touch()
         pages.read(folder / "main.pdf", 1, lambda: asked.append(number) or [HEAT] * words, lambda _: source)
 
-    for number in (*range(40), 0):
+    for number in (*range(slides), 0):
         ask(number)
     assert (asked.count(0) == 1) is kept

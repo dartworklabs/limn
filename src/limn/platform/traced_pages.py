@@ -15,7 +15,7 @@ from limn.platform.tex_order import ReadingOrder, reading_order
 # take memory for. The marks of a deck ask for every slide a pin prints on, and a deck has more slides than a manuscript
 # has pages that one reader drags on, with a tenth of the words on each.
 PAGES_KEPT = 32
-SMALL_PAGES_KEPT = 256
+SMALL_PAGES_KEPT = 1024
 WORDS_KEPT = 16_000
 ORDERS_KEPT = 4  # the reading order of a long manuscript takes some megabytes
 

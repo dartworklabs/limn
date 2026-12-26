@@ -1249,7 +1249,8 @@ class Laying:
                     continue
                 name = max(apart) + 1
                 for number in words:
-                    laid[number] = laid[number] or [[] for _ in runs_in(self._words[number].text)]
+                    if not any(laid[number]):  # a run that is left out for its many places has no place in it (_runs)
+                        laid[number] = [[] for _ in runs_in(self._words[number].text)]
                 for of, chosen in clause.parts:
                     for number, at, _ in (runs[each] for each in of):
                         laid[number][at] = sorted({*laid[number][at], *chosen})
@@ -1263,7 +1264,8 @@ class Laying:
         atoms = self._order.atoms
         wording = reworded(printed, atoms, among)
         pairs = [
-            [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among] for text, _ in wording
+            [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among and self._is_open(atom)]
+            for text, _ in wording
         ]
         for match in word_for_word(pairs, atoms):
             texts = wording[match.start : match.start + match.size]

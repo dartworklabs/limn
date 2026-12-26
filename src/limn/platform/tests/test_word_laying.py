@@ -626,3 +626,26 @@ def test_labels_that_say_nothing_on_their_own_may_be_of_every_line_of_the_pictur
     circuit = ("\\draw (0,0) to[l=$V_0$] (0,3)", "to[l=$R_1$] (3,3)", "to[l=$C_2$] (3,0)", "-- (0,0);")
     came = told(["R 1", "V 0 C 2"], *circuit, unit=-1)
     assert [how for _, how in came] == ["between 1 2 3 4"] * 6
+
+
+def test_a_clause_beside_a_letter_that_is_left_out_for_its_many_places_is_told_its_line():
+    """A page of a's on a manuscript of a's has too many pairs to weigh, so that letter is laid nowhere. The word that
+    holds it beside a clause, which the source writes in two, is laid by the clause all the same."""
+    came = told(["a " * 500, "a-東京大学研究所"], *["a"] * 500, "東京大学 研究所", window=(1, 500))
+    assert came[-1] == ("a-東京大学研究所", "written 500 501")
+
+
+def test_a_clause_is_not_told_a_note_that_other_words_of_the_page_are():
+    """What an unknown command prints holds the letters of a note. The note stands on the page once, and its own words are
+    there, so these are not told its line."""
+    lines = ["本文です\\footnote{東京大学研究}。", "\\externalmacro"]
+    order = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get)
+    window = Window(order.first(1, 2), order.last(1, 2))
+    words = [
+        PlacedWord(at, text, unit=1, row=1, baseline=12.0, order=(1, float(at)), window=window, line=1)
+        for at, text in enumerate(("東京大学", "研究"))
+    ]
+    (note,) = {home for home in order.atoms.homes if home}
+    for claims, line in (({}, 1), ({note: 1}, 2)):
+        came = Laying(order, words).lines(claims)
+        assert [at.at for at in came] == [((1, line),)] * 2

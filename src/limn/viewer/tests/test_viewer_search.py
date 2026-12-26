@@ -631,6 +631,22 @@ class SearchLogic(unittest.TestCase):
         found = [len(hits) for hits in self.read(items, queries)[1]]
         self.assertEqual(found, [1, 1, 0, 0])
 
+    def test_a_name_in_chinese_does_not_part_a_line_of_another_writing_from_the_next(self):
+        """A line of Latin or Korean words that names a place in Chinese letters, which another font sets smaller, is of
+        the size of its words, so its paragraph goes on in the next line."""
+        for before, after, following, query in (
+            ("the term ", " flows across the end of", "the first line into the second", "end of the first"),
+            ("이 논문은 ", " 에서 수행된 실험의 첫 줄이", "다음 줄로 이어지는 경우를 본다", "줄이 다음"),
+        ):
+            with self.subTest(query=query):
+                items = [
+                    line_item(before, 72, 122, 700, 10, eol=False),
+                    line_item("東京", 122, 140.4, 700, 9.2, eol=False),
+                    line_item(after, 140.4, 484, 700, 10),
+                    line_item(following, 72, 484, 688, 10),
+                ]
+                self.assertEqual([len(hits) for hits in self.read(items, [query])[1]], [1])
+
     def test_a_number_in_the_margin_is_still_found_at_its_line(self):
         """Someone who looks for a line's number finds it, and the hits step down the page: the number stands between the
         words of the lines around it."""
