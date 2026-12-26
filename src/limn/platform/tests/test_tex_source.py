@@ -7,6 +7,8 @@ missing here gets no line, and one that is not printed and stands here draws ano
 Run: uv run pytest -q src/limn/platform/tests/test_tex_source.py
 """
 
+import unicodedata
+
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
@@ -306,6 +308,19 @@ def test_a_paragraph_starts_behind_the_blank_line_above_it_and_goes_on_past_a_fl
     order = order_of("one\n\ntwo\n\\footnote{three\n\nfour}\nfive\n\nsix")
     starts = {line: order.lines[order.starts[place]] for place, line in enumerate(order.lines)}
     assert starts[2] == 1 and starts[3] == 3 and starts[7] == 3 and starts[9] == 9
+
+
+@pytest.mark.parametrize("text", ["到達できるエネルギー", "phương pháp", "naïve été", "원고의 첫 줄"])
+def test_a_word_is_whole_whose_marks_are_typed_behind_their_letters(text: str) -> None:
+    """A Mac hands out what is copied from a PDF so: a letter, and its voice mark or its accent as a sign of its own."""
+    assert printed(unicodedata.normalize("NFD", text)) == printed(text) != ""
+
+
+def test_a_file_is_known_whose_name_the_build_and_the_line_spell_with_other_letters() -> None:
+    """One of them composed, the other taken apart, as two systems write the same name."""
+    names = {1: "/c/main.tex", 2: "/c/" + unicodedata.normalize("NFD", "データ.tex")}
+    order = reading_order(names, {names[1]: ["one", "\\input{データ}", "two"], names[2]: ["inner"]}.get)
+    assert order.atoms.texts == ("one", "inner", "two")
 
 
 def test_words_are_compared_without_case_accents_and_forms() -> None:

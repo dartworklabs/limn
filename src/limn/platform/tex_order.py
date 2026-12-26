@@ -10,6 +10,7 @@ tex_reader.
 """
 
 import re
+import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -76,8 +77,10 @@ class _Layout:
 
 
 def _tail(name: str) -> tuple[str, ...]:
-    """The parts of a path as inputs are compared by: without "." parts, ".tex" left off."""
-    parts = tuple(part for part in name.strip().strip('"').replace("\\", "/").split("/") if part not in ("", "."))
+    """The parts of a path as inputs are compared by: without "." parts, ".tex" left off, letters composed."""
+    parts = tuple(
+        part for part in _composed(name).strip().strip('"').replace("\\", "/").split("/") if part not in ("", ".")
+    )
     if not parts:
         return ()
     return (*parts[:-1], parts[-1].removesuffix(".tex"))
@@ -350,12 +353,18 @@ def _starts(layout: _Layout, opened: Sequence[int]) -> list[int]:
     return starts
 
 
+def _composed(text: str) -> str:
+    """text with a letter and the marks typed behind it as one letter (NFC): a word would end at each mark, which is how a
+    Mac writes what is copied from a PDF or a file's name."""
+    return unicodedata.normalize("NFC", text)
+
+
 def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] | None]) -> ReadingOrder:
     """The reading order of a build whose inputs, by the number TeX gave each as it opened them, are names; read answers a
     file's lines as that build read them, None for a file that is not the manuscript's own (a class, a font). The file of a
     table of contents or another list is never one, also where the manuscript's folder holds it: every build writes it."""
     texts = {
-        tag: lines
+        tag: [_composed(line) for line in lines]
         for tag, name in names.items()
         if PurePath(name).suffix not in LISTS and (lines := read(name)) is not None
     }
