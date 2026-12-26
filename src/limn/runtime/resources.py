@@ -15,6 +15,8 @@ from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile
 
+MERGE_ENDS_S = 10.0  # how long the end of the server waits for a pull that writes the manuscript's checkout
+
 Viewer = TypeVar("Viewer", covariant=True)
 Scope = TypeVar("Scope", covariant=True)
 Jobs = TypeVar("Jobs", covariant=True)
@@ -63,6 +65,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
     # Held while a pull writes the manuscript's checkout (writing_checkout). An RLock, so that finish_merge can come twice.
     checkout_lock: threading.RLock = field(default_factory=threading.RLock)
+    merge_outlasts: threading.Event = field(default_factory=threading.Event)  # finish_merge has waited in vain
     # The highest pin number of the run, under pin_lock (limn.pins.store.PinStore.next_id).
     pin_numbers: HighWater = field(default_factory=HighWater)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -124,16 +127,18 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     def writing_checkout(self) -> Generator[None]:
         """What a pull holds while it writes the manuscript's checkout (limn.sync.run.pull): a stop of the server waits
         for it (finish_merge). A run with one document pulls in the main thread, which would answer a signal in the middle
-        of the merge: there the signal waits, and one that comes again does not."""
-        with signals_later(insist=True), self.checkout_lock:
+        of the merge: there the signal waits as long as finish_merge does, and one that comes again does not."""
+        with signals_later(MERGE_ENDS_S), self.checkout_lock:
             yield
 
-    def finish_merge(self, timeout: float = 10.0) -> None:
+    def finish_merge(self, timeout: float = MERGE_ENDS_S) -> None:
         """Wait, at most timeout seconds, until a pull that writes the manuscript's checkout is through or has put back
         what it wrote, and let none start. systemd tells the git of a pull to end together with the server, and nobody
         else would put its files back: a document may be missing, so that no server starts any more, and the rest reads as
-        somebody's own change, so that nothing is pulled. A git that nobody told to end goes on alone after that time."""
-        self.checkout_lock.acquire(timeout=timeout)
+        somebody's own change, so that nothing is pulled. A git that nobody told to end goes on alone after that time,
+        and nobody waits for it again."""
+        if not self.checkout_lock.acquire(timeout=0 if self.merge_outlasts.is_set() else timeout):
+            self.merge_outlasts.set()
 
     def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go
