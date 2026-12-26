@@ -25,8 +25,9 @@ OUTPUT_HERE = "$out_dir = $aux_dir = $out2_dir = $jobname = '';"
 # Only the first MAGIC_HEAD bytes of the main file are read for its engine line (magic_pdf_mode), whatever its size, and the
 # latexmk switches of each $pdf_mode it can name.
 MAGIC_HEAD = 64 * 1024
-# -pdfxe leaves an $xdv_mode a machine's rc set; -xdv- turns it off, as -pdf and -pdflua do themselves.
-MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-xdv-")}
+# -pdfxe leaves an $xdv_mode a machine's rc set, which -pdf and -pdflua turn off themselves. It is turned off in code: the
+# latexmk of Debian 11 (4.70) and Ubuntu 20.04 (4.67) ends at the switch for it, -xdv-.
+MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-e", "$xdv_mode = 0;")}
 # The system rc such a build runs latexmk with (latexmk_env): it reads the machine's and the manuscript's rc files as
 # latexmk does, and sets the output modes back to unset between them.
 ENGINE_RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")

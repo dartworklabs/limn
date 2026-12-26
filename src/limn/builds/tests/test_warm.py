@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
+import pytest
+
 from limn.builds import (
     build_history_parse,
     build_history_store,
@@ -516,7 +518,7 @@ class EngineLine(unittest.TestCase):
             D.out.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
                 for line, switches in (
-                    ("xelatex", ("-pdfxe", "-xdv-")),
+                    ("xelatex", ("-pdfxe", "-e", "$xdv_mode = 0;")),
                     ("lualatex", ("-pdflua",)),
                     ("pdflatex", ("-pdf",)),
                     (None, ("-pdf",)),
@@ -1134,6 +1136,44 @@ class WarmWithLatexmk(unittest.TestCase):
     def tracked(self, dpi: int = 50):
         """One tracked real build at dpi."""
         cfg = document_store.BuildConfig(state=self.state, dpi=dpi, timeout=120)
+# How latexmk 4.67 (Ubuntu 20.04; 4.70 of Debian 11 alike) reads its rc files: it imports no abs_path, and puts the file of
+# LATEXMKRCSYS last in the list of system files. Prints $pdf_mode, and "again" when that file is read a second time.
+OLD_LATEXMK = r"""
+use FileHandle; use Cwd;
+$My_name = 'Latexmk'; $auto_rc_use = 1; $pdf_mode = 0; $HOME = ''; $XDG_CONFIG_HOME = '';
+@rc_system_files = ('/nowhere/LatexMk');
+sub read_first_rc_file_in_list { foreach my $rc_file (@_) { if ( -e $rc_file ) { process_rc_file($rc_file); return; } } }
+sub process_rc_file {
+    my $rc_file = $_[0];
+    if ( $rc_file eq $ARGV[0] && $limn_reads++ ) { print "again "; return 0; }
+    my $RCH = new FileHandle; open $RCH, "<$rc_file"; { local $/; eval <$RCH>; } close $RCH;
+    if ($@) { die "Initialization file gave an error: $@"; }
+    return 0;
+}
+push @rc_system_files, $ENV{LATEXMKRCSYS};
+process_rc_file( $ENV{LATEXMKRCSYS} );
+print $pdf_mode;
+"""
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="needs perl")
+def test_limns_rc_reads_the_manuscripts_rc_with_an_older_latexmk(tmp_path):
+    """With latexmk 4.67 and 4.70 a manuscript that holds a latexmkrc builds with the engine it chooses: Limn's system rc
+    needs no routine they lack, and does not read itself where the machine has no system rc."""
+    (tmp_path / ".latexmkrc").write_text("$pdf_mode = 5;\n", encoding="utf-8")
+    (tmp_path / "latexmk").write_text(OLD_LATEXMK, encoding="utf-8")
+    rc = str(latexmk_service.ENGINE_RC_FILE)
+    ran = subprocess.run(
+        ["perl", "latexmk", rc],
+        cwd=tmp_path,
+        env=os.environ | {"LATEXMKRCSYS": rc},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (ran.stdout, ran.returncode) == ("5", 0), ran.stderr
+
+
         return build_run.run_tracked(
             self.D, self.state, lambda: latex_build.compile_tex(self.D, cfg, None), "t0", build_failure_log
         )
