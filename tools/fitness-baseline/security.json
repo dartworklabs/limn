@@ -11,6 +11,6 @@
     "role-unknown": 1
   },
   "security/people_store.py": {
-    "isinstance": 4
+    "isinstance": 2
   }
 }
