@@ -95,7 +95,8 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
 def restore_pin(
     ctx: PinContext, pid: int, actor: PostAuthority
 ) -> OpenPin | ReviewPin | DonePin | NotInTrash | AlreadyLive | VerdictByAgent:
-    """Writes to pins.jsonl first, then removes its Trash copy. An interrupted restore may leave both copies;
+    """Writes to pins.jsonl first, then removes its Trash copy. An interrupted restore may leave both copies, and so
+    does one whose Trash cannot be written, which is answered as the restore it is (PinStore.tidy_trash);
     retry returns AlreadyLive as before and removes that shadow copy. An agent's restore of a verdict pin is refused and
     writes nothing (VerdictByAgent, D16)."""
     require_authority(actor, ctx.authority_scope, "restore", pid)
@@ -110,7 +111,7 @@ def restore_pin(
             if any(entry.pin.core.id == pid for entry in old):
                 ctx.store.write_dropped(_without(old, pid), bad)
             return result
-        _rewrite_trash(ctx, old, bad, pid)
+        ctx.store.tidy_trash(lambda: _rewrite_trash(ctx, old, bad, pid))
         return result
 
 

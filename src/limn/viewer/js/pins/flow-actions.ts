@@ -20,7 +20,7 @@ import { restoreDroppedPin } from './flow-restore.ts';
 import { claimActive } from './view-card-parts.ts';
 import { reloadAfterWrite } from './flow-unanswered.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
+import { API_WAIT, api, isRefusal, leavesUnsure } from '../platform/api.ts';
 import {
   NOTICE_ACT_WAIT,
   NOTICE_LATE_SRC,
@@ -347,7 +347,7 @@ async function dropPin(
     ok = true;
     if (id !== null) DELETING.set(id, null); // deleted: only a list applied from here on can bring it back
   } catch (error) {
-    lost = !isApiError(error);
+    lost = leavesUnsure(error);
     // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
     const latest = id !== null && DELETING.get(id);
     if (id !== null) DELETING.delete(id);
@@ -365,7 +365,7 @@ async function dropPin(
   if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
   // A list still had it although it was deleted: somebody restored it since, or that list was an old one.
   if (ok && relisted) await loadPins();
-  // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
+  // An answer lost on the way back, or a server failure: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
     ok = true;

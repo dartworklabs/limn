@@ -223,6 +223,10 @@ class TrashApi(AccessBase):
         self.assertNotRegex(md, r"\n\| %d[ ·|]" % pid)
 
 
+class Killed(BaseException):
+    """The process ended here."""
+
+
 class TrashRecovery(AccessBase):
     """A partially written move always has one authoritative, visible copy of its pin."""
 
@@ -252,14 +256,15 @@ class TrashRecovery(AccessBase):
         atomic_write(ps.APP.C.dropped, dump_jsonl(self.dropped_file() + [rec]))
 
     def fail_after_write(self, filename):
-        """Replace a requested file, then model process failure before the next store write."""
+        """Replace a requested file, then model the end of the process before the next store write: Killed is no error
+        that code of the store could answer."""
         real = limn_store.atomic_write
 
-        def write(path, data):
+        def write(path, data, **how):
             """Persist the file, then interrupt exactly after the selected replacement."""
-            real(path, data)
+            real(path, data, **how)
             if path.name == filename:
-                raise OSError("interrupted after " + filename)
+                raise Killed("interrupted after " + filename)
 
         return mock.patch.object(limn_store, "atomic_write", side_effect=write)
 
@@ -412,7 +417,7 @@ class TrashRecovery(AccessBase):
                 pid = self.pin_id(ALICE)
                 before_events = len(ps.APP.notices.read()[0])
                 before_md = ps.APP.C.pins_md.read_bytes()
-                with self.fail_after_write(stage), self.assertRaises(OSError):
+                with self.fail_after_write(stage), self.assertRaises(Killed):
                     ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, B, "drop", pid))
                 live = any(pin.core.id == pid for pin in ps.APP.read_pins()[0])
                 self.assertEqual(live, stage == "pins.dropped.jsonl")
@@ -447,7 +452,7 @@ class TrashRecovery(AccessBase):
                 pid = self.pin_id(ALICE)
                 ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "drop", pid))
                 before_md = ps.APP.C.pins_md.read_bytes()
-                with self.fail_after_write(stage), self.assertRaises(OSError):
+                with self.fail_after_write(stage), self.assertRaises(Killed):
                     ps.APP.pin_trash.restore_pin(
                         pid, post_authority(ps.APP.pin_trash.context().store, A, "restore", pid)
                     )
@@ -465,7 +470,7 @@ class TrashRecovery(AccessBase):
         """Startup prunes a shadow and rerenders pins.md after a committed live write fails next."""
         pid = self.pin_id(ALICE)
         ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "drop", pid))
-        with self.fail_after_write("pins.jsonl"), self.assertRaises(OSError):
+        with self.fail_after_write("pins.jsonl"), self.assertRaises(Killed):
             ps.APP.pin_trash.restore_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "restore", pid))
         self.assertEqual(sum(row["id"] == pid for row in self.dropped_file()), 1)
         self.assertNotRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
@@ -486,7 +491,7 @@ class TrashRecovery(AccessBase):
         """The live file remains authoritative if the drop commits before pins.md fails."""
         pid = self.pin_id(ALICE)
         before_events = len(ps.APP.notices.read()[0])
-        with self.fail_after_write("pins.jsonl"), self.assertRaises(OSError):
+        with self.fail_after_write("pins.jsonl"), self.assertRaises(Killed):
             ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, B, "drop", pid))
         self.assertIsNone(next((pin for pin in ps.APP.read_pins()[0] if pin.core.id == pid), None))
         self.assertRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
@@ -691,7 +696,8 @@ class ClearEndpoint(AccessBase):
         self.assertEqual((code, answer["cleared"], self.backups()), (200, 2, [answer["archive"]]))
 
     def test_clear_markdown_write_failure_keeps_archive_and_restart_repairs_list(self):
-        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text."""
+        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text. The
+        pins are gone from the list, so the answer, the notice and the audit line say that they were cleared."""
         shadow = dict(ps.APP.read_pins()[0][0].record)
         shadow.update(dropped_by=B, dropped_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         atomic_write(ps.APP.C.dropped, dump_jsonl([shadow]))
@@ -708,19 +714,20 @@ class ClearEndpoint(AccessBase):
                 raise OSError("markdown unavailable")
             real_replace(source, target)
 
-        with (
-            mock.patch.object(files.os, "replace", side_effect=fail_markdown),
-            self.assertRaisesRegex(OSError, "markdown unavailable"),
-        ):
-            ps.APP.pin_trash.clear_pins(post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None))
+        with mock.patch.object(files.os, "replace", side_effect=fail_markdown):
+            answer = ps.APP.pin_trash.clear_pins(
+                post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None)
+            )
         self.assertFalse(ps.APP.C.pins_jsonl.exists())
         archives = self.backups()
         self.assertEqual(len(archives), 1)
+        self.assertEqual(answer, {"cleared": 2, "archive": archives[0]})
         self.assertEqual((ps.APP.C.state / archives[0]).read_bytes(), before_live)
         self.assertEqual(ps.APP.C.pins_md.read_bytes(), before_md)
         self.assertEqual(trash_records(), [])
-        self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
-        self.assertEqual(audit.read_bytes() if audit.exists() else b"", before_audit)
+        self.assertEqual(len(ps.APP.notices.read()[0]), before_events + 1)
+        added = audit.read_bytes().removeprefix(before_audit).splitlines()
+        self.assertEqual([json.loads(line)["action"] for line in added], ["cleared"])
 
         with (
             restarted_application() as fresh,

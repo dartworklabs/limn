@@ -176,6 +176,7 @@ class EventLog:
                 e.update(seq=seq, at=self.stamp(), ts=round(now, 3))
             rows = (rows + batch)[-keep:]
             try:
-                atomic_write(self.path, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in rows))
+                # Nobody is told that a notice is saved, so a loss of power may take the newest ones back.
+                atomic_write(self.path, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in rows), settled=False)
             except OSError as e:
                 print("warning: failed to write events.jsonl: %s" % e, file=sys.stderr)

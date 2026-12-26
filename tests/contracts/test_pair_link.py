@@ -72,11 +72,11 @@ class PairLinkTest(Base):
         self.startup.maintain()
         real = pin_store.atomic_write
 
-        def refuse_pins_md(path, text):
+        def refuse_pins_md(path, text, **how):
             """Replace every file but pins.md."""
             if path == ps.APP.C.pins_md:
                 raise OSError("disk full")
-            return real(path, text)
+            return real(path, text, **how)
 
         with mock.patch.object(pin_store, "atomic_write", side_effect=refuse_pins_md):
             status, answer = self.link(False)

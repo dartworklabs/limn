@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeAlias, TypeGuard, get_args
 
-from limn.platform.files import store_lock
+from limn.platform.files import settle_folder, store_lock
 from limn.runtime.paths import AUDIT_FILE as AUDIT_FILE
 
 # What an audit line records (action) and through which door it came (via).
@@ -97,6 +97,8 @@ def append_audit(state: Path, entry: Mapping[str, Any]) -> bool:
                 while line:
                     line = line[os.write(fd, line) :]
                 os.fsync(fd)
+                if not size:
+                    settle_folder(path.parent)  # the file may be new, and its name is the folder's to keep
             finally:
                 os.close(fd)
     except OSError as e:

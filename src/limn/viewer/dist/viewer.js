@@ -2861,6 +2861,9 @@ function apiError(status, data) {
 function isApiError(error) {
   return error instanceof Error && 'status' in error && typeof error.status === 'number';
 }
+function leavesUnsure(error) {
+  return !isApiError(error) || error.status >= 500;
+}
 function isExpected(status, expect) {
   return expect.includes(status);
 }
@@ -31683,7 +31686,7 @@ async function reloadAfterWrite(
   reload,
   shown,
 ) {
-  const lost = !!error && !isApiError(error);
+  const lost = !!error && leavesUnsure(error);
   if (lost) markMine(id);
   await reload();
   if (!lost || !shown()) return false;
@@ -34635,7 +34638,7 @@ async function dropPin(
     ok = true;
     if (id !== null) DELETING.set(id, null);
   } catch (error) {
-    lost = !isApiError(error);
+    lost = leavesUnsure(error);
     const latest = id !== null && DELETING.get(id);
     if (id !== null) DELETING.delete(id);
     if (record && latest && pinState(latest) === PIN_STATE.OPEN) {

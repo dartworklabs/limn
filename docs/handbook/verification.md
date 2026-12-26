@@ -170,6 +170,8 @@ CI는 Chromium에서 네트워크를 끄고 화면 그림이 있는 페이지를
 
 [`test_connection_admission_work.py`](../../tests/contracts/test_connection_admission_work.py)는 실제 main 자식·HTTP 핀 POST·원자적 교체 전후 barrier로 완전한 old/new JSONL, 허용된 stale Markdown과 실제 startup 복구를 확인한다. 실제 rebuild를 렌더 executor 전의 supervisor 소유 subprocess/input barrier에 두고 기존 `pages.cur`·PDF·쪽·원고 바이트가 유지되는지 확인한다. 이 barrier는 TeX 완료 증거가 아니며 실제 TeX·sandbox 완성은 기존 `tex` 게이트가 맡는다. fixture subprocess를 supervisor가 해제·회수하는 사실은 제품의 모든 descendant 정리 보장이 아니다. 같은 프로세스의 daemon 요청·빌드·비교는 실패 종료에 중단될 수 있고 모든 파생 파일·알림의 동시 완료, rollback이나 작업 완료를 요구하지 않는다. 출처: [ADR-0016 D5](../adr/0016-optional-connection-admission.md#d5-기존-정리-비용을-수용하고-활성화는-따로-결정한다).
 
+[`test_crash_safety.py`](../../tests/contracts/test_crash_safety.py)는 핀·휴지통·멤버·토큰을 바꾸는 일마다 [domain.md](domain.md) §저장소 안전성의 약속을 전수로 확인한다. [`helpers_crash.py`](../../tests/support/helpers_crash.py)의 디스크 모형이 `fsync`와 이름을 바꾸는 호출을 기록하고, 전원이 끊기거나 프로세스가 죽은 뒤 남을 수 있는 폴더를 모두 만든다. 폴더의 `fsync` 전에는 이름의 변경이 어떤 조합으로든 빠질 수 있다고 본다. 실제 파일 시스템의 전원 시험은 하지 않는다.
+
 검사의 bounded deadline은 테스트 감독 한도다. runtime의 watcher별 최대 5초 join은 전체 종료 SLA가 아니며 렌더 executor의 interpreter exit join이 더 오래 걸릴 수 있다. 실제 native 자원 고갈, 모든 OS-close 실패, 임의 비동기 신호, 프록시 오류 변환·backend 사용자 대응, 운영 N·FD/thread·메모리 예산은 이 검사로 보장하지 않는다. 기본 비활성인 연결 cap은 주체별 공정성·작업 비용·전체 FD 한도를 해결하지 않는다. 활성화와 옵션 제거 rollback은 운영자의 별도 결정이다. source-bound red/mutation과 실행 환경·skip 이유를 보고하고, 로컬 통과를 원격 Linux/macOS·browser·TeX·install CI 완료로 부르지 않는다. 기존 열 개 검증 영역과 CI matrix를 유지한다.
 
 ### 브라우저 테스트의 기다림

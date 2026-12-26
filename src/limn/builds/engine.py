@@ -63,6 +63,7 @@ from limn.platform.files import (
     in_folder,
     opened_below,
     read_below,
+    settle_tree,
     stat_below,
     state_in_source,
 )
@@ -1689,6 +1690,7 @@ def render_pages(
             return PagesNotRendered("pdf_copy", str(e))
         newdir = D.dir / name
         try:
+            settle_tree(part)  # pages.cur will outlive a loss of power, so what it names must too (commit_pages)
             os.rename(part, newdir)
         except OSError as e:
             return PagesNotRendered("render", "page folder not published: %s" % e)
