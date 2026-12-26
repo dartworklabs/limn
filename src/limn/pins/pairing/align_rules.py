@@ -292,7 +292,7 @@ def _in_step(group: Bundle, source: Sequence[Block], translation: Sequence[Block
     (UNEVEN at most between them). The group as it is otherwise. Its blocks are still matched by order alone, so each
     is a group and no pair."""
     links = list(zip(group.source, group.translation, strict=False))
-    if len(links) < 2 or len(group.source) != len(group.translation):
+    if len(group.source) != len(group.translation):
         return [group]
     if any(not same_kind(source[i], translation[j]) or source[i].env != translation[j].env for i, j in links):
         return [group]
