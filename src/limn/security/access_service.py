@@ -3,8 +3,9 @@ target state (docs/superpowers/specs/2026-11-22-viewer-access-management-design.
 
 The transition (apply_managed) is the action the whole design's safety rests on: it must never widen who can get in
 without the owner having seen it, and never lock the owner out. So it takes a target list - the people the owner
-checked on the screen - and writes exactly that, under the one people lock: people.json first, access.json last. If the
-second write fails the instance keeps the new member list and the flag stays as it was (FlagNotWritten). That half is
+checked on the screen - and writes exactly that, under the one people lock: people.json first, then access.json, and the
+rows that go last (limn.security.people_store.SecondFile). If the flag cannot be put in place the instance keeps the added
+and changed rows, no row is gone, and the flag stays as it was (FlagNotWritten). That half is
 safe to leave but is not nothing: wherever people.json already decides entry - under --members-only, or on an instance
 the flag already governed - a row this press wrote admits that person at once. The failure says which of the two writes
 stands, and the operation writes a target state, so pressing again finishes it.
@@ -17,13 +18,14 @@ The module knows no run arguments beyond what its callers pass in, no HTTP and n
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+import contextlib
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from limn.runtime.paths import ACCESS_FILE
-from limn.security.access_store import read_access, write_access
+from limn.security.access_store import read_access, staged_access
 from limn.security.people_store import (
     PEOPLE_FILE,
     AlreadyMember as AlreadyMember,
@@ -32,6 +34,7 @@ from limn.security.people_store import (
     PeopleAudit,
     PeopleUnusable as PeopleUnusable,
     Row,
+    SecondFile,
     add_member,
     deciding_rows,
     people_transaction,
@@ -433,9 +436,11 @@ def apply_managed(
     under the lock and before anything is written, RoleNotSettable and LocksOutOwner (_judge_against); ValueError for an
     unusable people.json. A refusal changes nothing.
 
-    OSError when people.json cannot be written: nothing was written or audited. FlagNotWritten when people.json was
-    written and access.json was not: the member changes stand and are audited, the flag stays as it was, and no
-    `access_managed` line is written. That is the safe half-done state, not a no-op - under --members-only an
+    OSError when either file cannot be written beside its place, or people.json not replaced: nothing changed or was
+    audited. FlagNotWritten when people.json was replaced and access.json could not be: the added and changed rows stand
+    and are audited, the rows that were to go are still there, the flag stays as it was, and no `access_managed` line is
+    written. An OSError after the flag means that only the rows that were to go still stand; the lines of the rest are
+    written. The half without the flag is the safe half-done state, not a no-op - under --members-only an
     unmanaged instance already admits by people.json, so a row this press wrote for a target admits them at once, and
     on an instance the flag already governed every row this press wrote, changed or removed decides entry at once
     whatever became of the flag write (a press that was turning management off leaves the instance managed by the list
@@ -497,16 +502,23 @@ def apply_managed(
         kept = tuple(sorted(row_login(x) for x in rows if _is_fixed(x)))
         return ManagedResult(tuple(added), tuple(removed), tuple(changed), kept, newly, managed), changes
 
-    def write_flag() -> None:
-        """The flag, last: the member list it governs is already on disk. Its own audit line follows the write, so a
-        failure (FlagNotWritten, which the member changes have already been audited before) records nothing."""
-        try:
-            write_access(state / ACCESS_FILE, managed, _stamp(now), requester)
-        except OSError as e:
-            raise FlagNotWritten(e) from e
-        audit(FLAG_AUDIT_ACTION, {"managed": managed, "by": requester})
+    @contextlib.contextmanager
+    def flag() -> Generator[Callable[[], None], None, None]:
+        """The new flag beside its place, and the step that puts it there: FlagNotWritten when that fails, because the
+        member list it governs has changed by then."""
+        with staged_access(state / ACCESS_FILE, managed, _stamp(now), requester) as put:
 
-    return people_transaction(state, step, audit, then=write_flag)
+            def put_or_say() -> None:
+                """The step, its failure named."""
+                try:
+                    put()
+                except OSError as e:
+                    raise FlagNotWritten(e) from e
+
+            yield put_or_say
+
+    change = MemberChange(FLAG_AUDIT_ACTION, {"managed": managed, "by": requester})
+    return people_transaction(state, step, audit, SecondFile(flag, change))
 
 
 def add_one(state: Path, login: str, role: str, name: str | None, audit: PeopleAudit) -> Row:
