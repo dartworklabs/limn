@@ -76,6 +76,23 @@ class AccessHttp(AccessBase):
             [("alice@example.com", "Alice", "owner"), ("bob@example.com", "Bob", "editor")],
         )
 
+    def test_a_member_is_shown_with_the_time_of_the_last_visit(self):
+        """last_seen is in a member's row once it is recorded, and left out before."""
+        self.set_people([OWNER_ROW, dict(BOB_ROW, last_seen="2026-01-02 03:04:05")])
+        members = self.call("GET", "/api/access", headers=ALICE)[1]["members"]
+        self.assertEqual([m.get("last_seen") for m in members], [None, "2026-01-02 03:04:05"])
+
+    def test_members_only_admits_not_everyone(self):
+        """Without the flag, --members-only and --allow each keep strangers out; with neither anyone gets in."""
+        for options, everyone in (
+            ({"members_only": True}, False),
+            ({"allow": frozenset({"alice@example.com"})}, False),
+            ({}, True),
+        ):
+            with self.subTest(options=options):
+                set_config(**{"members_only": False, "allow": frozenset(), **options})
+                self.assertIs(self.call("GET", "/api/access", headers=ALICE)[1]["unmanaged_admits_everyone"], everyone)
+
     def test_unmanaged_instance_carries_the_transition_screen(self):
         """Before the switch the answer also says who gets in today and which rows the owner may check; with neither
         --allow nor --members-only it says turning the flag off would admit everyone."""
@@ -262,7 +279,7 @@ class AccessHttp(AccessBase):
         self.assertEqual((code, d["member"]["role"]), (200, "viewer"))
         self.assertEqual(self.call("POST", "/api/pin", {"file": str(self.main), "lo": 4, "hi": 5}, BOB)[0], 403)
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
-        self.assertEqual((code, d["ok"]), (200, True))
+        self.assertEqual((code, d["ok"], d["member"]["login"]), (200, True, "bob@example.com"))
         self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 403)
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
         self.assertEqual((code, d), (200, {"ok": True, "member": None}))
@@ -382,6 +399,7 @@ class AccessHttp(AccessBase):
             dict(CONFIRM, managed=True, members={}),
             dict(CONFIRM, managed=True, members=["bob@example.com"]),
             dict(CONFIRM, managed=True, members=[{"login": "bob@example.com"}]),
+            dict(CONFIRM, managed=True, members=[{"login": 7, "role": "viewer"}]),
             dict(CONFIRM, managed=True, members=[BOB_ROW, BOB_ROW]),
         ):
             with self.subTest(body=body):

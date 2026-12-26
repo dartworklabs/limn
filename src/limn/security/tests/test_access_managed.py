@@ -177,6 +177,14 @@ class TransitionScreen(unittest.TestCase):
         view = transition_view(frozenset(), False, self.ROWS)
         self.assertTrue(all(f.admitted_today for f in view.fixed))
 
+    def test_an_open_instance_admits_a_fixed_row_whose_login_no_list_can_name(self):
+        """An owner row named `local` (--auth local) is no login a list may hold, but on an open instance it is not
+        somebody the switch would newly let in. Under --members-only without --allow the lists decide, so an agent
+        row nobody could hold is not admitted."""
+        rows = [row("local", "owner")]
+        self.assertEqual([f.admitted_today for f in transition_view(frozenset(), False, rows).fixed], [True])
+        self.assertEqual([f.admitted_today for f in transition_view(frozenset(), True, rows).fixed], [False])
+
     def test_an_allow_login_with_no_row_is_a_settable_row(self):
         """The co-author only --allow names: no line in people.json, so the screen must offer a row of its own, with
         the role person_role gives them now (editor). Without it the default press removes their access."""

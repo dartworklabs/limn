@@ -483,3 +483,11 @@ class MemberScope(AccessBase):
                 self.assertEqual((error.exception.code, error.exception.body["reason"]), (403, "invalid_authority"))
         self.assertFalse(ps.APP.C.people_file.exists())
         self.assertFalse(ps.APP.C.access_file.exists())
+
+
+@pytest.mark.parametrize("forged", (None, dict(ACTOR), READER))
+def test_what_is_no_authority_is_refused_before_it_is_asked_anything(forged):
+    """A slice that holds the authority as an opaque object gets 403 for an actor, a principal or nothing at all."""
+    with pytest.raises(HTTPError) as error:
+        access.checked_authority(forged, object(), "claim", 7)
+    assert (error.value.code, error.value.body["reason"]) == (403, "invalid_authority")

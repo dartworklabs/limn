@@ -150,14 +150,9 @@ def current_admitted(allow: Collection[str], members_only: bool, rows: Sequence[
     and the people.json members; --allow alone admits only its logins; with neither everyone a header identifies gets
     in, of whom the instance knows those in people.json (and any --allow login). A login no person could hold
     (valid_login) is left out. Pure."""
-    members = {row_login(x) for x in rows}
-    if members_only:
-        admitted = set(allow) | members
-    elif allow:
-        admitted = set(allow)
-    else:
-        admitted = members
-    return tuple(sorted(login for login in admitted if valid_login(login)))
+    members = _member_logins(rows)
+    now = _admitted(False, allow, members_only, members)
+    return _listed(members if now is None else now)
 
 
 @dataclass(frozen=True)
@@ -215,8 +210,8 @@ def _admitted(
     managed: bool, allow: Collection[str], members_only: bool, members: Collection[str]
 ) -> frozenset[str] | None:
     """The logins admission lets in with the flag as `managed`, these people.json logins and these run arguments
-    (access.admit); None when everyone a header identifies gets in (an open instance), which cannot be listed. Three
-    things read it, so all follow the same rule: the result's `newly_admitted`, by comparing the state before the
+    (access.admit); None when everyone a header identifies gets in (an open instance), which cannot be listed. Four
+    things read it, so all follow the same rule: current_admitted, for the list of today; the result's `newly_admitted`, by comparing the state before the
     press with the state after; _would_lock_out, by asking whether a state lets the requester in (the transition's
     refusal and the screen's off-direction preview both go through it); and off_preview, for the two columns it
     shows."""
