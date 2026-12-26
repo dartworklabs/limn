@@ -13,6 +13,7 @@ from .update_artifacts_service import latest_version, prepare
 from .update_fleet_service import ManualWindow, idle_fleet, preflight_fleet, restart_fleet
 from .update_journal_parse import Pending, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
+from .update_systemd_service import reload_units
 
 
 @dataclass(frozen=True)
@@ -24,14 +25,18 @@ class Tools:
     python: Path
 
 
-def reload_units() -> None:
-    """Reload the template restored from the original installation."""
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=30)
-
-
 def refresh_unit(tools: Tools) -> None:
-    """Render the template using the installed release and the existing unit's PATH."""
-    subprocess.run([tools.limn, "_auto-refresh-unit"], check=True, timeout=45)
+    """Render the template using the installed release and the existing unit's PATH.
+
+    The release's manager asks systemd once to read the new file, and finds nothing to do when it is run again over a
+    file it has written. So when it fails, systemd is asked here, as often as reload_units allows, before the second and
+    last run says whether the template is right."""
+    refresh = [tools.limn, "_auto-refresh-unit"]
+    try:
+        subprocess.run(refresh, check=True, timeout=45)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        reload_units()
+        subprocess.run(refresh, check=True, timeout=45)
 
 
 def install(tools: Tools, wheel: Path, version: str) -> None:
