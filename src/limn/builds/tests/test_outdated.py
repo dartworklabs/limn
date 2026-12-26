@@ -122,6 +122,19 @@ class StandIn(Built):
         self.assertIs(self.outdated(), False)
         self.assertIsInstance(self.rebuild(), BuildUnchanged)
 
+    def test_a_picture_that_is_found_first_counts_whatever_it_is_called(self):
+        """A figure printed as .png with its width in \\textwidth, in a folder of its own and named as the manuscript is:
+        the .pdf that comes beside it is found before it. The manuscript's own PDF beside the main file is no picture."""
+        os.environ["LIMN_TEST_READS"] = "figs/main.png"
+        self.write("main.tex", "\\graphicspath{{figs/}}\n\\includegraphics[width=0.5\\textwidth]{main}\n")
+        self.write("figs/main.png", "png")
+        self.rebuild()
+        self.write("main.pdf", "an older export")
+        self.assertIs(self.outdated(), False)
+        self.write("figs/main.pdf", "pdf")
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
+
     def test_a_file_no_build_read_makes_nothing_new(self):
         """A new note and an edited one leave the PDF up to date, and a rebuild answers so without running latexmk,
         also when a build of the folder's other document made none of it."""

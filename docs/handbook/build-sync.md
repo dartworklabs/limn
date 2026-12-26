@@ -325,7 +325,7 @@ latexmk는 원고 파일의 변화만 따진다. latexmkrc, 어떤 프로그램�
 
 **없어서 읽지 못한 파일을 찾는다.** `.fls` 는 연 파일만 적고, 찾았는데 없던 파일은 적지 않는다. 그런 파일이 생기면 다음 빌드는 그것을 읽는다. `\IfFileExists` 가 묻는 파일, `\graphicspath` 의 앞 폴더에 놓인 그림, `pic.png` 보다 먼저 찾는 `pic.pdf`, TeX 배포판의 패키지를 대신하는 같은 이름의 `.sty` 가 그렇다. latexmk도 이런 파일을 몰라 사본이 최신이라고 답한다.
 
-- 화면 빌드가 읽은 글(`.tex`·`.sty`·`.cls` 등)에서 명령이 부르는 이름을 모으고, TeX이 찾는 순서로 펼쳐 읽은 파일보다 앞선 자리를 구한다(순수 [`platform/tex_names.py`](../../src/limn/platform/tex_names.py)). 매크로가 이어 붙인 이름은 찾지 못한다.
+- 화면 빌드가 읽은 글(`.tex`·`.sty`·`.cls` 등)에서 명령이 부르는 이름을 모으고, TeX이 찾는 순서로 펼쳐 읽은 파일보다 앞선 자리를 구한다(순수 [`platform/tex_names.py`](../../src/limn/platform/tex_names.py)). 명령과 이름 사이의 옵션에 매크로나 중괄호가 들어 있어도(`\includegraphics[width=0.5\textwidth]{fig}`) 이름을 찾는다. 그림 확장자의 차례는 `\DeclareGraphicsExtensions` 를 따른다. 뺄 것은 메인 파일 곁의 산출물 이름뿐이고, 다른 폴더의 같은 이름은 그림이다. 매크로가 이어 붙인 이름은 찾지 못한다.
 - 사본에는 지난 빌드 때 있던 파일이 그대로 있다. 복사하기 전과 뒤에 그 자리들을 보아, 없던 파일이 생겼으면 재빌드하고 latexmk에 `-g` 를 준다(`engine.new_files`). TeX이 직접 읽지 않는 확장자는 있던 파일이 달라져도 그렇게 한다. 원고가 부른 프로그램이 읽었을 수 있기 때문이다.
 
 변경 없는 재빌드는 latexmk도 쪽 그리기도 하지 않는다. 새 쪽 폴더, `build_seq`, 이력 항목, 이력의 `last` 를 만들지 않는다. 하는 일은 셋이다.

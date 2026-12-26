@@ -994,14 +994,11 @@ def sought_files(
     read_names = text_names if names_of is None else names_of
     texts = [read_names(root / rel) for rel in reads.inside if rel.lower().endswith(tex_names.TEXT_SUFFIXES)]
     run_folder = D.out.relative_to(D.build).as_posix()
-    wanted = tex_names.sought(
-        (names for names in texts if names is not None),
-        "" if run_folder == "." else run_folder,
-        reads.inside,
-        reads.outside,
-    )
+    if run_folder == ".":
+        run_folder = ""
+    wanted = tex_names.sought((names for names in texts if names is not None), run_folder, reads.inside, reads.outside)
     own = {D.pdf_name, *warm.byproduct_names(D.main.stem)}  # what the copy keeps of the last run is no such file
-    return {folder: names - own for folder, names in wanted.items()}
+    return {folder: names - own if folder == run_folder else names for folder, names in wanted.items()}
 
 
 def text_names(f: Path) -> tex_names.Names | None:
