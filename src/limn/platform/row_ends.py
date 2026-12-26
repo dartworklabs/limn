@@ -31,21 +31,25 @@ def joined_rows(text: str, lines: Iterable[str], most: int | None = None) -> str
         return parts[0]
     written = " ".join(" ".join(lines).split())
     out = parts[0]
+    known = 0  # where what stands in out as the manuscript has it begins: behind the last space that nothing told
     for number, part in enumerate(parts[1:], 1):
         if most is not None and len(out) >= most:
             return " ".join([out, *parts[number:]])
-        out += part if _is_within_word(out, part, written) else " " + part
+        gap = _gap(out[known:], part, written)
+        out += (" " if gap is None else gap) + part
+        if gap is None:
+            known = len(out) - len(part)
     return out
 
 
-def _is_within_word(before: str, after: str, written: str) -> bool:
-    """Whether what ends with before and goes on with after is one word in written: told by as many characters of each as
-    written holds, with a space between the two or without."""
-    told = False
+def _gap(before: str, after: str, written: str) -> str | None:
+    """What stands in written between what ends with before and goes on with after, a space or nothing: told by as many
+    characters of each as written holds. None where it holds them both ways, or neither."""
+    told: str | None = None
     for near in range(1, NEAR + 1):  # what written holds of more characters it holds of fewer
         left, right = before[-near:], after[:near]
         whole, parted = left + right in written, f"{left} {right}" in written
         if not whole and not parted:
             break
-        told = whole and not parted
+        told = None if whole and parted else "" if whole else " "
     return told

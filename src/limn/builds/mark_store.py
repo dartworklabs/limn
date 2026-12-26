@@ -50,7 +50,7 @@ class RangeBoxCache:
     At most MARK_CACHE_MAX entries, the oldest dropped first (the newest always stays). The memory that holds: the
     ranges of one file in one listing share the key's strings, so an entry is its own tuple, two integers and at most
     the piece limit of a mark (eight) times five numbers - about 0.6 KB for the usual one piece, 2.5 KB for eight -
-    and a full cache is about 10 MB, 40 MB at worst. A parsed map has no such bound and needs a byte budget of its own
+    and a full cache is about 10 MB, 40 MB at worst. In a deck of slides the limit counts for each overlay, 64 at most. A parsed map has no such bound and needs a byte budget of its own
     (BuildMapCache.max_bytes); this one is bounded by its count.
 
     A rebuild publishes a new page folder and so misses, which is right: the pages are redrawn and the coordinates

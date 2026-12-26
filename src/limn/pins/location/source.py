@@ -472,7 +472,7 @@ def _read_pages(key: FileVersion) -> PagesRecord:
     return read_pages(key[0])
 
 
-def _pages_record(pdf: Path) -> PagesRecord:
+def pages_record(pdf: Path) -> PagesRecord:
     """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
     key = file_version(pdf.with_suffix(".synctex.gz"))
     return PagesRecord() if key is None else _read_pages(key)
@@ -710,7 +710,7 @@ def boxes_for_range(
     asked = _lines_with_text(now, range(lo, hi + 1), own, shift)
     if not asked:
         return ()
-    record = _pages_record(pdf)
+    record = pages_record(pdf)
     lines = now if built is None else built
     asked = _lines_that_print(asked, lines, _recorded_lines(record, (tex, *names)), hi + shift)
     if not asked:

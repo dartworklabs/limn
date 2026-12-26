@@ -192,6 +192,7 @@ def no_marks(
     _pages: Sequence[tuple[float, float]],
     _names: Sequence[str],
     _line_boxes: LineBoxes | None,
+    _lines: Callable[[Path], Sequence[str] | None],
 ) -> MarkBinding:
     """The forward pass of a run whose composition root injected none (the standalone query bindings and the tests of
     other slices): no range is read back into the build's lines, so no answer carries a mark, nothing is kept and no
@@ -502,6 +503,7 @@ class BuildQueries:
                         sizes,
                         sources.names(Path(file)),
                         spans.boxes if spans else None,
+                        sources.lines,
                     ),
                 )
             )

@@ -106,7 +106,9 @@ class PagesRecord:
     recorded at their right edge, each as (its lower edge, its right edge, its width) in PDF points from the page's top
     left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so.
     `lines` are, by the name of an input, those of its lines that any record names, in order: `synctex view` answers for
-    any other with what the nearest of these prints."""
+    any other with what the nearest of these prints.
+    `opened`: every input in the order TeX opened them, each time it did, with the number of the page that had left last
+    before that (0 for none)."""
 
     shipped: tuple[PageShipped, ...] = ()
     line_gaps: Mapping[int, float] = field(default_factory=dict[int, float])
@@ -114,6 +116,12 @@ class PagesRecord:
         default_factory=dict[int, tuple[tuple[float, float, float], ...]]
     )
     lines: Mapping[SyncTeXInputName, tuple[int, ...]] = field(default_factory=dict[SyncTeXInputName, tuple[int, ...]])
+    opened: tuple[tuple[SyncTeXInputName, int], ...] = ()
+
+    @property
+    def is_deck(self) -> bool:
+        """Whether the build set a deck of slides: it read the class beamer."""
+        return any(name.rsplit("/", 1)[-1] == "beamer.cls" for name, _ in self.opened)
 
 
 @dataclass(slots=True)
@@ -239,6 +247,16 @@ def _middle_gap(gaps: Sequence[int], unit: int, magnification: int) -> float:
     return max(0.0, median(gaps) * unit * magnification / _MAGNIFICATION_ONE / _SP_PER_POINT)
 
 
+def _pages_shipped(left: Iterable[tuple[int, bytes, int, bool]], names: Mapping[bytes, bytes]) -> Iterator[PageShipped]:
+    """The pages of left, each as (its number, the number of the input it left at, the line, whether it holds text of that
+    line), by the name of the input (names, by its number); none of an input that has no name or was read twice."""
+    read = Counter(names.values())
+    for number, tag, line, holds_line in left:
+        name = names.get(tag)
+        if name is not None and read[name] == 1:
+            yield PageShipped(number, SyncTeXInputName(os.fsdecode(name)), line, holds_line)
+
+
 def _lines_by_input(named: Iterable[bytes], names: Mapping[bytes, bytes]) -> dict[SyncTeXInputName, tuple[int, ...]]:
     """The lines, in order, that records name (named, each `input,line`) by the name of their input (names, by its
     number); what names an input the file does not tell is left out."""
@@ -259,6 +277,7 @@ def read_pages(path: Path) -> PagesRecord:
     file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
     SyncTeX file (whole_lines). Only one page's boxes are held at a time."""
     names: dict[bytes, bytes] = {}
+    opened: list[tuple[SyncTeXInputName, int]] = []
     scale = {b"Unit": 1, b"Magnification": _MAGNIFICATION_ONE}
     blanks: dict[int, float] = {}
     gaps: list[int] = []
@@ -301,6 +320,7 @@ def read_pages(path: Path) -> PagesRecord:
                             box.close_into(open_boxes[-1])
                 elif found["tag"]:
                     names[found["tag"]] = found["name"]
+                    opened.append((SyncTeXInputName(os.fsdecode(found["name"])), left[-1][0] if left else 0))
                 elif found["scale"]:
                     scale[found["scale"]] = int(found["by"])
                 else:
@@ -322,15 +342,10 @@ def read_pages(path: Path) -> PagesRecord:
                     rights.setdefault(number, []).append(side.place)
     except (OSError, EOFError, ValueError, OverflowError, zlib.error):  # OverflowError: a number no page has
         return PagesRecord()
-    read = Counter(names.values())
-    pages: list[PageShipped] = []
-    for number, tag, line, holds_line in left:
-        name = names.get(tag)
-        if name is not None and read[name] == 1:
-            pages.append(PageShipped(number, SyncTeXInputName(os.fsdecode(name)), line, holds_line))
     to_points = scale[b"Unit"] * scale[b"Magnification"] / _MAGNIFICATION_ONE / _SP_PER_POINT
     from_right = {
         number: tuple((low * to_points, at * to_points, wide * to_points) for low, at, wide in places)
         for number, places in rights.items()
     }
-    return PagesRecord(tuple(pages), blanks, from_right, _lines_by_input(named, names))
+    shipped = tuple(_pages_shipped(left, names))
+    return PagesRecord(shipped, blanks, from_right, _lines_by_input(named, names), tuple(opened))

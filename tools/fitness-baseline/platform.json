@@ -5,9 +5,6 @@
   "platform/git.py": {
     "isinstance": 1
   },
-  "platform/synctex.py": {
-    "branches": 1
-  },
   "platform/values.py": {
     "isinstance": 6,
     "primitive": 3

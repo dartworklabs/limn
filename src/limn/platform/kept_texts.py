@@ -17,14 +17,54 @@ from limn.platform.word_matches import Match, Pair, runs_in, weight_alone, word_
 HEAD_LINES_MAX = 4  # the lines that may each hold the words of a page's head, where none of them is one TeX keeps
 
 
+def _frame_ending(order: ReadingOrder, last: int) -> range:
+    """The atoms of the slide that ends at the place last, by the source line it begins on; none where that begins no
+    slide."""
+    first = order.opened[last]
+    lines = order.source.files.get(order.tags[first], ())
+    begins = lines[order.lines[first] - 1] if order.lines[first] <= len(lines) else ""
+    return order.atoms.between(first, last) if "{frame}" in begins else range(0)
+
+
+def _own_line(runs: Sequence[tuple[int, str]], atoms: Atoms, among: range) -> Match | None:
+    """Where one line in `among` prints these runs, each with the number of its word, and no word more, as the line of a
+    slide's title does; None where none does."""
+    texts = [run for _, run in runs]
+    found: list[tuple[int, ...]] = []
+    for atom in atoms.where.get(texts[0], ()) if texts else ():
+        if atom in among:
+            line = tuple(each for each in atoms.between(atoms.places[atom], atoms.places[atom]) if atoms.texts[each])
+            if [atoms.texts[each] for each in line] == texts:
+                found.append(line)
+    return Match(0, tuple(found), sum(map(weight_alone, texts))) if found else None
+
+
+def _in_slide(runs: Sequence[tuple[int, str]], atoms: Atoms, among: range) -> list[Match]:
+    """Where the code of a slide, the atoms in `among`, holds these runs word for word; one word alone, where it is all that
+    a line prints."""
+    found = _matches(runs, atoms, among)
+    own = None if found else _own_line(runs, atoms, among)
+    return found if own is None else [own]
+
+
 def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[WordLines]:
     """Where the words of a page's head or foot came from: what TeX keeps for it - a title, a heading - and else any text
     read by then that holds them word for word, on HEAD_LINES_MAX lines at most. Of no line where neither does: a page's
-    number."""
+    number. A slide's title stands there too. Where the slide's own code holds more of the words than what TeX keeps, a
+    section of nearly the title's name, they are the slide's; where it holds as much, they may be either's."""
     runs = [(number, run) for number, word in enumerate(words) for run in runs_in(word.text)]
     last = max(word.window.last for word in words)
     found: list[dict[int, bool]] = [{} for _ in words]  # by place written at, whether a macro's text
     known: set[int] = set()
+    framed = _in_slide(runs, order.atoms, _frame_ending(order, last))
+    holds = sum(match.weight for match in _matches(runs, order.moved, range(len(order.moved.texts))))
+    if framed and sum(match.weight for match in framed) >= holds:
+        for match in framed:
+            for path in match.places:
+                for at, atom in enumerate(path, match.start):
+                    found[runs[at][0]][order.atoms.written[atom]] = order.atoms.lent[atom]
+                    if match.weight > holds:
+                        known.add(at)
     for atoms, once in ((order.moved, False), (order.atoms, True)):
         pairs = [
             [(atom, weight_alone(run)) for atom in atoms.where.get(run, ()) if atoms.places[atom] <= last]
@@ -63,7 +103,7 @@ def beside_slide(order: ReadingOrder, blocks: Sequence[Sequence[PlacedWord]], sl
     for block in blocks:
         runs = [(number, run) for number, word in enumerate(block) for run in runs_in(word.text)]
         kept = _matches(runs, order.moved, range(len(order.moved.texts)))
-        framed = _matches(runs, order.atoms, here)
+        framed = _in_slide(runs, order.atoms, here)
         holds, frames = sum(match.weight for match in kept), sum(match.weight for match in framed)
         if 2 * holds < sum(weight_alone(run) for _, run in runs) or holds < frames or not holds:
             continue

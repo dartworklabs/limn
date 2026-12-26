@@ -82,6 +82,11 @@ def test_a_row_end_that_may_be_either_keeps_its_space():
     assert joined_rows("한\n번 더", ("한번 더", "단 한 번")) == "한번 더"
 
 
+def test_a_space_kept_for_want_of_an_answer_tells_nothing_of_the_next():
+    """The first end may be either, so its space is no part of what the manuscript is asked for the second."""
+    assert joined_rows("가\n가\n가 가가 가", ("가가 가", "가가 가")) == "가 가 가 가가 가"
+
+
 @given(st.lists(st.text("가나다 ", min_size=1, max_size=12), min_size=1, max_size=4), st.data())
 def test_no_space_of_the_manuscript_is_lost_and_none_is_added_but_where_a_row_ends(lines, data):
     """Whatever part of the manuscript is printed in whatever rows: what comes out is that part, but that a row's end within

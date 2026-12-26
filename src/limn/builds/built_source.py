@@ -43,8 +43,9 @@ _load_json: Callable[[bytes], object] = json.loads
 # .bib is found by its key and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
 # Never kept, even when a build's own line numbers name the file: a pick on a bibliography finds its entry by key in the
-# .bib as it is now, or is refused (limn.pins.location.entry_service), so its lines are never carried.
-REFUSED_SUFFIXES = (".bib", ".bbl")
+# .bib as it is now, or is refused (limn.pins.location.entry_service), so its lines are never carried. A .vrb is what
+# beamer wrote the last fragile frame in; one beside the manuscript is left from a build its author ran there.
+REFUSED_SUFFIXES = (".bib", ".bbl", ".vrb")
 FILE_MAX_BYTES = 4 * 1024 * 1024  # a source file larger than this is left out of the record
 TOTAL_MAX_BYTES = 16 * 1024 * 1024  # the bytes of source one record holds; files past it are left out
 # A record larger than this is not read. JSON doubles a backslash, so a full record of LaTeX can near twice its bytes.

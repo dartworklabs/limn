@@ -2,10 +2,11 @@
 
 import os
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from statistics import median
 from typing import Any, NamedTuple, Protocol, TypeAlias
 
 from limn.pins.editing.values import PDF_QUOTE_MAX
@@ -27,7 +28,16 @@ from limn.pins.location.box_lines_rules import (
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.drag_edges import last_words_above, leaves_paragraph, said_once, whole_blocks
 from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, entry_read, named_bbl
-from limn.pins.location.mark_boxes import BOX_LIMIT, Box, BuiltRange, built_ranges, line_map_mark
+from limn.pins.location.mark_boxes import (
+    BOX_LIMIT,
+    Box,
+    BuiltRange,
+    built_ranges,
+    grown_boxes,
+    line_map_mark,
+    page_pad,
+    range_pad,
+)
 from limn.pins.location.other_files import (
     InOtherFile,
     Weighed,
@@ -43,9 +53,10 @@ from limn.pins.location.pick_values import WEAK_SCORE, MarkPiece
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.range_choice import Traced, known_range, stands_beside, trace_range
 from limn.pins.location.rotation_values import TurnedPage
+from limn.pins.location.slides_rules import InputTag, slide_blocks, slides_of
 from limn.pins.location.source import TokenCache
 from limn.pins.location.synctex_lines import carry_range, reaching, synctex_range
-from limn.pins.location.tex_blocks import snippet
+from limn.pins.location.tex_blocks import again_lines, snippet
 from limn.pins.location.tex_lines import norm
 from limn.pins.location.tex_macros import NO_CALLS, MacroCalls, calling_lines, macro_calls
 from limn.pins.location.tex_words import held_share, printed_words, prints_no_word
@@ -56,13 +67,15 @@ from limn.platform.files import (
     ManuscriptReadError,
     NotAFile,
     OutsideTree,
+    TreePathRefusal,
     file_in_tree,
     tex_lines,
 )
 from limn.platform.row_ends import joined_rows
+from limn.platform.synctex import PagesRecord
 from limn.platform.tex_words import is_bare
-from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
-from limn.platform.traced_pages import TracedPages
+from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName, is_utf8, truncate_quote
+from limn.platform.traced_pages import TracedPage, TracedPages
 from limn.runtime.documents import Doc, to_source
 
 
@@ -414,6 +427,12 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
             return False
 
 
+def _file_named(src: Path, ctx: PickContext) -> ManuscriptFile | TreePathRefusal:
+    """The file of the tree that SyncTeX names src, or why there is none. A .vrb is what beamer wrote a fragile frame in:
+    one in the tree is left from a build run there, and no manuscript."""
+    return NotAFile() if src.suffix == ".vrb" else file_in_tree(str(src), ctx.root, ctx.state)
+
+
 def _pick_by_points(
     D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
 ) -> Picked | PickRefusal:
@@ -430,7 +449,7 @@ def _pick_by_points(
     if src.suffix in (".bbl", ".bib"):
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
         return GeneratedFile(src.suffix) if entry is None else _entry_pick(request, ctx, publication, turned, entry)
-    found = file_in_tree(str(src), ctx.root, ctx.state)
+    found = _file_named(src, ctx)
     if not is_utf8(str(src)) and sy and src != Path(sy[0]):
         return SourceNotNamed(src)
     if not isinstance(found, ManuscriptFile):
@@ -589,25 +608,42 @@ class _Placed:
         return covered / len(points)
 
 
+# Reads where the words of one page of one build came from: (page, that page as rendered) -> its words; None where the
+# build kept no record of it (TracedPages.read).
+_PageTracer: TypeAlias = Callable[[int, TurnedPage | None], TracedPage | None]
+
+
+def _page_tracer(
+    D: Doc,
+    pdf: Path,
+    built_lines: Callable[[Path], Sequence[str] | None],
+    page_words: source.PageWordsCache,
+    traced: TracedPages,
+) -> _PageTracer:
+    """The reader of the pages of the build of D whose PDF is pdf, by the run's caches; built_lines gives a file's lines as
+    that build read them."""
+    built: dict[str, Sequence[str] | None] = {}
+
+    def read(name: str) -> Sequence[str] | None:
+        """The lines of an input as the build read them."""
+        if name not in built:
+            built[name] = built_lines(to_source(D, name))
+        return built[name]
+
+    def page_of(page: int, turned: TurnedPage | None) -> TracedPage | None:
+        """The page's words where SyncTeX has them, with where each came from."""
+        return traced.read(pdf, page, lambda: source.level_words(page_words.read(pdf, page, turned), turned), read)
+
+    return page_of
+
+
 def _box_lines(
     D: Doc, request: Selection, turned: TurnedPage | None, publication: BuildOnScreen, ctx: PickContext
 ) -> tuple[BoxLines, Mapping[int, str]]:
     """The lines the words in request's box came from, by the build's own record of the page, with the inputs' names by
     their number. NotTold for a build that kept no record of the page or of the lines it read, and for one that read a
     file whose name no record can hold: its paragraphs would be told by the ones most like them."""
-    built: dict[str, Sequence[str] | None] = {}
-
-    def read(name: str) -> Sequence[str] | None:
-        """The lines of an input as the build read them."""
-        if name not in built:
-            built[name] = publication.built_lines(to_source(D, name))
-        return built[name]
-
-    def printed() -> Sequence[source.PageWord]:
-        """The page's words where SyncTeX has them."""
-        return source.level_words(ctx.words.read(publication.pdf, request.page, turned), turned)
-
-    page = ctx.traced.read(publication.pdf, request.page, printed, read)
+    page = _page_tracer(D, publication.pdf, publication.built_lines, ctx.words, ctx.traced)(request.page, turned)
     if page is None or not all(map(is_utf8, page.names.values())):
         return NotTold(), {}
     box = request.box if turned is None else turned.source_rect(*request.box)
@@ -634,10 +670,10 @@ def _placed_known(
     ctx: PickContext,
 ) -> _Placed | None:
     """The answer on known's lines of the input `name`, as the build read it, with the line that they leave out and the box
-    may be on (other); None when it is a generated bibliography, no file of the tree, or those lines do not stand whole in
+    may be on (other); None when it is a generated bibliography or frame, no file of the tree, or those lines do not stand whole in
     the file now."""
     src = to_source(D, name)
-    if src.suffix in (".bbl", ".bib"):
+    if src.suffix in (".bbl", ".bib", ".vrb"):
         return None
     match file_in_tree(str(src), ctx.root, ctx.state):
         case ManuscriptFile() as file:
@@ -702,7 +738,10 @@ def _placed(
         publication.pdf,
         request.pages,
         publication.input_names(file.path),
+        built_lines=publication.built_lines,
         geometry_cache=ctx.geometry,
+        page_words=ctx.words,
+        traced_pages=ctx.traced,
     ).pieces
     return _Placed(file, lines, mtime, traced, stands, marks(traced.lo, traced.hi))
 
@@ -1047,6 +1086,51 @@ def _inputs_read(
     return read
 
 
+def _plain(name: str) -> SyncTeXInputName:
+    """An input's name without the dots and double slashes that spell one file in several ways."""
+    return SyncTeXInputName(os.path.normpath(name))
+
+
+@dataclass(frozen=True)
+class _Slides:
+    """The slides of a build of a deck, asked where a range of one file prints: what the build recorded of its pages, the
+    reader of a page's words, the names (own) and the lines of the file as the build read it, every page as (width, height)
+    in points and how each is shown."""
+
+    record: PagesRecord
+    tracer: _PageTracer
+    own: Collection[SyncTeXInputName]
+    lines: Sequence[str]
+    pages: Sequence[tuple[float, float]]
+    geometry: source.PageGeometry | None
+
+    def pieces(self, lo: SourceLine, hi: SourceLine) -> Iterator[MarkPiece]:
+        """The pieces of lines lo..hi of the build on the slides that print them, by the words of each (slide_blocks). A
+        slide shown turned or cropped has none."""
+        slides = slides_of(
+            {PageNumber(at.page): (_plain(at.name), SourceLine(at.line)) for at in self.record.shipped},
+            [PageNumber(before) for name, before in self.record.opened if _plain(name) in self.own],
+            self.own,
+            lo,
+            hi,
+            PageNumber(len(self.pages)),
+            {SourceLine(line) for line in again_lines(self.lines, lo)},
+        )
+        for page in slides:
+            width, height = size = self.pages[page - 1]
+            if width <= 0 or height <= 0 or source.rendered_turn(self.geometry, page, size) is not None:
+                continue
+            slide = self.tracer(page, None)
+            if slide is None:
+                continue
+            tags = {InputTag(tag) for tag, name in slide.names.items() if _plain(name) in self.own}
+            rows = [(int(page), *place) for place in slide_blocks(slide.words, slide.came, tags, lo, hi)]
+            letters = median(word.bottom - word.top for word in slide.words)
+            pad = page_pad(range_pad([(int(page), 0, 0, 0, letters)]), self.record.line_gaps.get(page))
+            for _, x, y, w, h in grown_boxes(rows, pad, width, height):
+                yield page, (x / width, y / height, w / width, h / height)
+
+
 class RangeAsker(NamedTuple):
     """Where the ranges of one file of one build print, bound to that build's facts (range_boxes).
 
@@ -1068,7 +1152,11 @@ def range_boxes(
     pages: Sequence[tuple[float, float]],
     names: Sequence[str] = (),
     line_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
+    built_lines: Callable[[Path], Sequence[str] | None] | None = None,
+    *,
     geometry_cache: source.PageGeometryCache | None = None,
+    page_words: source.PageWordsCache | None = None,
+    traced_pages: TracedPages | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
     `pieces` takes (lo, hi) and gives the mark's pieces, empty when there is none, and whose `built` gives the lines
@@ -1089,7 +1177,12 @@ def range_boxes(
     (13 ms measured on a 35-page document). The line diff of the two line lists is read once for the binding too, for
     the same reason: it does not depend on the range, and a listing asks one range per pin of the file. Both memos
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
-    across requests is the pin listing's to add, not this route's."""
+    across requests is the pin listing's to add, not this route's.
+
+    In a deck of slides (PagesRecord.is_deck) SyncTeX's forward search has no answer for a line inside a frame, and the
+    mark is the words of that range on every overlay that prints them (slides_rules.slide_blocks). It takes the lines of
+    every input as the build read them, by built_lines; without that the forward search is asked as for any document.
+    page_words and traced_pages are the run's caches of the pages, empty ones of the answer's own when None."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
     tex = source.build_copy_name(D.build, D.src, file)
 
@@ -1127,6 +1220,20 @@ def range_boxes(
                 if bounds and line_boxes
                 else ()
             )
+        record = source.pages_record(pdf)
+        if built_lines is not None and record.is_deck:
+            bounds = in_build(lo, hi)
+            if bounds is None:
+                return ()
+            slides = _Slides(
+                record,
+                _page_tracer(D, pdf, built_lines, page_words or source.PageWordsCache(), traced_pages or TracedPages()),
+                frozenset(_plain(name) for name in (tex, *names)),
+                now if built is None else built,
+                pages,
+                geometry_cache.read(pdf),
+            )
+            return tuple(slides.pieces(SourceLine(bounds[0]), SourceLine(bounds[1])))
         return source.boxes_for_range(
             pdf,
             tex,
