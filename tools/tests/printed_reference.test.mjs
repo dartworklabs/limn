@@ -241,6 +241,12 @@ test('a line that goes on with a paragraph is no caption', () => {
   );
 });
 
+test('a name alone on the last line of a ragged paragraph is no caption', () => {
+  const ragged = [row('as the first run of it shows, in', 72, 200, 230), row('Figure 1.', 72, 214, 112)];
+  assert.deepEqual(targets([...body(100, 4), ...ragged]), []);
+  assert.deepEqual(targets([...body(100, 4), ragged[0], row('Figure 1.', 72, 240, 112)]), ['figure 1'], 'set apart');
+});
+
 test('entries of a list of tables are no captions', () => {
   const list = [1, 2, 3, 4].flatMap((number) => [
     row('<표 1-' + number + '> 제목의 글', 72, 100 + 18 * number, 200),

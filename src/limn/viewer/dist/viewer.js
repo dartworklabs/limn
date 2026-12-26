@@ -13253,10 +13253,25 @@ function captionAt(rows, index, columns) {
   if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
   if (
     !rest.trim() &&
-    (!titled(rows, index, columns) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+    (!titled(rows, index, columns) ||
+      endsParagraph(rows, index) ||
+      (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
   )
     return null;
   return { ...target, sure, form: form.replace(/ /g, '') };
+}
+
+function endsParagraph(rows, index) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  return (
+    !!above &&
+    Math.abs(above.size - row.size) <= 0.1 * row.size &&
+    Math.abs(above.left - row.left) <= 0.3 * row.size &&
+    above.right - above.left >= 8 * row.size &&
+    /\p{L}{2,} \p{L}/u.test(above.text) &&
+    row.base - above.base <= 1.1 * linePitch(rows) * row.size
+  );
 }
 
 function titled(rows, index, columns) {

@@ -276,10 +276,27 @@ function captionAt(rows: readonly PageRow[], index: number, columns: readonly Co
   // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
   if (
     !rest.trim() &&
-    (!titled(rows, index, columns) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+    (!titled(rows, index, columns) ||
+      endsParagraph(rows, index) ||
+      (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
   )
     return null;
   return { ...target, sure, form: form.replace(/ /g, '') }; // 그 림 and 그림 are one
+}
+
+/** Whether a label alone on its row is the short last line of the paragraph over it: "as we have seen in / Figure 1." The
+ * line over it starts at the same edge and is no further off than the page's lines are. */
+function endsParagraph(rows: readonly PageRow[], index: number) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  return (
+    !!above &&
+    Math.abs(above.size - row.size) <= 0.1 * row.size &&
+    Math.abs(above.left - row.left) <= 0.3 * row.size &&
+    above.right - above.left >= 8 * row.size &&
+    /\p{L}{2,} \p{L}/u.test(above.text) &&
+    row.base - above.base <= 1.1 * linePitch(rows) * row.size
+  );
 }
 
 /** Whether a label alone on its row can be a caption: nothing stands beside it in its column, or its title does, a little
