@@ -4715,7 +4715,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     self.assertEqual(anchor["page"], current["page"])
                     self.assertAlmostEqual(anchor["frac"], current["frac"], delta=0.003)
                     self.assertGreaterEqual(page.locator("#pdf-center").bounding_box()["width"], 480)
-                    self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
+                    self.assertFalse(page.evaluate("(d=>d.scrollWidth>d.clientWidth)(document.documentElement)"))
                     self.assertFalse(
                         page.evaluate(
                             "document.querySelector('#doc-nav').scrollWidth>document.querySelector('#doc-nav').clientWidth"

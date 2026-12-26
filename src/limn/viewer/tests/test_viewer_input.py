@@ -4031,7 +4031,7 @@ TOP_ROW = """() => {
     const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [b.id, Math.round(r.top), !!t && (t === b || b.contains(t))]; });
   const bottom = document.elementFromPoint(innerWidth / 2, innerHeight - 4);
   return {nav: R('#doc-nav'), bar: R('#bar1'), strip: vis(document.querySelector('#section-strip')), tools,
-    bottomIsPdf: !!bottom && !!bottom.closest('#left'), overflow: document.documentElement.scrollWidth > innerWidth}; }"""
+    bottomIsPdf: !!bottom && !!bottom.closest('#left'), overflow: (d=>d.scrollWidth>d.clientWidth)(document.documentElement)}; }"""
 
 
 # Resolves after two animation frames: a resize the page has seen has also been through scheduleRelayout's frame.

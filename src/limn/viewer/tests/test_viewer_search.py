@@ -5964,7 +5964,7 @@ class SearchPhone(SearchBase):
                     """() => {const R = s => document.querySelector(s).getBoundingClientRect(), f = R('#search-field'), n = R('#search-nav'), c = R('#search-close');
                       return {above: n.bottom <= f.top + 0.01, h: n.height, shown: [...document.querySelector('#search-nav').children].filter(e => e.getClientRects().length).map(e => e.id),
                         field: f.height, closeRow: Math.abs((c.top + c.bottom) / 2 - (f.top + f.bottom) / 2),
-                        edges: [f.left, innerWidth - c.right, n.left, innerWidth - n.right], spill: document.documentElement.scrollWidth - innerWidth};}"""
+                        edges: [f.left, innerWidth - c.right, n.left, innerWidth - n.right], spill: (d=>d.scrollWidth-d.clientWidth)(document.documentElement)};}"""
                 )
                 self.assertEqual(
                     row,

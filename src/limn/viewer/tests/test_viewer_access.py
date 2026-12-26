@@ -1151,7 +1151,7 @@ class AccessLayout(AccessScreenBase):
         const marks = [...dialog.querySelectorAll('button, input')].map((e) => [e.className || e.type, Math.round(e.getBoundingClientRect().height * 10) / 10, e.getBoundingClientRect().width]);
         return {
             overflowX: dialog.scrollWidth - dialog.clientWidth,
-            pageOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+            pageOverflowX: (d=>d.scrollWidth-d.clientWidth)(document.documentElement),
             inView: box.left >= -0.5 && box.right <= window.innerWidth + 0.5 && box.top >= -0.5 && box.bottom <= window.innerHeight + 0.5,
             outside, clipped, rows, marks,
             coarse: matchMedia('(pointer: coarse)').matches,

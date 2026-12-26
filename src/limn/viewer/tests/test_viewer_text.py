@@ -542,7 +542,7 @@ class Width(PickBase):
         got = page.evaluate(
             "(()=>{const L=document.getElementById('left'),md=document.getElementById('md'),m=md.getBoundingClientRect(),"
             "ls=[...md.querySelectorAll('.ln')];"
-            "return {over:L.scrollWidth-L.clientWidth,doc:document.documentElement.scrollWidth-innerWidth,right:m.right,"
+            "return {over:L.scrollWidth-L.clientWidth,doc:(d=>d.scrollWidth-d.clientWidth)(document.documentElement),right:m.right,"
             "width:L.getBoundingClientRect().right,wide:ls.filter(l=>l.scrollWidth>l.clientWidth+1).map(l=>l.dataset.line),"
             "hang:ls[11].style.getPropertyValue('--hang')};})()"
         )
