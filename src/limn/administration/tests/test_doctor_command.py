@@ -40,6 +40,14 @@ SYSTEM = (
 )
 TEX = ("latexmk", "synctex", "pdfinfo", "pdftoppm", "pdftotext")
 HOST = "laptop.tail0000.ts.net"
+# `limn` with one port to look at instead of those where `limn serve` chooses. The port goes before limn's own words.
+LOOKING_AT = """
+import sys
+from limn.administration import doctor_service
+from limn.cli import main
+doctor_service.SERVE_PORTS = range(int(sys.argv[1]), int(sys.argv.pop(1)) + 1)
+sys.exit(main())
+"""
 ADDRESS = re.compile(r"^address +(http://127\.0\.0\.1:(\d+)/)", re.MULTILINE)
 
 
@@ -77,6 +85,9 @@ class Account:
     programs: Path
     servers: list[subprocess.Popen[bytes]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
+    looked_at: int | None = (
+        None  # the one port to look at instead of 18300 to 18399, which every run on the machine asks
+    )
 
     def program(self, name: str, script: str = "exit 0") -> None:
         """Put a shell script on this account's PATH."""
@@ -110,8 +121,9 @@ class Account:
 
     def limn(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run `limn` to its end."""
+        limn = ["-m", "limn"] if self.looked_at is None else ["-c", LOOKING_AT, str(self.looked_at)]
         return subprocess.run(
-            [sys.executable, "-m", "limn", *args],
+            [sys.executable, *limn, *args],
             capture_output=True,
             text=True,
             timeout=60,
@@ -213,14 +225,10 @@ def ports_to_itself() -> Iterator[None]:
 
 
 def free_port() -> int:
-    """A port of the range Limn uses, which nothing listens on right now."""
-    for port in range(18399, 18299, -1):
-        try:
-            socket.create_server(("127.0.0.1", port)).close()
-        except OSError:
-            continue
-        return port
-    pytest.skip("every port from 18300 to 18399 is taken")
+    """A port that the system gives and nothing listens on right now. It is none of 18300 to 18399, so no `limn doctor` of
+    another test run on this machine asks what listens on it, and no `limn serve` takes it."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
 
 
 def latex(account: Account, text: str = "") -> None:
@@ -547,7 +555,7 @@ def test_a_main_file_that_is_a_link_is_known_by_the_file_behind_it(tmp_path):
 
 def test_a_server_of_another_account_is_neither_given_nor_asked(account):
     """What listens on a port of another account may say anything about this account's documents."""
-    port = free_port()
+    account.looked_at = port = free_port()
     table = account.home / "net"
     table.mkdir()
     row = "0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %d 0 1" % (port, os.getuid() + 1)
@@ -645,7 +653,7 @@ def another_server(port: int) -> Iterator[list[dict[str, str]]]:
 
 def test_no_token_goes_to_a_server_that_asks_for_one(account):
     """The look at a port tells an unknown server nothing about this account."""
-    port = free_port()
+    account.looked_at = port = free_port()
     (account.home / ".config/limn").mkdir(parents=True)
     (account.home / ".config/limn/paper.token").write_text("limn_" + "a" * 43)
     with another_server(port) as asked:
