@@ -696,7 +696,8 @@ class ClearEndpoint(AccessBase):
         self.assertEqual((code, answer["cleared"], self.backups()), (200, 2, [answer["archive"]]))
 
     def test_clear_markdown_write_failure_keeps_archive_and_restart_repairs_list(self):
-        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text."""
+        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text. The
+        pins are gone from the list, so the answer, the notice and the audit line say that they were cleared."""
         shadow = dict(ps.APP.read_pins()[0][0].record)
         shadow.update(dropped_by=B, dropped_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         atomic_write(ps.APP.C.dropped, dump_jsonl([shadow]))
@@ -713,19 +714,20 @@ class ClearEndpoint(AccessBase):
                 raise OSError("markdown unavailable")
             real_replace(source, target)
 
-        with (
-            mock.patch.object(files.os, "replace", side_effect=fail_markdown),
-            self.assertRaisesRegex(OSError, "markdown unavailable"),
-        ):
-            ps.APP.pin_trash.clear_pins(post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None))
+        with mock.patch.object(files.os, "replace", side_effect=fail_markdown):
+            answer = ps.APP.pin_trash.clear_pins(
+                post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None)
+            )
         self.assertFalse(ps.APP.C.pins_jsonl.exists())
         archives = self.backups()
         self.assertEqual(len(archives), 1)
+        self.assertEqual(answer, {"cleared": 2, "archive": archives[0]})
         self.assertEqual((ps.APP.C.state / archives[0]).read_bytes(), before_live)
         self.assertEqual(ps.APP.C.pins_md.read_bytes(), before_md)
         self.assertEqual(trash_records(), [])
-        self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
-        self.assertEqual(audit.read_bytes() if audit.exists() else b"", before_audit)
+        self.assertEqual(len(ps.APP.notices.read()[0]), before_events + 1)
+        added = audit.read_bytes().removeprefix(before_audit).splitlines()
+        self.assertEqual([json.loads(line)["action"] for line in added], ["cleared"])
 
         with (
             restarted_application() as fresh,

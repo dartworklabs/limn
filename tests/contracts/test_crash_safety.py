@@ -10,7 +10,9 @@ Run: uv run pytest -q tests/contracts/test_crash_safety.py
 """
 
 import contextlib
+import errno
 import io
+import itertools
 import json
 import os
 import shutil
@@ -19,7 +21,7 @@ from collections.abc import Callable
 
 from helpers import ApplicationFixture, ps
 from helpers_access import ALICE, CLEAR_BODY, AccessBase, member_add, token_create, token_revoke
-from helpers_crash import Disk, Tree, lay_out, tree_of
+from helpers_crash import REFUSALS, Disk, Tree, lay_out, tree_of
 
 SAVES = {
     "a new pin": ("POST", "/api/pin", {"lo": 4, "hi": 5, "page": 1, "note": "new"}),
@@ -58,7 +60,8 @@ class CrashSafety(AccessBase):
         token_create(self.state, "first")
         self.start()
         self.before = tree_of(self.state)
-        self.shown: dict[frozenset[tuple[str, bytes]], object] = {}
+        self.shown: dict[frozenset[tuple[str, bytes]], dict[str, object]] = {}
+        self.ends: dict[str, Tree] = {}
 
     def done(self, method: str, path: str, body: dict[str, object]) -> bool:
         """Send Alice's request; whether she was told that it is done."""
@@ -81,7 +84,7 @@ class CrashSafety(AccessBase):
         self.state.mkdir()
         lay_out(tree, self.state)
 
-    def found(self, tree: Tree) -> object:
+    def found(self, tree: Tree) -> dict[str, object]:
         """What people see after a start on tree, and the names of the tokens that let an agent in."""
         key = frozenset(tree.items())
         if key not in self.shown:
@@ -144,3 +147,46 @@ class CrashSafety(AccessBase):
             self.assertTrue(self.done(*SAVES["a reply"]))
         kept = [any(broken in content for content in tree.values()) for _, tree in disk.states()]
         self.assertEqual(kept, [True] * len(kept))
+
+    def test_an_error_means_that_nothing_changed_and_the_same_request_again_does_it_once(self):
+        """Every call that a full or failing disk can refuse, refused once. The one error that leaves the change in
+        place is that of the flush after it: nobody can say then whether it lasts, and nobody is told that it does."""
+        for name, operation in self.operations().items():
+            for code in REFUSALS:
+                for number in itertools.count():
+                    self.put(self.before)
+                    self.start()
+                    disk = Disk(self.state, fail=(number, code))
+                    with disk.watching(), contextlib.redirect_stderr(io.StringIO()):
+                        try:
+                            told = operation()
+                        except OSError:
+                            told = False
+                    if not disk.failed:
+                        break
+                    with self.subTest(name, call=number, kind=disk.failed, error=errno.errorcode[code]):
+                        ended = tree_of(self.state)
+                        self.start()
+                        again = told or disk.failed == "folder" or operation()
+                        done = tree_of(self.state)
+                        after = self.after(name, operation)
+                        if disk.failed == "folder" and not told:
+                            self.assertIn(self.found(ended), (self.found(self.before), after))
+                        else:
+                            self.assertEqual(self.found(ended), after if told else self.found(self.before))
+                            self.assertTrue(again)
+                            self.assertEqual(numberless(self.found(done)), numberless(after))
+
+    def after(self, name: str, operation: Callable[[], bool]) -> dict[str, object]:
+        """What people see after the operation of this name on a disk without a fault."""
+        if name not in self.ends:
+            self.put(self.before)
+            self.start()
+            self.assertTrue(operation(), "the operation itself")
+            self.ends[name] = tree_of(self.state)
+        return self.found(self.ends[name])
+
+
+def numberless(shown: dict[str, object]) -> dict[str, object]:
+    """shown without the numbers of its pins: a number that a failed request took is not given again."""
+    return {**shown, "pins": [pin[1:] for pin in shown["pins"]]}

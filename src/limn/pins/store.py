@@ -392,15 +392,26 @@ class PinStore(PinReader):
     def write_prepared(self, prepared: PreparedPinWrite) -> None:
         """Commit prepared live bytes in JSONL then Markdown order, backing up unreadable original lines first.
 
-        Callers hold the store lock and must not change the pins between preparation and this write. When it returns
-        the pins outlive a loss of power: the one settle_folder at the end covers every file this change moved into
-        place, pins.seq (next_id) included."""
+        Callers hold the store lock and must not change the pins between preparation and this write. An error means
+        that the pins are as they were; only the disk failing in the last step, the one that makes the names outlive a
+        loss of power (settle_folder), leaves the new pins with an error. That one step at the end covers every file
+        this change moved into place, pins.seq (next_id) included."""
         require_writer()
         if prepared.bad:
             self._keep_corrupt(self.files.pins_jsonl)
         atomic_write(self.files.pins_jsonl, prepared.jsonl, settled=False)
-        atomic_write(self.files.pins_md, prepared.md, settled=False)
+        self._after_commit("pins.md", lambda: atomic_write(self.files.pins_md, prepared.md, settled=False))
         settle_folder(self.files.state)
+
+    def _after_commit(self, name: str, write: Callable[[], None]) -> None:
+        """Run write, the replacement of the file called name that follows from a change already on disk. When it cannot
+        be written the change stands all the same, and an error answer would make the person send it again: a warning on
+        stderr names the file, and the next upkeep pass (maintain) writes it from the pins."""
+        try:
+            write()
+        except OSError as error:
+            text = "warning: the pins are saved, but %s could not be written: %s" % (name, error)
+            diagnostics.emit("after a pin write:%s:%s" % (name, error.errno), lambda: text)
 
     def transact(
         self, fn: Callable[[list[Pin]], tuple[T, bool]], before_write: Callable[[T], None] | None = None
@@ -464,7 +475,8 @@ class PinStore(PinReader):
     def clear(self, before_archive: Callable[[Sequence[Pin]], None] | None = None) -> tuple[int, str | None]:
         """Archives pins.jsonl to pins_<local time>.jsonl.bak (never over an earlier archive) and renders an empty
         pins.md, under the lock. The empty pins.md is rendered and written beside the old one before the archive move,
-        so a renderer error or a full disk leaves the live file in place; after the move only its replacement is left.
+        so a renderer error or a full disk leaves the live file in place; after the move only its replacement is left,
+        and when that fails the pins are archived all the same (_after_commit).
         An optional before_archive step receives the live snapshot after that, for clearing its Trash shadows; its
         failure also leaves the live file in place. pins.seq is untouched, so ids keep incrementing. Returns (how many
         readable pins there were, the archive's file name or None without pins.jsonl)."""
@@ -479,7 +491,7 @@ class PinStore(PinReader):
                     dest = self.unique_path("pins_%s" % time.strftime("%y%m%d_%H%M%S"), ".jsonl.bak")
                     self.files.pins_jsonl.rename(dest)
                     archive = dest.name
-                put_in_place()
+                self._after_commit("pins.md", put_in_place)
                 settle_folder(self.files.state)
         changed()
         return n, archive
@@ -493,6 +505,11 @@ class PinStore(PinReader):
             self._keep_corrupt(self.files.dropped)
         atomic_write(self.files.dropped, dump_jsonl(entry.record for entry in entries))
         changed()
+
+    def tidy_trash(self, write: Callable[[], None]) -> None:
+        """Run write, which takes the Trash copy of a pin that is live again out of the Trash. The live pin counts and
+        its copy is hidden meanwhile, so a copy that cannot be taken out now is a warning; the upkeep takes it later."""
+        self._after_commit(self.files.dropped.name, write)
 
     def _max_id_in(self, path: Path) -> int:
         """The largest id among path's readable records, 0 for none or a missing file. Read with the live-pin parse: an
