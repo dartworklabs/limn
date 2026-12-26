@@ -11,6 +11,7 @@ from limn.administration import update_viewer_service as service
 from limn.administration.update_journal_parse import Pending
 from limn.administration.update_journal_store import private_dir, read, state_dir, write
 from limn.administration.update_transaction_service import Tools
+from limn.administration.update_viewer_parse import Grant, parse_result
 
 
 @pytest.fixture
@@ -271,3 +272,15 @@ def test_simultaneous_owner_requests_dispatch_once(account, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(approve, logins)) == ["busy", "queued"]
     assert starts == [("start", "--no-block", service.UNIT)]
+
+
+@pytest.mark.parametrize(("now", "told"), [(1000, 900), (1300, 600), (2000, 0), (1000 - 3600, 900)])
+def test_the_wait_told_is_never_longer_than_the_one_recorded(now, told):
+    """A deferred update says how many seconds are left of its wait. After the clock was set back an hour that is the
+    whole wait again, not an hour more."""
+    grant = Grant("paper", "tailscale", "alice@example.com", "f" * 32)
+    raw = json.dumps(
+        {"status": "busy", "ticket": "a" * 32, "version": "0.9.1", "people": "/p", "generation": "f" * 32}
+        | {"at": 1000, "retry": 900}
+    )
+    assert parse_result(raw, grant, "/p", now)["retry"] == told
