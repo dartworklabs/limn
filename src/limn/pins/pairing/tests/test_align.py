@@ -10,6 +10,7 @@ from limn.pins.pairing.align_rules import (
     OTHER_ENV,
     PAIR_CELLS,
     RANGES_MAX,
+    UNEVEN,
     align,
     block_score,
     blocks_by_level,
@@ -82,7 +83,7 @@ def bundle_with(alignment: Alignment, source_block: int) -> Bundle:
 
 
 def test_the_constants_are_the_specs():
-    assert (FLOOR, MARGIN, CONTAIN, OTHER_ENV) == (0.34, 0.10, 0.50, 0.5)
+    assert (FLOOR, MARGIN, CONTAIN, OTHER_ENV, UNEVEN) == (0.34, 0.10, 0.50, 0.5, 1.6)
     assert (PAIR_CELLS, RANGES_MAX) == (20_000_000, 8)
 
 
@@ -311,6 +312,41 @@ def test_an_environment_whose_label_names_another_block_does_not_leave_the_order
     translation = Doc().env("equation", "\\label{eq:one}", "3.14").env("equation", "\\label{eq:one}", "a=1")
     pairs = {(b.source, b.translation) for b in run(source, translation).bundles if b.level == "block"}
     assert ((1,), (0,)) not in pairs
+
+
+def between(*blocks: str) -> Doc:
+    """Paragraphs without anything of their own between two that are pairs."""
+    doc = Doc().para("\\cite{first}")
+    for text in blocks:
+        doc.para(text)
+    return doc.para("\\cite{last}")
+
+
+def test_a_group_whose_sides_run_in_step_is_a_group_for_each_block():
+    """Three paragraphs and three paragraphs of lengths that go together: each stands beside the one at its place. The
+    place is still told as one found by order alone."""
+    source = between("가" * 100, "나" * 300, "다" * 60)
+    translation = between("a" * 210, "b" * 590, "c" * 130)
+    assert shape(run(source, translation))[1:-1] == [("group", "between", (k,), (k,)) for k in (1, 2, 3)]
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        ("a" * 210, "b" * 590),
+        ("a" * 590, "b" * 210, "c" * 130),
+        ("a" * 210, "\\begin{equation}", "c" * 130),
+    ],
+    ids=["one block less", "lengths of another order", "another kind"],
+)
+def test_a_group_whose_sides_do_not_run_in_step_stays_one(blocks):
+    """A block left out, put elsewhere or of another kind: nothing says which stands for which."""
+    source = between("가" * 100, "나" * 300, "다" * 60)
+    translation = Doc().para("\\cite{first}")
+    for text in blocks:
+        translation = translation.env("equation", text) if text.startswith("\\begin") else translation.para(text)
+    translation.para("\\cite{last}")
+    assert shape(run(source, translation))[1] == ("group", "between", (1, 2, 3), tuple(range(1, len(blocks) + 1)))
 
 
 def test_past_the_work_of_a_pair_the_rest_is_sections(monkeypatch):

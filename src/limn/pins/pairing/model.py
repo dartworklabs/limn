@@ -131,8 +131,8 @@ class Alignment:
     """Two documents' blocks and the bundles that pair them. Every block is in exactly one bundle.
 
     bundles are in reading order on both sides, then the pairs that left that order (floating environments,
-    label pairs that cross the anchors, environments found in another place by what they hold), in the source's order; moved is how many of the last bundles left it. partial:
-    a document was not followed to its end."""
+    label pairs that cross the anchors, environments found in another place by what they hold), in the source's order;
+    moved is how many of the last bundles left it. partial: a document was not followed to its end."""
 
     source: tuple[Block, ...]
     translation: tuple[Block, ...]

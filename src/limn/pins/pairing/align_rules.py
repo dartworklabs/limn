@@ -13,7 +13,9 @@ order alone. The order is:
 3. an environment left over there whose score clears both with one left over in another place is a pair that leaves
    the order;
 4. what lies between two pairs is one group;
-5. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair.
+5. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair;
+6. a group whose two sides run in step - the same kinds of blocks in the same order, of lengths that go together - is
+   one group for each block and the one at its place.
 
 The work is bounded: only the scores that can pair two blocks or stand in a pair's way are computed (overlap_rules),
 and once PAIR_CELLS of that work is spent, the regions that would need more are not aligned (a section).
@@ -49,6 +51,8 @@ MARGIN = 0.10  # how far the best rival in either document must stay behind, mor
 CONTAIN = 0.50  # the share of a lone block's weight a neighbouring pair's other block must hold, more than this
 OTHER_ENV = 0.5  # the factor on the score of two environments of other names
 PAIR_CELLS = Count(20_000_000)  # the most work one pair's scores may take (overlap_rules.Work)
+UNEVEN = 1.6  # how far the lengths of two blocks matched by place may be from their group's ratio
+SHORT = 20  # characters added to every length compared
 RANGES_MAX = 8  # the most line ranges a place answers
 # Scores are compared rounded, so that 17/50 is the floor and 0.60 - 0.50 is the margin, not a float a hair off.
 DIGITS = 9
@@ -287,6 +291,29 @@ def _without(sequence: Sequence[Bundle], strayed: Sequence[Link]) -> list[Bundle
     return out
 
 
+def _length(block: Block) -> int:
+    """How much a block prints, in characters, white space left out; a line's worth is added, so that a word more or
+    less in a heading is no change of length."""
+    return SHORT + sum(len("".join(line.split())) for line in block.lines)
+
+
+def _in_step(group: Bundle, source: Sequence[Block], translation: Sequence[Block]) -> list[Bundle]:
+    """A group as one group for each block and the one at its place, when nothing says the two sides differ: as many
+    blocks on both, of the same kinds in the same order, each as long as its partner by the ratio of the whole group
+    (UNEVEN at most between them). The group as it is otherwise. Its blocks are still matched by order alone, so each
+    is a group and no pair."""
+    links = list(zip(group.source, group.translation, strict=False))
+    if len(links) < 2 or len(group.source) != len(group.translation):
+        return [group]
+    if any(not same_kind(source[i], translation[j]) or source[i].env != translation[j].env for i, j in links):
+        return [group]
+    long_s, long_t = [_length(source[i]) for i, _ in links], [_length(translation[j]) for _, j in links]
+    ratio = sum(long_t) / sum(long_s)
+    if any(not 1 / UNEVEN < t / (s * ratio) < UNEVEN for s, t in zip(long_s, long_t, strict=True)):
+        return [group]
+    return [Bundle(group.level, group.how, (i,), (j,)) for i, j in links]
+
+
 def _lone(bundle: Bundle) -> bool:
     return bundle.level == "group" and bool(bundle.source) != bool(bundle.translation)
 
@@ -404,7 +431,8 @@ def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) 
         sequence.extend(_region(seq_s, seq_t, row, col, (torn_s, torn_t)))
 
     strayed = _strayed(sequence, blocks_s, blocks_t, (row, col), (torn_s, torn_t))
-    bundles = _absorb(_without(sequence, strayed), (held_s, held_t), weight)
+    joined = _absorb(_without(sequence, strayed), (held_s, held_t), weight)
+    bundles = [part for b in joined for part in (_in_step(b, blocks_s, blocks_t) if b.level == "group" else [b])]
     how_of: dict[Link, How] = {**{link: "label" for link in moved}, **{link: "tokens" for link in strayed}}
     bundles.extend(Bundle("block", how_of[(i, j)], (i,), (j,)) for i, j in sorted(how_of))
     return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(how_of)))
