@@ -22,7 +22,7 @@ from limn.builds.values import BuildOk
 from limn.viewer.assemble import script_key
 
 from helpers import needs_tex, ps
-from helpers_live import PDF_WORDS, LiveBase, LiveTab
+from helpers_live import CACHE_NAME, PDF_WORDS, LiveBase, LiveTab
 
 CAUGHT_UP = "a note written at 35000 feet"
 
@@ -68,6 +68,47 @@ class WorkerCopies(LiveBase):
             got = tab.fetch(url)
             self.assertFalse(got["ok"], (url, got))
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
+
+
+class OldBuilds(LiveBase):
+    """The copies of the builds a document has left behind (sw.js dropOldBuilds)."""
+
+    # Leaves what a day of rebuilds under an older version leaves: a copy of the PDF and of a page for each build, a pin
+    # waiting on the first of them and the second noted as kept for offline use; then the worker is taken away.
+    LEAVE = """async ([name, doc, builds]) => {
+      const c = await caches.open(name);
+      for (const b of builds) for (const path of [`/pdf?build=${b}&v=1&doc=${doc}`, `/pages/${b}/page-1.png?doc=${doc}`])
+        await c.put(path, new Response('copy'));
+      const db = await offDb(), t = db.transaction(['pins', 'state'], 'readwrite');
+      t.objectStore('pins').put({doc, build: builds[0], note: 'half a thought'});
+      t.objectStore('state').put({key: 'kept', docs: {}, old: [{doc, build: builds[1], files: [], at: 0}]});
+      await new Promise(done => t.oncomplete = done);
+      await (await navigator.serviceWorker.getRegistration()).unregister();
+    }"""
+
+    def test_a_new_worker_drops_the_builds_left_behind_and_keeps_those_of_a_waiting_pin_and_of_offline_use(self):
+        """Eight builds of a document were left in the browser's cache. The worker that takes over leaves the three
+        copied last, the one a waiting pin was drawn on and the one kept for offline use; the pin still waits."""
+        tab = self.open_live()
+        builds = ["pages-2026010100000%d" % n for n in range(8)]
+        tab.page.evaluate(self.LEAVE, [CACHE_NAME, "elsewhere", builds])
+        tab.page.reload()
+        stay = [builds[0], builds[1], *builds[5:]]
+
+        def held():
+            return sorted(u for u in tab.cache_urls() if u.endswith("doc=elsewhere"))
+
+        tab.until(lambda: len(held()) <= 2 * len(stay), what="the copies of the older builds dropped")
+        self.assertEqual(
+            held(),
+            sorted(
+                u
+                for b in stay
+                for u in ("/pdf?build=%s&v=1&doc=elsewhere" % b, "/pages/%s/page-1.png?doc=elsewhere" % b)
+            ),
+        )
+        notes = tab.page.evaluate("async () => (await offIn('pins', 'readonly', s => s.getAll())).map(r => r.note)")
+        self.assertEqual(notes, ["half a thought"])
 
 
 class LetGo(LiveBase):
