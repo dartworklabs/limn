@@ -666,6 +666,12 @@ class LightPoll(unittest.TestCase):
         self.assertEqual(sent[3:5], [["flush"], ["staleBadge"]])
         self.assertNotIn(["flush"], none)
 
+    def test_the_lines_left_unread_are_asked_for_after_an_answered_poll_only(self):
+        """An answered poll has the source lines read whose read got no answer; one that failed does not."""
+        noted = "function readUnreadLines(){LOG.push(['unread']);}"
+        self.assertIn(["unread"], self.poll(noted)["log"])
+        self.assertNotIn(["unread"], self.poll(noted + "function api(){return Promise.reject(new Error('x'));}")["log"])
+
     def test_a_hidden_tab_asks_for_the_events_only_while_notifications_are_on(self):
         """pollHiddenNotify asks whether they are on; pollHiddenNotifyOnce joins the query and says the answer while
         the tab is still hidden."""
