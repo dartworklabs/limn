@@ -1,5 +1,134 @@
 # Changelog
 
+## 0.8.3 — 2026-12-26
+
+If you build LaTeX through Docker, Limn makes its TeX image anew once (about three
+minutes, 1.4 GB with the outline fonts it now has). A manuscript that chooses
+XeLaTeX with a line in its main file is built once from the beginning.
+
+New:
+
+- The Limn skill tells a figure repository how to write the PDF and the element map
+  of a figure document, with code to start from
+  (`skills/limn/references/figure-map.md`).
+- `limn update` and the automatic updates first install the new version apart and
+  start a server of it there on a document of one line. When it does not answer as
+  that version, nothing is installed and the running servers go on (`--force`
+  installs it all the same). The update to this version is still made by the version
+  you have, without the trial.
+- An automatic update that a power failure cut off is finished as soon as the
+  account's systemd is up, by a new unit `limn-update-recovery.service`, and no
+  longer at the next hourly check. The next check adds the unit.
+
+Fixed:
+
+- Limn starts on Python 3.11 again, the Python of Debian 12. Since 0.8.0 `limn
+  serve` ended there with "mutable default <class 'mappingproxy'>". `limn update`
+  works in the broken version and brings this one. CI now loads every module on
+  Python 3.10 to 3.14.
+- Limn works with the tools of older and other systems, tried from the installation
+  to the end on Debian 11 and 12, Ubuntu 20.04 and 24.04, Fedora, Arch and Alpine.
+  With Git before 2.31 the change history, the pairs of a translation and the
+  comparisons were empty without a word. With latexmk 4.70 and older a manuscript
+  with a `latexmkrc` or an engine line for XeLaTeX did not build. With latexmk 4.67
+  or 4.90 a build that had nothing to compile failed. Without `rsync` nothing was
+  marked in a chapter read through a link. On Alpine `limn add` said that another
+  limn holds the lock.
+- A manuscript that is read-only for the server's account builds.
+- Limn starts in a login whose locale is not in UTF-8 (EUC-KR, Latin-1), and names
+  in Korean read right there.
+- Where there is no systemd user service, `limn add` and `limn start` say so before
+  they write anything. A missing `synctex` or `bash`, and the file that a build
+  could not read, are named.
+- A page could stay white: the first photograph of a document in Safari, a page
+  whose picture or PDF was lost with the connection, and one whose drawing the
+  browser threw away. It is drawn or asked for again.
+- A picture that the drawing library cannot decode (JPEG 2000, JBIG2, fax) and some
+  Hangul fonts were missing from the page without a word. Such a page now keeps the
+  server's picture of it.
+- A document of large drawings took about 2.6 GB in a phone-sized tab, and takes 1.4
+  GB.
+- Search, quotations and picks find words with fi, fl and ff in a PDF whose fonts
+  are bitmaps (a TeX without cm-super).
+- A figure document's build command that left a process behind (a preview server, a
+  browser) was called a timeout although its figures were done.
+- An element map is no longer refused for a straight line, whose box has no height
+  or no width, or for a rounding error at the left or top edge, and a refused map
+  names the element. A pin whose element is put on a page the PDF lacks says that
+  the element is lost.
+- `limn update` goes through to its end when the terminal is closed or the
+  connection drops during the installation. One server used to stay on the old
+  version.
+- `limn update` said 200 for a server whose port another program had taken. It names
+  the instance and ends with 3.
+- A recovery that uv could not make (a full disk, a killed process) is tried again
+  at the next check. It used to be given up for good.
+- An automatic update waits, and names the instance, when a running server's
+  manuscript folder is gone. Neither version could have started that server again.
+- The settings told of an update "in preparation" for ever when it had been killed.
+  They tell how it ended.
+- A server that is stopped answers the note, reply or closing it has just saved
+  before it ends. An agent that heard nothing used to send the same reply again
+  after an update.
+- A server stopped while `--git-pull` writes the manuscript's files waits for git or
+  puts the files back, also when it is still starting and after Ctrl+C. Files of two
+  commits could be left, one of them missing, and the next server did not start or
+  pulled nothing more.
+- A page that was opening while the server was updated got the new version's script
+  in the old page, or stayed blank. It now opens itself once more.
+- LibreOffice, rhwp and their containers end with the server. They went on for up to
+  `--build-timeout` after a stop or a restart, beside the next server's drawing of
+  the same document. A Word document that takes too long is reported as late and no
+  longer as one LibreOffice could not draw.
+- The settings told an hour too much to wait for an update when the clock had been
+  set back.
+- `POST /api/pin` with a repeated `idem` answers with the pin it made also when the
+  pin's lines, its file or its assignee are gone since. It said 400, and a page that
+  had lost the first answer could not learn that its note was saved.
+- A server whose log can no longer be written (a full disk, a closed terminal) keeps
+  answering and keeps moving pins with the text. A request used to stay without an
+  answer, and pins stopped following edits.
+- Saving a pin with thousands of closed ones takes less than half the time.
+- A server in constant use holds less memory: 94 MB where it held 133 to 166 MB, and
+  59 MB after 32 readers at once where it held 136 to 144 MB.
+- `limn start`, `status` and `update` ask this machine's servers directly where the
+  shell has `http_proxy` or `all_proxy` without an exception for loopback. They
+  asked the proxy, waited 240 seconds and reported a failure, and an instance with a
+  saved agent token sent that token to the proxy. If you ran them in such a shell,
+  find the token with `limn token list NAME`, end it with `limn token revoke NAME
+  ID`, and make a new one with `limn token create NAME --save --force`.
+- The README and the skill no longer tell you to run `limn update --ref v0.4.82`
+  first, which took a newer Limn back, and they say rightly whom `--members-only`
+  lets in: people you added and people who left a pin or a reply, not everyone who
+  once opened the page.
+- In Safari some pages of a long document stayed the blurred picture (4 or 5 of 59)
+  and a jump could take 6 seconds. A proxy's refusal (401, 403) was taken there for
+  a lost connection: the page went on asking every 5 seconds and kept the offline
+  copy of a manuscript that the person may no longer read.
+- Copying a line range in the trash, or anything in an open dialog, copies where
+  Limn is served over plain http. Chrome and Firefox said "copied" and copied
+  nothing.
+- The README names the browsers that are new enough: Safari 17.4 (iOS 17.4), Chrome
+  or Edge 119, Firefox 122.
+- A main file whose name begins with a dash builds, a manuscript folder with a name
+  of more than 82 Hangul syllables starts, and `--doc` finds a file whose name
+  begins with a space.
+- A name that cannot work is refused at the start with a sentence that says which
+  one and why: a folder or document whose name is not UTF-8 or holds a line break
+  (U+2028 and its like included), a LaTeX main file with a backtick in its name or
+  with more than 241 bytes. Such a document ended in a traceback, never built, or
+  was told to agents under another name.
+- Picking text from an input file whose name is not UTF-8 says so. It used to answer
+  with the lines of another file.
+
+Changed inside: the four largest modules (line mapping, page positions, revisions,
+builds) are now some sixty modules by what each decides, reads or runs. Nothing
+behaves differently.
+
+For agents: the format of `pins.md` is unchanged, and the HTTP API keeps its paths
+and fields. `POST /api/pin` with a repeated `idem` answers with the pin it made
+where it could say 400 before.
+
 ## 0.8.2 — 2026-12-26
 
 If you review Typst manuscripts, install `limn-typst` again from this version
