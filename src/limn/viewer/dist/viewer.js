@@ -12582,8 +12582,10 @@ function outlineTitleNumbered(title, label) {
     bare = (word) => word.replace(/[.:)]+$/, ''),
     number = bare(outlineTitleKey(label.number));
   if (!number || title === own) return false;
-  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
-  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number || title.startsWith(number + ' ');
+  const before = title.slice(0, -own.length),
+    joined = (text) => bare(text.replace(/ /g, ''));
+  return before.split(' ').map(bare).includes(number) || joined(before) === joined(number);
 }
 function mergeOutlineLabels(entries, labels) {
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];

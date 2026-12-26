@@ -103,14 +103,17 @@ function outlineTitleKey(text: string) {
     .toLowerCase();
 }
 // Whether the title of an entry says the number of its label itself, at its start ('2. Methods') or in what stands
-// before the heading's own words ('Appendix A. Proofs'): the row does not say it a second time.
+// before the heading's own words ('Appendix A. Proofs'): the row does not say it a second time. The number may be of
+// several words ('第 1 章', '附录 A', or '5 . 1', which a bookmark says without its spaces).
 function outlineTitleNumbered(title: string, label: OutlineLabel) {
   const own = outlineTitleKey(label.title),
     bare = (word: string) => word.replace(/[.:)]+$/, ''),
     number = bare(outlineTitleKey(label.number));
   if (!number || title === own) return false;
-  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
-  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number || title.startsWith(number + ' ');
+  const before = title.slice(0, -own.length),
+    joined = (text: string) => bare(text.replace(/ /g, ''));
+  return before.split(' ').map(bare).includes(number) || joined(before) === joined(number);
 }
 // The entries with their LaTeX numbers and printed page labels (/api/outline-labels). An entry that names its place
 // (anchor, hyperref's name of the heading) takes the label LaTeX wrote with that anchor: of several, the first unused
