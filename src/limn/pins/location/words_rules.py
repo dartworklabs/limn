@@ -107,10 +107,10 @@ def sure_words(old: Sequence[WordText], new: Sequence[WordText]) -> list[WordPla
     return sure
 
 
-def equal_pairs(old: Sequence[WordText], new: Sequence[WordText]) -> int:
+def equal_pairs(old: Sequence[WordText], new: Sequence[WordText]) -> Comparisons:
     """How many pairs of equal words sure_words looks at: a word that stands a times in one and b in the other has a * b."""
     there = Counter(new)
-    return sum(times * there[word] for word, times in Counter(old).items())
+    return Comparisons(sum(times * there[word] for word, times in Counter(old).items()))
 
 
 def _common(old: Sequence[WordText], new: Sequence[WordText]) -> list[int]:
