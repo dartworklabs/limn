@@ -6,9 +6,10 @@ page's content, resources and paper, those it inherits, the pictures and embedde
 links, and what the document says of layers and colours. Where an object lies in the file and which number it has does
 not count, since every edit moves them; nor does where a link leads.
 
-A digest is only given where this module read everything the page leads to and knows all of it. A page it is not sure of
-has none, and neither has any page of an encrypted or damaged file: such a page is drawn. Pure functions over the PDF's
-bytes.
+A digest is only given where this module read everything the page leads to and knows all of it. A PDF renderer mends what
+is written wrong, each in its own way. This module mends nothing: whatever it does not read exactly as a renderer does
+leaves the page without a digest, and one that has none is drawn. Neither has any page of an encrypted or damaged file.
+Pure functions over the PDF's bytes.
 """
 
 from __future__ import annotations
@@ -18,23 +19,26 @@ import re
 import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TypeAlias
+from typing import NamedTuple, TypeAlias
 
 OBJECTS_MAX = 400_000  # a file of more objects is not read: the look would take as long as a good part of the drawing
 UNPACKED_MAX = 64 << 20  # what one stream of objects may unpack to
 NESTED_MAX = 60  # how deep one object may lie in others
 
-_SPACE = b"\0\t\n\f\r "
 _BLANK = re.compile(rb"[\0\t\n\f\r ]*")
+_BLANKS = re.compile(rb"[\0\t\n\f\r ]+")
 _COMMENT = re.compile(rb"%[^\r\n]*")
-_REFERENCE = re.compile(rb"(\d{1,10})[\0\t\n\f\r ]+(\d{1,5})[\0\t\n\f\r ]+R(?![^\0\t\n\f\r ()<>\[\]{}/%])")
+_REFERENCE = re.compile(rb"(\d{1,10})[\0\t\n\f\r ]+0[\0\t\n\f\r ]+R(?![^\0\t\n\f\r ()<>\[\]{}/%])")
 _WORD = re.compile(rb"/?[^\0\t\n\f\r ()<>\[\]{}/%]*")
+_NUMBER = re.compile(rb"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
+_ESCAPE = re.compile(rb"#(?!00)([0-9A-Fa-f]{2})")
 _HEX = re.compile(rb"<[0-9A-Fa-f\0\t\n\f\r ]*>")
 _IN_TEXT = re.compile(rb"[^()\\]*")
-_HEADER = re.compile(rb"[\0\t\n\f\r ]*(\d{1,10})[\0\t\n\f\r ]+(\d{1,5})[\0\t\n\f\r ]+obj")
-_STREAM = re.compile(rb"[\0\t\n\f\r ]*stream(?:\r\n|\n)")
-_STREAM_END = re.compile(rb"[\0\t\n\f\r ]*endstream")
-_START = re.compile(rb"startxref[\0\t\n\f\r ]+(\d{1,12})")
+_HEADER = re.compile(rb"[\0\t\n\f\r ]*(\d{1,10})[\0\t\n\f\r ]+0[\0\t\n\f\r ]+obj(?![^\0\t\n\f\r ()<>\[\]{}/%])")
+_STREAM = re.compile(rb"stream(?:\r\n|\n)")
+_STREAM_END = re.compile(rb"[\0\t\n\f\r ]*endstream[\0\t\n\f\r ]")
+_OBJECT_END = re.compile(rb"endobj(?![^\0\t\n\f\r ()<>\[\]{}/%])")
+_START = re.compile(rb"startxref[\0\t\n\f\r ]+(\d{1,12})[\0\t\n\f\r ]")
 _SECTION = re.compile(rb"[\0\t\n\f\r ]*(\d{1,10}) (\d{1,10})[ \r]*\n?")
 _ENTRY = re.compile(rb"(\d{10}) (\d{5}) ([nf])[\r\n ]{1,2}")
 _TRAILER = re.compile(rb"[\0\t\n\f\r ]*trailer")
@@ -42,6 +46,11 @@ _TRAILER = re.compile(rb"[\0\t\n\f\r ]*trailer")
 
 class Unsure(Exception):
     """This part of the PDF is not one the module can vouch for."""
+
+
+class Astray(Exception):
+    """A place of the file does not hold what the file says is there. A renderer that comes to it looks for the objects by
+    itself and may find others from then on, for the pages beside it too: no page of such a file is told."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,8 @@ class Stream:
 # A number, a name with its slash, a text with its brackets, true, false or null is the bytes that say it.
 PdfValue: TypeAlias = "bytes | Reference | Stream | list[PdfValue] | dict[bytes, PdfValue]"
 
+# The words a value may be besides a number and a name.
+_WORDS = frozenset({b"true", b"false", b"null"})
 # What of a page reaches its image. The first four a page may have from the folder of pages above it.
 _INHERITED = (b"/Resources", b"/MediaBox", b"/CropBox", b"/Rotate")
 _OF_PAGE = (*_INHERITED, b"/Contents", b"/UserUnit", b"/Group")
@@ -69,6 +80,9 @@ _OF_PAGE = (*_INHERITED, b"/Contents", b"/UserUnit", b"/Group")
 _NOT_DRAWN = frozenset({b"/A", b"/Contents", b"/Dest", b"/H", b"/M", b"/NM", b"/P", b"/PA", b"/StructParent"})
 # The fonts whose letters come from a program that the PDF holds or the machine must find.
 _NEEDS_PROGRAM = frozenset({b"/Type1", b"/MMType1", b"/TrueType", b"/CIDFontType0", b"/CIDFontType2"})
+# Where a font's description has its program, and of which kinds the last of them may be.
+_PROGRAMS = (b"/FontFile", b"/FontFile2", b"/FontFile3")
+_PROGRAM_KINDS = frozenset({b"/Type1C", b"/CIDFontType0C", b"/OpenType"})
 # The six letters before the name of a font held in part. They are not drawn, and XeTeX may take others at each run.
 _TAG = re.compile(rb"/([A-Z]{6}\+)")
 
@@ -99,6 +113,15 @@ def _text_end(data: bytes, at: int) -> int:
             return at
 
 
+def _name(said: bytes) -> bytes:
+    """The name written as `said`, where a sign may be given by two hexadecimal digits: /Type#31 is /Type1."""
+    if b"#" not in said:
+        return said
+    if len(_ESCAPE.findall(said)) != said.count(b"#"):
+        raise Unsure("a name with half an escape")
+    return _ESCAPE.sub(lambda digits: bytes([int(digits[1], 16)]), said)
+
+
 def _read(data: bytes, at: int, depth: int = 0) -> tuple[PdfValue, int]:
     """The value at `at` and the place behind it."""
     if depth > NESTED_MAX:
@@ -110,9 +133,9 @@ def _read(data: bytes, at: int, depth: int = 0) -> tuple[PdfValue, int]:
         at = _skip(data, at + 2)
         while data[at : at + 2] != b">>":
             name = _WORD.match(data, at)
-            if name is None or not name[0].startswith(b"/") or b"#" in name[0] or name[0] in held:
-                raise Unsure("no plain name of its own")
-            held[name[0]], at = _read(data, name.end(), depth + 1)
+            if name is None or not name[0].startswith(b"/") or (said := _name(name[0])) in held:
+                raise Unsure("no name of its own")
+            held[said], at = _read(data, name.end(), depth + 1)
             at = _skip(data, at)
         return held, at + 2
     if mark == b"[":
@@ -133,13 +156,16 @@ def _read(data: bytes, at: int, depth: int = 0) -> tuple[PdfValue, int]:
         return packed[0], packed.end()
     reference = _REFERENCE.match(data, at)
     if reference is not None:
-        if int(reference[2]) != 0:
-            raise Unsure("a number used twice")
         return Reference(int(reference[1])), reference.end()
     word = _WORD.match(data, at)
     if word is None or not word[0]:
         raise Unsure("nothing to read")
-    return word[0], word.end()
+    said = word[0]
+    if said.startswith(b"/"):
+        return _name(said), word.end()
+    if said not in _WORDS and _NUMBER.fullmatch(said) is None:
+        raise Unsure("a word that is no value")
+    return said, word.end()
 
 
 def _whole(value: PdfValue | None) -> int:
@@ -166,7 +192,7 @@ def _unpacked(stream: Stream) -> bytes:
     if unpacker.unconsumed_tail or not unpacker.eof:
         raise Unsure("too large or cut off")
     parms = stream.about.get(b"/DecodeParms")
-    if parms is None:
+    if parms is None and b"/DP" not in stream.about:
         return data
     if not isinstance(parms, dict):
         raise Unsure("parameters not known here")
@@ -201,6 +227,14 @@ class _Within:
     index: int
 
 
+class _Group(NamedTuple):
+    """A stream of objects: its bytes, the numbers of its objects, and where each begins, with the end of the last."""
+
+    data: bytes
+    numbers: list[int]
+    begins: list[int]
+
+
 class _File:
     """The objects of one PDF by number, read when asked for."""
 
@@ -210,11 +244,15 @@ class _File:
         self.places: dict[int, _At | _Within | None] = {}
         self.trailer: dict[bytes, PdfValue] = {}
         self._values: dict[int, PdfValue] = {}
-        self._groups: dict[int, tuple[bytes, list[int]]] = {}
-        starts: list[bytes] = _START.findall(data[-2048:])
-        if not data.startswith(b"%PDF-") or not starts:
-            raise Unsure("no PDF")
-        at: int | None = int(starts[-1])
+        self._groups: dict[int, _Group] = {}
+        first = _skip(data, 0)
+        header = _HEADER.match(data, first)
+        told = _read(data, header.end())[0] if header is not None else None
+        if not data.startswith(b"%PDF-") or not isinstance(told, dict | list | bytes) or b"/Linearized" in told:
+            raise Unsure("no PDF, or one whose pages are found by the hints of its first part")
+        tail = data[-1024:]  # as far as a renderer looks for it
+        start = _START.match(tail, max(0, tail.rfind(b"startxref")))
+        at: int | None = int(start[1]) if start is not None else len(data)
         seen: set[int] = set()
         while at is not None:
             if at in seen or at >= len(data):
@@ -237,7 +275,10 @@ class _File:
                 entry = _ENTRY.match(self.data, at)
                 if entry is None:
                     raise Unsure("a table of places cut off")
-                self.places.setdefault(number, _At(int(entry[1])) if entry[3] == b"n" else None)
+                used = entry[3] == b"n" and int(entry[2]) == 0
+                if number == 1 == first and not used and int(entry[1]) == 0:
+                    raise Unsure("a table that may be meant to begin at 0")
+                self.places.setdefault(number, _At(int(entry[1])) if used else None)
                 at = entry.end()
         trailer = _TRAILER.match(self.data, at)
         if trailer is None:
@@ -255,7 +296,7 @@ class _File:
     def _table_stream(self, at: int) -> dict[bytes, PdfValue]:
         """Take in the stream of places at `at`, and answer its dictionary, which is the trailer too."""
         stream = self._object_at(at, None)
-        if not isinstance(stream, Stream) or stream.about.get(b"/Type") != b"/XRef":
+        if not isinstance(stream, Stream) or stream.about.get(b"/Type") != b"/XRef" or self._values:
             raise Unsure("no places")
         widths, data = stream.about.get(b"/W"), _unpacked(stream)
         if not isinstance(widths, list) or len(widths) != 3:
@@ -263,7 +304,7 @@ class _File:
         kind, place, rest = (_whole(width) for width in widths)
         size = kind + place + rest
         index = stream.about.get(b"/Index", [b"0", stream.about.get(b"/Size", b"0")])
-        if not isinstance(index, list) or len(index) % 2 or not 0 < size <= 32:
+        if not isinstance(index, list) or len(index) % 2 or not place or kind > 4 or place > 8 or rest > 4:
             raise Unsure("no index")
         numbers = [_whole(value) for value in index]
         row = 0
@@ -276,20 +317,28 @@ class _File:
                 said = int.from_bytes(data[start : start + kind], "big") if kind else 1
                 where = int.from_bytes(data[start + kind : start + kind + place], "big")
                 last = int.from_bytes(data[start + kind + place : start + size], "big")
-                self.places.setdefault(number, _At(where) if said == 1 else _Within(where, last) if said == 2 else None)
+                if said > 2:
+                    raise Unsure("a place of no known kind")
+                used = _At(where) if said == 1 and last == 0 else _Within(where, last) if said == 2 else None
+                self.places.setdefault(number, used)
         return stream.about
 
     def _object_at(self, at: int, number: int | None) -> PdfValue:
         """The object that begins at `at`, whose number is `number` when one is given."""
         header = _HEADER.match(self.data, at)
         if header is None or (number is not None and int(header[1]) != number):
-            raise Unsure("another object there")
+            raise Astray
         value, end = _read(self.data, header.end())
+        end = _skip(self.data, end)
+        if _OBJECT_END.match(self.data, end) is not None:
+            return value
         opens = _STREAM.match(self.data, end)
         if opens is None or not isinstance(value, dict):
-            return value
+            raise Unsure("an object that goes on, or a stream begun in another way")
         length = value.get(b"/Length")
-        size = _whole(self.value(length.number) if isinstance(length, Reference) else length)
+        if isinstance(length, Reference) and number is None:
+            raise Unsure("places that need the places")
+        size = _whole(self.follow(length))
         if b"/F" in value or _STREAM_END.match(self.data, opens.end() + size) is None:
             raise Unsure("a stream elsewhere, or of another length")
         return Stream(
@@ -297,19 +346,20 @@ class _File:
             self.data[opens.end() : opens.end() + size],
         )
 
-    def _group(self, number: int) -> tuple[bytes, list[int]]:
-        """The unpacked stream of objects `number`, and where in it each object begins."""
+    def _group(self, number: int) -> _Group:
+        """The unpacked stream of objects `number`, and what it lists."""
         if number not in self._groups:
             if not isinstance(self.places.get(number), _At):
-                raise Unsure("no stream of objects")
+                raise Astray
             stream = self.value(number)
             if not isinstance(stream, Stream):
-                raise Unsure("no stream of objects")
+                raise Astray
             data, first = _unpacked(stream), _whole(stream.about.get(b"/First"))
-            head = data[:first].split()
-            if len(head) != 2 * _whole(stream.about.get(b"/N")):
-                raise Unsure("no list of objects")
-            self._groups[number] = data, [first + _whole(place) for place in head[1::2]]
+            head = [_whole(said) for said in _BLANKS.split(data[:first]) if said]
+            begins = [*(first + place for place in head[1::2]), len(data)]
+            if len(head) != 2 * _whole(stream.about.get(b"/N")) or begins != sorted(begins):
+                raise Unsure("no list of objects one after the other")
+            self._groups[number] = _Group(data, head[::2], begins)
         return self._groups[number]
 
     def value(self, number: int) -> PdfValue:
@@ -321,10 +371,13 @@ class _File:
             if isinstance(place, _At):
                 self._values[number] = self._object_at(place.place, number)
             else:
-                data, begins = self._group(place.stream)
-                if place.index >= len(begins):
-                    raise Unsure("no such object")
-                self._values[number], _ = _read(data, begins[place.index])
+                group, index = self._group(place.stream), place.index
+                if index >= len(group.numbers) or group.numbers[index] != number:
+                    raise Astray
+                value, end = _read(group.data, group.begins[index])
+                if _skip(group.data, end) < group.begins[index + 1] or end > group.begins[index + 1]:
+                    raise Unsure("an object of another length")
+                self._values[number] = value
         return self._values[number]
 
     def follow(self, value: PdfValue | None) -> PdfValue | None:
@@ -342,9 +395,8 @@ class _Digests:
         self._known: dict[int, bytes | None] = {}
 
     def of(self, value: PdfValue, depth: int = 0) -> bytes:
-        """The digest of value. Unsure when it leads back to itself, as whatever leads
-        to a page does, or is a font whose letters the PDF
-        does not hold: what the machine puts in their place may change."""
+        """The digest of value. Unsure when it leads back to itself, as whatever leads to a page does, or to a font whose
+        letters the PDF does not hold: what the machine puts in their place may change."""
         if depth > NESTED_MAX:
             raise Unsure("too deep")
         if isinstance(value, Reference):
@@ -356,13 +408,45 @@ class _Digests:
         if isinstance(value, Stream):
             told = self.of(value.about, depth + 1)
             return hashlib.sha256(b"s" + told + hashlib.sha256(value.data).digest()).digest()
-        if value.get(b"/Subtype") in _NEEDS_PROGRAM and (b"/BaseFont" in value or value.get(b"/Type") == b"/Font"):
-            about = self.file.follow(value.get(b"/FontDescriptor"))
-            if not isinstance(about, dict) or not {b"/FontFile", b"/FontFile2", b"/FontFile3"} & about.keys():
-                raise Unsure("a font of the machine")
+        if b"/Font" in value:
+            self._know_fonts(value[b"/Font"])
         plain = self._untagged(value)
         parts = (hashlib.sha256(name).digest() + self.of(plain[name], depth + 1) for name in sorted(plain))
         return hashlib.sha256(b"<" + b"".join(parts)).digest()
+
+    def _know_fonts(self, value: PdfValue) -> None:
+        """Pass over the fonts a page may take from value, what a dictionary has under /Font: fonts by name, or one font
+        with its size. Unsure when one has letters that the PDF does not hold."""
+        held = self.file.follow(value)
+        if not isinstance(held, dict | list):
+            raise Unsure("no fonts")
+        for font in held.values() if isinstance(held, dict) else held[:1]:
+            self._know_font(font)
+
+    def _know_font(self, value: PdfValue) -> None:
+        """Unsure unless value is a font drawn by the PDF itself, or one whose program the PDF holds."""
+        font = self.file.follow(value)
+        if not isinstance(font, dict):
+            raise Unsure("no font")
+        kind = font.get(b"/Subtype")
+        if kind == b"/Type3":
+            return
+        if kind == b"/Type0":
+            below = self.file.follow(font.get(b"/DescendantFonts"))
+            if not isinstance(below, list) or not below:
+                raise Unsure("no font below")
+            for part in below:
+                self._know_font(part)
+            return
+        about = self.file.follow(font.get(b"/FontDescriptor"))
+        programs = [name for name in _PROGRAMS if name in about] if isinstance(about, dict) else []
+        if kind not in _NEEDS_PROGRAM or not isinstance(about, dict) or len(programs) != 1:
+            raise Unsure("a font of the machine")
+        program = self.file.follow(about[programs[0]])
+        if not isinstance(program, Stream):
+            raise Unsure("a font of the machine")
+        if programs[0] == b"/FontFile3" and program.about.get(b"/Subtype") not in _PROGRAM_KINDS:
+            raise Unsure("a font program of no known kind")
 
     def _untagged(self, value: Mapping[bytes, PdfValue]) -> Mapping[bytes, PdfValue]:
         """A font or its description without the letters that mark it as held in part: in its name, and in the program
@@ -376,7 +460,7 @@ class _Digests:
             program = self.file.follow(value.get(b"/FontFile3"))
             if isinstance(program, Stream):
                 about = {held: what for held, what in program.about.items() if held != b"/Filter"}
-                value = {**value, b"/FontFile3": Stream(about, _unpacked(program).replace(tag[1], b""))}
+                value = {**value, b"/FontFile3": [about, *_unpacked(program).split(tag[1])]}
         return value
 
     def _object(self, number: int, depth: int) -> bytes:
@@ -430,10 +514,13 @@ def _pages(file: _File, catalog: Mapping[bytes, PdfValue]) -> list[dict[bytes, P
         node = file.value(value.number)
         if not isinstance(node, dict):
             raise Unsure("no page")
-        handed = {**above, **{name: node[name] for name in _INHERITED if name in node}}
-        if node.get(b"/Type") == b"/Page":
+        # A value that is none, as null or a box of three numbers, leaves the one from above: so both are told.
+        own = {name: node[name] for name in _INHERITED if name in node}
+        handed = {**above, **{name: [value, above[name]] if name in above else value for name, value in own.items()}}
+        kind, kids = node.get(b"/Type"), file.follow(node.get(b"/Kids"))
+        if kind == b"/Page" and kids is None:
             pages.append({**node, **handed})
-        elif isinstance(kids := file.follow(node.get(b"/Kids")), list):
+        elif kind == b"/Pages" and isinstance(kids, list):
             todo += [(kid, handed) for kid in reversed(kids)]
         else:
             raise Unsure("no page")
@@ -453,14 +540,15 @@ def page_digests(data: bytes) -> tuple[bytes | None, ...]:
     before, and no digest at all for a file whose pages cannot be told."""
     try:
         file = _File(data)
-        catalog = file.follow(file.trailer.get(b"/Root"))
-        if not isinstance(catalog, dict):
+        root = file.trailer.get(b"/Root")
+        catalog = file.follow(root)
+        if not isinstance(root, Reference) or not isinstance(catalog, dict):
             return ()
         digests = _Digests(file, _layers(file, catalog))
         everywhere = b"".join(
             digests.of(catalog[name]) if name in catalog else b"-" for name in (b"/OCProperties", b"/OutputIntents")
         )
         pages = _pages(file, catalog)
-    except (Unsure, RecursionError):
+        return tuple(_sure(lambda page=page: digests.page(page, everywhere)) for page in pages)
+    except (Unsure, Astray, RecursionError):
         return ()
-    return tuple(_sure(lambda page=page: digests.page(page, everywhere)) for page in pages)

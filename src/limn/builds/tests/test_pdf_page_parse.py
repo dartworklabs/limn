@@ -134,6 +134,8 @@ class TheSamePages(unittest.TestCase):
         self.assertNotIn(None, plain)
         self.assertEqual(page_digests(held(b"GHIJKL", b"letters")), plain)
         self.assertNotEqual(page_digests(held(b"GHIJKL", b"others")), plain)
+        moved = [page_digests(held(b"ABCDEF", letters)) for letters in (b"1ABCDEF+2", b"12ABCDEF+")]
+        self.assertNotEqual(*moved)  # where the letters stand counts
 
     def test_everything_a_page_draws_with_counts(self):
         """The program of a font, the paper and the turn it has from above, and the layers of the document."""
@@ -198,6 +200,39 @@ class PagesNotSureOf(unittest.TestCase):
                 self.assertEqual(got[1], page_digests(pdf(paper(b"one", b"two")))[1])
         form = page_digests(pdf(paper(b"one", notes=b"<< /Subtype /Widget /Rect [1 2 3 4] >>")))
         self.assertEqual(form, (None,))
+
+    def test_a_page_with_a_font_of_the_machine_has_none_however_the_font_is_written(self):
+        """What the machine puts in the place of a font may change between two builds. The kind of the font may stand in
+        another object or be spelled with digits, and the place of its program may lead to nothing."""
+        held, bare = b"<< /FontFile 5 0 R >>", b"<< /Flags 4 >>"
+        font = b"<< /Type /Font /Subtype %s /BaseFont /F /FontDescriptor %s >>"
+        below = b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H /DescendantFonts [%s] >>"
+        letters = {
+            "plain": font % (b"/Type1", bare),
+            "spelled": font % (b"/Type#31", bare),
+            "elsewhere": font % (b"20 0 R", bare),
+            "nothing": font % (b"/Type1", b"<< /FontFile null >>"),
+            "no stream": font % (b"/Type1", b"<< /FontFile 20 0 R >>"),
+            "two": font % (b"/Type1", b"<< /FontFile null /FontFile2 5 0 R >>"),
+            "no kind of program": font % (b"/Type1", b"<< /FontFile3 5 0 R >>"),
+            "below": below % (font % (b"/CIDFontType2", bare)),
+            "nothing below": below % b"",
+            "no kind": b"<< /BaseFont /Helvetica >>",
+        }
+        for what, said in letters.items():
+            for place in (b"/Font << /G %s >>", b"/ExtGState << /E << /Font [%s 9] >> >>"):
+                with self.subTest(what, place=place):
+                    tree = paper(b"one", b"two", more={20: b"/Type1"})
+                    tree[10] = tree[10].replace(b"/Parent", b"/Resources << %s >> /Parent" % (place % said))
+                    got = page_digests(pdf(tree))
+                    self.assertEqual([page is None for page in got], [True, False])
+        for said in (font % (b"/Type1", held), font % (b"/Type#31", held), below % (font % (b"/CIDFontType2", held))):
+            self.assertNotIn(None, page_digests(pdf(paper(b"one", more={4: said}))))
+
+    def test_a_file_whose_pages_are_found_by_hints_has_none(self):
+        """In a PDF laid out for the web a renderer takes the pages from the hints of its first part, not from the tree
+        of pages."""
+        self.assertEqual(page_digests(pdf({7: b"<< /Linearized 1 /L 900 /O 10 /N 1 >>", **paper(b"one")})), ())
 
     def test_a_file_that_is_not_plainly_told_has_none_at_all(self):
         """Encrypted, no PDF, empty, or its pages in a circle."""
