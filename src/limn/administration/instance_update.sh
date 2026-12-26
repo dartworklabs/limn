@@ -96,7 +96,15 @@ cmd_update() {
         return 0
     fi
     say "installing: ${cmd[*]}"
-    "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
+    "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.update_leftovers_service import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" || true
+    if ! "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}"; then
+        "$LIMN_BIN" version > /dev/null 2>&1 ||
+            die "install failed, and the limn command does not run now — running servers go on; install again: uv tool uninstall dartwork-limn; ${cmd[*]}"
+        die "install failed — staying on the current version($VERSION)"
+    fi
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"

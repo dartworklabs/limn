@@ -104,6 +104,9 @@ limn update
 
 The first command only shows what would change. To go back, run `limn update --ref v<previous version>`.
 
+If an update was cut off, for example by a lost connection, run `limn update` again. If the shell no longer finds `limn`,
+run `uv tool uninstall dartwork-limn` and install it again as above. Your pins and settings stay where they are.
+
 On Linux with systemd, the account that runs your instances can opt in to hourly checks with
 `limn auto-update enable`. Install a release that includes this command and restart the instances
 once first. Each running instance needs 15 idle minutes after startup, opening a document,
