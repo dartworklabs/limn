@@ -488,7 +488,19 @@ class Fields(unittest.TestCase):
             revision_input.parse_revision_build({"pin": True}),
             InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin"),
         )
-        self.assertIsInstance(revision_input.parse_revision_build({"pin": 10**9}), InputRejected)
+        for pin in (10**9, "3", "", None):
+            with self.subTest(pin=pin):
+                self.assertEqual(revision_input.parse_revision_build({"commit": sha, "pin": pin}).reason, "bad_pin")
+        self.assertEqual(revision_input.parse_revision_build({"commit": sha, "pin": 10**9 - 1}), (sha, 10**9 - 1, None))
+
+    def test_a_revision_picture_is_asked_for_with_one_value_a_field(self):
+        """GET /api/revision-asset: a field given twice says nothing certain, and a commit that is no commit is refused
+        as in every revision request, before the side and the number are looked at."""
+        sha = "a" * 40
+        q = {"commit": [sha], "side": ["new"], "ref": ["2"]}
+        self.assertEqual(revision_input.parse_asset_query(q), (sha, None, "new", 2))
+        self.assertEqual(revision_input.parse_asset_query({**q, "side": ["new", "old"]}).reason, "unknown_fields")
+        self.assertEqual(revision_input.parse_asset_query({**q, "commit": ["x"], "side": ["x"]}).reason, "bad_commit")
 
     def test_event_cursor_and_doc_key(self):
         """?ev= is int() of the text; ?doc= and the body's doc must agree, and the body's must be a string."""

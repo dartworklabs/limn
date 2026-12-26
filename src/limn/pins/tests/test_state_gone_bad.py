@@ -96,6 +96,7 @@ def test_the_numbers_of_a_work_list_are_those_of_its_tables():
     """Rows count below a table's header alone: the text of a suggested edit may be a table of the manuscript."""
     text = "\n".join(
         [
+            "| 5 | a row above every header |",
             "# 수정 요청 핀",
             "| # | 쪽 | 위치 | 범위 | 메모 |",
             "|---|---|---|---|---|",
@@ -105,9 +106,12 @@ def test_the_numbers_of_a_work_list_are_those_of_its_tables():
             "```",
             "| 7 | a row of the manuscript |",
             "```",
+            "| 8 | a row behind the edit's text |",
             "| # | 위치 | 확인할 사람 | 닫을 때 남긴 답 |",
             "|---|---|---|---|",
             "| 21 | `a.tex` | A | done |",
+            "a line that is no row",
+            "| 9 | a row behind it |",
         ]
     )
     assert listed_ids(text) == {3, 14, 21}
