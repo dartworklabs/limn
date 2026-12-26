@@ -345,9 +345,9 @@ def _is_file_in(folder: Path) -> Callable[[str], bool]:
     return is_file
 
 
-def _project_rc(D: BuildDoc) -> Path | None:
-    """The latexmkrc latexmk reads from the folder it runs in for D (_rc_paths), or None."""
-    return dict(_rc_paths(D)).get("project")
+def _project_rc(D: BuildDoc, root: Path | None = None) -> Path | None:
+    """The latexmkrc latexmk reads from the folder it runs in for D, or would in the tree root (_rc_paths), or None."""
+    return dict(_rc_paths(D, root)).get("project")
 
 
 def _head_text(f: Path, size: int) -> str | None:
@@ -394,8 +394,8 @@ def after_rc(mode: int) -> str:
     return (PDF_UNLESS_CHOSEN % mode) + " " + OUTPUT_HERE
 
 
-def latexmk_args(D: BuildDoc, magic: int | None) -> tuple[str, ...]:
-    """The switches latexmk runs D's build with. latexmk reads its rc files (system, user, then the project's in the
+def latexmk_args(D: BuildDoc, magic: int | None, root: Path | None = None) -> tuple[str, ...]:
+    """The switches latexmk runs D's build with - with root, those a build of that tree would have. latexmk reads its rc files (system, user, then the project's in the
     folder it runs in) before its switches, so -pdf undoes the engine a manuscript's latexmkrc chose. Without a project
     rc the switches are -pdf and LATEXMK_SWITCHES, as they always were - or -pdfxe or -pdflua when the main file's
     engine line (magic, as magic_mode read it) names XeLaTeX or LuaLaTeX. With one, after_rc's -e code takes -pdf's
@@ -403,7 +403,7 @@ def latexmk_args(D: BuildDoc, magic: int | None) -> tuple[str, ...]:
     ENGINE_RC_FILE, so the machine's $pdf_mode never chooses the engine (a system rc with $pdf_mode = 4 would otherwise
     build every such manuscript on the machine with LuaLaTeX)."""
     mode = magic or 1
-    if _project_rc(D) is None:
+    if _project_rc(D, root) is None:
         return (*MODE_SWITCHES[mode], *LATEXMK_SWITCHES)
     return ("-e", after_rc(mode), *LATEXMK_SWITCHES)
 
@@ -878,7 +878,7 @@ def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None, root: Path 
     # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
     # the recipe: latexmk's database does not track them, and it would find the targets other switches made up to date.
     # A manuscript built with -pdf leaves them out, so its digest stays what it was.
-    args = latexmk_args(D, magic)
+    args = latexmk_args(D, magic, root)
     if args != PLAIN_SWITCHES:
         run.append(("latexmk=%s" % json.dumps(list(args)), None))
     other_engine = magic not in (None, 1)

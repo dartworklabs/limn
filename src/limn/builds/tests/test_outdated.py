@@ -178,6 +178,17 @@ class StandIn(Built):
         self.write("a.tex", "AAA\n", ago=0)
         self.assertIs(self.outdated(), False)
 
+    def test_a_latexmkrc_that_only_a_failed_build_had_leaves_no_mark(self):
+        """A latexmkrc that breaks the build and is taken away again: the build copy still holds it, the manuscript is
+        the one the pages were made from."""
+        self.rebuild()
+        self.write(".latexmkrc", "$pdf_mode = 4;\n")
+        self.write("fail", "")
+        self.assertIsInstance(self.rebuild(), BuildFailed)
+        self.assertIs(self.outdated(), True)
+        (self.ms / ".latexmkrc").unlink()
+        self.assertIs(self.outdated(), False)
+
     def test_a_build_that_kept_no_record_is_judged_by_times(self):
         """Without a recorder file or a recipe there is nothing to compare."""
         self.rebuild()
