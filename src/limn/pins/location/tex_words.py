@@ -228,7 +228,6 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
         first = len(line) - len(line.lstrip())
         if operands is not None and first == len(line):
             operands.remaining -= 1  # A blank input line contributes the control token \par.
-            operands.skip_space = True
             if not operands.remaining:
                 operands = None
             continue

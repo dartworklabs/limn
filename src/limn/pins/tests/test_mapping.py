@@ -293,6 +293,33 @@ class TraceRange(unittest.TestCase):
         )
         self.assertEqual([code for _, code, _ in tex_words.text_candidate_lines(lines)], list(lines[3:]))
 
+    def test_what_tex_skips_is_told_from_what_only_looks_like_it(self):
+        """The lines left to match are the ones TeX reads: an environment that hides its text ends at a line of its own,
+        a conditional's operands are no conditionals, an \\iffalse or \\endinput counts at the head of its line outside
+        every other conditional, and nothing inside skipped text opens or closes anything but a conditional."""
+        for lines, left in (
+            ((r"\begin{comment}", r"\end{comment} text", "Hidden", r"\end{comment}", "Visible"), ["Visible"]),
+            ((r"\begin{verbatim}", "100% sure", r"\iffalse", r"\end{verbatim}", "Visible"), None),
+            (
+                (r"\ifx", "", r"\a", r"\iffalse", "Hidden", r"\fi\fi", "Visible"),
+                [r"\ifx", "", r"\a", r"\fi", "Visible"],
+            ),
+            ((r"\ifdefined\x", r"\iffalse", "Hidden", r"\fi\fi", "Visible"), [r"\ifdefined\x", r"\fi", "Visible"]),
+            ((r"\ifx\x", r"\iffalse", "Printed", r"\fi", "Visible"), None),
+            ((r"Text \iffalse", "Printed", r"\fi", "Visible"), None),
+            ((r"\iffalse a\fi\iffalse", "Hidden", r"\fi", "Visible"), ["Visible"]),
+            ((r"Text \endinput", "Printed"), None),
+            ((r"\ifnum 1=2", r"\endinput", r"\fi", "Printed"), None),
+            ((r"\begin{figure}", r"\endinput", r"\end{figure}", "Printed"), None),
+            ((r"\end{figure}", r"\begin{figure}", r"\endinput", r"\end{figure}", "Printed"), None),
+            ((r"\begin{figure}", r"\end{figure}", r"\endinput", "Hidden"), [r"\begin{figure}", r"\end{figure}"]),
+            ((r"\iffalse \begin{comment}", r"\fi", "Visible", r"\end{comment}"), ["Visible", r"\end{comment}"]),
+            ((r"\iffalse", r"\endinput", r"\fi", "Visible"), ["Visible"]),
+        ):
+            with self.subTest(lines=lines):
+                codes = [code for _, code, _ in tex_words.text_candidate_lines(lines)]
+                self.assertEqual(codes, list(lines) if left is None else left)
+
     def test_printed_comment_opener_hides_no_prose(self):
         """A comment opener printed inside an argument opens nothing; the directive on its own line still does."""
         for mention in (r"\texttt{\detokenize{\begin{comment}}}", r"Write \texttt{\detokenize{\begin{comment}}} here"):
