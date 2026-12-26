@@ -120,12 +120,14 @@ class RequestBoundary(Base):
 
     def test_a_request_line_without_a_version_is_refused(self):
         """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body, also
-        when the line names that version and whatever headers follow."""
+        when the line names that version, whatever headers follow. A line that names none is read with its headers by
+        the library, which refuses more of them than it takes with a 431 page before Python 3.14."""
+        few = (b"", b"Host: evil.example\r\n", b"Host: localhost\r\nConnection: keep-alive\r\n")
         crowded = b"X-N: a\r\n" * 200
         named = (b"GET /api/version HTTP/0.9", b"POST /api/clear HTTP/0.9", b"GET HTTP/0.9", b"HTTP/0.9")
         twice = (b"GET /api/version HTTP/0.9 HTTP/0.9", b"GET /api/version HTTP/1.1 HTTP/0.9")
         for line in (b"GET /api/version", *named, *twice):
-            for headers in (b"", b"Host: evil.example\r\n", b"Host: localhost\r\nConnection: keep-alive\r\n", crowded):
+            for headers in few if line.endswith(b"version") else (*few, crowded):
                 with self.subTest(line=line, headers=headers[:40]):
                     self.assert_malformed(line + b"\r\n" + headers + b"\r\n")
 

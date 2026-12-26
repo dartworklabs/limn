@@ -5,6 +5,7 @@ SyncTeX records such a text as rows across the page. The lines a test expects we
 Run: uv run pytest -q src/limn/pins/location/tests/test_vertical_text_tex.py
 """
 
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,11 +31,11 @@ TEXT = """\\documentclass[uplatex,dvipdfmx]{utarticle}
 class VerticalTextTex(unittest.TestCase):
     """Three short paragraphs, each one column."""
 
-    @needs_tex("uplatex", "dvipdfmx", "pdftotext")
+    @needs_tex("pdftotext")
     def test_each_column_is_of_its_paragraph(self) -> None:
         """Every word is told the one line that wrote it, and its stops are those of the source."""
-        if not kpsewhich("utarticle.cls"):
-            self.skipTest("utarticle.cls is not installed")
+        if not (shutil.which("uplatex") and shutil.which("dvipdfmx") and kpsewhich("utarticle.cls")):
+            self.skipTest("no upLaTeX with utarticle.cls is installed")  # nor in CI (docs/handbook/verification.md)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
             (home / "main.tex").write_text(TEXT, encoding="utf-8")

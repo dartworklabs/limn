@@ -386,16 +386,18 @@ class Record(Folder):
         self.assertEqual(sources.lines(self.root / "MAIN.tex"), ("second",))
 
     def test_another_case_of_a_name_is_the_published_file_only_when_the_disk_says_so(self):
-        """A disk that ignores case opens one file by both spellings (two names of one file here); two files are two."""
+        """A disk that ignores case opens one file by both spellings; on another, two files are two, and one file of two
+        names stands for it."""
         inputs = {"Main.tex": {"names": ["./Main.tex"], "overflow": False}}
         self.write(json.dumps({"format": 1, "files": {"Main.tex": ["one"]}, "inputs": inputs}))
         sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
         (self.root / "Main.tex").write_text("one\n", encoding="utf-8")
         other = self.root / "main.tex"
-        other.write_text("another file\n", encoding="utf-8")
-        self.assertEqual(sources.names(other), ())
-        other.unlink()
-        other.hardlink_to(self.root / "Main.tex")
+        if not other.exists():
+            other.write_text("another file\n", encoding="utf-8")
+            self.assertEqual(sources.names(other), ())
+            other.unlink()
+            other.hardlink_to(self.root / "Main.tex")
         self.assertEqual(sources.names(other), ("./Main.tex",))
 
     def test_names_fit_remaining_record_bytes_without_losing_source_lines(self):
