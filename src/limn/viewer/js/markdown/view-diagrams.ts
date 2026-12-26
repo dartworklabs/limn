@@ -118,11 +118,11 @@ function showDiagram(pre: HTMLElement, code: HTMLElement, body: HTMLElement, isR
   tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
-  pre.prepend(tools);
   const program = code.textContent || '';
   function change(drawn: boolean, isRead = true) {
     const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
+    if (!tools.parentNode) pre.prepend(tools); // after the spot is made sure of: they make the block taller
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
     source.setAttribute('aria-pressed', String(!drawn));

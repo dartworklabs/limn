@@ -8086,9 +8086,9 @@ function goToNextChange(doc) {
   if (leaves.length) markdownSurface().showLines(leaves);
 }
 
-function noteNewPins(rows) {
+function noteNewPins(rows, dropped) {
   const me = (META && META.me && META.me.login) || '',
-    max = (rows || []).reduce((highest, pin) => Math.max(highest, pin.id), 0);
+    max = [...rows, ...dropped].reduce((highest, pin) => Math.max(highest, pin.id), 0);
   if (UPDATE_STATE.top === null) {
     const seen = seenPin();
     UPDATE_STATE.top = Math.max(max, seen === null ? 0 : seen);
@@ -20915,6 +20915,7 @@ function readSpot(force) {
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
+  if (!force && spot && spot.off !== null && Math.abs(pane.scrollTop - spot.top) < 1) return;
   const top = pane.getBoundingClientRect().top,
     element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
@@ -20933,6 +20934,31 @@ function readSpot(force) {
     sel: isChosenSeen(),
     again: false,
   });
+}
+function holdPlace(place) {
+  const column = $('#md'),
+    line = lineNow(place),
+    element = line ? elementForLine(line, place.key) : null;
+  if (!column || !element || !isColumnShown() || !carriesLine(element, line)) return false;
+  const pane = $('#left'),
+    rect = element.getBoundingClientRect(),
+    into = pane.getBoundingClientRect().top - rect.top;
+  if (place.off <= rect.height || Math.abs(into - place.off) >= 1) return false;
+  setReadingSpot({
+    doc: DOC,
+    w: column.getBoundingClientRect().width,
+    top: pane.scrollTop,
+    el: element,
+    line,
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: lineKey(element),
+    frac: 1,
+    past: place.off - rect.height,
+    off: place.off,
+    sel: isChosenSeen(),
+    again: false,
+  });
+  return true;
 }
 function spotElement(spot, line) {
   if (spot.el && spot.el.isConnected) return spot.el;
@@ -20980,13 +21006,14 @@ function keepReadingSpot() {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
-      into =
-        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0;
+      isPx = spot.off !== null && (!spot.w || spot.w === width),
+      into = !line || carriesLine(element, line) ? (isPx ? spot.off || 0 : spot.frac * rect.height + spot.past) : 0;
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
   if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
-  readSpot(true);
+  if (spot.off === null || !holdPlace({ line: spot.line, off: spot.off, key: spot.key, lines: spot.lines }))
+    readSpot(true);
 }
 function putSpotBack() {
   const spot = MARKDOWN_VIEW.spot;
@@ -21224,11 +21251,11 @@ function showDiagram(pre, code, body, isRead) {
   tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
-  pre.prepend(tools);
   const program = code.textContent || '';
   function change(drawn, isRead = true) {
     const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
+    if (!tools.parentNode) pre.prepend(tools);
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
     source.setAttribute('aria-pressed', String(!drawn));
@@ -34711,7 +34738,7 @@ function applyPinLists(rows, dropped, lists) {
     reviewBefore = REVIEW_ALL;
   notePinChanges(openBefore, rows, dropped, gotoReview, (id) => restoreDroppedPin(id, loadPins));
   noteReviewChanges(reviewBefore, rows);
-  noteNewPins(rows);
+  noteNewPins(rows, dropped);
   setOpenAll(lists.openAll);
   setReviewAll(lists.reviewAll);
   setDoneAll(lists.doneAll);
@@ -34778,7 +34805,7 @@ async function loadPins() {
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
     const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
+      what: '핀 읽기',
       where: NOTICE_HOST.LIST,
       retry: () => {
         loadPins();
@@ -40327,7 +40354,7 @@ function showDocumentNode(node) {
   markChosenLines(shownChoice());
   linePick().movePopover(findMaybe(document, '#md .md-sel', HTMLElement));
   updateMarkdownStrip();
-  readSpot(true);
+  if (!want || !holdPlace(want)) readSpot(true);
   tintChangedLines();
   finishPendingPinJump();
   finishPendingHeading();

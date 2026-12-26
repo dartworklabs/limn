@@ -186,7 +186,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     reviewBefore = REVIEW_ALL;
   notePinChanges(openBefore, rows, dropped, gotoReview, (id) => restoreDroppedPin(id, loadPins));
   noteReviewChanges(reviewBefore, rows);
-  noteNewPins(rows); // others' new pins (documents/flow-updates.ts)
+  noteNewPins(rows, dropped); // others' new pins (documents/flow-updates.ts)
   setOpenAll(lists.openAll);
   setReviewAll(lists.reviewAll);
   setDoneAll(lists.doneAll);
@@ -265,7 +265,7 @@ async function loadPins() {
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
     // A transport failure on either read stops the refresh and belongs on the list banner.
     const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
+      what: '핀 읽기', // one read of the list to its reader: its own words read as a deletion that failed
       where: NOTICE_HOST.LIST,
       retry: () => {
         loadPins();

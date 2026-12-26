@@ -118,16 +118,22 @@ class PureRules(unittest.TestCase):
     def test_the_highest_pin_seen_stands_when_higher_pins_were_deleted(self):
         """This device has seen up to #100 (limnSeen.pin); #81-#100 were deleted before the page loaded, so the first
         snapshot's highest is #50. #80, deleted too, is restored with its number: it is no new pin; #101, made after, is.
-        Mutation: start from the snapshot's highest only -> #80 is said as new, fails."""
+        A device's first visit finds #80 in the Trash: restored then, by the person here or another, it is no new pin
+        either. Mutations: start from the snapshot's highest only -> #80 is said as new, fails; leave the Trash's numbers
+        out -> the first visit says #80, fails."""
         got = node_json(
             ["freshPins", "noteNewPins"],
             """const META={me:{login:'me'}},UPDATE_STATE={top:null},GROUPS=new Map(),said=[]; let pin=100;
             function seenPin(){return pin;} function setSeenPin(n){if(pin<n)pin=n;} function announceNewPins(ps){said.push(ps.map(p=>p.id));}
             const p=(id,login)=>({id,author:{login}}),rows=[...Array(50)].map((_,i)=>p(i+1,'bob'));
-            noteNewPins(rows); noteNewPins([...rows,p(80,'bob')]); noteNewPins([...rows,p(80,'bob'),p(101,'bob')]);
-            console.log(JSON.stringify({said,top:UPDATE_STATE.top,pin}));""",
+            const visit=(trash)=>{said.length=0; UPDATE_STATE.top=null;
+              noteNewPins(rows,trash); noteNewPins([...rows,p(80,'bob')],[]); noteNewPins([...rows,p(80,'bob'),p(101,'bob')],[]);
+              return {said:said.slice(),top:UPDATE_STATE.top,pin};};
+            const back=visit([]); pin=null; const first=visit([p(80,'bob')]);
+            console.log(JSON.stringify({back,first}));""",
         )
-        self.assertEqual(got, {"said": [[101]], "top": 101, "pin": 100})
+        self.assertEqual(got["back"], {"said": [[101]], "top": 101, "pin": 100})
+        self.assertEqual(got["first"], {"said": [[101]], "top": 101, "pin": 80})
 
     def test_a_first_draw_asks_again_and_one_version_is_read_once(self):
         """A first visit: the boot's check of source version 100 is reading the history when the source changes to 200

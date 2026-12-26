@@ -286,6 +286,22 @@ class DiagramPlace(MarkdownBase):
             self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
         self.assertEqual(len(started), drawn)
 
+    def test_a_reload_leaves_the_reader_inside_the_diagram(self):
+        """A reload draws the diagram's few lines of code first and the diagram later. The place kept inside the diagram is
+        further down than that code reaches: the reader stands there once it is drawn, not past it by its height."""
+        page = self.open_md()
+        drawn = page.locator("#md .md-diagram > svg")
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        drawn.wait_for(timeout=15000)
+        into = page.evaluate("Math.round(document.querySelector('#md pre').getBoundingClientRect().height)") - 30
+        page.evaluate("y=>{$('#left').scrollTop+=y-%s}" % self.ABOVE, into)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(self.ABOVE), into, delta=1)
+        page.reload()
+        drawn.wait_for(timeout=15000)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(self.ABOVE), into, delta=1)
+
     def top_block(self, page):
         """The index of the last code block whose top is at or above the document area's."""
         return page.evaluate(

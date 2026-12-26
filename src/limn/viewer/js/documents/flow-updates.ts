@@ -695,10 +695,11 @@ function goToNextChange(doc: string) {
 // ---------------- Others' new pins
 // Each pin snapshot (pins/flow-list.ts applyPinLists): pins others made since the highest number this tab - or, on the
 // first snapshot, this device (limnSeen.pin) - had seen, one message per document. The first visit of a device says
-// nothing.
-function noteNewPins(rows: Pin[]) {
+// nothing. The numbers in the Trash (dropped) are seen with the list's: a pin restored from it, by the person at this
+// screen too, is no new pin.
+function noteNewPins(rows: Pin[], dropped: Pin[]) {
   const me = (META && META.me && META.me.login) || '',
-    max = (rows || []).reduce((highest, pin) => Math.max(highest, pin.id), 0);
+    max = [...rows, ...dropped].reduce((highest, pin) => Math.max(highest, pin.id), 0);
   // the highest this device has seen stands even when the pins above the list's highest were deleted since: one
   // restored later keeps its number, and it is no new pin
   if (UPDATE_STATE.top === null) {
