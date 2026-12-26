@@ -776,8 +776,12 @@ class ManuscriptRevisions(Base):
             built = revision_execution.revision_compile(revision_spec(self.latest), jobdir, 30)
         self.assertIsInstance(built, revisions.ComparisonBuilt)
         work = calls[0][1]
+        arrays = (
+            "ARRENV=tabularx;tabular;tabular[*];d?r?cases[*]?;[pbvBV]?matrix[*];[pbvBV]smallmatrix[*]?;smallmatrix[*];"
+            "alignedat;[pbvBV]?NiceMatrix;[pbvBV]?NiceArray;ytableau"
+        )
         latexdiff = [
-            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", "ARRENV=tabularx;tabular;tabular[*]",
+            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", arrays,
             "--label", self.first[:8], "--label", self.latest[:8], "/work/old/main.tex", "/work/new/main.tex",
         ]  # fmt: skip
         latexmk = [
