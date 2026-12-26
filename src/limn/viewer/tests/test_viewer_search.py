@@ -374,7 +374,7 @@ class SearchLogic(unittest.TestCase):
         js = (
             consts("SEARCH_NUMBER", "SLANT_MAX")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
         )
         self.assertEqual(
@@ -402,7 +402,7 @@ class SearchLogic(unittest.TestCase):
         js = (
             consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -438,7 +438,7 @@ class SearchLogic(unittest.TestCase):
         js = (
             consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -476,6 +476,8 @@ class SearchLogic(unittest.TestCase):
                 "searchFold",
                 "searchHeight",
                 "searchNumbers",
+                "searchReading",
+                "searchTurned",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",
@@ -900,6 +902,24 @@ class SearchLogic(unittest.TestCase):
             "\uc790\ub8cc\ubc30\ud3ec": 0,
         }
         self.assertEqual(self.counts(lines, list(want)), want)
+
+    def test_a_right_to_left_line_written_from_its_left_end_is_read_from_its_right(self):
+        """LibreOffice writes the words of an Arabic or Hebrew line from the left end to the right: the last word first. A
+        phrase is found in the order it is read, over a number of two items and a Latin name that keep their own order; so
+        is one on a line LuaLaTeX wrote from its right end. The words are not found the other way round."""
+        one, two, three = "\u05d0\u05d1\u05d2", "\u05d3\u05d4\u05d5", "\u05d6\u05d7\u05d8"
+
+        def item(text, x, width, direction="ltr", eol=False):
+            transform = [12, 0, 0, 12, x, 700]
+            return {"str": text, "dir": direction, "transform": transform, "width": width, "hasEOL": eol}
+
+        line = [item(three, 100, 30, "rtl"), item(" ", 130, 5), item("Limn ", 135, 25), item("2.1", 160, 15)]
+        line += [item(" ", 175, 5), item(two, 180, 30, "rtl"), item(" ", 210, 5), item(one, 215, 30, "rtl")]
+        for name, items in (("LibreOffice", line), ("LuaLaTeX", [*line[:4:-1], line[4], *line[2:4], *line[1::-1]])):
+            items = [{**each, "hasEOL": n == len(items) - 1} for n, each in enumerate(items)]
+            with self.subTest(name):
+                queries = [one + " " + two, two + " Limn 2.1 " + three, two + " " + one]
+                self.assertEqual([len(hits) for hits in self.read(items, queries)[1]], [1, 1, 0])
 
     def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):
         """A mark that stands clear of its item's text - [12], 3., (b), a bullet - makes the line two pieces, as a table's
@@ -1327,6 +1347,8 @@ def corpus_answers(test, case):
                 "searchFold",
                 "searchHeight",
                 "searchNumbers",
+                "searchReading",
+                "searchTurned",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",

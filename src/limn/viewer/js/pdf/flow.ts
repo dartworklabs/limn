@@ -32,7 +32,8 @@ import { pageSelection } from './state-seams.ts';
 // around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
 // its piece began, for without the cut the piece would hold text that does not run left to right (passageLines). In a
 // line that holds an item PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as
-// a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be several items. A line's number in the
+// a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be several items; a line LibreOffice wrote
+// from its left end is taken from its right one first (searchReading). A line's number in the
 // margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of its line.
 // Each piece is {t, at, parts, end, plain, margin, hang, box}: its text folded (searchFold: at maps into the piece's
 // unfolded text), per item with text the item's index i and where its text starts in the unfolded piece (from), the
@@ -73,9 +74,19 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines: SearchLine[] = [];
-  rows.forEach((rowItems) => {
+  rows.forEach((written) => {
+    const rowItems = searchReading(written);
     const mine: SearchLine[] = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
+    // In a line that holds right-to-left text, where the unread ink to the left of a place ends: an item after a number
+    // or a name of several items stands next to that, not to the text the piece has.
+    const inkBefore = (place: number, index: number) =>
+      rowItems
+        .slice(index)
+        .reduce(
+          (nearest, { it, x, w }) => (it.str.trim() && x + w <= place ? Math.max(nearest, x + w) : nearest),
+          rowItems[index].x + rowItems[index].w,
+        );
     let raw = '',
       parts: { i: number; from: number }[] = [],
       pieceBox: (SearchPieceBox & { ok: boolean }) | null = null;
@@ -99,7 +110,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       parts = [];
       pieceBox = null;
     };
-    rowItems.forEach((rowItem) => {
+    rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
         // The line's number, a gap wider than the font, or a jump back to before the piece - in a line that holds a
         // right-to-left item, one wider than the font: another piece.
@@ -110,7 +121,8 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
             (rowItem.x - pieceBox.x1 > pieceBox.size ||
-              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
+              pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
+                (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -147,6 +159,41 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     lines.push(...mine);
   });
   return lines;
+}
+/** A row's items in the order they are read. LibreOffice writes a line of Arabic or Hebrew from its left end to its right,
+ * so its words come last to first, while LuaLaTeX writes one as it is read. Where most of a row's letters are right to
+ * left and its right-to-left items go rightwards, the row is taken from its right end, with what is read left to right in
+ * it - a number, a Latin name - kept in its own order. Any other row is as written. Pure. */
+function searchReading(row: SearchRowItem[]): SearchRowItem[] {
+  const isRight = (rowItem: SearchRowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
+    inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    right = inked.filter(isRight),
+    letters = (of: SearchRowItem[]) => of.reduce((sum, rowItem) => sum + rowItem.it.str.trim().length, 0);
+  if (right.length < 2 || !row.every((rowItem) => rowItem.ok && rowItem.ang === row[0].ang)) return row;
+  if (letters(right) * 2 <= letters(inked)) return row;
+  const onwards = right.filter((rowItem, index) => index > 0 && rowItem.x > right[index - 1].x).length;
+  if (onwards * 2 <= right.length - 1) return row;
+  const read: SearchRowItem[] = [];
+  let run: SearchRowItem[] = []; // the left-to-right items read last, the first of them on the right
+  for (const rowItem of row.filter((one) => one.it.str).sort((one, other) => other.x - one.x)) {
+    if (rowItem.it.str.trim() && !isRight(rowItem)) {
+      run.push(rowItem);
+      continue;
+    }
+    if (!isRight(rowItem) && run.length) {
+      run.push(rowItem);
+      continue;
+    }
+    read.push(...searchTurned(run), rowItem);
+    run = [];
+  }
+  return [...read, ...searchTurned(run)];
+}
+/** A left-to-right run taken from its right end, in its own order; the blanks after it stay after it. Pure. */
+function searchTurned(run: SearchRowItem[]): SearchRowItem[] {
+  let end = run.length;
+  while (end > 0 && !run[end - 1].it.str.trim()) end--;
+  return [...run.slice(0, end).reverse(), ...run.slice(end)];
 }
 // The mark of a list's item or an entry of a bibliography, on its own in front of the text: a sign, or a number, a letter
 // or two or a Roman numeral, in brackets or with a stop or not.

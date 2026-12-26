@@ -10481,9 +10481,17 @@ function searchLines(items) {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines = [];
-  rows.forEach((rowItems) => {
+  rows.forEach((written) => {
+    const rowItems = searchReading(written);
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
+    const inkBefore = (place, index) =>
+      rowItems
+        .slice(index)
+        .reduce(
+          (nearest, { it, x, w }) => (it.str.trim() && x + w <= place ? Math.max(nearest, x + w) : nearest),
+          rowItems[index].x + rowItems[index].w,
+        );
     let raw = '',
       parts = [],
       pieceBox = null;
@@ -10507,7 +10515,7 @@ function searchLines(items) {
       parts = [];
       pieceBox = null;
     };
-    rowItems.forEach((rowItem) => {
+    rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
         if (
           numbers.has(rowItem) ||
@@ -10516,7 +10524,8 @@ function searchLines(items) {
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
             (rowItem.x - pieceBox.x1 > pieceBox.size ||
-              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
+              pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
+                (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -10552,6 +10561,36 @@ function searchLines(items) {
     lines.push(...mine);
   });
   return lines;
+}
+function searchReading(row) {
+  const isRight = (rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
+    inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    right = inked.filter(isRight),
+    letters = (of) => of.reduce((sum, rowItem) => sum + rowItem.it.str.trim().length, 0);
+  if (right.length < 2 || !row.every((rowItem) => rowItem.ok && rowItem.ang === row[0].ang)) return row;
+  if (letters(right) * 2 <= letters(inked)) return row;
+  const onwards = right.filter((rowItem, index) => index > 0 && rowItem.x > right[index - 1].x).length;
+  if (onwards * 2 <= right.length - 1) return row;
+  const read = [];
+  let run = [];
+  for (const rowItem of row.filter((one) => one.it.str).sort((one, other) => other.x - one.x)) {
+    if (rowItem.it.str.trim() && !isRight(rowItem)) {
+      run.push(rowItem);
+      continue;
+    }
+    if (!isRight(rowItem) && run.length) {
+      run.push(rowItem);
+      continue;
+    }
+    read.push(...searchTurned(run), rowItem);
+    run = [];
+  }
+  return [...read, ...searchTurned(run)];
+}
+function searchTurned(run) {
+  let end = run.length;
+  while (end > 0 && !run[end - 1].it.str.trim()) end--;
+  return [...run.slice(0, end).reverse(), ...run.slice(end)];
 }
 const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.:]?)$/u;
 const SLANT_MAX = 0.5;
