@@ -18,7 +18,7 @@ from limn.pins.location.mark_boxes import (
     range_pad,
 )
 from limn.pins.location.range_choice import known_range, trace_range
-from limn.pins.location.tex_blocks import expand_block, rung_ladder
+from limn.pins.location.tex_blocks import end_document_at, expand_block, rung_ladder
 from limn.pins.location.tex_lines import strip_comment
 
 PAGE_W, PAGE_H = 595.28, 841.89
@@ -317,6 +317,59 @@ def test_an_end_in_a_comment_does_not_close_the_table_around_a_drag():
             lines.insert(at, note)
             row = lines.index(r"Valve & 4 \\") + 1
             assert expand_block([*lines, "", "Text."], row, row, ("table",)) == (1, 6, "float"), (note, at)
+
+
+def test_a_float_around_another_of_its_name_ends_at_its_own_end():
+    """An environment opened again inside itself ends first: the outer one's range goes on to the outer \\end."""
+    begin, end = r"\begin{table}", r"\end{table}"
+    assert expand_block([begin, begin, "Valve", end, begin, end, "Pump", end, end], 1, 1, ("table",)) == (1, 8, "float")
+
+
+def test_an_end_of_the_document_counts_where_it_is_code():
+    """An \\end{document} shown by \\verb, in a comment or after a doubled backslash ends nothing, and one after any of
+    these on its line does, unless the comment or a \\verb that never closes holds it."""
+    end = r"\end{document}"
+    for before in (
+        "",
+        "Voles. ",
+        r"\% ",
+        r"\end{table}",
+        r"\verb|%| ",
+        r"\verb||",
+        r"\verbatimx ",
+        r"\verb*|%|",
+        r"\verb|\end{document}|",
+    ):
+        assert end_document_at(before + end + " % done") == len(before), before
+    for line in (
+        "% " + end,
+        "\\" + end,
+        rf"\verb|{end}|",
+        rf"\verb*x{end}x",
+        rf"\verb|{end}",
+        r"\verb",
+        r"\verb*",
+        r"\end{table}",
+        rf"\verbatimx|%|{end}",
+    ):
+        assert end_document_at(line) == -1, line
+
+
+def test_a_run_in_heading_wins_a_tie_only_over_a_body_with_fewer_of_the_words():
+    """TeX sets a \\paragraph's heading in the line SyncTeX names by its body, so words of the heading alone are the
+    heading's. When the body holds as many of them, SyncTeX's answer stands, and so it does below a heading of its own
+    line or beside a heading that does not end right above it."""
+    weights = [("Amber", 1.0), ("Voles", 1.0)]
+    for lines, synctex, line in (
+        ((r"\paragraph{Amber Voles}", "They live here."), 2, 1),
+        (("Before.", "", r"\subparagraph{Amber Voles}", "They live here."), 4, 3),
+        ((r"\paragraph{Amber Voles}", "Amber Voles live here."), 2, 2),
+        ((r"\paragraph{Amber}", "Voles live here."), 2, 2),
+        ((r"\section{Amber Voles}", "They live here."), 2, 2),
+    ):
+        traced = trace_range(weights, lines, (synctex, synctex), ("table",))
+        assert traced is not None
+        assert traced.raw_lo == line, lines
 
 
 def test_a_comment_after_a_row_end_is_no_text_of_the_row():
