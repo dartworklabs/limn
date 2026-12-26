@@ -529,6 +529,7 @@ class PinCommands:
             self.parse_trashed,
             self.sync_all,
             self.pin_markdown.pins_md_text,
+            self.RT.pin_numbers,
         )
 
     def read_pins(self) -> tuple[list[Pin], list[int]]:

@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,7 @@ from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
 from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
 from limn.platform import files
+from limn.platform.high_water import HighWater
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
@@ -129,6 +131,7 @@ class ModuleBoundaryTest(unittest.TestCase):
                 "limn.pins.retention",
                 "limn.pins.model",
                 "limn.pins.record",
+                "limn.platform.high_water",
                 "limn.runtime.paths",
             },
         )
@@ -529,11 +532,13 @@ class IdTest(StoreBase):
     def test_an_unreadable_seq_never_hands_out_the_id_of_a_dropped_or_archived_pin(self):
         """A pins.seq that holds no number (empty after a full disk, garbled) or is gone while the server runs says
         nothing about the ids handed out, so the next id is past the Trash and the archives too: a live pin with a
-        trashed pin's id hides that Trash entry, and the next cleanup deletes it."""
+        trashed pin's id hides that Trash entry, and the next cleanup deletes it. Each case is a run of its own, which
+        knows no number yet."""
         self.put('{"id": 2}\n')
         for text in ("", "\n", "x", None):
             for path, last in ((self.store.files.dropped, 7), (self.state / "pins_260101_000000.jsonl.bak", 9)):
                 with self.subTest(seq=text, file=path.name):
+                    self.store = replace(self.store, numbers=HighWater())
                     if text is None:
                         self.store.files.seq.unlink()
                     else:

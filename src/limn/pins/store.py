@@ -51,6 +51,7 @@ from limn.pins.retention import TRASH_HOLD_S, due_now, expired, without_live_sha
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import changed, require_writer
 from limn.platform.files import atomic_write, replace_files, settle_folder, staged_write
+from limn.platform.high_water import HighWater
 from limn.runtime.paths import PinFiles as PinFiles
 
 # One stored record as JSON gives it: a pin or a Trash entry as written, or a pin as the API shows it.
@@ -362,6 +363,8 @@ class PinStore(PinReader):
 
     sync: Callable[[list[Pin]], bool]
     render: Callable[[Sequence[Pin]], str]
+    # The highest id this run knows of, the run's own (limn.runtime.resources.RuntimeResources.pin_numbers).
+    numbers: HighWater = field(default_factory=HighWater)
 
     def __post_init__(self) -> None:
         """Refuse construction from GET/HEAD, including indirectly through captured feature services."""
@@ -543,12 +546,30 @@ class PinStore(PinReader):
         except (FileNotFoundError, ValueError):
             return None
 
+    def _archives(self) -> list[Path]:
+        """What clear has archived so far (pins_*.jsonl.bak). OSError when the folder cannot be listed."""
+        return [path for path in self.files.state.iterdir() if path.match("pins_*.jsonl.bak")]
+
     def _largest_id(self) -> int:
-        """The largest id on disk: among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for
-        none. An OSError other than a missing file propagates and names the file, or the folder that cannot be listed:
-        a file that cannot be read may hold the largest id."""
-        archives = [path for path in self.files.state.iterdir() if path.match("pins_*.jsonl.bak")]
-        return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *archives))
+        """The largest id on disk: among the readable live, archived and dropped records, 0 for none. An OSError other
+        than a missing file propagates and names the file, or the folder that cannot be listed: a file that cannot be
+        read may hold the largest id."""
+        return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *self._archives()))
+
+    def _keep_numbers(self) -> None:
+        """Raise pins.seq to the highest id this run has given out when it records a lower one or none, and say so: the
+        file was put back to an older one while the server ran, and the numbers since would be given out again. Callers
+        hold the lock. An OSError names the file."""
+        recorded = self._recorded_id()
+        if self.numbers.top > (recorded or 0):
+            atomic_write(self.files.seq, str(self.numbers.top))
+            print(
+                "warning: pins.seq went back to %s although #%d was given out already; the next pin is #%d. Was a backup "
+                "put back while the server ran? Pins made after it are not in it."
+                % ("nothing" if recorded is None else "#%d" % recorded, self.numbers.top, self.numbers.top + 1),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def init_seq(self) -> None:
         """Raises pins.seq to the largest id on disk (_largest_id), under the lock, when it is missing, holds no number
@@ -566,20 +587,23 @@ class PinStore(PinReader):
                 return
             if recorded is None or recorded < largest:
                 atomic_write(self.files.seq, str(largest))
+            self.numbers.raise_to(max(recorded or 0, largest))
 
     def next_id(self, pins: Sequence[Pin]) -> int:
-        """Hands out the next pin id and records it in pins.seq: one more than both the last id handed out (pins.seq,
-        or the largest id on disk when it holds no number) and every id in pins. An id is never reused - "#2" in a
+        """Hands out the next pin id and records it in pins.seq: one more than the last id handed out (pins.seq, or the
+        largest id on disk when it holds no number), than every id this run knows of (numbers) and every id in pins. An id is never reused - "#2" in a
         chat message must never end up pointing at a different pin, and a live pin with a trashed pin's id makes that
         Trash entry a shadow, which the next cleanup deletes. So when the last id cannot be read (_recorded_id,
         _largest_id) the OSError propagates before anything is written. Called inside a transaction, which holds the
         lock, writes nothing when this raises, and settles the new number together with the pin that has it."""
         require_writer()
+        self._keep_numbers()
         last = self._recorded_id()
         if last is None:
             last = self._largest_id()
         nid = max(last, top_id(pin.core.id for pin in pins)) + 1
         atomic_write(self.files.seq, str(nid), settled=False)
+        self.numbers.raise_to(nid)
         return nid
 
     def _noted_due(self) -> float | None:
@@ -645,4 +669,6 @@ class PinStore(PinReader):
                 self._note_due(due.noted)
                 if due.noted is not None:
                     held = TrashHeld(sum(expired(entry, days, now) for entry in keep), due.noted + TRASH_HOLD_S)
+            with contextlib.suppress(OSError):  # one that cannot be read refuses the next new pin and says why
+                self._keep_numbers()
             return TrashPruned(len(visible) - len(keep), len(entries) - len(visible), held)

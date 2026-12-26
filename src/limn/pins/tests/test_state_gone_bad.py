@@ -1,11 +1,12 @@
 """The pin files after something outside Limn changed them or the clock (docs/handbook/domain.md §저장소 안전성).
 
-A clock that jumps must not empty the Trash for good.
+A clock that jumps must not empty the Trash for good, and a backup put back must not make a number be given out twice.
 
 Run: uv run pytest -q src/limn/pins/tests/test_state_gone_bad.py
 """
 
 import io
+import shutil
 import time
 from contextlib import redirect_stderr
 from unittest import mock
@@ -111,3 +112,29 @@ class StateGoneBad(AccessBase):
         self.upkeep()
         self.assertIn(pid, self.trash_ids())
         self.assertFalse(ps.APP.C.state.joinpath("pins.dropped.due").exists())
+
+    def test_a_backup_put_back_while_the_server_runs_gives_no_number_twice(self):
+        """Yesterday's files take the place of today's under a running server: today's pin is gone with them, but its
+        number stays given out, also for a server started later."""
+        self.new_pin("yesterday")
+        state = ps.APP.C.state
+        backup = state.parent / "backup"
+        shutil.copytree(state, backup)
+        today = self.new_pin("today")
+        shutil.rmtree(state)
+        shutil.copytree(backup, state)
+        said = self.upkeep()
+        self.assertIn("pins.seq went back to #%d although #%d was given out" % (today - 1, today), said)
+        self.assertEqual((state / "pins.seq").read_text(), str(today))
+        self.assertEqual(self.new_pin("next"), today + 1)
+
+    def test_a_new_pin_right_after_the_backup_is_put_back_gets_a_new_number(self):
+        """No upkeep pass has to come between."""
+        self.new_pin("yesterday")
+        seq = ps.APP.C.state / "pins.seq"
+        old = seq.read_text(), ps.APP.C.pins_jsonl.read_text()
+        today = self.new_pin("today")
+        seq.write_text(old[0])
+        ps.APP.C.pins_jsonl.write_text(old[1])
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.new_pin("next"), today + 1)
