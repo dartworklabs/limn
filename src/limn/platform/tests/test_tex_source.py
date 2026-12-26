@@ -164,6 +164,15 @@ def test_a_sign_quotes_from_the_line_that_makes_it_do_so_to_the_line_that_ends_i
     assert [order.atoms.texts[atom] for atom in order.atoms.between(3, 3)] == ["a"]
 
 
+def test_a_command_defined_as_a_verb_and_its_sign_quotes_up_to_that_sign() -> None:
+    """The template of a Japanese society names \\verb| anew and shows the end of a document in its text: the document does
+    not end there, and what stands behind it is read."""
+    body = ["\\begin{document}", "a \\|\\end{document}| b % c", "\\|d % e| f", "\\end{document}", "g"]
+    order = order_of("\n".join(["\\def\\|{\\verb|}", *body]))
+    said = [[order.atoms.texts[at] for at in order.atoms.between(line, line)] for line in (2, 3, 5)]
+    assert [[text for text in row if text] for row in said] == [["a", "end", "document", "b"], ["d", "e", "f"], []]
+
+
 def test_a_word_that_a_comment_cuts_at_the_end_of_its_line_is_one() -> None:
     """TeX reads no space there, so the word is on both lines."""
     order = order_of("\\begin{document}\nheat%\ning loss%\n\\end{document}")

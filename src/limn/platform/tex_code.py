@@ -9,7 +9,7 @@ later sees its words and none of its commands (docs/adr/0107-lines-by-reading-or
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from limn.platform.tex_words import LITERAL, UNPRINTED
@@ -37,6 +37,8 @@ _SHORT_VERB = re.compile(
     r"\\(?:(MakeShortVerb|DefineShortVerb|lstMakeShortInline|MakeShortInline)|(DeleteShortVerb|UndefineShortVerb|lstDeleteShortInline))"
     r"\*?\s*(?:" + OPTION + r")?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
 )
+# A command of one sign that the manuscript defines as a \verb with its sign: \def\|{\verb|}, then \|\end{document}|.
+_OWN_VERB = re.compile(r"\\def\s*(\\[^\sA-Za-z@])\s*\{\s*\\verb\*?([^\w\s\\{}])\s*\}")
 _QUOTES_BY_CLASS = {"ltxdoc": "|", "ltxguide": "|", "ltnews": "|", "l3doc": "|"}
 _CLASS = re.compile(r"\\documentclass\s*(?:" + OPTION + r")?\s*\{([^{}]*)\}")
 # A command that quotes what follows it, any other command, a sign, and what begins a comment.
@@ -60,11 +62,13 @@ NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty
 @dataclass(frozen=True, slots=True)
 class Quoting:
     """How the files of a manuscript quote: the environments that print their lines as they stand (`literal`), those that
-    print nothing (`silent`), and the signs that quote what stands between two of them as a file begins (`signs`)."""
+    print nothing (`silent`), the signs that quote what stands between two of them as a file begins (`signs`), and the
+    commands of one sign that quote what follows them up to another, by that (`verbs`)."""
 
     literal: frozenset[str]
     silent: frozenset[str]
     signs: frozenset[str]
+    verbs: Mapping[str, str]
     _begins: re.Pattern[str]
 
     def opened_in(self, code: str) -> str | None:
@@ -135,7 +139,7 @@ def _ends_of(text: str) -> dict[int, int]:
 
 def quoting(files: Iterable[Sequence[str]]) -> Quoting:
     """How a manuscript quotes, by the lines of its files, those that define its commands among them."""
-    literal, silent, signs = {*LITERAL}, {*UNPRINTED}, set[str]()
+    literal, silent, signs, verbs = {*LITERAL}, {*UNPRINTED}, set[str](), dict[str, str]()
     for lines in files:
         text = "\n".join(lines)
         if "\\" not in text:
@@ -144,6 +148,7 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
             literal.update(name.strip() for name in found.groups() if name)
         literal.update(f"{found[1].strip()}code" for found in _OWN_MINTED.finditer(text))
         silent.update(found[1].strip() for found in _OWN_SILENT.finditer(text))
+        verbs.update((found[1], found[2]) for found in _OWN_VERB.finditer(text))
         groups, literals = Groups(text), [found.span() for found in _BEGINS_LITERAL.finditer(text)]
         for found in _OWN_ENVIRONMENT.finditer(text) if literals else ():
             end = groups.end(found.end() - 1)
@@ -158,7 +163,7 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
     names = "|".join(re.escape(name) for name in sorted(literal | silent, key=lambda name: (-len(name), name)))
     # A class may have more of them, all but always named after the first of all: smallverbatim, codeverbatim.
     begins = re.compile(r"\\begin\s*\{(%s|[A-Za-z]*[vV]erbatim[A-Za-z]*\*?)\}" % names)
-    return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), begins)
+    return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), verbs, begins)
 
 
 def _quoted(groups: Groups, start: int, command: str) -> tuple[int, int] | None:
@@ -184,11 +189,12 @@ def _quoted(groups: Groups, start: int, command: str) -> tuple[int, int] | None:
 
 class _Lines:
     """Takes the lines of a file one by one without their comments and with their quotations masked. `signs`: those that
-    quote what stands between two of them, which a file may declare and undo."""
+    quote what stands between two of them, which a file may declare and undo; `verbs`: as Quoting has them."""
 
-    def __init__(self, signs: frozenset[str]) -> None:
+    def __init__(self, signs: frozenset[str], verbs: Mapping[str, str]) -> None:
         """signs: those that hold where the file begins."""
         self.signs: set[str] = set(signs)
+        self.verbs: Mapping[str, str] = verbs
 
     def code(self, line: str) -> str:
         """line as TeX reads it."""
@@ -207,6 +213,9 @@ class _Lines:
                     table = _MASKED_IN_URL
             elif step["sign"] in self.signs:
                 end = line.find(step["sign"], at)
+                held, table = (None if end < 0 else (at, end)), _MASKED
+            elif step[0] in self.verbs:
+                end = line.find(self.verbs[step[0]], at)
                 held, table = (None if end < 0 else (at, end)), _MASKED
             else:
                 continue
@@ -263,7 +272,7 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
     blank: list[bool] = []
     literal: list[bool] = []
     goes_on: list[bool] = []
-    reader = _Lines(how.signs)
+    reader = _Lines(how.signs, how.verbs)
     inside = ""  # the literal environment a line is in
     false = 0  # how many conditions deep a false one is
     ended = False
