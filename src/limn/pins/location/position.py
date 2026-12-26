@@ -459,33 +459,39 @@ class LineDiff:
     @cached_property
     def enclosed(self) -> Sequence[bool]:
         """Whether each previous line stands between two lines the diff kept, or the file's first or last line in both
-        versions, with every line from one to the other paired with the next one of now (_linked). Nothing there changed,
-        so the line is the one it was however often its text occurs."""
+        versions, with every line from one to the other paired with the next one of now or written anew in its place
+        (_linked). Nothing there moved, so the line is the one it was however often its text occurs."""
         return [a and b for a, b in zip(*self._linked, strict=True)]
 
     def put_for(self, i: int) -> int | None:
-        """The one line of now that stands where previous line i did, which has no pair and was written: everything from
-        the last line the diff kept above it to the next one below (_linked) is as it was but for that line. None when
-        more or less than one line changed there."""
+        """The one line of now that was written anew (_is_anew) where previous line i stood, which has no pair: the lines
+        around it are the ones that were there (_linked). None when more or less than one line changed there."""
         first, last, first_now, last_now = self.stretch(i)
-        if (first, first_now) != (last, last_now) or not self.now[first_now].strip():
+        if (first, first_now) != (last, last_now) or not self.after.lines[first_now] or not self._is_anew(i, first_now):
             return None
         before, behind = self._linked
         above = before[i - 1] if i else first_now == 0
         below = behind[i + 1] if i + 1 < len(self.prev) else first_now == len(self.now) - 1
         return first_now if above and below else None
 
+    def _is_anew(self, i: int, j: int) -> bool:
+        """Whether previous line i could have been written anew as line j of now: the text of i stands at fewer places than
+        before, and that of j at more. A line that changed places with another leaves both as they were."""
+        (before, after), old, new = (self.before.spots, self.after.spots), self.before.lines[i], self.after.lines[j]
+        return len(after.get(old, ())) < len(before[old]) and len(after[new]) > len(before.get(new, ()))
+
     @cached_property
     def _linked(self) -> tuple[Sequence[bool], Sequence[bool]]:
-        """For each previous line whether an unbroken run of lines paired next to one another leads from it up to a line
-        the diff kept or to the first line of both versions, and whether one leads down to such a line or the last.
-        Counted in one pass each way for all the pins."""
-        pairs, size = self.pairs, len(self.pairs)
-        before = [pair is not None and (self.kept(i) or i == pair == 0) for i, pair in enumerate(pairs)]
-        behind = [
-            pair is not None and (self.kept(i) or (i == size - 1 and pair == len(self.now) - 1))
-            for i, pair in enumerate(pairs)
-        ]
+        """For each previous line whether an unbroken run of lines leads from it up to a line the diff kept or to the first
+        line of both versions, and whether one leads down to such a line or the last: lines paired next to one another, and
+        as many new ones where others stood, when their text came from nowhere else in the file and the old text went
+        nowhere (_is_anew). Counted in one pass each way for all the pins."""
+        pairs, size = list(self.pairs), len(self.pairs)
+        for first, stop, start, end in self._runs:
+            if stop - first == end - start and all(map(self._is_anew, range(first, stop), range(start, end))):
+                pairs[first:stop] = range(start, end)
+        before = [self.kept(i) or i == pair == 0 for i, pair in enumerate(pairs)]
+        behind = [self.kept(i) or (i == size - 1 and pair == len(self.now) - 1) for i, pair in enumerate(pairs)]
         for i in range(1, size):
             before[i] = before[i] or (before[i - 1] and _next_to(pairs, i - 1, i))
         for i in range(size - 2, -1, -1):
@@ -795,10 +801,7 @@ def _written_anew(diff: LineDiff, i: int) -> tuple[int, int] | None:
     j = diff.put_for(i) if diff.pairs[i] is None else None
     if j is None:
         return None
-    (old, now), before, after = (diff.before.lines[i], diff.after.lines[j]), diff.before.spots, diff.after.spots
-    went = len(after.get(old, ())) >= len(before.get(old, ()))
-    came = len(before.get(now, ())) >= len(after[now])
-    return None if went or came or _Rewordings(diff, (i, i)).came_from_another(j) else (j + 1, j + 1)
+    return None if _Rewordings(diff, (i, i)).came_from_another(j) else (j + 1, j + 1)
 
 
 def _with_own(diff: LineDiff, first: int, last: int, place: tuple[int, int] | None) -> tuple[int, int] | None:

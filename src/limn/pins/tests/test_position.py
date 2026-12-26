@@ -1359,6 +1359,22 @@ class DiffFollow(unittest.TestCase):
             with self.subTest(now=now):
                 self.assertEqual(position.follow_by_diff(prev, now, 2, 5), place)
 
+    def test_a_line_that_reads_as_its_neighbours_keeps_its_pin_when_another_is_filled_in(self):
+        """A form whose fields all read alike: one is filled in, and the others are the ones they were. When one was taken
+        out as well, or the filled one changed places with an empty one, nothing tells which is which: the pins far from
+        a line known by itself are lost."""
+        prev = ["Form", *["xxx"] * 9, "Signed"]
+        filled = [*prev[:5], "Alice", *prev[6:]]
+        for i in (2, 3, 4, 5, 7, 8, 10):
+            with self.subTest(i=i):
+                self.assertEqual(position.follow_by_diff(prev, filled, i, i), (i, i))
+        fewer = [*filled[:7], *filled[8:]]
+        moved = [*prev[:3], "Alice", *prev[4:]]
+        for before, now in ((prev, fewer), (filled, moved)):
+            for i in (5, 7):
+                with self.subTest(i=i, now=now):
+                    self.assertIsNone(position.follow_by_diff(before, now, i, i))
+
     def test_a_paragraph_written_anew_in_place_keeps_its_pin(self):
         """One paragraph of a Word document says something else now, and all around it stayed: it is the pinned one. In a
         text file the same line is lost, since a line there may be a piece of a figure that another one replaced."""
