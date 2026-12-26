@@ -36,7 +36,11 @@ class DocumentFacts:
         page_sizes gives the (width, height) in points of each page of a page directory of D; the composition
         root hands in the run's memory of the pages on screen (PageFolderCache.sizes), so that a request that asks
         several times does not open every page image each time."""
-        self._doc, self._root, self._state, self._dpi, self._figure_map = D, root, state, dpi, figure_map
+        self._doc: Doc = D
+        self._root: Path = root
+        self._state: Path = state
+        self._dpi: int = dpi
+        self._figure_map: Callable[[Doc, str], FigureMap | MapRejected | None] = figure_map
         self._page_sizes: Callable[[Doc, Path, int], list[tuple[float, float]]] = page_sizes
 
     @property

@@ -18,8 +18,9 @@ from limn.administration.wait_rules import decide, last_touched
 from limn.administration.wait_values import Epoch, NothingToDo, OpenPin, Ready, Seconds, Stamp, StillWriting
 
 POLL = 10.0  # seconds between two questions
-PATIENCE = 30.0  # seconds the questions of one round may take together
-LAST_PATIENCE = 10.0  # ... in the last round, so the command overruns its limit by about that at most
+PATIENCE = 30.0  # seconds the server may be silent
+ROUND = 120.0  # seconds the questions of one round may take together: a long pin list over a slow line
+LAST_ROUND = 10.0  # ... in the last round, so the command overruns its limit by about that at most
 FIRST_ANSWER = 120.0  # how long a server that has never answered is given: a restart, not a wrong address
 
 
@@ -51,14 +52,32 @@ TokenChoice = NoToken | Token | TokenUnusable | NobodyListens
 
 
 @dataclass(frozen=True)
+class Gone:
+    """There is no such server any more, and why."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Advice:
+    """What the reader of a failure can do about it: the token was refused, none was sent, or no answer came."""
+
+    refused: str
+    tokenless: str
+    away: str
+
+
+@dataclass(frozen=True)
 class Target:
-    """The server to ask. `token` is asked before every request: it checks who listens now, not at the start.
+    """The server to ask. Before every request `base` says where it is now, since an instance can be given another
+    port, and `token` what may be sent to that address: it checks who listens there now, not at the start.
     `same_clock` says that this command and the server read one clock, so a pin's age is known at once."""
 
     name: str
-    base: str
-    token: Callable[[], TokenChoice]
+    base: Callable[[], str | Gone]
+    token: Callable[[str], TokenChoice]
     same_clock: bool
+    advice: Advice
 
 
 @dataclass(frozen=True)
@@ -98,7 +117,12 @@ class Away:
 def ask(target: Target, path: str, patience: float) -> Answer | Away | Failed:
     """One GET. A refusal, a redirect or a page that is not Limn's is Failed; no answer, or a server error as a proxy
     gives while the server restarts, is Away."""
-    match target.token():
+    match target.base():
+        case Gone(why):
+            return Failed(why)
+        case str(base):
+            pass
+    match target.token(base):
         case TokenUnusable(why):
             return Failed(why)
         case Token(value):
@@ -108,18 +132,16 @@ def ask(target: Target, path: str, patience: float) -> Answer | Away | Failed:
         case NoToken():
             token = None
     try:
-        answer = call(target.base, "GET", path, token, timeout=patience)
+        answer = call(base, "GET", path, token, timeout=min(PATIENCE, patience), limit=patience)
     except (OSError, http.client.HTTPException):
         return Away()
     if answer.status in (401, 403):
-        return Failed(
-            "%s refused this request (HTTP %d): check the agent token (limn token list, limn token create)"
-            % (target.name, answer.status)
-        )
+        advice = target.advice.tokenless if token is None else target.advice.refused
+        return Failed("%s refused this request (HTTP %d): %s" % (target.name, answer.status, advice))
     if answer.status >= 500 or answer.status == 429:
         return Away()
     if answer.status != 200:
-        return Failed("%s is not a Limn server (HTTP %d)" % (target.base, answer.status))
+        return Failed("%s is not a Limn server (HTTP %d)" % (base, answer.status))
     return answer
 
 
@@ -168,13 +190,13 @@ def refresh(target: Target, watch: Watch, clock: Clock, patience: float) -> Away
             facts = server_facts(body)
     match facts:
         case NotLimn():
-            return Failed("%s is not a Limn server" % target.base)
+            return Failed("%s did not answer as a Limn server does" % target.name)
         case ServerFacts(pins_rev=rev, login=login, role=role):
             pass
     if role != "agent":
         return Failed(
-            "%s takes this request for %s (%s), not for an agent, so it cannot tell which pins are answered: use an "
-            "agent token (limn token create)" % (target.name, login, role)
+            "%s takes this request for %s (%s), not for an agent, so it cannot tell which pins are answered: %s"
+            % (target.name, login, role, target.advice.tokenless)
         )
     if rev == watch.rev:
         return None
@@ -219,13 +241,15 @@ def wait_for_pins(target: Target, limits: Limits, clock: Clock) -> Ready | NoNew
     watch = Watch()
     while True:
         asked_at = clock.monotonic()
-        missed = refresh(target, watch, clock, min(PATIENCE, max(deadline - asked_at, LAST_PATIENCE)))
+        missed = refresh(target, watch, clock, min(ROUND, max(deadline - asked_at, LAST_ROUND)))
         match missed:
             case Failed():
                 return missed
             case Away():
                 if watch.rev is None and clock.monotonic() >= give_up:
-                    return Failed("%s did not answer for %d seconds" % (target.base, FIRST_ANSWER))
+                    return Failed(
+                        "%s did not answer for %d seconds: %s" % (target.name, FIRST_ANSWER, target.advice.away)
+                    )
             case None:
                 match judge(target, limits, watch, clock):
                     case Ready() as ready:
@@ -238,7 +262,7 @@ def wait_for_pins(target: Target, limits: Limits, clock: Clock) -> Ready | NoNew
             clock.sleep(POLL if left > 2 * POLL + 1 else max(left, 0))
             continue
         if missed is not None:
-            return Failed("%s stopped answering" % target.base)
+            return Failed("%s stopped answering: %s" % (target.name, target.advice.away))
         clock.sleep(max(left, 0))
         match judge(target, limits, watch, clock):
             case Ready() as ready:

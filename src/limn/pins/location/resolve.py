@@ -59,6 +59,7 @@ from limn.platform.files import (
     file_in_tree,
     tex_lines,
 )
+from limn.platform.row_ends import joined_rows
 from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
 from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source
@@ -537,7 +538,7 @@ def _picked(placed: "_Placed", rtext: str, request: Selection, publication: Buil
         n_lines=len(placed.lines),
         snippet=snippet(placed.lines, traced.lo, traced.hi),
         frac=request.frac,
-        quote=truncate_quote(norm(rtext), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(rtext, placed.lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(placed.file), traced.lo, traced.hi),
         pdf_build=request.pdir.name,
         stale=publication.stale and not (placed.stands and traced.via == "synctex"),
@@ -896,7 +897,7 @@ def _line_map_pick(
         n_lines=len(lines),
         snippet=snippet(lines, lo, hi),
         frac=request.frac,
-        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(text, lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(found), lo, hi),
         pdf_build=request.pdir.name,
         stale=False,
@@ -955,7 +956,7 @@ def _entry_pick(
         n_lines=len(entry.lines),
         snippet=snippet(entry.lines, lo, hi),
         frac=request.frac,
-        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        quote=truncate_quote(joined_rows(text, entry.lines), PDF_QUOTE_MAX),
         overlaps=ctx.overlaps(str(entry.file), lo, hi),
         pdf_build=request.pdir.name,
         stale=False,

@@ -5,11 +5,13 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
-from typing import Any, Protocol, TypeVar
+from typing import Protocol, TypeVar
 
 from limn.builds.build_history_parse import PAGES_DIR_RE, valid_build_name
-from limn.builds.values import BuildState, Json, PagesDrawn
+from limn.builds.values import Json
+from limn.platform.values import is_num
 from limn.runtime.documents import ApartPaths, DrawnMemo, FreshnessMemo, GoodMemo, InputSetCache, MemoClock, RunPaths
 
 
@@ -17,12 +19,14 @@ class BuildStateHolder(Protocol):
     """A document's build state as a reader outside the build sees it (the remote-main watch, limn.sync.run)."""
 
     @property
-    def bstate(self) -> dict[str, Any]:
-        """The build state GET /api/build reports (see state_snapshot); its "state" is a BuildState."""
+    def bstate(self) -> Json:
+        """The build state GET /api/build reports (see state_snapshot); its "state" is a limn.builds.values.BuildState."""
+        ...
 
     @property
     def bstate_lock(self) -> threading.Lock:
         """Guards bstate."""
+        ...
 
 
 class BuildDoc(BuildStateHolder, Protocol):
@@ -36,10 +40,12 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def src(self) -> Path:
         """Build root - the scope copied into the build copy. For view-only, the folder holding the PDF."""
+        ...
 
     @property
     def main(self) -> Path:
         """The main .tex for LaTeX, or the PDF file for view-only."""
+        ...
 
     @property
     def registered_main(self) -> Path:
@@ -59,26 +65,32 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def dir(self) -> Path:
         """Per-document state folder - page images, build history, built_at, etc."""
+        ...
 
     @property
     def build(self) -> Path:
         """The build copy of the manuscript."""
+        ...
 
     @property
     def out(self) -> Path:
         """The folder where latexmk runs and the PDF comes out."""
+        ...
 
     @property
     def main_rel(self) -> Path:
         """The main file relative to src."""
+        ...
 
     @property
     def pdf_name(self) -> str:
         """Name of the PDF copy inside the page directory."""
+        ...
 
     @property
     def withheld_pages(self) -> tuple[str, Path] | None:
         """A previous registration's folder name and the empty page path to show in its place, if any."""
+        ...
 
     @property
     def uses_typst(self) -> bool:
@@ -99,15 +111,18 @@ class BuildDoc(BuildStateHolder, Protocol):
     def builds_from_source(self) -> bool:
         """latexmk builds it from the tree under src; False: its pages come from a file Limn only reads, not built
         from source (limn.runtime.documents.Doc.builds_from_source)."""
+        ...
 
     @property
     def apart(self) -> ApartPaths:
         """What its source list leaves out because another document owns it - figure folders and view-only PDFs inside
         src (limn.runtime.documents.apart_paths); empty for a document that has none of them inside."""
+        ...
 
     @property
     def input_sets(self) -> InputSetCache:
         """The memo of the recorder files parsed for this document (limn.runtime.documents.Doc.input_sets)."""
+        ...
 
     @property
     def drawn(self) -> DrawnMemo:
@@ -127,19 +142,23 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def watches_files(self) -> bool:
         """The watch re-renders its pages when its file changes (limn.runtime.documents.Doc.watches_files)."""
+        ...
 
     @property
     def renders_in_browser(self) -> bool:
         """The viewer draws it from its source: it has no PDF and no page images, so startup builds nothing for it
         (limn.runtime.documents.Doc.renders_in_browser)."""
+        ...
 
     @property
     def lock(self) -> threading.Lock:
         """Held for the whole of one build of this document."""
+        ...
 
     @property
     def builds_lock(self) -> threading.Lock:
         """Guards the read-modify-write of builds.json."""
+        ...
 
     @property
     def holds_lock(self) -> threading.Lock:
@@ -148,12 +167,14 @@ class BuildDoc(BuildStateHolder, Protocol):
         ...
 
     @property
-    def mcache(self) -> list[Any]:
+    def mcache(self) -> list[object]:
         """The src_mtime memo: [key, value, measured-at]."""
+        ...
 
     @property
     def mcache_lock(self) -> threading.Lock:
         """Guards this document's src_mtime memo without serializing other documents."""
+        ...
 
     mcache_epoch: int
     """How many times the src_mtime memo was expired (expire_src_mtime); changed only under mcache_lock."""
@@ -259,33 +280,34 @@ def cur_pdf(D: BuildDoc, pdir: Path | None = None) -> Path:
     return D.out / D.pdf_name
 
 
-def state_update(D: BuildDoc, **kw: Any) -> None:
+def state_update(D: BuildDoc, **kw: object) -> None:
     """Merge kw into the document's build state under its lock."""
     with D.bstate_lock:
         D.bstate.update(kw)
 
 
-def render_progress(state: object, phase: object, drawn: PagesDrawn | None) -> dict[str, int] | None:
+def render_progress(state: object, phase: object, drawn: object) -> object:
     """GET /api/build `progress` from a build state's state, phase and render count: {"done", "total"} - page images
     written of the PDF's pages - while a running build is in its page render and has counted its pages; None otherwise
     (docs/handbook/build-sync.md §진행 폴링). A TeX pass, the copy and the pull have no honest share (how many passes
     latexmk will run is not known ahead), a render has none until pdfinfo has counted the pages, and a finished build
     is not in progress - so a count an earlier render left in the state never shows. Pure."""
-    if state != "running" or phase != "render" or drawn is None:
-        return None
-    return {"done": drawn.done, "total": drawn.total}
+    return drawn if state == "running" and phase == "render" else None
 
 
-def state_snapshot(D: BuildDoc) -> dict[str, Any]:
+def state_snapshot(D: BuildDoc) -> Json:
     """The shape GET /api/build returns. If a build is running, elapsed_s is re-measured against the current time.
-    The render's count of pages drawn (the state's "drawn", a PagesDrawn) is answered as `progress`, {done, total}
+    The render's count of pages drawn (the state's "drawn", a PagesDrawn as JSON) is answered as `progress`, {done, total}
     while a running build renders and null otherwise (render_progress).
     If the in-memory build time is absent, try the on-disk marker."""
     with D.bstate_lock:
         d = dict(D.bstate)
     t0 = d.pop("start_ts", None)
     d["progress"] = render_progress(d.get("state"), d.get("phase"), d.pop("drawn", None))
-    d["elapsed_s"] = round(time.time() - t0, 1) if d.get("state") == "running" and t0 else d.get("elapsed_s") or 0.0
+    if d.get("state") == "running" and is_num(t0):
+        d["elapsed_s"] = round(time.time() - t0, 1)
+    else:
+        d["elapsed_s"] = d.get("elapsed_s") or 0.0
     if d.get("built_at") is None:
         d["built_at"] = read_built_at(D)
     return d
@@ -302,8 +324,7 @@ def build_state(D: BuildStateHolder) -> Json:
 def last_build_failed(D: BuildStateHolder) -> bool:
     """Did the last finished build fail? A running or never-run build has not failed."""
     with D.bstate_lock:
-        state: BuildState = D.bstate.get("state", "idle")
-    return state == "fail"
+        return D.bstate.get("state") == "fail"
 
 
 def read_built_at(D: BuildDoc) -> str | None:
@@ -323,8 +344,10 @@ def read_head(D: BuildDoc) -> str | None:
 
 
 def read_built_src_mtime(D: BuildDoc) -> float | None:
-    """The src_mtime of the manuscript D's current page images were built from (built_src_mtime.txt), or None if unknown."""
+    """The src_mtime of the manuscript D's current page images were built from (built_src_mtime.txt), or None if unknown:
+    a number no answer can carry (nan, 1e400) is no time."""
     try:
-        return float((D.dir / "built_src_mtime.txt").read_text().strip())
+        stamp = float((D.dir / "built_src_mtime.txt").read_text().strip())
     except (OSError, ValueError):
         return None
+    return stamp if isfinite(stamp) else None

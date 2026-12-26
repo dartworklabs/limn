@@ -9,11 +9,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 from limn.pins.application import people_facts
 from limn.pins.claims.service import PinClaims
-from limn.pins.context import Json, LocalPublication, PinContext, who
+from limn.pins.context import Identity, Json, LocalPublication, PinContext, typed_actor, who
 from limn.pins.editing.http import EditingRequests
 from limn.pins.editing.service import EditScope, PinEditing
 from limn.pins.lifecycle.service import PinLifecycle
@@ -60,7 +59,20 @@ from limn.pins.location.source import PageGeometryCache, PageWordsCache, TokenCa
 from limn.pins.location.synced_rules import Stood
 from limn.pins.location.synced_service import MatchedPin, recall
 from limn.pins.mentions import note_tags as pin_note_tags
-from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, TrashedPin
+from limn.pins.model import (
+    DonePin,
+    EventType,
+    LineSpan,
+    OpenPin,
+    Pin,
+    PinCore,
+    Record,
+    Region,
+    ReviewPin,
+    StateName,
+    ThreadEntry,
+    TrashedPin,
+)
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing import model as pair_model
@@ -72,6 +84,7 @@ from limn.pins.record import Broken, parse_record as record_parse_record, parse_
 from limn.pins.retention import TRASH_DAYS
 from limn.pins.store import KeptPinReader, OwnWrite, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
+from limn.pins.thread import signature
 from limn.pins.trash.service import PinTrash
 from limn.pins.verdict import (
     FigurePlacement,
@@ -286,7 +299,7 @@ class PinCommands:
     ]
     docs: list[Doc]
     build_view: BuildAnswers
-    known_people: Callable[[Sequence[Json] | None], dict[str, Json]]
+    known_people: Callable[[Sequence[Json] | None], Mapping[str, Record]]
     notice_sink: Callable[[PinNotice], Json | None]
     emit_events: Callable[[list[Json | None]], None]
     recent_events: Callable[[], Sequence[Json]]
@@ -401,7 +414,10 @@ class PinCommands:
             )
         )
 
-    pin_state = staticmethod(pin_state)
+    @staticmethod
+    def pin_state(record: Record) -> StateName:
+        """The name of a stored pin's state (limn.pins.listing.projection.pin_state)."""
+        return pin_state(record)
 
     def element_follower(self, key: str) -> FollowElement | None:
         """Query current element positions without exposing a map to pin services."""
@@ -487,7 +503,7 @@ class PinCommands:
         one judges the tree as it is then."""
         at = Locations(self.C.src, self.C.state)
         return PinPlaces(
-            at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing, self.moved, self.build_view
+            at, self.pin_doc_key, self.doc_by_key, self.doc_est_context, self.missing, self.moved, self.build_view
         )
 
     def pin_locator(self) -> locate_Locator:
@@ -619,7 +635,7 @@ class PinCommands:
         carries as its `pin`. A listing asks one PinPlaces value for all its records instead. Never changes r."""
         return self.places().public(r)
 
-    def _doc_est_context(self, key: str) -> EstContext | None:
+    def doc_est_context(self, key: str) -> EstContext | None:
         """What estimation reads of the builds of the document key names (limn.pins.location.lookup.est_context), or None when this
         instance no longer serves that document."""
         D = self.doc_by_key(key)
@@ -643,45 +659,46 @@ class PinCommands:
         """A known person's display name, or the login itself for someone not known: known from people.json and
         from the people on `pins` alone. A transaction passes the pins it read from the file, because the name is
         written into a thread; the people on the run's shared pins (known_people(None)) are not asked."""
-        return (self.known_pin_people(pins).get(login) or {}).get("name") or login
+        return str((self.known_pin_people(pins).get(login) or {}).get("name") or login)
 
-    def known_pin_people(self, pins: Sequence[Pin] | None = None) -> dict[str, Json]:
+    def known_pin_people(self, pins: Sequence[Pin] | None = None) -> Mapping[str, Record]:
         """Return known people, optionally including actor facts from the supplied pins."""
         return self.known_people(
             None if pins is None else [actor for pin in pins for actor in people_facts(pin.record)]
         )
 
-    def known_record_people(self, records: Sequence[Mapping[str, Any]]) -> dict[str, Json]:
+    def known_record_people(self, records: Sequence[Record]) -> Mapping[str, Record]:
         """Return known people with detached record facts for pin-owned policies."""
         return self.known_people([actor for record in records for actor in people_facts(record)])
 
-    def document_facts(self, D: Doc) -> DocumentFacts:
-        """The parsing facts of document D (limn.runtime.documents.DocumentFacts) with this instance's manuscript root, state
+    def document_facts(self, doc: Doc) -> DocumentFacts:
+        """The parsing facts of document doc (limn.runtime.documents.DocumentFacts) with this instance's manuscript root, state
         folder and dpi - made per request like pin_store(), so a test that replaces this application's C is seen at once."""
-        return self.build_view.document_facts(D, self.C.src, self.C.state, self.C.dpi)
+        return self.build_view.document_facts(doc, self.C.src, self.C.state, self.C.dpi)
 
     def make_event(
         self,
         typ: EventType,
-        r: Mapping[str, Any],
-        actor: Mapping[str, Any],
-        to: Iterable[str | None] | None,
-        msg: Mapping[str, Any] | None = None,
+        pin: Pin,
+        actor: Identity,
+        to: Iterable[str | None],
+        msg: ThreadEntry | None = None,
         text: str | None = None,
     ) -> Json | None:
-        """Extract pin/thread context here; the injected sink receives only completed notice facts."""
+        """The notice MakeEvent describes: the injected sink receives only completed facts, never a pin."""
+        quoted = msg.text if msg is not None else None
         return self.notice_sink(
             PinNotice(
                 typ,
-                r.get("id"),
-                self.pin_doc_key(r),
+                pin.core.id,
+                self.pin_doc_key(pin.record),
                 actor.get("login", "local"),
                 actor.get("name", ""),
-                tuple(to or ()),
-                r.get("kind_req"),
+                tuple(to),
+                pin.core.kind_req,
                 msg is not None,
-                None if msg is None else msg.get("id"),
-                text if text is not None else (msg or {}).get("text", ""),
+                None if msg is None else msg.id,
+                text if text is not None else quoted or "",
             )
         )
 
@@ -765,13 +782,13 @@ class PinCommands:
         boxes = tuple(pair_model.Piece(pair_model.PageNo(page), x, y, w, h) for page, (x, y, w, h) in pieces)
         return pair_model.Printed(boxes[0].page, boxes[0].y, pair_model.BuildName(build), boxes)
 
-    def pair_link_by(self, authority: object, doc: Doc) -> Json:
+    def pair_link_by(self, authority: object, doc: Doc) -> dict[str, str]:
         """Who pressed POST /api/pair-link on doc ({login, name}), once authority is this run's for "pair-link" on doc;
         else 403 invalid_authority (limn.security.access.checked_authority)."""
         checked = checked_authority(
             authority, self.pin_context().authority_scope, "pair-link", document_authority_target(doc)
         )
-        return who(checked)
+        return signature(typed_actor(checked))
 
     def pin_context(self) -> PinContext:
         """The pin services' view of this instance (limn.pins.context.PinContext), made per call like pin_store(), so a
@@ -786,9 +803,9 @@ class PinCommands:
             who=who,
             audit=self.http_audit,
             known_people=self.known_pin_people,
-            note_tags=lambda note, old, pins, hints, actor, pid: pin_note_tags(
+            note_tags=lambda note, old_note, pins, hints, actor, pid: pin_note_tags(
                 note,
-                old,
+                old_note,
                 pins,
                 hints,
                 actor,

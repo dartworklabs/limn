@@ -81,7 +81,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.4
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.5
 limn version
 ```
 
@@ -89,7 +89,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.4
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.5
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and

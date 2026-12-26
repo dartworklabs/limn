@@ -15,6 +15,7 @@ Run: uv run pytest -q src/limn/pins/tests/test_model.py
 
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -447,6 +448,22 @@ class Core(unittest.TestCase):
         self.assertIn("thread", junk.fields)
 
 
+class Counted(dict):
+    """A stored object that counts how often each of its fields is asked for."""
+
+    def __init__(self, fields):
+        super().__init__(fields)
+        self.reads = Counter()
+
+    def get(self, key, default=None):
+        self.reads[key] += 1
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.reads[key] += 1
+        return super().__getitem__(key)
+
+
 class ARecordIsPutTogetherOnce(unittest.TestCase):
     """A pin's stored record is put together once however often it is read, and what is read is the caller's own."""
 
@@ -469,19 +486,24 @@ class ARecordIsPutTogetherOnce(unittest.TestCase):
                 self.assertEqual(render.call_count, 3)
 
     def test_a_parse_takes_the_pin_and_its_entries_apart_once(self):
-        """Every write parses and writes back every pin there is, closed ones included. The fields of a pin and of each of
-        its two entries are read from the record once, and back from the parts once: the core's and the group's of the
-        state for the pin, none for an entry, whose record is still there."""
+        """Every write parses and writes back every pin there is, closed ones included. A field of a pin and of each of its
+        two entries is read from the record once, and back from the parts once: the core's and the close's of the state
+        for the pin, none for an entry, whose record is still there."""
         for state, stored in self.STATES.items():
+            entries = [Counted(entry) for entry in stored["thread"]]
+            counted = Counted({**stored, "note": "n", "done_at": "t", "thread": entries})
             with (
                 self.subTest(state),
-                mock.patch.object(model, "_fitting", wraps=model._fitting) as read,
-                mock.patch.object(model, "_stored", wraps=model._stored) as back,
+                mock.patch.object(PinCore, "stored", autospec=True, side_effect=PinCore.stored) as core,
+                mock.patch.object(model, "_close_stored", side_effect=model._close_stored) as close,
+                mock.patch.object(ThreadEntry, "_lifted", autospec=True, side_effect=ThreadEntry._lifted) as entry,
             ):
-                self.assertEqual(line(parse_pin(stored).record), line(stored))
-                groups = 2 if state == "done" else 1
-                self.assertEqual(read.call_count, 2 + 1 + groups)
-                self.assertEqual(back.call_count, 1 + groups)
+                self.assertEqual(line(parse_pin(counted).record), line(dict(counted)))
+                fields = {"id", "note", "thread"} | (set() if state == "open" else {"done_at"})
+                self.assertEqual({key: counted.reads[key] for key in fields}, dict.fromkeys(fields, 1))
+                self.assertEqual([(e.reads["id"], e.reads["text"]) for e in entries], [(1, 1), (1, 1)])
+                self.assertEqual((core.call_count, close.call_count), (1, 0 if state == "open" else 1))
+                self.assertEqual(entry.call_count, 0)
 
     def test_what_a_caller_does_to_a_record_does_not_reach_the_pin(self):
         """A step that sets a field of the record it read, takes one out, appends to its thread or changes an entry of

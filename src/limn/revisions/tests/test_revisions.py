@@ -832,8 +832,8 @@ class ManuscriptRevisions(Base):
         self.assertEqual(
             calls,
             [
-                (sandbox(work, "latexdiff", latexdiff), work, 60, None),
-                (sandbox(work, "latexmk", latexmk), work, 30, None),
+                (sandbox(work, "latexdiff", latexdiff), work, 60, {}),
+                (sandbox(work, "latexmk", latexmk), work, 30, {}),
             ],
         )
 
@@ -956,6 +956,23 @@ class ManuscriptRevisions(Base):
         self.assertEqual(
             limn_meta.outline_labels(ps.APP.docs[0], document_build_queries())["labels"][0]["title"], "Before"
         )
+
+    @needs_tex("bwrap", "latexmk")
+    def test_no_process_in_the_sandbox_holds_the_servers_environment(self):
+        """What the server was started with stands nowhere in the sandbox's /proc: not with the tool, and not with bwrap,
+        which stays in there as the first process."""
+        command = revision_execution.revision_sandbox(self.repo, Path("."), "latexmk", [])
+        assert isinstance(command, list)
+        (self.repo / "new").mkdir()
+        ask = "for p in /proc/[0-9]*/environ; do tr '\\0' '\\n' <$p; echo; done"
+        with mock.patch.dict(os.environ, {"LIMN_TEST_MARK": "of the server"}):
+            said = revision_execution._in_sandbox(
+                [*command[: command.index("--") + 1], "/bin/sh", "-c", ask], self.repo, 20
+            )
+        assert isinstance(said, tuple)
+        self.assertEqual(said[0], 0)
+        # yes or no alone: a failure must not print the environment it found
+        self.assertEqual([name in said[1] for name in (b"openin_any=p", b"LIMN_TEST_MARK")], [True, False])
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_actual_sandbox_build_tracks_changed_input_and_preserves_sources(self):

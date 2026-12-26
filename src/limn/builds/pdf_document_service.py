@@ -33,26 +33,20 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
     sig = pdf_signature(D)
     if sig is None:
         return BuildAborted("pdf_missing", str(D.main))
-    snapshot: PdfSnapshot | None = None
-
-    def captured(value: PdfSnapshot) -> None:
-        """Retain only facts from the PDF copy this render actually captured, its fingerprint bound to D's registration."""
-        nonlocal snapshot
-        snapshot = PdfSnapshot(
-            source_parse.bind_registration(source_scan_queries.registration(D), value.src_hash), value.signature
-        )
+    snapshots: list[PdfSnapshot] = []  # of the PDF copy this render actually captured
 
     newdir = render_pages(
         D,
         D.registered_main,
         [],
         cfg.dpi,
-        on_snapshot=captured,
+        on_snapshot=snapshots.append,
         remember_geometry=cfg.remember_geometry,
         below=D.registered_manuscript,
     )
-    src_hash = None if snapshot is None else snapshot.src_hash
-    if snapshot is not None:
+    src_hash = None
+    for snapshot in snapshots:
+        src_hash = source_parse.bind_registration(source_scan_queries.registration(D), snapshot.src_hash)
         sig = snapshot.signature
     if isinstance(newdir, PagesNotRendered):
         failed = BuildFailed(newdir.kind, newdir.detail, None, [], round(time.time() - t0, 1), None, None, src_hash)

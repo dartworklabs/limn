@@ -28,7 +28,7 @@ _BEGIN = re.compile(rb"\\begin[ \t]*\{([A-Za-z][A-Za-z0-9-]{0,60}\*?)\}")
 # A definition of one with a package's own command; \newminted[name]{language} without the name defines languagecode.
 _DEFINED = re.compile(
     rb"\\(?:lstnewenvironment|(?:Define|Custom|Recustom|New|Renew)VerbatimEnvironment|newverbatim|excludecomment"
-    rb"|(?:re)?newtcblisting|(?:New|Renew|Provide|Declare)TCBListing)[ \t]*(?:\[[^\]\n]*\][ \t]*)?"
+    rb"|(?:re)?newtcblisting|(?:New|Renew|Provide|Declare)TCBListing)[ \t]*(?:\[[^\]\n]{0,300}\][ \t]*)?"
     rb"\{[ \t]*([A-Za-z][A-Za-z0-9-]{0,60}\*?)[ \t]*\}"
 )
 _MINTED = re.compile(
@@ -41,7 +41,7 @@ _BY_HAND_PART = 600  # bytes after the name in which it is looked for, up to an 
 _BY_HAND_END = re.compile(rb"\n[ \t]*\r?\n|\\(?:re)?newenvironment")
 
 _SHORT_VERB = re.compile(
-    rb"\\(?:MakeShortVerb\*?|DefineShortVerb|lstMakeShortInline)[ \t]*(?:\[[^\]\n]*\][ \t]*)?(?:\{[ \t]*)?\\?([!-/:-@^_`|~])"
+    rb"\\(?:MakeShortVerb\*?|DefineShortVerb|lstMakeShortInline)[ \t]*(?:\[[^\]\n]{0,300}\][ \t]*)?(?:\{[ \t]*)?\\?([!-/:-@^_`|~])"
 )
 _INLINE = re.compile(
     rb"\\(?:(?:Verb|spverb)\*?(?:\[[^\]\n]{0,300}\])?|mint(?:inline)?(?:\[[^\]\n]{0,300}\])?\{[^{}\n]{0,60}\})"

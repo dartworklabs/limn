@@ -11,11 +11,10 @@ notice, an audit.jsonl line and a log line; the audit line is appended outside t
 """
 
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
 
-from limn.pins.context import Event, Json, PinContext, load_pin, typed_actor
+from limn.pins.context import Event, Identity, Json, PinContext, load_pin, typed_actor
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin, TrashedPin, parse_pin
 from limn.pins.pages import page_fields_kept
 from limn.pins.retention import unexpired, without_live_shadows
@@ -71,8 +70,7 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
             return refused, False
         del pins[i]
         trashed = drop(pin, typed_actor(actor), ctx.now(), pages=ctx.has_pages(pin.record))
-        r = pin.record
-        evs.append(ctx.make_event("dropped", r, actor, [(pin.core.author or {}).get("login")], text=r.get("note")))
+        evs.append(ctx.make_event("dropped", pin, actor, [pin.core.author_login], text=pin.core.note))
         return trashed, True
 
     def write_trash(result: TrashedPin | PinNotFound | VerdictByAgent) -> None:
@@ -112,7 +110,7 @@ def restore_pin(
 
 
 def _restore(
-    ctx: PinContext, pins: list[Pin], pid: int, actor: Mapping[str, Any], human: bool
+    ctx: PinContext, pins: list[Pin], pid: int, actor: Identity, human: bool
 ) -> tuple[OpenPin | ReviewPin | DonePin | NotInTrash | AlreadyLive | VerdictByAgent, bool]:
     """The transact() step of restore_pin: puts the newest unexpired Trash copy of pin pid back into pins (kept in id
     order) with its file and file_rel recorded where the file is now (ADR-0006). Its lines are not re-matched here:

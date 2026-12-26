@@ -298,7 +298,8 @@ def answering(port: int) -> Answering | None:
     base = "http://127.0.0.1:%d" % port
     try:
         pins, docs, meta = (
-            call(base, "GET", path, timeout=ASK_S) for path in ("/pins.md", "/api/docs", "/api/meta?light=1")
+            call(base, "GET", path, timeout=ASK_S, limit=3 * ASK_S)
+            for path in ("/pins.md", "/api/docs", "/api/meta?light=1")
         )
     except (OSError, http.client.HTTPException):  # it ended meanwhile
         return None

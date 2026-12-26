@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
-from typing import Any, NoReturn, TypeAlias
+from typing import NoReturn, TypeAlias
 
 from limn.pins.editing import input as editing_input
 from limn.pins.editing.moved_rules import AddOutcome, EditOutcome, MovedPin
@@ -69,14 +69,14 @@ class EditingRequests:
     known_people: Callable[[], Collection[str]]
     document_facts: Callable[[Doc], DocumentFacts]
     edit_scope: Callable[[int], EditTarget]
-    public: Callable[[Record], dict[str, Any]]
+    public: Callable[[Record], dict[str, object]]
 
-    def assignee_people(self, body: dict[str, Any]) -> Collection[str]:
+    def assignee_people(self, body: dict[str, object]) -> Collection[str]:
         """Read known assignees only when the body names one."""
         return self.known_people() if body.get("assignee") is not None else ()
 
 
-def add(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def add(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, object]) -> Body:
     """Parse and create one pin after shared guards and document selection - or, for a body with `replay_only: true`,
     only answer whether its idempotency key is held (replay). A body refused only by what is there now (GONE_SINCE)
     whose key a pin holds is a resend, answered with that pin (docs/handbook/api.md §멱등 키 (`idem`))."""
@@ -106,7 +106,7 @@ def replayed(pid: int) -> Body:
     return {"id": pid, "replay": True}
 
 
-def replay(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def replay(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, object]) -> Body:
     """POST /api/pin {idem, replay_only: true}: the pin that already holds the key as {id, replay: true}, or 409
     idem_unknown when none does. Nothing is created either way and no other field of the body is read - a viewer asks
     this for a queued pin whose earlier send may have landed, before it looks for the pin's place again, which may be
@@ -118,7 +118,7 @@ def replay(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict
     return replayed(pid)
 
 
-def edit(app: EditingRequests, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
+def edit(app: EditingRequests, pid: int, actor: PostAuthority, body: dict[str, object]) -> Body:
     """Check edit fields before loading the pin's document, then validate its location against that document - or,
     for a verdict pin, leave it unread for the editing rules to refuse (verdict_fixed). Whether the pin has pages is
     its own record's answer (EditTarget.pages), so a pin whose document this run does not serve keeps its page fields

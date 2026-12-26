@@ -1,8 +1,9 @@
 """GET build status, PDF and page image answers after common request guards."""
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import NamedTuple, NoReturn
 
 from limn.builds import answer, build_history_parse, document_store, hold_store, input as build_input
 from limn.builds.service import BuildRequests
@@ -10,11 +11,11 @@ from limn.platform.values import is_finite_num
 from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.errors import HTTPError
-from limn.web.parse import Json, Query, parse_flag
+from limn.web.parse import Query, parse_flag
 from limn.web.reply import FileBody
 
 
-def status(doc: Doc, query: Query) -> dict[str, Any]:
+def status(doc: Doc, query: Query) -> dict[str, object]:
     """The current build state, with the existing agent log diet unless ?log=1."""
     return answer.diet_log(document_store.state_snapshot(doc), parse_flag(query, "log"))
 
@@ -28,7 +29,9 @@ def rebuild(requests: BuildRequests, doc: Doc, query: Query, authority: PostAuth
     return answer.rebuild_answer(requests.rebuild(doc, authority, switches.force), switches.full_log)
 
 
-def hold(requests: BuildRequests, doc: Doc, body: Json, authority: PostAuthority) -> tuple[dict[str, object], int]:
+def hold(
+    requests: BuildRequests, doc: Doc, body: Mapping[str, object], authority: PostAuthority
+) -> tuple[dict[str, object], int]:
     """POST /api/hold {build, days?, holder?}: hold page build `build` of doc for `days` days (default
     hold_store.MAX_DAYS; a longer ask is capped there; 0 releases) on behalf of `holder` (absent: the anonymous share),
     and answer
@@ -46,14 +49,17 @@ def hold(requests: BuildRequests, doc: Doc, body: Json, authority: PostAuthority
         raise HTTPError(400, "days 는 유한한 숫자여야 합니다.", reason="not_number")
     if days < 0:
         raise HTTPError(400, "days 는 0 이상이어야 합니다.", reason="too_small")
-    holder = body.get("holder", hold_store.ANONYMOUS)
-    if "holder" in body and not hold_store.is_holder(holder):
-        raise HTTPError(
-            400,
-            "holder 는 %d~%d자의 영문자·숫자·_·- 로 된 문자열이어야 합니다."
-            % (hold_store.HOLDER_MIN, hold_store.HOLDER_MAX),
-            reason="bad_holder",
-        )
+    holder = hold_store.ANONYMOUS
+    if "holder" in body:
+        given = body["holder"]
+        if not hold_store.is_holder(given):
+            raise HTTPError(
+                400,
+                "holder 는 %d~%d자의 영문자·숫자·_·- 로 된 문자열이어야 합니다."
+                % (hold_store.HOLDER_MIN, hold_store.HOLDER_MAX),
+                reason="bad_holder",
+            )
+        holder = given
     cur = document_store.cur_pages(doc).name
     try:
         until = requests.hold(doc, authority, name, min(float(days), hold_store.MAX_DAYS), holder)

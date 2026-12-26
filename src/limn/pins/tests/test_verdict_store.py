@@ -67,3 +67,14 @@ class VerdictInTheStore(AccessBase):
         ps.APP.snapshot_pins()
         stored = [json.loads(line) for line in ps.APP.C.pins_jsonl.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r["verdict"] for r in stored], [7, "채택|보류"])
+
+    def test_a_verdict_numbered_zero_leaves_every_pin_readable_and_writable(self):
+        """A line `"id": 0` with a verdict on lines (made by another tool) is a pin like any other: the list, pins.md and a
+        reply to another pin all answer, and both pins are still stored."""
+        base = {"file": str(self.main), "lo": 4, "hi": 5, "page": 1, "note": "n", "doc": "main", "rev": 0}
+        write_records([dict(base, id=0, verdict="채택"), dict(base, id=1)])
+        for path in ("/api/pins", "/pins.md"):
+            self.assertEqual(self.call("GET", path, headers=BOB)[0], 200, path)
+        code, d = self.call("POST", "/api/pins/1/reply", {"text": "ok"}, headers=BOB)
+        self.assertEqual(code, 200, d)
+        self.assertEqual([r["id"] for r in records(ps.APP.read_pins()[0])], [0, 1])

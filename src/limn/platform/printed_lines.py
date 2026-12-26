@@ -9,8 +9,9 @@ Nothing is guessed: a word whose place cannot be told is answered with every lin
 head or foot, which TeX sets while it reads something else, with none.
 """
 
+import re
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain, islice, pairwise
 from pathlib import PurePath
@@ -24,7 +25,7 @@ from limn.platform.right_to_left import has_leftward, printed_rows, turned_stret
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, claimed
+from limn.platform.word_laying import LONE_WEIGHT_MAX, WHOLE_PAGE, Laying, PlacedWord, choices, claimed, is_number
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -34,6 +35,8 @@ COPIED_SHARE = (
 )
 
 LINES_APART_MAX = 200  # how many lines a word of another file may be on for them to be looked at one by one
+
+SYLLABLE_SPACE = 0.25  # the narrowest space before a Korean word, in widths of a syllable
 
 ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
 
@@ -81,6 +84,14 @@ def _labels(box: Node) -> bool:
     return inner
 
 
+def _since(word: OnPage, spot: Spot) -> int:
+    """The kid of its row that word was read after, by its number. The glue before a Hangul syllable or a Chinese letter is
+    made when TeX has read the one after it too: before a particle that ends its line, `$x$이`, it names the next line."""
+    if len(word.text) != 1 or weight_of(word.text) < LONE_WEIGHT_MAX:
+        return spot.before
+    return spot.joined(SYLLABLE_SPACE * (word.right - word.left))
+
+
 def _placed(
     words: Sequence[OnPage],
     bounds: Bounds,
@@ -103,7 +114,7 @@ def _placed(
         row, loose = spot.row, spot.before < 0 < spot.after == len(spot.row.kids)
         text = folded(word.text)
         at = (row.at, float(index)) if loose else (spot.at, spot.left)
-        if (told := bounds.window(row, spot.before, spot.after)) is not None:
+        if (told := bounds.window(row, _since(word, spot), spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
             line = _line(row)
             opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
@@ -238,6 +249,36 @@ def _read_paragraphs(
                 yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
+# A label in one: 제3장, 第3章, A1.
+_LABEL_RE = re.compile(r"[제第]?\d+[^\W\d_a-z]|[a-z]\d+")
+# What counts a heading in Korean (장, 절, 부 ...) and the heading behind it, by where in an entry the two stand.
+_GLUED_RE = {0: re.compile(r"(제\d+[가-힣])([가-힣].*)"), 2: re.compile(r"([가-힣])([가-힣].*)")}
+
+
+def _label(runs: Sequence[str], numbers: Collection[str]) -> int:
+    """How many of the runs an entry of a list begins with may be what the class calls its heading: Chapter 3, Appendix C,
+    제3장, 제 3 장. None where it begins with the number, or with a word that no number follows. numbers: what the entry
+    prints as a class prints a number, in digits or capitals."""
+    if len(runs) < 2:
+        return 0
+    first, second = runs[:2]
+    if _LABEL_RE.fullmatch(first):
+        return 1
+    if first.isdigit() or second not in numbers or not is_number(second):
+        return 0
+    return 3 if first in ("제", "第") and len(runs) > 2 and len(runs[2]) == 1 else 2
+
+
+def _parted(runs: Sequence[str], known: Collection[str]) -> list[str]:
+    """The runs of an entry of a list, with a Korean label parted from a heading that the class prints right behind it (제 2
+    장본론, 제2장본론), unless one of the headings (known) holds the two as one."""
+    for at in (0, 2):
+        glued = None if len(runs) <= at or runs[at] in known else _GLUED_RE[at].fullmatch(runs[at])
+        if glued and (not at or (runs[0] == "제" and is_number(runs[1]))):
+            return [*runs[:at], *glued.groups(), *runs[at + 1 :]]
+    return list(runs)
+
+
 def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnother]) -> Iterator[tuple[int, WordLines]]:
     """The words of a table of contents or another list by their number, and the headings or captions that the entries
     are of. TeX wrote each entry as a line of a file as it read the heading, so the entries of a page are laid on the
@@ -252,6 +293,7 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         by = order.named(order.lists.get(PurePath(bounds.record.names[number]).suffix, ()))
         entries = [sorted(lines[line]) for line in sorted(lines)]
         runs = [[run for index in entry for run in runs_in(folded(words[index].text))] for entry in entries]
+        runs = [_parted(run, order.listed.where) for run in runs]
         pairs = [
             [(atom, weight_of(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry
         ]
@@ -260,9 +302,21 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         for entry, texts in zip(entries, runs, strict=True):
             chosen = [(run, atoms) for run, atoms in zip(texts, islice(laid, len(texts)), strict=True) if atoms]
             letters = sum(len(run) for run, _ in chosen if not run.isdigit())
-            known = 2 * letters > sum(len(run) for run in texts if not run.isdigit())
-            places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms}) if known else ()
-            places = places or _whole_text(texts, order)
+            held = {run for run, _ in chosen}
+            places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms})
+            if 2 * letters <= sum(len(run) for run in texts if not run.isdigit()):
+                numbers = {
+                    folded(run)
+                    for index in entry
+                    for run in runs_in(words[index].text)
+                    if run.isdigit() or run.isupper()
+                }
+                label = _label(texts, numbers)
+                said = sum(
+                    len(run) for at, run in enumerate(texts) if not run.isdigit() and (at >= label or run in held)
+                )
+                # Vitamin C Model may be a label and a heading, or a heading that the source holds as it is.
+                places = _whole_text(texts, order) or (places if 2 * letters > said else [])
             at = order.named(places) or by
             for index in entry if at else ():
                 yield index, WordLines(at, "listed", -1 - entry[0], (0, float(index)), by)

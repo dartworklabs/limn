@@ -16,6 +16,7 @@ from limn.builds.source_list_queries import (
     set_apart,
 )
 from limn.platform.files import atomic_write
+from limn.platform.values import is_num
 
 SRC_MEMO_S = 2.0  # seconds a measured manuscript mtime answers the reads that follow it (src_mtime)
 # The manuscript watch (watch_src_mtime, limn.builds.service.BuildRequests.watch_sources). The reasons for the three
@@ -85,10 +86,10 @@ def _memo_hit(D: BuildDoc, key: tuple[str, str | None], watch_now: float | None 
     reading of D's steady clock - the watch finished a measurement of D less than SRC_WATCH_TRUST_S seconds before
     watch_now and no page swap has come since. Takes D.mcache_lock for the look; asks the file system nothing."""
     with D.mcache_lock:
-        val: float = D.mcache[1]
-        if D.mcache[0] != key:
+        held, val, measured = D.mcache
+        if held != key or not is_num(val) or not is_num(measured):
             return None
-        if D.mcache_clock.wall() - D.mcache[2] < SRC_MEMO_S:
+        if D.mcache_clock.wall() - measured < SRC_MEMO_S:
             return val
         if watch_now is not None and watch_now - D.mcache_watched < SRC_WATCH_TRUST_S:
             return val
@@ -232,10 +233,11 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path, watch: WatchRound | None = Non
         if watch is not None and not D.numbers_paragraphs:
             listing, fresh = watch.listing(D, state_dir)
             with D.mcache_lock:
-                if not fresh and listing.began <= D.mcache[2] <= D.mcache_clock.wall():
-                    if D.mcache[0] == key:
+                held, _value, measured = D.mcache
+                if not fresh and is_num(measured) and listing.began <= measured <= D.mcache_clock.wall():
+                    if held == key:
                         # The watch keeps it from when it was measured, not from now: this round may be a long one.
-                        D.mcache_watched = D.mcache_clock.steady() - (D.mcache_clock.wall() - D.mcache[2])
+                        D.mcache_watched = D.mcache_clock.steady() - (D.mcache_clock.wall() - measured)
                         return True
                     listing = None
         _measure(D, state_dir, key, None, by_watch=True, listing=listing)

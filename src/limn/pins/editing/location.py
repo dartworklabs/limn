@@ -1,7 +1,7 @@
 """Validate line and PDF region locations for pin creation and editing."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TypeGuard
 
 from limn.pins.editing.fields import parse_scope
 from limn.pins.editing.values import KIND_MAX, PDF_QUOTE_MAX, Scope
@@ -15,11 +15,11 @@ from limn.pins.element import (
 )
 from limn.pins.location.range_choice import VIAS, Via
 from limn.pins.location.tex_lines import norm
-from limn.pins.model import Record
+from limn.pins.model import Record, is_list, is_object, is_texts
 from limn.platform.text import is_canonical_path, truncate_quote
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
-from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, Json, int_field, num_field, source_file
+from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, int_field, num_field, source_file
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class LineLoc:
         """The fields as a pin record stores them: file, name, lo, hi, page (none without pages), then each optional
         field that was sent, in this order (the key order pin records have always had; frac as a JSON list), a figure
         pin's el last. counted_in is no field of a record and is not among them."""
-        out: dict[str, Any] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
+        out: dict[str, object] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
         if self.page is not None:
             out["page"] = self.page
         optional: tuple[tuple[str, object], ...] = (
@@ -92,7 +92,7 @@ class RegionLoc:
     def to_record(self) -> Record:
         """The fields as a pin record stores them: pdf, name, kind "region", page, frac (a JSON list), then quote,
         pdf_build and a figure pin's el when present - the key order region pins have always had, el last."""
-        out: dict[str, Any] = {
+        out: dict[str, object] = {
             "pdf": self.pdf,
             "name": self.name,
             "kind": "region",
@@ -111,7 +111,7 @@ class RegionLoc:
 def _frac4(v: object, refusal: InputRejected) -> Frac | InputRejected:
     """Four finite JSON numbers as a Frac, or the first one's num_field refusal; `refusal` when v is not a list of
     exactly four."""
-    if not isinstance(v, list) or len(v) != 4:
+    if not is_list(v) or len(v) != 4:
         return refusal
     nums: list[float] = []
     for x in v:
@@ -143,18 +143,18 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
     if v is None:
         return None
     bad = InputRejected(EL_REFUSAL, "bad_el")
-    if not isinstance(v, dict):
+    if not is_object(v):
         return bad
     eid = v.get("id")
     if not isinstance(eid, str) or not 0 < len(eid) <= EL_TEXT_MAX:
         return bad
     path = v.get("path")
-    if not isinstance(path, list) or not 1 <= len(path) <= EL_PATH_MAX or path[-1] != eid:
+    if not is_texts(path) or not 1 <= len(path) <= EL_PATH_MAX or path[-1] != eid:
         return bad
-    if not all(isinstance(p, str) and 0 < len(p) <= EL_TEXT_MAX for p in path):
+    if not all(0 < len(p) <= EL_TEXT_MAX for p in path):
         return bad
     label, part = v.get("label"), v.get("part")
-    if any(t is not None and not (isinstance(t, str) and len(t) <= EL_TEXT_MAX) for t in (label, part)):
+    if not (_is_el_text(label) and _is_el_text(part)):
         return bad
     impl = _el_impl(v.get("impl"))
     if isinstance(impl, InputRejected):
@@ -168,12 +168,17 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
     return PinElement(eid, tuple(path), label or None, part or None, impl, frac)
 
 
+def _is_el_text(v: object) -> TypeGuard[str | None]:
+    """An el's label or part as sent: absent, null or a string of at most EL_TEXT_MAX characters."""
+    return v is None or (isinstance(v, str) and len(v) <= EL_TEXT_MAX)
+
+
 def _el_impl(v: object) -> ElementImpl | None | InputRejected:
     """An el's impl as sent -> ElementImpl, None when absent or null, or parse_el's refusal (see its rule)."""
     if v is None:
         return None
     bad = InputRejected(EL_REFUSAL, "bad_el")
-    if not isinstance(v, dict):
+    if not is_object(v):
         return bad
     file, lo, hi = v.get("file"), v.get("lo"), v.get("hi")
     if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and is_canonical_path(file)):
@@ -183,7 +188,16 @@ def _el_impl(v: object) -> ElementImpl | None | InputRejected:
     return ElementImpl(file, lo, hi)
 
 
-def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> LineLoc | InputRejected:
+def _build_name(v: object, facts: DocumentFacts) -> str | None | InputRejected:
+    """The page directory a location's pdf_build names, None when absent or null, or 400 bad_pdf_build."""
+    if v is None:
+        return None
+    if not isinstance(v, str) or not facts.valid_build_name(v):
+        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    return v
+
+
+def parse_loc(d: Record, facts: DocumentFacts, *, pages: bool | None = None) -> LineLoc | InputRejected:
     """A line pin's location, or the first field refused.
 
     file must be a file inside the manuscript tree and 1 <= lo <= hi <= its line count, so this reads that file
@@ -212,7 +226,7 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     if isinstance(hi, InputRejected):
         return hi
     counted_in: float | None = None
-    sent_mtime: object = d.get("src_mtime")
+    sent_mtime = d.get("src_mtime")
     if sent_mtime is not None:
         match num_field(sent_mtime, "src_mtime"):
             case InputRejected() as refusal:
@@ -272,9 +286,9 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
         if not isinstance(quote, str):
             return InputRejected("quote 는 문자열입니다.", "bad_quote")
         quote = truncate_quote(quote, PDF_QUOTE_MAX)
-    pdf_build = d.get("pdf_build") if paged else None  # the build on screen at drag time (from the pick response)
-    if pdf_build is not None and not facts.valid_build_name(pdf_build):
-        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    pdf_build = _build_name(d.get("pdf_build"), facts) if paged else None  # on screen at drag time (from the pick)
+    if isinstance(pdf_build, InputRejected):
+        return pdf_build
     # a figure pin's element (docs/handbook/api.md §그림 문서의 pick·핀)
     el = parse_el(d.get("el")) if facts.has_element_map else None
     if isinstance(el, InputRejected):
@@ -316,7 +330,7 @@ def parse_frac(fr: object) -> Frac | InputRejected:
     return frac
 
 
-def parse_region(d: Json, facts: DocumentFacts) -> RegionLoc | InputRejected:
+def parse_region(d: Record, facts: DocumentFacts) -> RegionLoc | InputRejected:
     """A region pin's location - on a view-only PDF document (the document's own PDF) or, for an element drawn without
     code, on a figure document (the PDF its build's map names) - or the first field refused.
 
@@ -335,20 +349,20 @@ def parse_region(d: Json, facts: DocumentFacts) -> RegionLoc | InputRejected:
     page = int_field(d.get("page"), "page")
     if isinstance(page, InputRejected):
         return page
-    want = d.get("pdf_build")
-    if want is not None and not facts.valid_build_name(want):
-        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    want = _build_name(d.get("pdf_build"), facts)
+    if isinstance(want, InputRejected):
+        return want
     n = facts.page_count(want)
     if page < 1 or (n and page > n):
         return InputRejected("page 는 1..%d 이어야 합니다." % max(n, 1), "page_out_of_range")
     frac = parse_frac(d.get("frac"))
     if isinstance(frac, InputRejected):
         return frac
-    quote: str | None = None
-    if d.get("quote") is not None:
-        if not isinstance(d["quote"], str):
+    quote = d.get("quote")
+    if quote is not None:
+        if not isinstance(quote, str):
             return InputRejected("quote 는 문자열입니다.", "bad_quote")
-        quote = truncate_quote(norm(d["quote"]), PDF_QUOTE_MAX)
+        quote = truncate_quote(norm(quote), PDF_QUOTE_MAX)
     el = parse_el(d.get("el")) if facts.has_element_map else None
     if isinstance(el, InputRejected):
         return el

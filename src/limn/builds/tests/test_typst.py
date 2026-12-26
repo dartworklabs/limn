@@ -24,10 +24,10 @@ from limn.builds import (
     document_store,
     mapped_build,
     source_mtime_store,
-    source_parse,
     source_scan_queries,
     typst_parse,
 )
+from limn.builds.build_history_parse import publication_matches
 from limn.builds.queries import LineMapGeometry
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
@@ -55,11 +55,11 @@ def test_publication_identity_belongs_to_the_named_build_independently_of_the_la
     other = bytes(byte ^ 1 for byte in digest).hex()
     by = {"pages": {"src_hash": fingerprint}, "pages-20260101000000": {"src_hash": other}}
     history = {"by": by, "last": {"state": state, "build": "pages-20260101000000"}}
-    assert source_parse.publication_matches(history, "pages", fingerprint)
-    assert not source_parse.publication_matches(history, "pages", other)
-    assert not source_parse.publication_matches(history, "pages-20260101000001", fingerprint)
+    assert publication_matches(history, "pages", fingerprint)
+    assert not publication_matches(history, "pages", other)
+    assert not publication_matches(history, "pages-20260101000001", fingerprint)
     by["pages"]["seeded"] = True
-    assert not source_parse.publication_matches(history, "pages", fingerprint)
+    assert not publication_matches(history, "pages", fingerprint)
 
 
 @pytest.mark.parametrize(

@@ -577,8 +577,9 @@ class Laying:
                 owner.append(number)
                 if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
-        broken = self._broken(texts, pairs, owner)
-        self._let_commands_print(texts, pairs, owner, counted)
+        broken = self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
+        cut = self._cut_off(texts, pairs, owner)
+        self._let_commands_print(texts, pairs, owner, counted, cut)
         base = self._atoms.start
         words = [self._words[number] for number in owner]
         jumps, begins = set[int](), set[int]()
@@ -809,13 +810,62 @@ class Laying:
                 out.add((number, atom))
         return out
 
+    def _split(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
+        """Let a letter that is printed apart from the word it ends in the source be a part of that word, for a part's
+        weight, and what stands before it too when it is one letter: a Korean particle after a word in another font, which
+        the page parts from it, or both letters of a word that a logo or a listing sets apart (k o.TeX, i f). A Latin letter
+        behind a longer run is a word or a unit of its own (10 m). The number of each such letter, and the atom it goes on
+        with."""
+        out: set[tuple[int, int]] = set()
+        for number in range(1, len(texts)):
+            one, other = self._words[owner[number - 1]], self._words[owner[number]]
+            if len(texts[number]) != 1 or one.row != other.row or one is other:
+                continue
+            if not _is_syllable(texts[number]) and not (len(texts[number - 1]) == 1 and texts[number - 1].isalpha()):
+                continue
+            if not one.text.endswith(texts[number - 1]) or not other.text.startswith(texts[number]):
+                continue
+            first, last = max(one.window.first, other.window.first), min(one.window.last, other.window.last)
+            for atom, _ in self._whole(texts[number - 1] + texts[number], self._order.atoms.between(first, last)):
+                for part in (number - 1, number):
+                    if atom not in {held for held, _ in pairs[part]}:
+                        pairs[part] = sorted([*pairs[part], (atom, PART_WEIGHT * weight_of(texts[part]))])
+                out.add((number, atom))
+        return out
+
+    def _cut_off(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[int]:
+        """Let the Hangul syllable or the Chinese letter that the text begins with be the last of a word, and the one it ends
+        with the first, for a part's weight: the page ends within a word there, and the rest is on another. The numbers of
+        those that no line holds otherwise."""
+        out: set[int] = set()
+        if len(texts) < 2 or len(self._atoms) > PART_ATOMS_MAX:
+            return out
+        for number, step in ((0, 1), (len(texts) - 1, -1)):
+            text, word = texts[number], self._words[owner[number]]
+            if not _is_syllable(text) or word.text[::step][0] != text:
+                continue
+            held = {atom for atom, _ in pairs[number]}
+            out.update([] if held else [number])
+            for atom in self._order.atoms.between(word.window.first, word.window.last):
+                written = self._order.atoms.texts[atom]
+                if len(written) > 1 and written[::-step][0] == text and atom not in held and self._is_open(atom):
+                    pairs[number].append((atom, PART_WEIGHT * weight_of(text)))
+            pairs[number].sort()
+        return out
+
     def _let_commands_print(
-        self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int], counted: Collection[str]
+        self,
+        texts: Sequence[str],
+        pairs: list[list[Pair]],
+        owner: Sequence[int],
+        counted: Collection[str],
+        cut: Collection[int],
     ) -> None:
         """Let each run be printed by a command whose text no line holds, too, where one stands beside what the runs before
         and after it may be: a number, a name, a word of another program's; one that prints a number prints that, and the
         name beside it, no other word. counted: the numbers of items and notes, which
-        weigh no more than that even where a line holds them."""
+        weigh no more than that even where a line holds them; cut: the runs that no line holds but as a part of a word
+        that the page ends within (_cut_off), which a command prints as likely."""
         atoms = self._order.atoms
         written = atoms.texts
         found: list[set[int]] = [set() for _ in pairs]
@@ -833,10 +883,12 @@ class Laying:
         aside = {text for text, run in zip(texts, pairs, strict=True) if any(atom in atoms.aside for atom, _ in run)}
         for number, (text, more) in enumerate(zip(texts, found, strict=True)):
             most = UNWRITTEN_WEIGHT if not pairs[number] or text.isdigit() else UNWRITTEN_WEIGHT_OF_HELD
+            if number in cut:
+                most = PART_WEIGHT * weight_of(text)
             window = self._words[owner[number]].window
             held = atoms.between(window.first, window.last)
-            counts = _is_number(text)
-            named = counts or any(map(_is_number, texts[max(0, number - 1) : number + 2]))
+            counts = is_number(text)
+            named = counts or any(map(is_number, texts[max(0, number - 1) : number + 2]))
             extra = [
                 (atom, min(weight_of(text), most))
                 for atom in more
@@ -1216,7 +1268,12 @@ def _around(spans: Sequence[tuple[int, int] | None]) -> Iterator[tuple[int | Non
             above = span[1] if above is None else max(above, span[1])
 
 
-def _is_number(text: str) -> bool:
+def _is_syllable(text: str) -> bool:
+    """Whether text is one Hangul syllable or Chinese letter, which a word is broken behind anywhere."""
+    return len(text) == 1 and weight_of(text) >= LONE_WEIGHT_MAX
+
+
+def is_number(text: str) -> bool:
     """Whether text is a number that TeX counts, as it is printed: 12, a letter, xii, and with the letters of an appendix
     or a supplement before it (D1, SI2) or that of a part behind it (3a)."""
     return text.isdigit() or len(text) == 1 or _ROMAN.issuperset(text) or _LETTERED.fullmatch(text) is not None

@@ -9,7 +9,7 @@ from collections.abc import Collection
 from limn.pins.editing.rules import AskedVerdict, NonStringVerdict
 from limn.pins.editing.values import ASSIGNEE_AGENT, LOCAL_LOGIN, NOTE_MAX, SCOPES, Scope, is_scope
 from limn.pins.idem import IDEM_MAX, IDEM_MIN, is_idem
-from limn.pins.model import KIND_REQS, KindReq, is_kind_req
+from limn.pins.model import KIND_REQS, KindReq, is_kind_req, is_object
 from limn.pins.suggestion import Suggestion, without_cr
 from limn.web.errors import InputRejected
 
@@ -33,7 +33,6 @@ def parse_idem(v: object) -> str | None | InputRejected:
         return None
     if not is_idem(v):
         return InputRejected(IDEM_REFUSAL, "bad_idem")
-    assert isinstance(v, str)  # is_idem holds only for a string
     return v
 
 
@@ -91,7 +90,7 @@ def parse_suggest(v: object) -> Suggestion | InputRejected:
     with every carriage return removed from both (line terminators are compared without it); anything else - not an
     object, a missing or extra key, a value that is not a string - is 400 bad_suggest. The caller decides what an
     absent or null value means. Duplicate keys never get here: the request parser refuses them (400 bad_json)."""
-    if not isinstance(v, dict) or set(v) != {"base", "text"}:
+    if not is_object(v) or set(v) != {"base", "text"}:
         return InputRejected(SUGGEST_REFUSAL, "bad_suggest")
     base, text = v["base"], v["text"]
     if not (isinstance(base, str) and isinstance(text, str)):

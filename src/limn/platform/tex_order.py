@@ -14,12 +14,14 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import PurePath
 
 from limn.platform.copied_files import SourceLines
 from limn.platform.tex_code import OPTION, Code, code_of, quoting
 from limn.platform.tex_macros import Definition, Definitions, NotTaken, definitions
 from limn.platform.tex_meanings import Meanings, Read
 from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Spent, Template, Texts, text_of
+from limn.platform.tex_words import LISTS
 
 MACRO_DEPTH = 4  # how deep a macro's text may call other macros and still be put in
 MACRO_PARTS_MAX = 400  # the words of one macro's text that are put in at a call
@@ -350,8 +352,13 @@ def _starts(layout: _Layout, opened: Sequence[int]) -> list[int]:
 
 def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] | None]) -> ReadingOrder:
     """The reading order of a build whose inputs, by the number TeX gave each as it opened them, are names; read answers a
-    file's lines as that build read them, None for a file that is not the manuscript's own (a class, a font)."""
-    texts = {tag: lines for tag, name in names.items() if (lines := read(name)) is not None}
+    file's lines as that build read them, None for a file that is not the manuscript's own (a class, a font). The file of a
+    table of contents or another list is never one, also where the manuscript's folder holds it: every build writes it."""
+    texts = {
+        tag: lines
+        for tag, name in names.items()
+        if PurePath(name).suffix not in LISTS and (lines := read(name)) is not None
+    }
     how = quoting(texts[tag] for tag in sorted(texts))
     files = {tag: code_of(texts[tag], how) for tag in sorted(texts)}
     layout = _laid_out({tag: code for tag, code in files.items() if not names[tag].endswith(_UNREAD)}, names)

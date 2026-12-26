@@ -6,7 +6,7 @@ All external facts arrive as values; records preserve their field insertion orde
 from collections.abc import Sequence
 from dataclasses import dataclass
 from posixpath import isabs
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias, TypeGuard
 
 from limn.pins.editing.values import (
     ASSIGNEE_AGENT,
@@ -22,7 +22,19 @@ from limn.pins.editing.values import (
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD, is_idem
 from limn.pins.location.range_choice import VIAS
-from limn.pins.model import Actor, DonePin, KindReq, LineSpan, OpenPin, Pin, Record, ReviewPin, is_kind_req
+from limn.pins.model import (
+    Actor,
+    DonePin,
+    KindReq,
+    LineSpan,
+    OpenPin,
+    Pin,
+    Record,
+    ReviewPin,
+    is_kind_req,
+    is_list,
+    is_object,
+)
 from limn.pins.pages import PAGE_FIELDS, page_fields_kept
 from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
@@ -61,24 +73,41 @@ class _Object:
     members: tuple[tuple[str, object], ...]
 
 
+@dataclass(frozen=True)
+class _List:
+    """A JSON list frozen inside a place."""
+
+    members: tuple[object, ...]
+
+
 def _freeze(v: object) -> object:
     """A JSON value as an immutable one that gives back exactly what it was given: an object as an _Object (members
-    in order), a list as a tuple, a scalar as it is. Nothing is normalised - not the key order, not an integer, not a
+    in order), a list as a _List, a scalar as it is. Nothing is normalised - not the key order, not an integer, not a
     key the contract does not know - so a place never rewrites an el it carries."""
-    if isinstance(v, dict):
-        return _Object(tuple((key, _freeze(member)) for key, member in v.items()))
-    if isinstance(v, list):
-        return tuple(_freeze(member) for member in v)
+    if is_object(v):
+        return _Object(_place_items(v))
+    if is_list(v):
+        return _List(tuple(_freeze(member) for member in v))
     return v
 
 
 def _thaw(v: object) -> object:
-    """_freeze's inverse: a new dict for an _Object, a new list for a tuple, a scalar as it is."""
+    """_freeze's inverse: a new dict for an _Object, a new list for a _List, a scalar as it is."""
     if isinstance(v, _Object):
-        return {key: _thaw(member) for key, member in v.members}
-    if isinstance(v, tuple):
-        return [_thaw(member) for member in v]
+        return _place_record(v.members)
+    if isinstance(v, _List):
+        return [_thaw(member) for member in v.members]
     return v
+
+
+def _place_record(items: tuple[tuple[str, object], ...]) -> Record:
+    """Rebuild the ordered JSON fields frozen by _place_items: every list and object in them a new one."""
+    return {key: _thaw(value) for key, value in items}
+
+
+def _place_items(fields: Record) -> tuple[tuple[str, object], ...]:
+    """Freeze JSON fields in their order, each as an immutable copy of itself."""
+    return tuple((key, _freeze(value)) for key, value in fields.items())
 
 
 def _is_placeable_el(v: object) -> bool:
@@ -86,36 +115,12 @@ def _is_placeable_el(v: object) -> bool:
     has one, is four finite numbers - a place is written as JSON, where NaN and Infinity are not valid and an integer
     too large for a float cannot be read back."""
     el = element_of(v)
-    return el is not None and (not isinstance(v, dict) or v.get("frac") is None or el.frac is not None)
+    return el is not None and (el.frac is not None or not is_object(v) or v.get("frac") is None)
 
 
-def _place_record(items: tuple[tuple[str, object], ...]) -> Record:
-    """Rebuild ordered JSON fields from a frozen place: a new list for its fractional coordinates, a new copy of the
-    el exactly as it was frozen."""
-    return {key: _thawed(key, value) for key, value in items}
-
-
-def _thawed(key: str, value: object) -> object:
-    """A frozen place value back as JSON: a list for frac, the el as it was given."""
-    if key == "frac" and isinstance(value, tuple):
-        return list(value)
-    if key == "el":
-        return _thaw(value)
-    return value
-
-
-def _place_items(fields: Record) -> tuple[tuple[str, object], ...]:
-    """Freeze a place's fields in their order: frac as a tuple, el as an immutable copy of itself."""
-    return tuple((key, _frozen(key, value)) for key, value in fields.items())
-
-
-def _frozen(key: str, value: object) -> object:
-    """A place value frozen for its snapshot: a tuple for frac, an exact immutable copy for el."""
-    if key == "frac" and isinstance(value, list):
-        return tuple(value)
-    if key == "el":
-        return _freeze(value)
-    return value
+def _is_finite_frac(v: object) -> TypeGuard[Sequence[float]]:
+    """Four finite numbers in a list: the coordinates a place may carry."""
+    return is_list(v) and len(v) == 4 and all(is_finite_num(n) for n in v)
 
 
 @dataclass(frozen=True, init=False)
@@ -184,10 +189,8 @@ class LinePlace:
             raise ValueError("line place fill must be a finite number")
         if "rival" in fields and not isinstance(fields["rival"], bool):
             raise ValueError("line place rival must be true or false")
-        if "frac" in fields:
-            frac = fields["frac"]
-            if not (isinstance(frac, list) and len(frac) == 4 and all(is_finite_num(x) for x in frac)):
-                raise ValueError("line place frac must contain four finite numbers")
+        if "frac" in fields and not _is_finite_frac(fields["frac"]):
+            raise ValueError("line place frac must contain four finite numbers")
         if "scope" in fields and not is_scope(fields["scope"]):
             raise ValueError("line place scope must name a range level")
         if "quote" in fields and (not isinstance(fields["quote"], str) or len(fields["quote"]) > PDF_QUOTE_MAX):
@@ -232,9 +235,7 @@ class RegionPlace:
             and is_int(page)
             and page >= 1
             and fields.get("kind") == "region"
-            and isinstance(frac, list)
-            and len(frac) == 4
-            and all(is_finite_num(value) for value in frac)
+            and _is_finite_frac(frac)
         ):
             raise ValueError("region place requires an absolute PDF, name, page and four finite coordinates")
         x, y, w, h = frac
@@ -1031,14 +1032,14 @@ def new_region_pin(
     return OpenPin.from_record(record)
 
 
-def _set_idem(record: dict[str, Any], request: AddRequest) -> None:
+def _set_idem(record: dict[str, object], request: AddRequest) -> None:
     """Store the request's idempotency key last, when it sent one; a request without one writes the record it always
     has, byte for byte."""
     if request.idem is not None:
         record[IDEM_FIELD] = request.idem
 
 
-def _set_mentions(record: dict[str, Any], mentions: Sequence[str]) -> None:
+def _set_mentions(record: dict[str, object], mentions: Sequence[str]) -> None:
     """Store the note's resolved @-tags as mentions, or drop the field when there are none."""
     if mentions:
         record["mentions"] = list(mentions)

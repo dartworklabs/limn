@@ -99,11 +99,11 @@ function pollHiddenNotify() {
   return NOTIFY_HIDDEN_INFLIGHT;
 }
 async function pollHiddenNotifyOnce() {
-  let meta;
+  let meta: PolledMeta;
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery('?light=1&nopages=1') + pinNotifications().query(),
         what: '알림 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -132,7 +132,7 @@ function syncHiddenNotifyTimer() {
 let LIGHT_OK_AT = 0;
 const AWAY_MS = 120000;
 async function pollLightOnce(editing = false) {
-  let meta;
+  let meta: PolledMeta;
   const visitDoc = DOC,
     visit = SWITCHSEQ,
     gap = LIGHT_OK_AT ? Date.now() - LIGHT_OK_AT : 0,
@@ -144,7 +144,7 @@ async function pollLightOnce(editing = false) {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
+        query: withDocQuery((editing ? '?light=0' : '?light=1') + '&nopages=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,

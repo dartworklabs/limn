@@ -36,9 +36,12 @@ def meta(
     role: access.Role,
     query: Mapping[str, list[str]],
 ) -> Json:
-    """GET /api/meta: read viewer facts, then append role and event notifications."""
+    """GET /api/meta: read viewer facts, then append role and event notifications. nopages=1 leaves the page list out:
+    most of the answer in a long document, and the same until pages_build changes."""
     light = parse.parse_flag(query, "light")
     out = service.meta(doc, actor, light)
+    if parse.parse_flag(query, "nopages"):
+        del out["pages"]
     out["me"] = dict(actor, role=role)
     # Preserve the existing order: an invalid event cursor is refused only after meta is built.
     out.update(service.events_since(actor, accepted(document_input.parse_events_query(query))))

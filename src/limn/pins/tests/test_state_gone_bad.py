@@ -21,7 +21,7 @@ from limn.pins.model import TrashedPin
 from limn.pins.retention import TRASH_HOLD_S, DueNow, due_now, expires_ts
 from limn.pins.work_list_parse import listed_ids
 
-from helpers import ps
+from helpers import ps, records, write_records
 from helpers_access import ALICE, AccessBase
 
 DAY = 86400.0
@@ -270,3 +270,28 @@ class StateGoneBad(AccessBase):
         self.assertNotIn("no longer holds", self.upkeep())
         self.assertEqual(self.lost_lists(), [])
         self.assertEqual(json.loads(ps.APP.C.dropped.read_text())["id"], pid)
+
+    def test_two_pins_of_one_number_are_listed_each_at_its_own_place(self):
+        """A pins.jsonl put together from two (a merge, a line pasted back) may hold a number twice. Each row of pins.md
+        names its own pin's place, a pin on a PDF may share the number of one on lines that overlap others, and a save
+        about another pin keeps every line."""
+        line = {"file": str(self.main), "page": 1, "doc": "main", "rev": 0}
+        region = {"pdf": "/ms/review.pdf", "page": 2, "frac": [0.1, 0.2, 0.5, 0.1], "kind": "region", "doc": "main"}
+        stored = [
+            {"id": 1, **line, "lo": 4, "hi": 5, "note": "the first"},
+            {"id": 2, **line, "lo": 4, "hi": 4, "note": "inside it"},
+            {"id": 1, **line, "lo": 8, "hi": 8, "note": "the second"},
+            {"id": 1, **region, "note": "on a page"},
+        ]
+        write_records(stored)
+        code, d = self.call("POST", "/api/pins/2/reply", {"text": "ok"}, headers=ALICE)
+        self.assertEqual(code, 200, d)
+        text = ps.APP.C.pins_md.read_text(encoding="utf-8")
+        for place, note in (
+            ("main.tex L4-L5", "the first"),
+            ("main.tex L8-L8", "the second"),
+            ("쪽 2, 영역", "on a page"),
+        ):
+            row = next(line for line in text.splitlines() if line.endswith("%s |" % note))
+            self.assertIn(place, row)
+        self.assertEqual([r["note"] for r in records(ps.APP.read_pins()[0])], [r["note"] for r in stored])

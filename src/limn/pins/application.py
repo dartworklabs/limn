@@ -7,12 +7,12 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 from limn.pins.contracts import PinCountQueries, RevisionPinQuery
 from limn.pins.location import other_files, tex_blocks, tex_lines, tex_words
 from limn.pins.maintenance import PinMaintenance
-from limn.pins.model import Pin
+from limn.pins.model import Pin, Record, is_list, is_object
 from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.revision import RevisionPin, revision_pin as project_revision_pin
 
@@ -31,8 +31,7 @@ if TYPE_CHECKING:
     from limn.security.audit import AuditAction
     from limn.web.routes import PinAction, RouteBundle
 
-Json: TypeAlias = dict[str, Any]
-Record: TypeAlias = Mapping[str, Any]
+Json: TypeAlias = dict[str, object]
 
 
 def _stored_path(stored: str, _record: Record) -> Path:
@@ -46,12 +45,13 @@ def people_facts(record: Record) -> tuple[Json, ...]:
 
     def actor(value: object) -> Json:
         """Copy only the identity facts needed to discover and exclude people."""
-        if not isinstance(value, Mapping):
+        if not is_object(value):
             return {}
         return {key: deepcopy(value[key]) for key in ("login", "name", "pic") if key in value}
 
     actors = [actor(value) for key, value in record.items() if key == "author" or key.endswith("_by")]
-    actors.extend(actor(post.get("by")) for post in record.get("thread") or [])
+    thread = record.get("thread")
+    actors.extend(actor(post.get("by")) for post in (thread if is_list(thread) else ()) if is_object(post))
     return tuple(actors)
 
 
@@ -205,7 +205,7 @@ def assemble_pins(
     ],
     docs: list[Doc],
     builds: BuildAnswers,
-    known_people: Callable[[Sequence[Json] | None], dict[str, Json]],
+    known_people: Callable[[Sequence[Json] | None], Mapping[str, Record]],
     notice_sink: Callable[[PinNotice], Json | None],
     emit_events: Callable[[list[Json | None]], None],
     recent_events: Callable[[], Sequence[Json]],
@@ -344,8 +344,17 @@ def pin_route_bundle(
                 raise ValueError("duplicate pin action route: %s" % name)
             actions[name] = action
 
+    # Named, not lambdas: the checker cannot type a lambda's request here.
+    def pick(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pick: the place a drag names, in the run's document."""
+        return location_post(request, app)
+
+    def new_pin(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pin through the run's editing requests."""
+        return editing_post(request, editing)
+
     def pair_link(request: PostDocRequest) -> tuple[dict[str, object], int]:
-        """POST /api/pair-link through the run's pair service (named: the checker cannot type it as a lambda here)."""
+        """POST /api/pair-link through the run's pair service."""
         return pairing_post(request, app.pairs)
 
     return RouteBundle(
@@ -355,8 +364,8 @@ def pin_route_bundle(
             lambda request: pairing_get(request, app.pairs, app.document_facts),
         ),
         post_documents=(
-            PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),
-            PostDocRoute(POST_PATH, lambda request: editing_post(request, editing), new_pin=POST_NEW_PIN),
+            PostDocRoute(PICK_PATH, pick),
+            PostDocRoute(POST_PATH, new_pin, new_pin=POST_NEW_PIN),
             PostDocRoute(PAIR_LINK_PATH, pair_link),
         ),
         pin_actions=actions,

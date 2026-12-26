@@ -39,10 +39,12 @@ def follow_by_diff(
     figure or an equation: one that alone was written anew between lines that stayed is still the pinned one, whatever
     it says now (_written_anew).
 
-    diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file."""
+    diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file. Its lines
+    are the ones compared, as it reads them."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
+    now = diff.now
     place = _followed(prev, now, lo, hi, diff)
     if lo < hi:
         return _with_own(diff, lo - 1, hi - 1, place, paragraphs)

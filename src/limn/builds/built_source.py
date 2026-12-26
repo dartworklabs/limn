@@ -29,8 +29,9 @@ from pathlib import Path
 
 from limn.builds import warm
 from limn.builds.contracts import References
-from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_object
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs
 from limn.platform.files import dot_named, read_below
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
 from limn.platform.text import BibliographyText, SyncTeXInputName, is_utf8, manuscript_text, split_lines
@@ -170,13 +171,12 @@ def record_lines(record: object, key: str) -> tuple[str, ...] | None:
     """The lines of the file key (source_key) as the build read it, whatever the record's optional fields hold. None when
     the record is not of this format or does not hold the file as a list of strings. Nothing is looked up on disk by
     key: it only names an entry of the parsed record."""
-    if not isinstance(record, dict) or record.get("format") != SOURCE_FORMAT:
+    files = record.get("files") if is_object(record) and record.get("format") == SOURCE_FORMAT else None
+    listed = files.get(key) if is_object(files) else None
+    if not is_list(listed):
         return None
-    files = record.get("files")
-    lines = files.get(key) if isinstance(files, dict) else None
-    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
-        return None
-    return tuple(lines)
+    lines = tuple(line for line in listed if isinstance(line, str))
+    return lines if len(lines) == len(listed) else None
 
 
 @dataclass(frozen=True)
@@ -273,12 +273,9 @@ def references_of(doc: Doc, pages: Path) -> References | None:
     recipe = None if raw is None else read_below(pages, warm.RECIPE_NAME, BBL_MAX_BYTES)
     if raw is None or recipe is None:
         return None
-    try:
-        stored = _load_json(recipe)
-    except (ValueError, RecursionError):
-        return None
-    reads = warm.stored_reads(stored)
-    listed = sorted(rel for rel in (reads.inside if reads else ()) if rel.lower().endswith(".bib"))
+    stored = warm.parsed_recipe(recipe)
+    inside = stored.reads.inside if stored is not None and stored.reads is not None else ()
+    listed = sorted(rel for rel in inside if rel.lower().endswith(".bib"))
     files = tuple(doc.src / rel for rel in listed if not any(map(dot_named, Path(rel).parts)))
     if not files or len(files) > BIB_FILES_MAX:
         return None

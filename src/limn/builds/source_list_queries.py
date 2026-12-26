@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.builds import typst_parse
+from limn.builds.build_inputs_queries import NO_INPUTS
 from limn.builds.document_store import BuildDoc
 from limn.platform.files import state_in_source
 from limn.platform.lock_files import is_lock_file
@@ -74,7 +75,7 @@ def _paragraph_sources(D: BuildDoc, root: Path) -> Iterator[tuple[str, os.DirEnt
 
 
 def iter_sources(
-    D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset(), keep_apart: bool = False
+    D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = NO_INPUTS, keep_apart: bool = False
 ) -> Iterator[tuple[str, os.DirEntry[str]]]:
     """Yields D's manuscript/figure-extension files under root as (relative path 'a/b.tex', os.DirEntry).
 

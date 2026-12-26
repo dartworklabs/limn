@@ -29,8 +29,9 @@ import socket
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TypeGuard, final
+from typing import final
 
+from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
 
 STATUS_PATH = "/localapi/v0/status"
@@ -94,11 +95,6 @@ def unavailable(reason: str) -> TailnetDirectory:
     return TailnetDirectory((), True, reason)
 
 
-def _is_object(value: object) -> TypeGuard[Json]:
-    """Is value a JSON object (a dict as json.loads makes it)?"""
-    return type(value) is dict
-
-
 def _text(value: object) -> str:
     """A JSON string an answer can hold as is (is_text); anything else as the empty string."""
     return value if is_text(value) else ""
@@ -109,11 +105,11 @@ def project_users(status: Json) -> tuple[TailnetUser, ...]:
     has a login, ordered by name without regard to case. Pure, and it knows nothing of who may be admitted: the caller
     decides which logins are people. A document of another shape yields ()."""
     table = status.get("User")
-    if not _is_object(table):
+    if not is_object(table):
         return ()
     found: list[TailnetUser] = []
     for entry in table.values():
-        if not _is_object(entry):
+        if not is_object(entry):
             continue
         login = _text(entry.get("LoginName"))
         if not login:
@@ -281,7 +277,7 @@ def _read(sources: Sources, timeout: float) -> TailnetDirectory:
         return unavailable("tailscaled_bad_response")
     except (OSError, http.client.HTTPException):  # unreachable by construction; the read must never raise
         return unavailable("tailscaled_unreachable")
-    if not _is_object(status):
+    if not is_object(status):
         return unavailable("tailscaled_bad_response")
     if status.get("BackendState") != "Running":
         return unavailable("tailscaled_not_running")

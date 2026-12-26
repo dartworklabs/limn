@@ -31,14 +31,24 @@ def is_finite_num(v: object) -> TypeGuard[int | float]:
         return False
 
 
+def _is_list(v: object) -> TypeGuard[list[object]]:
+    """A JSON list (limn.platform.json_parse.is_list, which no module of values may import)."""
+    return isinstance(v, list)
+
+
+def _is_object(v: object) -> TypeGuard[dict[str, object]]:
+    """A JSON object (limn.platform.json_parse.is_object, which no module of values may import)."""
+    return isinstance(v, dict)
+
+
 def wire_value(v: object) -> object:
     """v as a JSON response can carry it: a number that is not finite (NaN, an Infinity, an integer no float holds)
     becomes None - at any depth of a list or an object - and everything else is kept. Lists and objects come back as
     copies, so the stored value a reader passed in is never changed."""
     if is_num(v):
         return v if is_finite_num(v) else None
-    if isinstance(v, list):
+    if _is_list(v):
         return [wire_value(x) for x in v]
-    if isinstance(v, dict):
+    if _is_object(v):
         return {k: wire_value(x) for k, x in v.items()}
     return v

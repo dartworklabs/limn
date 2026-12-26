@@ -10304,7 +10304,7 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
-const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25, FLUSH: 0.5 });
 function searchRagged(lines, index) {
   const line = lines[index - 1],
     next = lines[index],
@@ -10329,18 +10329,23 @@ function searchRagged(lines, index) {
     );
   if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
-  let pairs = 0,
+  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  let closer = false,
+    pairs = 0,
     right = -Infinity;
   for (let k = 1; k < lines.length; k++) {
     const above = lines[k - 1].box,
       below = lines[k].box;
     if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
-    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
-    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
-      continue;
+    const wider = pitch - (above.y - below.y) / box.size;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size) continue;
+    if (wider > SEARCH_PITCH.SAME && wider <= pitch - 0.99 && Math.abs(above.x0 - below.x0) <= turn) closer = true;
+    if (Math.abs(wider) > SEARCH_PITCH.SAME || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS) continue;
     pairs++;
     right = Math.max(right, above.x1, below.x1);
   }
+  const flush = edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1;
+  if (flush && !closer && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
@@ -26938,7 +26943,7 @@ async function pollHiddenNotifyOnce() {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery('?light=1&nopages=1') + pinNotifications().query(),
         what: '알림 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -26970,7 +26975,7 @@ async function pollLightOnce(editing = false) {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
+        query: withDocQuery((editing ? '?light=0' : '?light=1') + '&nopages=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,

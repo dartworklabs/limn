@@ -4,8 +4,9 @@ one that failed, or none. Pure."""
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, TypeAlias, TypeGuard
+from typing import Literal, TypeAlias
 
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 
 # The engines a comparison may be made with. LuaLaTeX is none: it runs the manuscript's Lua (docs/adr/0118).
@@ -40,16 +41,6 @@ CachedComparison: TypeAlias = IdleComparison | ReadyComparison | FailedCompariso
 _loads: Callable[[str], object] = json.loads
 
 
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """A JSON object, as json makes one."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """A JSON list."""
-    return isinstance(value, list)
-
-
 def parse_stored_status(text: str) -> CachedComparison:
     """text as a finished comparison. A field that is not there is empty; one that no job of this server can have
     written - warnings that are no list of texts, a message or a reason that is no text, half a surrogate pair in any of
@@ -58,11 +49,11 @@ def parse_stored_status(text: str) -> CachedComparison:
         stored = _loads(text)
     except (ValueError, RecursionError):
         return IdleComparison()
-    if not _is_object(stored):
+    if not is_object(stored):
         return IdleComparison()
     if stored.get("state") == "ready":
         listed = stored.get("warnings", [])
-        if _is_list(listed):
+        if is_list(listed):
             warnings = tuple(filter(is_text, listed))
             if len(warnings) == len(listed):
                 return ReadyComparison(warnings, "xelatex" if stored.get("engine") == "xelatex" else "pdflatex")

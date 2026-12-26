@@ -65,6 +65,7 @@ PURE_IMPORTS = {
     "limn.pins.suggestion",
     "limn.pins.location.rows_rules",
     "limn.platform.script_words",  # the words of a line in any script; test_lifecycle holds it to the same rule
+    "limn.platform.hangul_spacing",  # the Korean spaces of an edited line
     "limn.pins.location.words_rules",
     "limn.platform.paragraph_parts",  # which files have paragraphs for lines; test_lifecycle holds it to the same rule
     "limn.platform.tex_code",  # how a manuscript writes an option

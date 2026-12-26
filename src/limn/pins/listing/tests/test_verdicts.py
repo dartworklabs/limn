@@ -91,7 +91,7 @@ def page(rows, pin_facts=None, docs=(MAIN,), **extra):
         pin_facts = {r["id"]: facts() for r in rows if not r.get("done") or r.get("review") is True}
     base = dict(
         rows=rows,
-        facts=pin_facts,
+        facts={i: pin_facts[r["id"]] for i, r in enumerate(rows) if r["id"] in pin_facts},
         base=None,
         port=18999,
         manuscript="/ms",

@@ -43,7 +43,7 @@ cmd_status() {
     }
     say "limn     $VERSION ($SERVER)"
     for n in $names; do
-        load "$n" || die "no config found: $n"
+        load "$n" || die "no config found: $n; limn list shows the instances there are"
         local unit
         unit=$(unit_of "$n")
         say ""
@@ -83,19 +83,35 @@ cmd_status() {
     done
 }
 
+# address_of <name> — sets ADDRESS to where people open the loaded instance: its tailnet address when its AUTH lets limn
+# publish it there, else its first public host (claims_py address), else this machine's own address, which no other
+# device can open.
+address_of() {
+    if serve_allowed_for "$C_AUTH"; then
+        ADDRESS=$(url_of "$C_TS_PORT")
+        return
+    fi
+    config_server_args
+    claims_args "$1" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    ADDRESS=$(claims_py address "${CLAIMS_ARGS[@]}")
+    [[ -n "$ADDRESS" ]] || ADDRESS="http://127.0.0.1:$C_PORT/"
+}
+
 cmd_url() {
     local n
     (($# <= 1)) || misuse "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
-        load "$1" || die "no config found: $1"
-        url_of "$C_TS_PORT"
-        printf '\n'
+        load "$1" || die "no config found: $1; limn list shows the instances there are"
+        address_of "$1"
+        say "$ADDRESS"
+        [[ "$ADDRESS" != "http://127.0.0.1:$C_PORT/" ]] || warn "limn does not publish $1 (AUTH=$C_AUTH): this address opens on this machine only"
         return
     fi
     for n in $(instances); do
         load "$n" || continue
-        printf '%-14s %s\n' "$n" "$(url_of "$C_TS_PORT")"
+        address_of "$n"
+        printf '%-14s %s\n' "$n" "$ADDRESS"
     done
 }
 
@@ -103,17 +119,32 @@ cmd_snippet() {
     local n=${1:-}
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
-    load "$n" || die "no config found: $n"
-    local url origin tokfile
+    load "$n" || die "no config found: $n; limn list shows the instances there are"
+    local url origin tokfile viewer far far_list
     # The address agents are given is the one the claim entry names (claims_py address: the tailnet URL of an instance
     # published on the tailnet, else the first public host); the placeholder only when it has no address at all.
     config_server_args
     claims_args "$n" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     url=$(claims_py address "${CLAIMS_ARGS[@]}")
-    [[ -n "$url" ]] || url="https://<device>.<tailnet>.ts.net:$C_TS_PORT/"
-    url=${url%/}
+    # An instance that limn does not publish and that names no public host opens on its own machine alone.
+    if [[ -z "$url" ]] && ! serve_allowed_for "$C_AUTH"; then
+        url="http://127.0.0.1:$C_PORT"
+        viewer="$url/ on the machine that serves it; it has no address for other devices"
+        far="nothing: this instance has no address there."
+        far_list="From elsewhere it cannot be read."
+    else
+        [[ -n "$url" ]] || url="https://<device>.<tailnet>.ts.net:$C_TS_PORT/"
+        url=${url%/}
+        viewer="$url/"
+        far="\`-H \"Authorization: Bearer \$LIMN_TOKEN\"\` with a token the owner creates (\`limn token create $n\`)
+    and hands over. Through the tailnet address it is required unless the machine is signed in as a person: a request with neither gets 403."
+        far_list="\`curl -s -H \"Authorization: Bearer \$LIMN_TOKEN\" $url/pins.md\` from elsewhere."
+    fi
     tokfile=$(shell_path "$(token_file_of "$n")")
-    if origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null); then
+    if [[ ! -d "$C_MANUSCRIPT" ]]; then
+        warn "the manuscript folder is not there: $C_MANUSCRIPT — run limn snippet $n again once it is, for the repository to compare with"
+        origin='(the manuscript folder was not there when this was written)'
+    elif origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null); then
         origin=$(redact_url "$origin") || die "could not read the manuscript's origin URL"
     elif git -C "$C_MANUSCRIPT" rev-parse --git-dir > /dev/null 2>&1; then
         origin='(this git repo has no origin remote)'
@@ -128,15 +159,14 @@ cmd_snippet() {
 --- Snippet to paste into this paper repo's AGENTS.md (limn snippet $n) ---
 ## Limn manuscript instance (${C_LABEL:-$n})
 
-- Viewer: $url/ — co-authors drag on the PDF to leave pins marking where to fix things.$doclist
+- Viewer: $viewer — co-authors drag on the PDF to leave pins marking where to fix things.$doclist
 - Every request carries this instance's agent token:
   - on the machine that serves it: \`-H "Authorization: Bearer \$(cat $tokfile)"\` — the file the owner writes once with
     \`limn token create $n --save\`. Never print that file or copy it into a repository.
-  - from another machine: \`-H "Authorization: Bearer \$LIMN_TOKEN"\` with a token the owner creates (\`limn token create $n\`)
-    and hands over. Through the tailnet address it is required unless the machine is signed in as a person: a request with neither gets 403.
+  - from another machine: $far
 - Pin list: \`curl -s --noproxy '*' -H "Authorization: Bearer \$(cat $tokfile)" http://127.0.0.1:$C_PORT/pins.md\` on the serving machine
   (\`--noproxy '*'\` keeps the token from a proxy that the shell names),
-  \`curl -s -H "Authorization: Bearer \$LIMN_TOKEN" $url/pins.md\` from elsewhere.
+  $far_list
 - **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout,
   leaving out its user info (\`user@\` or \`user:password@\`; an ssh user name stays)? If not, this is the viewer for a different paper — don't act on it.
   This viewer's manuscript repo: \`$origin\`

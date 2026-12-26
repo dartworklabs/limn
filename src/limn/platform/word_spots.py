@@ -121,6 +121,14 @@ class Spot:
             ends = _reach(self.row.kids[self.before], self.row.leftward)[1]
         return (self.row.at, self.before) if self.fits and abs(self.left - ends) <= EDGE else None
 
+    def joined(self, space: float) -> int:
+        """The kid that the word goes on from without a space: `before`, or the one before that where it is a glue or a kern
+        and the word stands less than `space` from where that one ends."""
+        if self.before < 1 or self.row.kids[self.before].kind not in "gk":
+            return self.before
+        ends = _reach(self.row.kids[self.before - 1], self.row.leftward)[1]
+        return self.before - 1 if self.fits and abs(self.left - ends) < space else self.before
+
     @property
     def at(self) -> int:
         """The place in the record's order that the word stands after: the last of what the kid before it holds."""

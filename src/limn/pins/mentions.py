@@ -12,15 +12,15 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from itertools import product
-from typing import Any, NamedTuple, TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from limn.pins.editing.values import ASSIGNEE_AGENT
-from limn.pins.model import Pin, ThreadEntry
+from limn.pins.model import Pin, ThreadEntry, is_object, is_texts
 from limn.pins.thread import round_marks
 from limn.platform.values import is_num
 
 # A person of the @-tag candidates or an events.jsonl record as read from JSON.
-Row: TypeAlias = Mapping[str, Any]
+Row: TypeAlias = Mapping[str, object]
 
 _NAMELESS: Row = {}  # a person of whom only the login is known
 TAG_WORD_MAX = 100  # the characters read of a tag that names nobody
@@ -45,7 +45,7 @@ def mention_tokens(people: Mapping[str, Row]) -> list[tuple[str, set[str]]]:
     toks: dict[str, set[str]] = {}
     for login, p in people.items():
         name = str(p.get("name") or "")
-        for t in {name, login, login.split("@")[0]} | ({name.split()[0]} if len(name.split()) > 1 else set()):
+        for t in {name, login, login.split("@")[0], *(name.split()[:1] if len(name.split()) > 1 else ())}:
             if len(t) >= 2:
                 toks.setdefault(t.lower(), set()).add(login)
     return sorted(toks.items(), key=lambda kv: -len(kv[0]))
@@ -189,11 +189,11 @@ def note_mention_targets(
     for e in recent:
         if e.get("type") != "mention" or "msg" in e or e.get("pin") != pin:
             continue
-        if (e.get("by") or {}).get("login") != by:
+        sender, to, ts = e.get("by"), e.get("to"), e.get("ts")
+        if (sender.get("login") if is_object(sender) else None) != by:
             continue
-        ts = e.get("ts")
-        if is_num(ts) and abs(now - ts) < NOTE_MENTION_COOLDOWN_S:
-            cooled.update(e.get("to") or [])
+        if is_texts(to) and is_num(ts) and abs(now - ts) < NOTE_MENTION_COOLDOWN_S:
+            cooled.update(to)
     return [lg for lg in added if lg not in cooled]
 
 
@@ -300,7 +300,7 @@ def note_tags(
     old_note: str,
     pins: Sequence[Pin],
     hints: Sequence[str] | None,
-    actor: Mapping[str, Any],
+    actor: Mapping[str, str],
     pin: object,
     known_people: Callable[[Sequence[Row]], Mapping[str, Row]],
     recent_events: Callable[[], Iterable[Row]],

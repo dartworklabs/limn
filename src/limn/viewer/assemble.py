@@ -37,16 +37,19 @@ import hashlib
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeAlias
 
 from limn import __version__
+from limn.platform.json_parse import is_object
+from limn.platform.text import is_text
 from limn.viewer.mark import FILES as BRAND_FILES, Brand, Icon, brand
 
 # One entry of the message table: an English string, or plural forms {"one": ..., "other": ...} for a key with {n}.
 Message: TypeAlias = str | dict[str, str]
+_loads: Callable[[str], object] = json.loads
 # The bundled libraries GET /vendor/<library>/<file> serves: PDF.js (default_pdfjs_dir), the Pretendard font
 # (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir), plus the Mermaid worker.
 # Lucide's icons are inlined in the page, never served.
@@ -270,22 +273,24 @@ def load_ui_messages(path: Path) -> dict[str, Message]:
     A missing or unreadable file gives an empty table; an entry that is neither a non-empty string nor
     well-formed plural forms is dropped."""
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
+        table = _loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if not is_object(table):
+        return {}
+    found = {key: ui_message(value) for key, value in table.items() if key}
+    return {key: message for key, message in found.items() if message is not None}
 
-    def ok(v: object) -> bool:  # a string, or plural forms {"one": ..., "other": ...} for a template key with {n}
-        """Whether v is a usable table value: a non-empty string, or plural forms with a string "other"."""
-        if isinstance(v, str):
-            return bool(v)
-        return (
-            isinstance(v, dict)
-            and set(v) <= {"one", "other"}
-            and isinstance(v.get("other"), str)
-            and all(isinstance(x, str) and x for x in v.values())
-        )
 
-    return {k: v for k, v in d.items() if isinstance(k, str) and k and ok(v)}
+def ui_message(value: object) -> Message | None:
+    """The table value a page can show: a string that is not empty, or the plural forms {"one": ..., "other": ...} of a
+    template key with {n}, "other" always there and no form empty. None for anything else."""
+    if is_text(value):
+        return value or None
+    if not is_object(value):
+        return None
+    forms = {name: text for name, text in value.items() if name in ("one", "other") and is_text(text) and text}
+    return forms if "other" in forms and len(forms) == len(value) else None
 
 
 # A comment of a stylesheet, or a token that may hold what looks like one: a string, or a url() with no quotes.
@@ -439,7 +444,7 @@ class ViewerFiles:
     template: str
     service_worker: str
     messages: dict[str, Message]
-    icons: Mapping[str, Icon] = field(default_factory=dict)
+    icons: Mapping[str, Icon] = field(default_factory=dict[str, Icon])
     md_worker: str = ""
     script: str = ""
 
@@ -455,7 +460,7 @@ class ServedViewer:
     page: str
     service_worker: str
     messages: dict[str, Message]
-    icons: Mapping[str, Icon] = field(default_factory=dict)
+    icons: Mapping[str, Icon] = field(default_factory=dict[str, Icon])
     md_worker: str = ""
     script: str = ""
 

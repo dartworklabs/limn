@@ -26,10 +26,11 @@ from limn.pins.editing.rules import (
     UnreadLoc,
 )
 from limn.pins.editing.values import KIND_MAX, NOTE_APPEND_MAX
+from limn.pins.model import Record, is_object
 from limn.pins.pages import PAGE_FIELDS
 from limn.pins.suggestion import Suggestion
 from limn.web.errors import InputRejected
-from limn.web.parse import DocumentFacts, Json, int_field, parse_mention_hints
+from limn.web.parse import DocumentFacts, int_field, parse_mention_hints
 
 ADD_FIELDS = (
     "file",
@@ -59,7 +60,7 @@ NOTHING_TO_CHANGE = InputRejected(
 )
 
 
-def parse_add(d: Json, known: Collection[str], facts: DocumentFacts) -> AddRequest | InputRejected:
+def parse_add(d: Record, known: Collection[str], facts: DocumentFacts) -> AddRequest | InputRejected:
     """A POST /api/pin body for the request's document -> the new pin's validated place and fields, or the first
     field refused, in the contract's order: the location first - a region (parse_region, which refuses
     file/lo/hi/scope) on a view-only document, and on a figure document when the body names no file, lo or hi (an
@@ -119,11 +120,11 @@ class EditBody:
     """An edit body with every field checked except loc, which is checked against the pin's own document once the
     pin is known - or left unread for a verdict pin (parse_edit_place). request.place is still None."""
 
-    loc: Json | None
+    loc: Record | None
     request: EditRequest
 
 
-def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
+def parse_edit(d: Record, known: Collection[str]) -> EditBody | InputRejected:
     """A POST /api/pins/{id}/edit body -> its checked fields, or the first one refused, in the contract's order.
 
     note (null is the empty note), note_append (a non-blank string of at most NOTE_APPEND_MAX characters), loc (an object),
@@ -151,7 +152,7 @@ def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
         if len(note_append) > NOTE_APPEND_MAX:
             return InputRejected("덧붙일 메모가 너무 깁니다(%d자 이하)." % NOTE_APPEND_MAX, "note_append_too_long")
     loc = d.get("loc")
-    if loc is not None and not isinstance(loc, dict):
+    if loc is not None and not is_object(loc):
         return InputRejected("loc 는 객체여야 합니다.", "bad_loc")
     lo = int_field(d["lo"], "lo") if d.get("lo") is not None else None
     if isinstance(lo, InputRejected):
@@ -211,7 +212,7 @@ def parse_edit(d: Json, known: Collection[str]) -> EditBody | InputRejected:
     return EditBody(loc, request)
 
 
-def _changes(request: EditRequest, loc: Json | None) -> bool:
+def _changes(request: EditRequest, loc: Record | None) -> bool:
     """Does the edit change something on a pin without a verdict: a re-placement (loc), a field sent with a value, a
     suggestion set or removed, or a verdict named? Mention hints alone change nothing, and neither do the target
     fields sent as null (EditRequest.sent_null), which such a pin reads as absent."""
@@ -278,14 +279,14 @@ def parse_edit_place(
     )
 
 
-def _named(sent: Json, pages: bool) -> frozenset[str]:
+def _named(sent: Record, pages: bool) -> frozenset[str]:
     """The fields a location body named - sent with a value - as its LinePlace records them: on a place without pages
     (a document the browser draws), without the page fields parse_loc dropped, so no edit reads them as re-placed."""
     named = frozenset(key for key, value in sent.items() if value is not None)
     return named if pages else named - frozenset(PAGE_FIELDS)
 
 
-def _placed_build(loc: Json, sent: str | None, facts: DocumentFacts, pages: bool) -> str | None:
+def _placed_build(loc: Record, sent: str | None, facts: DocumentFacts, pages: bool) -> str | None:
     """The pdf_build an edit's re-placement records: the one sent, else the build on screen, when loc re-places frac
     (its coordinates belong to that build); None - the pin's own is kept - when loc sends no frac. None too on a place
     without pages (a document the browser draws): it has no builds, and parse_loc dropped the frac."""
@@ -295,7 +296,7 @@ def _placed_build(loc: Json, sent: str | None, facts: DocumentFacts, pages: bool
     return sent if sent is not None else current
 
 
-def parse_replay_key(d: Json) -> str | InputRejected:
+def parse_replay_key(d: Record) -> str | InputRejected:
     """The key of a `replay_only` request (POST /api/pin {idem, replay_only: true}): the well-formed idempotency key,
     or 400 bad_idem when it is malformed - or absent, since asking which pin holds no key has no meaning. No other
     field of the body is read: the request creates nothing, so it has no place, note or kind to check."""

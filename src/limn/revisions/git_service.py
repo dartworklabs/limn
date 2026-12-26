@@ -46,7 +46,7 @@ def revision_exec(
     """Run cmd without a shell, without stdin and in its own session, with both pipes and the lifetime bounded:
     (returncode, stdout, stderr), or the step failure - the tool could not start, it ran past timeout seconds, or its
     output passed limit bytes. The whole process group is killed on every exit. env replaces the environment (None:
-    the server's, as the sandboxed comparison build gets it; git_exec passes limn.platform.git's)."""
+    the server's; git_exec passes limn.platform.git's, and the sandboxed comparison build an empty one)."""
     try:
         proc = subprocess.Popen(
             cmd,

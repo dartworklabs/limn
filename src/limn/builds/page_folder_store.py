@@ -11,12 +11,14 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from limn.builds.build_history_parse import valid_build_name
 from limn.builds.document_store import BuildDoc, cur_pages
-from limn.builds.values import INCH_M, Json
+from limn.builds.values import INCH_M
 from limn.platform.files import atomic_write
+from limn.platform.json_parse import is_list, is_object
+from limn.platform.text import is_text
 from limn.platform.values import is_int
 
 # A held page directory that is neither current nor previous is slimmed instead of deleted
@@ -25,6 +27,23 @@ from limn.platform.values import is_int
 # against it. SLIM_NAME records the pixel size of every page image it had, written before the images are removed; its
 # presence marks the directory as slimmed.
 SLIM_NAME = "slim.json"
+PNG_SIDE_MAX = 2**31 - 1  # the most pixels a side of a PNG has
+
+
+class PageRow(TypedDict):
+    """A page image as the answers name it: its file name and its size in points."""
+
+    name: str
+    pt_w: float
+    pt_h: float
+
+
+class _SlimRow(TypedDict):
+    """A page image as SLIM_NAME records it: its file name and its size in pixels."""
+
+    name: str
+    w: int
+    h: int
 
 
 def is_slimmed(pdir: Path) -> bool:
@@ -39,7 +58,7 @@ def slim_pages(pdir: Path) -> None:
     page_list leaves it out."""
     images = sorted(pdir.glob("page-*.png"))
     if not is_slimmed(pdir):
-        sizes: list[Json] = []
+        sizes: list[_SlimRow] = []
         for p in images:
             try:
                 w, h = png_size(p)
@@ -52,22 +71,33 @@ def slim_pages(pdir: Path) -> None:
             p.unlink()
 
 
-def page_sizes(pdir: Path, dpi: int) -> list[dict[str, Any]]:
+def page_sizes(pdir: Path, dpi: int) -> list[PageRow]:
     """The pages of pdir as page_list gives them ({name, pt_w, pt_h}); for a slimmed directory, whatever images it still
     has, the sizes SLIM_NAME recorded, converted at dpi the way page_list converts an image. Used where a request
     resolves against a named build (pick, a pin's page check), never for what the screen shows."""
     if not is_slimmed(pdir):
         return page_list(pdir, dpi)
+    sized = _slim_sizes(pdir)
+    return FolderPages(len(sized), sized).rows(dpi)
+
+
+_loads: Callable[[str], object] = json.loads
+
+
+def _slim_sizes(pdir: Path) -> tuple[tuple[str, int, int], ...]:
+    """The (name, width, height in pixels) of the page images a slimmed directory had, as SLIM_NAME records them; without
+    those that no PNG has. None for a record that cannot be read."""
     try:
-        rec = json.loads((pdir / SLIM_NAME).read_text(encoding="utf-8"))
-        rows = rec["pages"] if isinstance(rec, dict) and isinstance(rec.get("pages"), list) else []
+        stored = _loads((pdir / SLIM_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        return []
-    out = []
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("name"), str) and is_int(row.get("w")) and is_int(row.get("h")):
-            out.append({"name": row["name"], "pt_w": row["w"] * 72.0 / dpi, "pt_h": row["h"] * 72.0 / dpi})
-    return out
+        return ()
+    rows = stored.get("pages") if is_object(stored) else None
+    sized: list[tuple[str, int, int]] = []
+    for row in filter(is_object, rows if is_list(rows) else []):
+        name, w, h = row.get("name"), row.get("w"), row.get("h")
+        if is_text(name) and is_int(w) and is_int(h) and 0 < w <= PNG_SIDE_MAX and 0 < h <= PNG_SIDE_MAX:
+            sized.append((name, w, h))
+    return tuple(sized)
 
 
 # The sidecar a build of a book split with \\include publishes in its page folder: the lines of its table of contents,
@@ -103,7 +133,7 @@ class FolderPages:
     sized: tuple[tuple[str, int, int], ...]
     dpi: int | None = None
 
-    def rows(self, dpi: int) -> list[dict[str, str | float]]:
+    def rows(self, dpi: int) -> list[PageRow]:
         """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
         earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
         of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
@@ -136,7 +166,7 @@ def count_folder_pages(pdir: Path) -> int:
     return sum(1 for _ in pdir.glob("page-*.png"))
 
 
-def page_list(pdir: Path, dpi: int) -> list[dict[str, Any]]:
+def page_list(pdir: Path, dpi: int) -> list[PageRow]:
     """The page images of page directory pdir in name order as {name, pt_w, pt_h}: sizes in points at the dpi they
     were rendered at (FolderPages.rows). An unreadable image is left out; a missing directory has no pages."""
     return read_folder_pages(pdir).rows(dpi)

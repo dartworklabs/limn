@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from typing import TypeGuard
 
 from limn.pins.pairing.model import (
     By,
@@ -25,15 +24,11 @@ from limn.pins.pairing.model import (
     LinkValue,
     PairKey,
 )
+from limn.platform.json_parse import is_object
 
 FORMAT = "limn-pairs/1"
 
 _loads: Callable[[str], object] = json.loads
-
-
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Is value a JSON object (a dict as json.loads makes it, whose keys are strings)?"""
-    return type(value) is dict
 
 
 def _text(value: object) -> str | None:
@@ -43,15 +38,15 @@ def _text(value: object) -> str | None:
 
 def _entry(value: object) -> LinkEntry | None:
     """One entry of `links`: a JSON object whose `linked` is a JSON boolean, or None for any other value."""
-    if not _is_object(value):
+    if not is_object(value):
         return None
     linked = value.get("linked")
     if not isinstance(linked, bool):
         return None
     by = value.get("by")
     person = None
-    login = _text(by.get("login")) if _is_object(by) else None
-    if _is_object(by) and login is not None:
+    login = _text(by.get("login")) if is_object(by) else None
+    if is_object(by) and login is not None:
         person = By(login, _text(by.get("name")) or login)
     return LinkEntry(linked, _text(value.get("at")), person)
 
@@ -64,10 +59,10 @@ def _loaded(data: bytes) -> tuple[dict[str, object], dict[str, object], dict[Pai
         obj = _loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if not _is_object(obj) or obj.get("format") != FORMAT:
+    if not is_object(obj) or obj.get("format") != FORMAT:
         return None
     links = obj.get("links")
-    if not _is_object(links):
+    if not is_object(links):
         return None
     entries: dict[PairKey, LinkEntry] = {}
     for key, value in links.items():
@@ -105,8 +100,12 @@ def link_value(file: LinkFile, key: PairKey) -> LinkValue:
 
 
 def _dump(obj: Mapping[str, object]) -> bytes:
-    """obj as the file's bytes: one line of JSON (non-ASCII kept) ending in a newline."""
-    return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    """obj as the file's bytes: one line of JSON ending in a newline, non-ASCII kept - unless a text of it is no
+    Unicode (half a surrogate pair, which a JSON escape may name), when every such character is an escape."""
+    try:
+        return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        return (json.dumps(obj) + "\n").encode("ascii")
 
 
 def next_bytes(
@@ -141,7 +140,7 @@ def next_bytes(
                 return None
             obj, links, _ = loaded
             old = links.get(key)
-            links[key] = {**old, **written} if _is_object(old) else written
+            links[key] = {**old, **written} if is_object(old) else written
             return _dump(obj)
         case LinkDamaged():
             named: dict[str, object] = {pair: {"linked": False} for pair in declared}
