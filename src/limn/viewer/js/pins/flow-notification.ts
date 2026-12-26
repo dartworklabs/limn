@@ -382,8 +382,9 @@ function takeLinkHash() {
 // restore = the [되살리기] action of a 'dropped' notification: bring the pin back from the Trash first (never for a
 // viewer). The list is read again first and the link goes on once it shows a snapshot asked for since then - its own
 // read's, or a newer read's that overtook it (the light poll the tab's return sets off) - and stops only when the read
-// failed: an earlier list could restore a pin from a Trash that no longer holds it.
-async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean) {
+// failed: an earlier list could restore a pin from a Trash that no longer holds it. isRead = the list was read for this
+// page a moment ago (boot): a pin that is in it is gone to without reading all of them a second time.
+async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean, isRead = false) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
     const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
@@ -393,7 +394,7 @@ async function openPinFromLink(doc: string | null | undefined, pin: number, rest
   }
   const visit = SWITCHSEQ,
     visitDoc = DOC;
-  const now = await loadPinsNow();
+  const now = (isRead && !!findAnyPin(pin)) || (await loadPinsNow());
   if (!now || DOC !== visitDoc || visit !== SWITCHSEQ) return;
   if (restore && !isViewer() && !findAnyPin(pin) && DROPPED.some((x) => x.id === pin)) {
     await restorePin(pin);

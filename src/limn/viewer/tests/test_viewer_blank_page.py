@@ -222,6 +222,22 @@ class NetworkGone(BlankPage):
         page.wait_for_function(DRAWN)
         self.assertFalse(page.evaluate(CHIP))
 
+    def test_pdfjs_that_did_not_arrive_is_asked_for_again(self):
+        """The connection was lost while PDF.js itself was on its way: it is asked for once more, not left out for as long
+        as the page is open - no sharp page, no search, no outline."""
+        page = self.view()
+        asked = []
+
+        def answer(route):
+            """The first request loses its connection, the next one is the server's."""
+            asked.append(route.request.url)
+            return route.abort() if len(asked) == 1 else self.forward(route)
+
+        self.reload_holding(page, "**/vendor/pdfjs/pdf.min.mjs*", answer)
+        page.wait_for_function(CHIP)
+        page.wait_for_function(DRAWN)
+        self.assertEqual((len(asked), page.evaluate(CHIP)), (2, False))
+
 
 class FirstPhotoWebKit(BlankPage):
     """WebKit's own picture decoder gives back the first picture of a page and of a worker empty, without an error. The

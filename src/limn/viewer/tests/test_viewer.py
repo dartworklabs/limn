@@ -48,6 +48,7 @@ from helpers import (
     js_icons,
     js_listener_body,
     js_markup,
+    js_patience,
     js_seams_wired,
     js_source_diff,
     js_thread,
@@ -973,7 +974,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
+        self.assertIn("loadPdfBuild(library,docKey,build,builtAt,current,opening?.leave.signal)", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -1079,10 +1080,13 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
                 "class PdfUnanswered extends Error {} const reopening={later(){}, came(){}};",
+                js_const("API_WAIT"),
+                js_patience(),
                 extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),
+                extract_js_fn("startOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
@@ -1114,13 +1118,15 @@ class FrontendVectorLogic(unittest.TestCase):
             global.fetch=function(){return new Promise(res=>{resolveFetch=res;});};
             VECTOR_PDF.lib={getDocument(){return {promise:new Promise(res=>{resolveGetDoc=res;})};}};
 
+            const firstPicture=()=>Promise.resolve();   // the new document's first page is there
+            let onItsWay=null;
             const p=openVectorDocument();
             const results={translationSources};
             results.docNulledBeforeFetch=(VECTOR_PDF.doc===null);
             results.oldClosedImmediately=oldClosed;
             results.noJobWhileDocNull=(nextDrawJob()===null);
 
-            resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))});
+            setTimeout(()=>resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))}),0);
             setTimeout(()=>{
               resolveGetDoc(newDoc);
               p.then(()=>{

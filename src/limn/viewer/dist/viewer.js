@@ -2899,8 +2899,60 @@ function requestFallback() {
   if (!REQUEST_FALLBACK) throw new Error('setRequestFallback() has not run: api() has no copies to fall back on');
   return REQUEST_FALLBACK;
 }
-const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
+const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
+let heardAt = -Infinity;
+const AHEAD_BYTES = 512 << 10;
+function hearFile(file) {
+  const took = file.responseEnd - file.responseStart;
+  if (took < 1000 || file.encodedBodySize < 16 << 10) return;
+  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+}
+if (window.PerformanceObserver)
+  new PerformanceObserver((files) => {
+    for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
+  }).observe({ type: 'resource', buffered: true });
+function forgetLine() {
+  heardAt = -Infinity;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) forgetLine();
+});
+window.addEventListener('online', forgetLine);
+const WAITS_BEHIND_OTHERS = 4;
+function patience(wait, end) {
+  let pieceAt = performance.now(),
+    timer = undefined;
+  const look = () => {
+    const until = Math.min(Math.max(pieceAt, heardAt), pieceAt + wait * (WAITS_BEHIND_OTHERS - 1)) + wait,
+      left = until - performance.now();
+    if (left > 0) timer = setTimeout(look, left);
+    else end();
+  };
+  timer = setTimeout(look, wait);
+  return {
+    came(further = false) {
+      pieceAt = performance.now();
+      if (further) heardAt = pieceAt;
+    },
+    over() {
+      clearTimeout(timer);
+    },
+  };
+}
+async function readBody(
+  body,
+  came,
+) {
+  const reader = body.getReader(),
+    pieces = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(pieces);
+    came(pieces.length > 0);
+    pieces.push(value);
+  }
+}
 function endpointUrl(endpoint, id, query) {
   return (
     endpoint
@@ -2965,11 +3017,15 @@ async function requestApi(
   }
   const pinWrite = endpoint.startsWith('POST /api/pin');
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
-  let timer = undefined;
-  const controller = wait ? new AbortController() : null;
+  const controller = wait || options.within ? new AbortController() : null,
+    end = () => controller?.abort(),
+    standing = wait ? patience(wait, end) : null,
+    budget = options.within ? setTimeout(end, options.within) : undefined;
+  const over = () => {
+    standing?.over();
+    clearTimeout(budget);
+  };
   if (controller) {
-    const end = () => controller.abort();
-    timer = setTimeout(end, wait);
     init.signal = controller.signal;
     if (options.signal) {
       if (options.signal.aborted) end();
@@ -2979,20 +3035,25 @@ async function requestApi(
   let response;
   try {
     response = await fetch(url, init);
+    standing?.came();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     return apiUnanswered(endpoint, url, options, error);
   }
+  if (response.ok) options.began?.();
   let body = null;
   try {
-    body = await response.json();
+    body =
+      standing && response.body
+        ? JSON.parse(await (await readBody(response.body, standing.came)).text())
+        : await response.json();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
-  clearTimeout(timer);
+  over();
   API_OUT = false;
   const status = response.status;
   if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
@@ -7504,7 +7565,7 @@ async function refreshDoc(meta) {
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-      findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
+      pageSurface().showPicture(pageElement, page);
     });
     pageSurface().reapplyScale();
   } else {
@@ -16292,7 +16353,7 @@ async function lacksPicture(canvas, picture) {
   }
 }
 function isPictureThere(picture) {
-  return picture.complete && picture.naturalWidth > 0;
+  return picture.complete && picture.naturalWidth > 0 && !picture.dataset.picture;
 }
 
 function closeVectorDocument(doc) {
@@ -16862,6 +16923,122 @@ function keepPicturesComing(column) {
 }
 
 
+const onScreen = new Set(),
+  near = new Set();
+let watching = [];
+let waiting$2 = [],
+  shownAt = 0;
+function pictureIn(pageBox) {
+  return findMaybe(pageBox, ':scope>img', HTMLImageElement);
+}
+function askFor(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.dataset.picture;
+  if (!picture || !address) return;
+  delete picture.dataset.picture;
+  picture.loading = 'eager';
+  picture.src = address;
+}
+function letGo(pageBox) {
+  const picture = pictureIn(pageBox),
+    address = picture?.getAttribute('src');
+  if (!picture || !address || picture.complete) return;
+  picture.dataset.picture = address;
+  picture.removeAttribute('src');
+}
+function isOnItsWay(pageBox) {
+  return pictureIn(pageBox)?.complete === false;
+}
+function isSettled(pageBox) {
+  return !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture;
+}
+const numberOf = (pageBox) => Number(pageBox.dataset.page);
+function stillToAsk(pages) {
+  return [...pages]
+    .filter((pageBox) => pictureIn(pageBox)?.dataset.picture)
+    .sort((one, other) => numberOf(one) - numberOf(other));
+}
+function nextNear() {
+  const left = stillToAsk(near).filter((pageBox) => !pageBox.classList.contains('drawn')),
+    top = Math.min(...[...onScreen].map(numberOf));
+  return left.find((pageBox) => numberOf(pageBox) > top) || left.at(-1);
+}
+function askInTurn() {
+  const shown = [...onScreen];
+  if (shown.some(isSettled)) {
+    waiting$2.forEach((go) => go());
+    waiting$2 = [];
+  }
+  if (!shown.length || shown.some(isOnItsWay)) return;
+  const next = stillToAsk(onScreen)[0] || ([...near].some(isOnItsWay) ? undefined : nextNear());
+  if (next) askFor(next);
+}
+function watchPictures() {
+  watching.forEach((observer) => observer.disconnect());
+  onScreen.clear();
+  near.clear();
+  shownAt = performance.now();
+  const pages = findAll($('#doc'), '.pg', HTMLElement);
+  if (!window.IntersectionObserver) {
+    pages.forEach((pageBox) => {
+      askFor(pageBox);
+    });
+    return;
+  }
+  const see = (pagesIn, entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!(target instanceof HTMLElement)) continue;
+      if (isIntersecting) pagesIn.add(target);
+      else pagesIn.delete(target);
+    }
+  };
+  const watch = (pagesIn, rootMargin) =>
+    new IntersectionObserver(
+      (entries) => {
+        see(pagesIn, entries);
+        [onScreen, near].forEach((other, index) => {
+          if (other !== pagesIn) see(other, watching[index].takeRecords());
+        });
+        pages.forEach((pageBox) => {
+          if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
+        });
+        askInTurn();
+      },
+      { root: $('#left'), rootMargin },
+    );
+  watching = [watch(onScreen, '0px'), watch(near, VECTOR_KEEP_MARGIN)];
+  for (const observer of watching) pages.forEach((pageBox) => observer.observe(pageBox));
+}
+function renewPicture(pageBox, address) {
+  const picture = pictureIn(pageBox);
+  if (!picture) return;
+  shownAt = performance.now();
+  const isKept = onScreen.has(pageBox) && picture.complete;
+  picture.dataset.picture = address;
+  if (!isKept) picture.removeAttribute('src');
+  if (!watching.length) askFor(pageBox);
+  else if (onScreen.has(pageBox)) queueMicrotask(askInTurn);
+}
+const PICTURE_FIRST_MS = 15_000;
+function firstPicture() {
+  const isLookedAt = !document.hidden && $('#left').getClientRects().length > 0;
+  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement) || [...onScreen].some(isSettled))
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    waiting$2.push(resolve);
+    setTimeout(resolve, shownAt + PICTURE_FIRST_MS - performance.now());
+  });
+}
+function askAsTheyCome(column) {
+  const settled = (event) => {
+    if (!(event.target instanceof HTMLImageElement) || !event.target.parentElement?.classList.contains('pg')) return;
+    askInTurn();
+  };
+  column.addEventListener('load', settled, { capture: true });
+  column.addEventListener('error', settled, { capture: true });
+}
+
+
 function drawnWidths(pages, figure) {
   const widths = pages.map((page) => page.pt_w),
     upright = pages.filter((page) => !(page.pt_w > page.pt_h));
@@ -16879,6 +17056,9 @@ function pageSrc(page) {
       ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
       : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
   );
+}
+function showNewPicture(pageBox, page) {
+  renewPicture(pageBox, pageSrc(page));
 }
 const POINT_PX = 96 / 72;
 function drawnPoints() {
@@ -16939,7 +17119,7 @@ function buildDoc() {
     pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" data-picture="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
@@ -16951,6 +17131,7 @@ function buildDoc() {
   pageMarks().draw();
   noticeRefocus(focusedNotice);
   badgeRefocus(focusedBadge);
+  watchPictures();
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -17158,6 +17339,7 @@ new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
 keepPicturesComing($('#doc'));
+askAsTheyCome($('#doc'));
 function goSheetPage() {
   const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
   if (page === null) return;
@@ -17509,13 +17691,24 @@ async function importPdfLibrary() {
 }
 class PdfUnanswered extends Error {}
 async function fetchPdf(url, signal) {
+  const silence = new AbortController(),
+    end = () => silence.abort(),
+    standing = patience(API_WAIT.FILE, end);
+  if (signal?.aborted) end();
+  else signal?.addEventListener('abort', end, { once: true });
   try {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal: silence.signal });
+    standing.came();
     if (response.status >= 500) throw new PdfUnanswered('PDF HTTP ' + response.status);
     if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-    return new Uint8Array(await response.arrayBuffer());
+    const whole = response.body ? await readBody(response.body, standing.came) : response;
+    return new Uint8Array(await whole.arrayBuffer());
   } catch (error) {
+    if (silence.signal.aborted && !signal?.aborted) throw new PdfUnanswered('PDF');
     throw error instanceof TypeError ? new PdfUnanswered(error.message) : error;
+  } finally {
+    standing.over();
+    signal?.removeEventListener('abort', end);
   }
 }
 async function loadPdfBuild(
@@ -17553,10 +17746,21 @@ async function loadPdfBuild(
     throw error;
   }
 }
+let onItsWay = null;
+function startOpening(key) {
+  if (onItsWay?.key === key) return onItsWay;
+  onItsWay?.leave.abort();
+  onItsWay = key ? { key, leave: new AbortController() } : null;
+  return onItsWay;
+}
 const reopening = askAgain(() => {
   if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
   api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ }).then(
-    () => (VECTOR_PDF.failed && !isMarkdownDoc() ? openVectorDocument() : undefined),
+    () => {
+      if (!VECTOR_PDF.failed || isMarkdownDoc()) return;
+      if (VECTOR_PDF.lib) openVectorDocument();
+      else bootVector();
+    },
     () => reopening.later(),
   );
 });
@@ -17566,11 +17770,12 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await trackVectorOpening(importPdfLibrary());
+    const library = await trackVectorOpening(firstPicture().then(importPdfLibrary));
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
+    if (error instanceof TypeError) reopening.later();
     return;
   }
   await openVectorDocument();
@@ -17584,6 +17789,7 @@ function showNoPdf() {
 async function openVectorDocument() {
   if (isMarkdownDoc()) {
     advanceVectorGeneration();
+    startOpening('');
     cancelVectorDraw();
     return;
   }
@@ -17592,10 +17798,12 @@ async function openVectorDocument() {
     return;
   }
   const gen = advanceVectorGeneration(),
+    current = () => gen === VECTOR_PDF.gen,
     build = META.pages_build || '',
     pageCount = META.pages.length,
     key = vectorCacheKey(DOC, build);
   let doc = VECTOR_PDF.cache.get(key);
+  const opening = startOpening(doc ? '' : key);
   cancelVectorDraw();
   searchClear();
   outlineForget();
@@ -17609,8 +17817,13 @@ async function openVectorDocument() {
       return;
     }
     try {
+      const library = VECTOR_PDF.lib,
+        docKey = DOC,
+        builtAt = META.built_at || '';
       const opened = await trackVectorOpening(
-        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+        firstPicture().then(() =>
+          current() ? loadPdfBuild(library, docKey, build, builtAt, current, opening?.leave.signal) : null,
+        ),
       );
       if (!opened) return;
       doc = opened;
@@ -17620,6 +17833,8 @@ async function openVectorDocument() {
         if (error instanceof PdfUnanswered) reopening.later();
       }
       return;
+    } finally {
+      if (opening === onItsWay && current()) onItsWay = null;
     }
     if (gen !== VECTOR_PDF.gen) {
       closeVectorDocument(doc);
@@ -26630,8 +26845,18 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+function restAfter(took) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+function pollInTurn() {
+  if (performance.now() >= restUntil) void pollLight();
 }
 let NOTIFY_HIDDEN_TIMER = undefined,
   NOTIFY_HIDDEN_INFLIGHT = null;
@@ -26795,7 +27020,7 @@ function noteOtherDocs(list) {
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  LIGHT_TIMER = setInterval(pollInTurn, 5000);
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
@@ -31905,7 +32130,7 @@ async function followRewrites(pin, rows, base, current) {
     const { data } = await api('GET /api/revision-diff', {
       query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
       silent: true,
-      wait: remaining,
+      within: remaining,
     });
     if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
       return null;
@@ -31917,7 +32142,11 @@ async function followRewrites(pin, rows, base, current) {
 async function readHistory(pin, current) {
   const doc = pdoc(pin);
   if (API_OUT || !pin.file || !pin.lo || !pin.hi || !pinHasComparison(pin) || doc !== DOC || !current()) return null;
-  const { data } = await api('GET /api/revisions', { query: withDocQuery('?limit=50', doc), silent: true, wait: 2500 });
+  const { data } = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    within: 2500,
+  });
   if (!current()) return null;
   const rows = data.revisions || [];
   const head = rows[0],
@@ -31930,7 +32159,7 @@ async function readHistory(pin, current) {
       doc,
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
   });
   if (
     !current() ||
@@ -31966,7 +32195,7 @@ async function readHistory(pin, current) {
       const { data: close } = await api('GET /api/revision-diff', {
         query: withDocQuery('?commit=' + encodeURIComponent(base.id), doc),
         silent: true,
-        wait: 1800,
+        within: 1800,
       });
       if (!current()) return null;
       if (close.id === base.id && !close.base && close.truncated === false) {
@@ -32076,7 +32305,7 @@ async function snippet(file, firstLine, lastLine, boxes = false) {
         (boxes ? '&levels=1&boxes=1' : ''),
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
     expect: [400],
   });
   if (status !== 200 || isRefusal(data) || data.lo !== firstLine || data.hi !== lastLine) return null;
@@ -32099,7 +32328,7 @@ async function previousFrame(pin) {
       y1: (y + height) * info.pt_h,
     },
     silent: true,
-    wait: 2000,
+    within: 2000,
   });
   if (isRefusal(data) || data.pdf_build !== pin.pdf_build || data.page !== pin.page || data.file !== pin.file)
     return null;
@@ -32358,7 +32587,7 @@ async function readFigureElement(pin, current) {
           y1: (y + height) * heightPoints,
         },
         silent: true,
-        wait: 2000,
+        within: 2000,
       });
       if (!valid()) return null;
       if (!isRefusal(data) && data.pdf_build === build && data.page === page && (!data.doc || data.doc === DOC)) {
@@ -34793,6 +35022,16 @@ async function loadPins() {
   const identified = (pin) => Number.isSafeInteger(pin?.id);
   let rows, dropped;
   let lists, serverIds;
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
@@ -34801,22 +35040,21 @@ async function loadPins() {
       retry: () => {
         loadPins();
       },
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {});
+      },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    const trash = await api('GET /api/pins/dropped', {
-      what: '핀 읽기',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
     const listed = rows.filter((pin) => !DELETING.has(pin.id));
     lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();
@@ -36344,7 +36582,7 @@ function takeLinkHash() {
     );
   return link;
 }
-async function openPinFromLink(doc, pin, restore) {
+async function openPinFromLink(doc, pin, restore, isRead = false) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
     const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
@@ -36354,7 +36592,7 @@ async function openPinFromLink(doc, pin, restore) {
   }
   const visit = SWITCHSEQ,
     visitDoc = DOC;
-  const now = await loadPinsNow();
+  const now = (isRead && !!findAnyPin(pin)) || (await loadPinsNow());
   if (!now || DOC !== visitDoc || visit !== SWITCHSEQ) return;
   if (restore && !isViewer() && !findAnyPin(pin) && DROPPED.some((x) => x.id === pin)) {
     await restorePin(pin);
@@ -49315,7 +49553,7 @@ setPageSurface({
   widestPoints: widestPagePoints,
   startScale,
   reapplyScale,
-  pageSource: pageSrc,
+  showPicture: showNewPicture,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
@@ -50555,7 +50793,7 @@ async function boot() {
   if (DIGEST) pollLight().finally(() => digestSoon(DIGEST_TAIL_MS));
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
-  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore, pinsLoaded);
   dropLeftLayer();
   void offerUnsentReplies();
 }

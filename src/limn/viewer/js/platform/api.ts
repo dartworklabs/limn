@@ -7,16 +7,21 @@
 // options.quietUnreached leaves a failure to reach the server to the caller to say (a refusal is still said).
 // options.expect lists the statuses the caller handles itself; options.keepalive lets the request outlive the page;
 // options.signal (an AbortSignal) ends it unanswered, as a network failure - also while its body is read. options.wait
-// (ms) is the longest it waits for an answer, body included; past it the request is ended and is a network failure like
-// any other (API_WAIT). Its error is keyed by its source - options.source, else its method and URL (which name its pin
+// (ms) is the longest it stands still: without a first or a further piece of the answer for that long the request is
+// ended and is a network failure like any other (API_WAIT, patience). options.within (ms) is the time it may take as a
+// whole, for a request whose caller goes on without it. options.began is called once the server has begun to answer with
+// what was asked for: whatever that answer was read from, a request sent then is read later. Its error is keyed by its source - options.source, else its method and URL (which name its pin
 // and document) with options.intent, what it asks of a URL several actions share (a pin's edit: 'edit', 'loc',
 // 'append', 'append-undo'): a repeat replaces it, and an answer from the same source - the same intent - clears it
-// (sourceOk). How long a request waits for an answer (ms). A server that cannot be reached does not always refuse: on a
+// (sourceOk). How long a request waits for a piece of its answer (ms). A server that cannot be reached does not always refuse: on a
 // tailnet with no internet behind it the name still resolves and the request goes into the tunnel, and nothing comes
 // back for as long as the system lets a connection wait - a minute and more. Everything that tells "cut off" from
 // "connected" hangs on a request failing, so a request that only waited would leave the viewer connected and busy: the
 // light poll would count no failure, a drag's composer would not open, a save would not end and nothing would reach the
-// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL: the light poll, and
+// queue. A request that carries a wait is ended at it and fails as an unreached server does. A thin line is another
+// thing: 300 pins are 300 KB, half a minute at 100 kbit/s, and an answer that keeps coming is waited for however long it
+// takes - ended at a time for the whole of it, it was asked for again from its first byte, for ever, and a server that
+// was answering was called unreachable. POLL: the light poll, and
 // the question a send of the queue starts with. READ: a document read that has a stored answer to fall back on
 // (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check). PICK:
 // finding a selection's lines. SAVE: a write to a pin, to who comes in or to a pair's link. SEND: a request of the
@@ -75,8 +80,76 @@ function requestFallback(): RequestFallback {
   if (!REQUEST_FALLBACK) throw new Error('setRequestFallback() has not run: api() has no copies to fall back on');
   return REQUEST_FALLBACK;
 }
-const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000 };
+const API_WAIT = { POLL: 8000, READ: 8000, PICK: 8000, SAVE: 10000, SEND: 30000, FILE: 30000 };
 let API_OUT = false;
+// Until when the line is known to be busy with other answers (performance.now()): the last further piece of one that comes
+// in pieces, or what a slow file says of the time ahead (hearFile). On a thin line several answers take
+// turns, and a small one may stand behind a long one for more than its wait on a connection that is plainly there. An
+// answer that came in one piece says nothing of the kind: a server may answer the poll and never this request.
+let heardAt = -Infinity;
+/** What a server may have sent before an answer just asked for: the files on their way beside it, and its own buffer. */
+const AHEAD_BYTES = 512 << 10;
+/** Take a file that came to the page - its script, a font, a page's picture, the pin list - as word of the line: one that
+ * was long on its way says how long an answer asked for now may stand behind others before its first piece comes. A
+ * small one says nothing: a server may answer the poll late and never this request. */
+function hearFile(file: PerformanceResourceTiming) {
+  const took = file.responseEnd - file.responseStart;
+  if (took < 1000 || file.encodedBodySize < 16 << 10) return;
+  heardAt = Math.max(heardAt, file.responseEnd + (AHEAD_BYTES * took) / file.encodedBodySize);
+}
+if (window.PerformanceObserver)
+  new PerformanceObserver((files) => {
+    for (const file of files.getEntries()) if (file instanceof PerformanceResourceTiming) hearFile(file);
+  }).observe({ type: 'resource', buffered: true });
+/** Forget what was heard of the line: a phone taken out of the pocket, or a network that came back, is on another
+ * connection, and the one before it may be dead without a word. */
+function forgetLine() {
+  heardAt = -Infinity;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) forgetLine();
+});
+window.addEventListener('online', forgetLine);
+/** How many waits a request that hears nothing itself is given while a long answer keeps arriving. */
+const WAITS_BEHIND_OTHERS = 4;
+/** What ends a request that stands still. `end` runs once nothing has arrived for `wait` ms: neither a piece of this
+ * answer, nor - for up to WAITS_BEHIND_OTHERS waits - a further one of another. `came` is called with every piece,
+ * `further` when one had come before it; `over` when the request has ended by itself. */
+function patience(wait: number, end: () => void) {
+  let pieceAt = performance.now(),
+    timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  const look = () => {
+    const until = Math.min(Math.max(pieceAt, heardAt), pieceAt + wait * (WAITS_BEHIND_OTHERS - 1)) + wait,
+      left = until - performance.now();
+    if (left > 0) timer = setTimeout(look, left);
+    else end();
+  };
+  timer = setTimeout(look, wait);
+  return {
+    came(further = false) {
+      pieceAt = performance.now();
+      if (further) heardAt = pieceAt;
+    },
+    over() {
+      clearTimeout(timer);
+    },
+  };
+}
+/** The bytes of an answer read to its end, `came` called as each piece arrives, with whether it is a further one.
+ * Rejects as the body does. */
+async function readBody(
+  body: ReadableStream<Uint8Array<ArrayBuffer>>,
+  came: (further: boolean) => void,
+): Promise<Blob> {
+  const reader = body.getReader(),
+    pieces: Uint8Array<ArrayBuffer>[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(pieces);
+    came(pieces.length > 0);
+    pieces.push(value);
+  }
+}
 /** What a caller tells api() about a request (the header above says what each field does); expect names statuses of the
  * endpoint's ApiRefusals entry. */
 interface RequestOptions<Refused extends number> {
@@ -93,6 +166,8 @@ interface RequestOptions<Refused extends number> {
   keepalive?: boolean;
   signal?: AbortSignal;
   wait?: number;
+  within?: number;
+  began?: () => void;
   silent?: boolean;
 }
 /** The statuses endpoint's refusals may be expected with (ApiRefusals), none for an endpoint it does not name. */
@@ -190,11 +265,15 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   }
   const pinWrite = endpoint.startsWith('POST /api/pin'); // POST /api/pin itself and all of /api/pins/{id}
   const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-  const controller = wait ? new AbortController() : null;
+  const controller = wait || options.within ? new AbortController() : null,
+    end = () => controller?.abort(),
+    standing = wait ? patience(wait, end) : null,
+    budget = options.within ? setTimeout(end, options.within) : undefined;
+  const over = () => {
+    standing?.over();
+    clearTimeout(budget);
+  };
   if (controller) {
-    const end = () => controller.abort();
-    timer = setTimeout(end, wait);
     init.signal = controller.signal;
     if (options.signal) {
       if (options.signal.aborted) end();
@@ -204,10 +283,12 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   let response;
   try {
     response = await fetch(url, init);
+    standing?.came();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     return apiUnanswered(endpoint, url, options, error);
   }
+  if (response.ok) options.began?.();
   // The network's trust point (docs/adr/0046-viewer-endpoint-answers.md D3): the parsed body is taken as the endpoint's
   // answer - or, for a status options.expect lists, its ApiRefusals body - and is not checked here or by any reader;
   // a body that is not JSON is null. The handler tests hold each declaration to what the real handler answers
@@ -215,16 +296,19 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   // DeclaredPicks). body is any from here to the return below, and only there.
   let body = null;
   try {
-    body = await response.json();
+    body =
+      standing && response.body
+        ? JSON.parse(await (await readBody(response.body, standing.came)).text())
+        : await response.json();
   } catch (error) {
-    clearTimeout(timer);
+    over();
     // A body the caller's signal cut off is no answer, not an empty one. Nor is one the wait ran out on, or one the
     // connection was lost in: only a body that came whole fails to parse. By its name: Safari's is a DOMException.
     if (options.signal && options.signal.aborted) throw error;
     if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
-  clearTimeout(timer);
+  over();
   API_OUT = false;
   const status = response.status;
   if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
@@ -362,6 +446,8 @@ export {
   copyText,
   isApiError,
   isRefusal,
+  patience,
+  readBody,
   setApiOut,
   setRequestFallback,
 };

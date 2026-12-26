@@ -601,6 +601,16 @@ class ColdDeepLink(BrowserBase):
                 self.assert_card_shown(page, self.target, device)
                 self.assertEqual(page.evaluate("location.hash"), "#doc=hl")  # the one-shot pin= is consumed
 
+    def test_cold_link_reads_the_pin_list_once(self):
+        """The page has just read the pins when it goes to the one the link names. It used to read all of them again
+        first: 300 KB for 300 pins, 17 s more on a thin line before the reader was where the link leads."""
+        page = self.cold("#doc=hl&pin=%d" % self.target, "phone")
+        self.assert_card_shown(page, self.target, "phone")
+        reads = page.evaluate(
+            "performance.getEntriesByType('resource').filter(e => e.name.includes('/api/pins?all=1')).length"
+        )
+        self.assertEqual(reads, 1)
+
     def test_notification_in_an_open_phone_tab_shows_the_linked_note(self):
         """The worker brings a background tab forward and asks it to open a pin from a different document."""
         ps.APP.people_directory.record(A)

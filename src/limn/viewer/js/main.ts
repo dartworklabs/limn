@@ -136,8 +136,8 @@ import {
   zoom,
   buildDoc,
   autoFitWidth,
-  pageSrc,
   reapplyScale,
+  showNewPicture,
   startScale,
   widestPagePoints,
   drawZoom,
@@ -413,7 +413,7 @@ setPageSurface({
   widestPoints: widestPagePoints,
   startScale,
   reapplyScale,
-  pageSource: pageSrc,
+  showPicture: showNewPicture,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
@@ -1749,7 +1749,7 @@ async function boot() {
   if (DIGEST) pollLight().finally(() => digestSoon(DIGEST_TAIL_MS)); // the events addressed to me since the last visit
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
-  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore, pinsLoaded);
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }

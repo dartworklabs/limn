@@ -65,8 +65,8 @@ async function lacksPicture(canvas: HTMLCanvasElement, picture: HTMLImageElement
     return false;
   }
 }
-/** Whether a page's picture has arrived. */
+/** Whether a page's picture has arrived: not the one of an older build that stands until the new one is asked for. */
 function isPictureThere(picture: HTMLImageElement) {
-  return picture.complete && picture.naturalWidth > 0;
+  return picture.complete && picture.naturalWidth > 0 && !picture.dataset.picture;
 }
 export { isBare, isPictureThere, lacksPicture };
