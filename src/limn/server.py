@@ -43,6 +43,7 @@ from limn.administration import (
     doc_awaiting_map_line,
     doc_start_line,
     docs_of,
+    earlier_lines,
     pick_documents,
     refresh_installed_skills,
     run_doc_builds,
@@ -541,6 +542,8 @@ def report(app: ServerAssembly, documents: list[Doc] | None) -> None:
         config.allow,
     )
     for line in startup.summary_lines(config, bool(documents), access_lines, pdfjs_found):
+        print(line)
+    for line in earlier_lines(config.state, config.src, startup.data_home(os.environ)):
         print(line)
     sys.stdout.flush()
 
