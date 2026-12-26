@@ -1127,6 +1127,23 @@ class ManuscriptRevisions(Base):
         for word in ("oldword", "newword", "after"):
             self.assertIn(word, text)
 
+    @needs_tex("bwrap", "latexdiff", "latexmk", "bibtex", "pdftotext")
+    def test_an_error_in_the_bibliography_is_the_manuscripts_own(self):
+        """TeX meets an error of the bibliography on its second pass only. The manuscript alone was set in one, so its error
+        counted as the comparison's, which did not come."""
+        main = (
+            "\\documentclass{article}\n\\begin{document}\nThe %s cites \\cite{a}.\n\\bibliographystyle{plain}\n"
+            "\\bibliography{refs}\n\\end{document}\n"
+        )
+        bib = b"@book{a, author={A. Writer}, title={On \\nosuchcommand things}, publisher={P}, year=2020}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "refs.bib": bib})
+        built, job = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertTrue(any("nosuchcommand" in w for w in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Writer"):
+            self.assertIn(word, text)
+
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
         """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.

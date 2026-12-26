@@ -702,11 +702,13 @@ def _latexmk_ran(spec: RevisionSpec, work: Path, args: list[str], deadline: floa
                     return True
 
 
-def _side_errors(spec: RevisionSpec, work: Path, side: str, deadline: float) -> list[str]:
-    """The TeX errors of one side of the comparison (old or new) set alone, one pass, in the comparison's sandbox; [] also
-    when it cannot be set before deadline."""
+def _side_errors(spec: RevisionSpec, work: Path, side: str, passes: int, deadline: float) -> list[str]:
+    """The TeX errors of one side of the comparison (old or new) set alone in the comparison's sandbox. One pass is
+    without the bibliography and the contents, which the second one reads. [] also when it cannot be set before
+    deadline."""
     main = Path("/work") / side / spec.main
-    if not _latexmk_ran(spec, work, ["-cd", "-e", "$max_repeat=1", "-jobname=pin_own", main.as_posix()], deadline):
+    args = ["-cd", "-g", "-f", "-e", "$max_repeat=%d" % passes, "-jobname=pin_own", main.as_posix()]
+    if not _latexmk_ran(spec, work, args, deadline):
         return []
     return tex_errors(engine_log(work / side / spec.main.parent / "pin_own.log"))
 
@@ -714,22 +716,25 @@ def _side_errors(spec: RevisionSpec, work: Path, side: str, deadline: float) -> 
 def _build_past_own_errors(spec: RevisionSpec, work: Path, deadline: float) -> list[str]:
     """After a build that stopped at its first error: the errors of the comparison built past them, when the manuscript has
     every one of them by itself; [] when it has not, or there is no PDF. The new side is asked first (_side_errors); the
-    old side, whose words the comparison shows too, when the new one does not have them all. Every build ends before
-    deadline (time.monotonic)."""
+    old side, whose words the comparison shows too, and the second passes only while one is not found. Every build ends
+    before deadline (time.monotonic)."""
     log = work / "new" / spec.main.parent / "pin_revision.log"
+    own: set[str] = set()
+    asks = iter((("new", 1), ("old", 1), ("new", 2), ("old", 2)))
+
+    def are_own(errors: list[str]) -> bool:
+        while not own.issuperset(errors):
+            side, passes = next(asks, ("", 0))
+            if not side:
+                return False
+            own.update(_side_errors(spec, work, side, passes, deadline))
+        return True
+
     first = tex_errors(engine_log(log))[:1]
-    if not first:
-        return []
-    own = set(_side_errors(spec, work, "new", deadline))
-    asked_old = not own.issuperset(first)
-    if asked_old:
-        own.update(_side_errors(spec, work, "old", deadline))
-    if not own.issuperset(first) or not _latexmk_ran(spec, work, ["-g", "-f", "pin_revision.tex"], deadline):
+    if not first or not are_own(first) or not _latexmk_ran(spec, work, ["-g", "-f", "pin_revision.tex"], deadline):
         return []
     errors = tex_errors(engine_log(log))
-    if not asked_old and not own.issuperset(errors):
-        own.update(_side_errors(spec, work, "old", deadline))
-    return errors if own.issuperset(errors) else []
+    return errors if are_own(errors) else []
 
 
 def _diff_and_build(
