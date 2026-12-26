@@ -278,6 +278,9 @@ test('an equation number stands at the left edge too, and close to an equation a
   assert.deepEqual(lines(row('+ k + l + m + n', 300, 200, 503), row('(5)', 513, 200, 528)), ['equation 5']);
   assert.deepEqual(lines(row('+ k + l + m + n (6)', 300, 200, 528)), ['equation 6']);
   assert.deepEqual(lines(row('as we have seen in (6)', 300, 200, 528)), [], 'words before it');
+  const permanent = row('(−1)|I| per A(I|I) det A(I ∪ {l}|I ∪ {l})', 300, 200, 503);
+  assert.deepEqual(lines(permanent, row('(7)', 513, 200, 528)), ['equation 7'], 'a word in the equation');
+  assert.deepEqual(lines(row('where the rank of M = 3 is used', 300, 200, 503), row('(7)', 513, 200, 528)), []);
 });
 
 test('what the other column prints at the same height does not hide a caption', () => {

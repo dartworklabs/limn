@@ -197,6 +197,37 @@ test('the notes of a double-spaced table all belong to it, and the text after a 
   near(page.extent('table', '1').area, [190, 250, 420, 425]);
 });
 
+test('a table goes on over the further lines of its long cells, and its lettered notes belong to it', () => {
+  const page = new Page().body(60);
+  page.text('Table 1: Commands', 250, 130).fill(150, 136, 470, 137);
+  page.text('name', 152, 150).text('what it does', 250, 150).fill(150, 156, 470, 157);
+  for (let at = 0; at < 4; at++) {
+    const base = 172 + 40 * at;
+    page.text('cmd' + at, 152, base).text('denotes the functions that this command is in-', 250, base, 470);
+    page.text('voked with, and more words that fill the cell of it', 250, base + 12, 470);
+    page.text('and end here', 250, base + 24);
+  }
+  page.fill(150, 324, 470, 325).text('aHere is the first note', 152, 338).text('bThe second one', 152, 350).body(400);
+  near(page.extent('table', '1').area, [150, 120, 470, 353]);
+});
+
+test('a table without rules goes on past a line that only one of its columns has', () => {
+  const page = cells(new Page().body(60).text('Table 1: Results', 250, 130), 150, 4);
+  page.text('A longer example', 290, 206);
+  cells(page, 230, 2).body(300);
+  near(page.extent('table', '1').area, [200, 120, 410, 247]);
+});
+
+test('the title of a table set flush under its label is the caption, and not the text that ends its room', () => {
+  const page = new Page().body(60).text('Table 1', 150, 130);
+  page.text('A title long enough to look like a line of the text around the table,', 150, 142, 470);
+  page.text('with a second line.', 150, 154).fill(150, 160, 470, 161);
+  cells(page, 176, 4).fill(150, 224, 470, 225).body(270);
+  const { area, marked } = page.extent('table', '1');
+  near(area, [150, 120, 470, 225]);
+  assert.equal(marked.length, 3);
+});
+
 test('the words along an axis do not turn a caption to the next drawing under it', () => {
   const page = new Page().body(60).box(200, 120, 400, 220).text('time (h)', 280, 232);
   page.text('Figure 1: A plot', 250, 252).box(200, 264, 400, 364).text('time (h)', 280, 376);

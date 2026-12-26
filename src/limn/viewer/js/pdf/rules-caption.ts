@@ -54,6 +54,7 @@ const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '
 // A number that a line of an equation leaves too little room before to stand apart: + l + m (12).
 const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
 const FUNCTION_WORD =
   /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
@@ -66,6 +67,14 @@ function endOf(text: string) {
 /** Whether a text is a part of an equation: it has a sign and no words. */
 function isFormula(text: string) {
   return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
+}
+
+/** How close to its number a text beside it may end, in type sizes: a formula closer than words, which may be a sentence
+ * that names an equation. A formula with one word in it, per A(I) or rank M, stands in between. */
+function leastGap(text: string) {
+  if (isFormula(text)) return 0.3;
+  const words = text.replace(FUNCTION_WORD, '').match(/\p{L}{3,}|\p{Script=Hangul}{2,}/gu) ?? [];
+  return SIGN.test(text) && words.length <= 1 ? 0.8 : 1.2;
 }
 
 /** Whether two rows stand on one line. */
@@ -336,10 +345,10 @@ function hasEquation(rows: readonly PageRow[], row: PageRow, column: Column, sid
   );
   const gap = (other: PageRow) => (right ? row.left - other.right : other.left - row.right);
   const line = beside.filter((other) => onOneLine(row, other));
-  const crowds = (other: PageRow) => gap(other) < (isFormula(other.text) ? 0.3 : 1.2) * row.size;
+  const crowds = (other: PageRow) => gap(other) < leastGap(other.text) * row.size;
   if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
   const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
-  if (right) return near.some((other) => gap(other) >= 2 * row.size || isFormula(other.text));
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || leastGap(other.text) < 1);
   return (
     near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
   );

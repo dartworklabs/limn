@@ -13058,6 +13058,7 @@ const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u'
 const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
 const FUNCTION_WORD =
   /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
@@ -13067,6 +13068,12 @@ function endOf(text) {
 
 function isFormula(text) {
   return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
+}
+
+function leastGap(text) {
+  if (isFormula(text)) return 0.3;
+  const words = text.replace(FUNCTION_WORD, '').match(/\p{L}{3,}|\p{Script=Hangul}{2,}/gu) ?? [];
+  return SIGN.test(text) && words.length <= 1 ? 0.8 : 1.2;
 }
 
 function onOneLine(one, other) {
@@ -13308,10 +13315,10 @@ function hasEquation(rows, row, column, side) {
   );
   const gap = (other) => (right ? row.left - other.right : other.left - row.right);
   const line = beside.filter((other) => onOneLine(row, other));
-  const crowds = (other) => gap(other) < (isFormula(other.text) ? 0.3 : 1.2) * row.size;
+  const crowds = (other) => gap(other) < leastGap(other.text) * row.size;
   if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
   const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
-  if (right) return near.some((other) => gap(other) >= 2 * row.size || isFormula(other.text));
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || leastGap(other.text) < 1);
   return (
     near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
   );
@@ -14242,6 +14249,7 @@ function withoutInk(grid, areas) {
 
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+const LETTERED_NOTE = /^[a-z]\p{Lu}/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
 
 function rowArea({ left, right, base, size }) {
@@ -14288,7 +14296,8 @@ function captionRows(rows, target, starts, pitch) {
     const [row] = next;
     if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
     const centred = Math.abs(middle(row) - middle(last)) <= first.size;
-    const titles = bare && block.length === 1 && centred;
+    const flush = target.kind === 'table' && Math.abs(row.left - last.left) <= 0.5 * first.size;
+    const titles = bare && block.length === 1 && (centred || flush);
     const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
     const aligned = row.left >= last.left - 0.5 * first.size || centred;
     const wraps = full && aligned && row.right <= last.right + first.size && row.left >= last.left - 2 * first.size;
@@ -14362,11 +14371,24 @@ function proseRows(rows, frames, columns, pitch) {
         across(other, column) > 0 &&
         (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
     );
+  const celled = [];
+  const goesOnInCell = (row, column) =>
+    row.left > column.left + 3 * row.size &&
+    celled.some(
+      (other) =>
+        other.base < row.base &&
+        row.base - other.base <= 1.3 * pitch * row.size &&
+        Math.abs(other.left - row.left) <= 0.3 * row.size,
+    );
   const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
   for (const { row, index } of order) {
-    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
-    const column = columnOf(columns, row.left, row.right);
-    if (!column || inCells(row, column)) continue;
+    const column = row.turn === 0 ? columnOf(columns, row.left, row.right) : null;
+    if (!column) continue;
+    if (inCells(row, column) || goesOnInCell(row, column)) {
+      celled.push(row);
+      continue;
+    }
+    if (frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
     const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
     const long =
       letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
@@ -14604,6 +14626,11 @@ function tableReach(layout, caption, side) {
   const { size } = caption;
   const items = outward(layout, caption, side);
   const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  const lefts = [...cells].map((row) => row.left);
+  const edge = Math.min(...lefts);
+  const isCell = (row) =>
+    cells.has(row) ||
+    (row.left > edge + size && lefts.filter((left) => Math.abs(left - row.left) <= 0.3 * size).length >= 3);
   let first = null,
     end = null,
     last = 0,
@@ -14618,7 +14645,7 @@ function tableReach(layout, caption, side) {
       if (!first || !rules || rules > 2) break;
       text = true;
     } else if (row) {
-      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+      if (isCell(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
       else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
         text = true;
@@ -14652,6 +14679,7 @@ function noteRows(layout, table, size) {
     if (gap > 1.6 * size || notes.length >= 6) break;
     if (
       !NOTE.test(row.text.trim()) &&
+      !LETTERED_NOTE.test(row.printed.trim()) &&
       !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
     )
       break;

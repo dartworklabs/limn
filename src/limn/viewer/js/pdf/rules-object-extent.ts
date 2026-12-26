@@ -54,6 +54,8 @@ interface Room {
 }
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+/** A note that a raised letter opens: aHere is the first. */
+const LETTERED_NOTE = /^[a-z]\p{Lu}/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
 
 /** The rectangle a row of text takes. */
@@ -105,9 +107,10 @@ function captionRows(rows: readonly PageRow[], target: PageTarget, starts: Reado
     const [row] = next;
     // Several pieces on a line are a table's cells.
     if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
-    // TABLE I over its title: both are set to one middle.
+    // TABLE I over its title: both are set to one middle, or a table's to one left edge.
     const centred = Math.abs(middle(row) - middle(last)) <= first.size;
-    const titles = bare && block.length === 1 && centred;
+    const flush = target.kind === 'table' && Math.abs(row.left - last.left) <= 0.5 * first.size;
+    const titles = bare && block.length === 1 && (centred || flush);
     // A wrapped line is full, so the line after it is no longer. In a narrow box it starts where that one did.
     const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
     const aligned = row.left >= last.left - 0.5 * first.size || centred; // else a text under a centred caption
@@ -190,11 +193,25 @@ function proseRows(rows: readonly PageRow[], frames: readonly Area[], columns: r
         across(other, column) > 0 &&
         (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
     );
+  const celled: PageRow[] = [];
+  /** Whether a row is a further line of a cell that others stand to the left of: a column of descriptions. */
+  const goesOnInCell = (row: PageRow, column: Column) =>
+    row.left > column.left + 3 * row.size &&
+    celled.some(
+      (other) =>
+        other.base < row.base &&
+        row.base - other.base <= 1.3 * pitch * row.size &&
+        Math.abs(other.left - row.left) <= 0.3 * row.size,
+    );
   const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
   for (const { row, index } of order) {
-    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
-    const column = columnOf(columns, row.left, row.right);
-    if (!column || inCells(row, column)) continue;
+    const column = row.turn === 0 ? columnOf(columns, row.left, row.right) : null;
+    if (!column) continue;
+    if (inCells(row, column) || goesOnInCell(row, column)) {
+      celled.push(row);
+      continue;
+    }
+    if (frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
     const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
     const long =
       letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
@@ -454,6 +471,12 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
   const { size } = caption;
   const items = outward(layout, caption, side);
   const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  // A line alone under a column of cells is that column's: an example, or a long cell's further line.
+  const lefts = [...cells].map((row) => row.left);
+  const edge = Math.min(...lefts);
+  const isCell = (row: PageRow) =>
+    cells.has(row) ||
+    (row.left > edge + size && lefts.filter((left) => Math.abs(left - row.left) <= 0.3 * size).length >= 3);
   let first: Area | null = null,
     end: number | null = null,
     last = 0,
@@ -468,7 +491,7 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
       if (!first || !rules || rules > 2) break;
       text = true;
     } else if (row) {
-      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+      if (isCell(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
       // A line beyond the closing rule or the frame round all cells: only one more such rule goes on.
       else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
@@ -492,7 +515,7 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
   return end;
 }
 
-/** The notes right under a table: lines that open with an asterisk, Note or 주, and what they run on to. */
+/** The notes right under a table: lines that open with an asterisk, a raised letter, Note or 주, and what they run on to. */
 function noteRows(layout: PageLayout, table: Area, size: number) {
   const notes: PageRow[] = [];
   let end = table.bottom;
@@ -504,6 +527,7 @@ function noteRows(layout: PageLayout, table: Area, size: number) {
     if (gap > 1.6 * size || notes.length >= 6) break;
     if (
       !NOTE.test(row.text.trim()) &&
+      !LETTERED_NOTE.test(row.printed.trim()) &&
       !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
     )
       break;
