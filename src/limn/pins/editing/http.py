@@ -1,13 +1,13 @@
 """HTTP entry points and responses for pin creation and editing."""
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn, TypeAlias
 
 from limn.pins.editing import input as editing_input
-from limn.pins.editing.fields import parse_idem
 from limn.pins.editing.moved_rules import AddOutcome, EditOutcome, MovedPin
 from limn.pins.editing.rules import (
+    AddRequest,
     ClosedPinReshaped,
     EditBaseChanged,
     NoteTooLong,
@@ -36,7 +36,7 @@ from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.answers import accepted
 from limn.web.errors import HTTPError, InputRejected
-from limn.web.parse import DocumentFacts
+from limn.web.parse import DocumentFacts, Json
 
 Body: TypeAlias = dict[str, object]
 
@@ -83,18 +83,22 @@ def add(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[st
     if body.get("replay_only") is True:
         return replay(app, document, actor, body)
     parsed = editing_input.parse_add(body, app.assignee_people(body), app.document_facts(document))
-    if isinstance(parsed, InputRejected) and parsed.reason in GONE_SINCE:
-        held = held_pin(app, document, actor, body)
-        if held is not None:
-            return replayed(held)
+    match parsed:
+        case InputRejected(reason=reason) if reason in GONE_SINCE:
+            held = held_pin(app, document, actor, body)
+            if held is not None:
+                return replayed(held)
+        case InputRejected() | AddRequest():
+            pass
     return add_answer(app.pin_editing.add_pin(document, accepted(parsed), actor))
 
 
-def held_pin(app: EditingRequests, document: Doc, actor: PostAuthority, body: Mapping[str, object]) -> int | None:
+def held_pin(app: EditingRequests, document: Doc, actor: PostAuthority, body: Json) -> int | None:
     """The id of the pin that holds the body's idempotency key, None when no pin does or the body has no key. 400
     bad_idem for a malformed one."""
-    key = accepted(parse_idem(body.get("idem")))
-    return None if key is None else app.pin_editing.keyed_pin(document, key, actor)
+    if body.get("idem") is None:
+        return None
+    return app.pin_editing.keyed_pin(document, accepted(editing_input.parse_replay_key(body)), actor)
 
 
 def replayed(pid: int) -> Body:
