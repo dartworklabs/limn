@@ -261,7 +261,9 @@ class PinReader:
         kept: KeptLines[Parsed | Broken] | None = None,
     ) -> tuple[list[Parsed], list[int]]:
         """(what each readable line of a JSONL file parses to, damaged line numbers); a missing file is ([], []). Takes
-        no lock.
+        no lock. FileNotFoundError, naming the file, when its folder is missing too: then the state folder went away
+        under the server (a disk no longer mounted, a folder deleted), and an empty list would say that every pin is
+        gone.
 
         Lines end at LF only, as dump_jsonl writes them; a byte order mark that an editor put before the first is no
         part of it. A line that is not JSON, or that parse calls Broken, is skipped with a warning on stderr and its
@@ -282,6 +284,8 @@ class PinReader:
         try:
             stored = path.read_bytes().removeprefix(codecs.BOM_UTF8).split(b"\n")
         except FileNotFoundError:
+            if not path.parent.is_dir():
+                raise
             if kept is not None:
                 kept.values((), fresh)
             return [], []

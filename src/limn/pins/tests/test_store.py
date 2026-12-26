@@ -33,7 +33,7 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import mapping
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import PinFiles, PinStore, dump_jsonl, find_pin
+from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
 from limn.platform import files
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
@@ -355,6 +355,15 @@ class CorruptLineTest(StoreBase):
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
+
+    def test_a_missing_folder_is_an_error_and_not_an_empty_store(self):
+        """The state folder went away under the server (a disk that is not mounted any more, a folder deleted): the
+        pins are not known to be none, so reading them fails with the path, and neither list reads as empty."""
+        gone = PinReader(PinFiles(self.state / "gone"), threading.RLock(), parse_rec, parse_trash)
+        for name, read in (("pins.jsonl", gone.read_pins), ("pins.dropped.jsonl", gone.read_dropped)):
+            with self.subTest(file=name), self.assertRaises(FileNotFoundError) as caught:
+                read()
+            self.assertEqual(caught.exception.filename, str(self.state / "gone" / name))
 
     @given(st.lists(ANY_TEXT, max_size=4))
     def test_a_written_record_reads_back_whatever_its_text_holds(self, notes):
