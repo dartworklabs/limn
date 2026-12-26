@@ -318,7 +318,7 @@ class PinListVerdicts(unittest.TestCase):
             const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
             const isMarkdownDoc=()=>false;
-            const $$=()=>[]; const esc=s=>String(s);
+            const $$=()=>[], findAll=()=>[], MARKS_DRAWN=new WeakMap(), HTMLElement=Object; const esc=s=>String(s);
             const page1={appendChild:m=>LOG.push(['mark',m.dataset.pin])};
             const document={getElementById:id=>id==='p1'?page1:null,
               createElement:()=>({dataset:{},style:{},className:'',set innerHTML(v){}})};""",
@@ -341,6 +341,7 @@ class PinListVerdicts(unittest.TestCase):
                             )
                         ),
                         extract_js_fn("pdoc"),
+                        extract_js_fn("placeMarks"),
                         extract_js_fn("marks"),
                         "const good=[0.1,0.2,0.3,0.4]; PINS=[{id:5,page:1,frac:good},{id:6,page:1,frac:good}];",
                         "marks(); console.log(JSON.stringify(LOG));",
@@ -348,7 +349,7 @@ class PinListVerdicts(unittest.TestCase):
                 )
             )
         )
-        self.assertEqual(got, [["drawLines"], ["shownOnLine", 5], ["mark", "5"], ["shownOnLine", 6]])
+        self.assertEqual(got, [["drawLines"], ["shownOnLine", 5], ["shownOnLine", 6], ["mark", "5"]])
 
     def test_a_pin_a_page_line_shows_is_jumped_to_on_its_line(self):
         """jumpPin(): once the changes view is left, a pin a page line shows is jumped to on its line and nothing else

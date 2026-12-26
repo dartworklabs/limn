@@ -389,7 +389,8 @@ function descriptionBeyondName(tip: string, name: string) {
       .trim()
       .split(' ');
   if (!tipText) return '';
-  if (!words[0]) return tipText;
+  // most explanations begin with another word: told here, thousands of cards build no expression to learn it
+  if (!words[0] || !tipText.startsWith(words[0])) return tipText;
   const head = '^' + words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[: ]+');
   if (new RegExp(head + ':?$').test(tipText)) return '';
   const match = new RegExp(head + ' ?[:\u2014\u00b7] (.+)$').exec(tipText);

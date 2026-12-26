@@ -143,7 +143,8 @@ class ManyCardsWhileThePdfScrolls(BrowserBase):
         self.skipping(page, "(%s)()>200" % SKIPPED, "the far cards are not skipped")
         _, events = traced(
             page,
-            "async () => {lazyAgain(); while ((%s)() < 200) await new Promise(requestAnimationFrame);}" % SKIPPED,
+            "async () => {lazyAgain(); while ((%s)() < 200 || GUESSED.size) await new Promise(requestAnimationFrame);}"
+            % SKIPPED,
             None,
         )
         styled = [e for e in events if e.get("name") == "UpdateLayoutTree"]

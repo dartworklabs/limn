@@ -43,7 +43,7 @@ const reviewPending=()=>false;   // no PDF index and no page wrappers in this ha
 const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
 const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
 const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
-const $$=()=>[]; const esc=s=>String(s);
+const $$=()=>[], findAll=()=>[], MARKS_DRAWN=new WeakMap(), HTMLElement=Object; const esc=s=>String(s);
 const pages={};
 for (const id of %s) pages[id] = {appendChild: m => drawn.push({page: id, pin: m.dataset.pin, fx: m.dataset.fx,
   cls: m.className, box: [m.style.left, m.style.top, m.style.width, m.style.height], badge: m.html || ''})};
@@ -83,6 +83,7 @@ class MarkPieces(unittest.TestCase):
                         "isEstimated",
                         "pinState",
                         "pdoc",
+                        "placeMarks",
                         "marks",
                     )
                 ],

@@ -3529,7 +3529,7 @@ class FrontendFigure(unittest.TestCase):
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
             const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
             const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
-            const $$=()=>[]; const esc=s=>String(s);
+            const $$=()=>[], findAll=()=>[], MARKS_DRAWN=new WeakMap(), HTMLElement=Object; const esc=s=>String(s);
             const page1={appendChild:m=>drawn.push([m.dataset.pin,m.className,m.style.left,m.style.width])};
             const document={getElementById:id=>id==='p1'?page1:null,
               createElement:()=>({dataset:{},style:{},className:'',set innerHTML(v){}})};""",
@@ -3550,6 +3550,7 @@ class FrontendFigure(unittest.TestCase):
                         "isEstimated",
                         "pinState",
                         "pdoc",
+                        "placeMarks",
                         "marks",
                     )
                 ],

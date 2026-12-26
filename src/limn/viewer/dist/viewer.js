@@ -971,7 +971,7 @@ function descriptionBeyondName(tip, name) {
       .trim()
       .split(' ');
   if (!tipText) return '';
-  if (!words[0]) return tipText;
+  if (!words[0] || !tipText.startsWith(words[0])) return tipText;
   const head = '^' + words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[: ]+');
   if (new RegExp(head + ':?$').test(tipText)) return '';
   const match = new RegExp(head + ' ?[:\u2014\u00b7] (.+)$').exec(tipText);
@@ -3495,6 +3495,26 @@ function watchBackLayer(closeTopLayer, setHash, namesPin) {
   });
 }
 
+function pageBelow(pages, line) {
+  let from = 0,
+    to = pages.length;
+  while (from < to) {
+    const half = (from + to) >> 1;
+    if (pages[half].getBoundingClientRect().bottom > line) to = half;
+    else from = half + 1;
+  }
+  return from;
+}
+function pagesBetween(top, bottom) {
+  const pages = document.getElementsByClassName('pg'),
+    out = [];
+  for (let index = pageBelow(pages, top); index < pages.length; index++) {
+    if (pages[index].getBoundingClientRect().top >= bottom) break;
+    out.push(pages[index]);
+  }
+  return out;
+}
+
 const RELAYOUT_LISTENERS = [];
 function onRelayout(listener) {
   RELAYOUT_LISTENERS.push(listener);
@@ -4174,19 +4194,18 @@ function topAnchor(offset) {
     top = scrollerTop + (offset || 0),
     atTop = COARSE_POINTER_QUERY.matches && scroller.scrollTop <= 0,
     edge = offset ? 0 : 1;
-  for (const pageElement of findAll(document, '.pg', HTMLElement)) {
-    const rect = pageElement.getBoundingClientRect();
-    if (rect.bottom > top + edge)
-      return {
-        page: Number(pageElement.dataset.page),
-        frac: Math.max(0, (top - rect.top) / rect.height),
-        gap: Math.max(0, rect.top - top),
-        atTop,
-        y: rect.top - scrollerTop,
-        h: rect.height,
-      };
-  }
-  return null;
+  const pages = document.getElementsByClassName('pg'),
+    pageElement = pages[pageBelow(pages, top + edge)];
+  if (!(pageElement instanceof HTMLElement)) return null;
+  const rect = pageElement.getBoundingClientRect();
+  return {
+    page: Number(pageElement.dataset.page),
+    frac: Math.max(0, (top - rect.top) / rect.height),
+    gap: Math.max(0, rect.top - top),
+    atTop,
+    y: rect.top - scrollerTop,
+    h: rect.height,
+  };
 }
 function readingSpot() {
   const area = $('#left'),
@@ -15209,20 +15228,25 @@ function markHitRooms(boxes, reach) {
   const cut = (room, side, value) => {
     room[side] = room[side] === null ? value : Math.min(room[side], value);
   };
-  boxes.forEach((box, index) => {
-    for (let j = index + 1; j < boxes.length; j++) {
-      const other = boxes[j];
+  const middle = (at) => boxes[at].y + boxes[at].h / 2;
+  const down = boxes.map((_, at) => at).sort((first, second) => middle(first) - middle(second));
+  down.forEach((upper, place) => {
+    for (let next = place + 1; next < down.length && middle(down[next]) - middle(upper) < reach; next++) {
+      const index = Math.min(upper, down[next]),
+        later = Math.max(upper, down[next]),
+        box = boxes[index],
+        other = boxes[later];
       const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
         apartY = other.y + other.h / 2 - (box.y + box.h / 2);
-      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
+      if (Math.abs(apartX) >= reach) continue;
       if (Math.abs(apartY) >= Math.abs(apartX)) {
         const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
         cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
-        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
+        cut(rooms[later], apartY >= 0 ? 't' : 'b', room);
       } else {
         const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
         cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
-        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
+        cut(rooms[later], apartX >= 0 ? 'l' : 'r', room);
       }
     }
   });
@@ -15261,11 +15285,19 @@ function markHitSides() {
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
   const end = start + pane.scrollWidth;
   const printed = new Map();
-  const placed = [];
+  const placedOn = new Map();
+  const pageRects = new Map();
+  const pageRect = (page) => {
+    const rect = pageRects.get(page) ?? page.getBoundingClientRect();
+    pageRects.set(page, rect);
+    return rect;
+  };
   const linked = new Map();
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    const placed = placedOn.get(box.page) ?? [];
+    placedOn.set(box.page, placed);
     if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       let text = printed.get(box.page);
       if (!text) {
         text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
@@ -15276,22 +15308,19 @@ function markHitSides() {
         }));
         printed.set(box.page, text);
       }
-      const others = placed.filter((other) => other.page === box.page);
       const aside = text.length
-        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(placed))
         : null;
       if (aside !== null) box.x = aside;
     }
-    const neighbours = placed.filter(
-      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
-    );
+    const neighbours = placed.filter((other) => other.x < box.x + box.w && box.x < other.x + other.w);
     const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
     let below = box.origin;
     for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
     if (below !== box.origin && box.page) {
       let above = box.origin;
       for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       const distance = (top) => Math.abs(top - box.origin);
       const free = [below, above]
         .sort((left, right) => distance(left) - distance(right))
@@ -15307,10 +15336,9 @@ function markHitSides() {
         });
         linked.set(box.page, links);
       }
-      const { x, y, width, height } = box.page.getBoundingClientRect();
-      const others = placed.filter((other) => other.page === box.page);
+      const { x, y, width, height } = pageRect(box.page);
       const from = Math.max(start, x - box.w);
-      const aside = stepOffLinks(box, links, others, { x: from, y, w: x + width - from, h: height });
+      const aside = stepOffLinks(box, links, placed, { x: from, y, w: x + width - from, h: height });
       if (aside) Object.assign(box, { x: aside.x, y: aside.y });
     }
     const next = placed.findIndex((other) => other.y > box.y);
@@ -15977,11 +16005,11 @@ function sizePages() {
   pageWidthVars();
 }
 function pageWidthVars() {
-  const widest = widestPagePoints();
-  $('#doc').style.setProperty('--pg-max', pageWidth(widest, PAGE_SCALE) + 'px');
+  const widest = pageWidth(widestPagePoints(), PAGE_SCALE);
   findAll(document, '#doc .pgw>.pg', HTMLElement).forEach((pageBox) => {
-    const holder = pageBox.parentElement;
-    if (holder) holder.style.setProperty('--pg-w', pageBox.style.width);
+    const style = pageBox.parentElement?.style,
+      short = widest - parseFloat(pageBox.style.width) + 'px';
+    if (style && style.getPropertyValue('--pg-short') !== short) style.setProperty('--pg-short', short);
   });
 }
 let SCALE_UNBOUNDED = false;
@@ -31755,6 +31783,14 @@ async function restoreDroppedPin(
 }
 
 const LIST_CARDS = '.pin.card,#done-list>[data-id]';
+const MANY_CARDS = 200,
+  CARDS_AT_ONCE = 60,
+  TURN_CARDS = 20,
+  TURNS_ASKED = 2,
+  TURN_MS = 8;
+let CARD_GUESS = '120px',
+  MEASURE_TIMER = 0;
+const GUESSED = new Set();
 let LAZY_IO = null,
   LAZY_ROOT = null,
   LAZY_WIDTH = 0,
@@ -31762,17 +31798,32 @@ let LAZY_IO = null,
   LAZY_HEIGHT = -1;
 const CARD_MARKUP = new WeakMap();
 function drawCards(box, rows, cards) {
-  const heights = new Map();
-  if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
-    for (const card of findAll(box, '.lazy', HTMLElement))
-      heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
+  const atTop = cards.size > MANY_CARDS && !listScroller().scrollTop;
+  const heights = new Map(),
+    guesses = new Set(),
+    skipped = findAll(box, '.lazy', HTMLElement);
+  if (skipped.length && document.body.className === LAZY_LOOK && $('#list').clientWidth === LAZY_WIDTH)
+    for (const card of skipped) {
+      const markup = CARD_MARKUP.get(card) || '';
+      heights.set(markup, card.style.getPropertyValue('--card-h'));
+      if (GUESSED.has(card)) guesses.add(markup);
+    }
   setHtml(box, rows);
-  for (const card of findAll(box, LIST_CARDS, HTMLElement)) {
+  const unknown = [];
+  findAll(box, LIST_CARDS, HTMLElement).forEach((card, index) => {
     const markup = cards.get(Number(card.dataset.id)) || '',
       height = markup && heights.get(markup);
     CARD_MARKUP.set(card, markup);
-    if (height) skipCard(card, height);
-  }
+    if (height) {
+      skipCard(card, height);
+      if (guesses.has(markup)) GUESSED.add(card);
+    } else if (index >= CARDS_AT_ONCE) unknown.push(card);
+  });
+  if (atTop && unknown.length > MANY_CARDS)
+    for (const card of unknown) {
+      skipCard(card, CARD_GUESS);
+      GUESSED.add(card);
+    }
 }
 function drawDoneRows(pins, row) {
   const rows = pins.map(row);
@@ -31788,6 +31839,9 @@ function lazyCards(keep) {
     break;
   }
   const list = $('#list');
+  for (const held of findAll(list, '.lazy.editing,.lazy .reply-box', HTMLElement))
+    held.closest('.lazy')?.classList.remove('lazy');
+  measureSoon();
   LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
   LAZY_LOOK = document.body.className;
   lazyWatch();
@@ -31820,24 +31874,65 @@ function lazySort(entries) {
       card.querySelector('.reply-box')
     )
       continue;
-    const style = getComputedStyle(card);
-    const height =
-      entry.boundingClientRect.height -
-      parseFloat(style.paddingTop) -
-      parseFloat(style.paddingBottom) -
-      parseFloat(style.borderTopWidth) -
-      parseFloat(style.borderBottomWidth);
-    far.push({ card, height: height + 'px' });
+    far.push({ card, height: contentHeight(card, entry.boundingClientRect) });
   }
   for (const { card, height } of far) skipCard(card, height);
+}
+function contentHeight(card, drawn) {
+  const style = getComputedStyle(card);
+  const height =
+    drawn.height -
+    parseFloat(style.paddingTop) -
+    parseFloat(style.paddingBottom) -
+    parseFloat(style.borderTopWidth) -
+    parseFloat(style.borderBottomWidth);
+  return height + 'px';
+}
+function readHeights(cards) {
+  for (const card of cards) card.classList.remove('lazy');
+  const heights = cards.map((card) => contentHeight(card, card.getBoundingClientRect()));
+  cards.forEach((card, index) => {
+    CARD_GUESS = heights[index];
+    skipCard(card, heights[index]);
+    GUESSED.delete(card);
+  });
+}
+function measureSoon() {
+  if (GUESSED.size && !MEASURE_TIMER) MEASURE_TIMER = window.setTimeout(measureCards, 16);
+}
+function measureCards() {
+  MEASURE_TIMER = 0;
+  if (!$('#list').getClientRects().length) return;
+  const foot = listScroller().getBoundingClientRect().bottom,
+    end = performance.now() + TURN_MS,
+    next = [];
+  for (const card of GUESSED) {
+    if (next.length >= TURN_CARDS * TURNS_ASKED) break;
+    if (!card.isConnected || !card.classList.contains('lazy') || card.getBoundingClientRect().top < foot)
+      GUESSED.delete(card);
+    else next.push(card);
+  }
+  for (let from = 0; from < next.length && performance.now() < end; from += TURN_CARDS)
+    readHeights(next.slice(from, from + TURN_CARDS));
+  measureSoon();
+}
+function measureAround(row) {
+  if (!GUESSED.size) return;
+  const cards = findAll($('#list'), LIST_CARDS, HTMLElement),
+    at = cards.indexOf(row);
+  if (at < 0) return;
+  const near = cards.slice(Math.max(0, at - CARDS_AT_ONCE), at + CARDS_AT_ONCE);
+  readHeights(near.filter((card) => GUESSED.has(card)));
 }
 function skipCard(card, height) {
   card.style.setProperty('--card-h', height);
   card.classList.add('lazy');
 }
 function lazyAgain() {
-  const keep = listKeep();
-  $$('#list .lazy').forEach((card) => card.classList.remove('lazy'));
+  const keep = listKeep(),
+    skipped = findAll($('#list'), '.lazy', HTMLElement);
+  if (skipped.length > MANY_CARDS && !listScroller().scrollTop) for (const card of skipped) GUESSED.add(card);
+  else for (const card of skipped) card.classList.remove('lazy');
   lazyCards(keep);
 }
 function listScroller() {
@@ -31937,6 +32032,7 @@ function syncPinWalk(id = readingPin) {
 }
 
 function revealListRow(row) {
+  measureAround(row);
   const list = listScroller(),
     bounds = list.getBoundingClientRect(),
     rect = row.getBoundingClientRect();
@@ -33447,12 +33543,19 @@ function markWay(
     slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
   return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
 }
-function markCoverSkip() {
+let COVERED_PAGES = [];
+const MARK_PAST = 200;
+function markCoverSkip(scrolled = false) {
   if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
     reach = markReach();
-  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
+  const pages = pagesBetween(view.top - MARK_PAST, view.bottom + MARK_PAST),
+    drawn = '.mark button.mark-jump';
+  const badges = scrolled
+    ? [...new Set([...COVERED_PAGES, ...pages])].flatMap((page) => findAll(page, drawn, HTMLElement))
+    : findAll(document, drawn, HTMLElement);
+  COVERED_PAGES = pages;
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
     if (!rect.width) return { stop: 0, hid: false };
@@ -33507,16 +33610,19 @@ function markCoversMoved() {
 }
 
 
+function peopleOnCards() {
+  return JSON.stringify(PEOPLE.map((person) => ({ ...person, last_seen: '' })));
+}
 async function loadPeople() {
   try {
     const answer = (await api('GET /api/people', { what: '사람 목록', silent: true })).data;
     if (Array.isArray(answer.people)) {
-      const was = JSON.stringify(PEOPLE),
+      const was = peopleOnCards(),
         first = !PEOPLE_KNOWN;
       setPeople(answer.people);
       setPeopleKnown(true);
-      const changed = JSON.stringify(PEOPLE) !== was;
-      if (changed) drawPins();
+      const changed = peopleOnCards() !== was;
+      if (changed && PINS_APPLIED_SEQ) drawPins();
       if (changed || first) renderAssignNew();
     }
   } catch (error) {}
@@ -33962,6 +34068,46 @@ function unplacedReviews(pins) {
   }
 }
 
+const MARKS_DRAWN = new WeakMap();
+function holdsMarks(page, old, marks) {
+  if (old.length !== marks.length || MARKS_DRAWN.get(page) !== JSON.stringify(marks)) return false;
+  return old.every((mark, index) => mark.nextElementSibling === (old[index + 1] ?? null));
+}
+function placeMarks(wanted) {
+  const drawn = new Map();
+  for (const mark of findAll(document, '.mark', HTMLElement)) {
+    const onPage = drawn.get(mark.parentElement) ?? [];
+    drawn.set(mark.parentElement, onPage);
+    onPage.push(mark);
+  }
+  const kept = new Set();
+  for (const [page, old] of drawn) {
+    const marks = page && wanted.get(page);
+    if (page && marks && holdsMarks(page, old, marks)) {
+      kept.add(page);
+      old.forEach((mark) => mark.classList.remove('hi', 'flash'));
+    } else old.forEach((mark) => mark.remove());
+  }
+  for (const [page, marks] of wanted) {
+    if (kept.has(page)) continue;
+    for (const { pin, look, frac, number } of marks) {
+      const mark = document.createElement('div');
+      mark.className = look;
+      mark.dataset.pin = String(pin);
+      mark.dataset.fx = String(frac[0]);
+      Object.assign(mark.style, {
+        left: frac[0] * 100 + '%',
+        top: frac[1] * 100 + '%',
+        width: frac[2] * 100 + '%',
+        height: frac[3] * 100 + '%',
+      });
+      if (number) setHtml(mark, number);
+      page.appendChild(mark);
+    }
+    MARKS_DRAWN.set(page, JSON.stringify(marks));
+  }
+}
+
 function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
@@ -33972,7 +34118,7 @@ function marks() {
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   const undo = noticeFocus(),
     badge = badgeFocus();
-  $$('.mark').forEach((mark) => mark.remove());
+  const wanted = new Map();
   pinVerdicts().drawLines();
   const missing = [];
   const unplaced = [];
@@ -34033,8 +34179,7 @@ function marks() {
             : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
-      const mark = document.createElement('div');
-      mark.className =
+      const look =
         'mark' +
         (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
@@ -34042,22 +34187,16 @@ function marks() {
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
         (movingPin() === pin.id ? ' moving' : '');
-      mark.dataset.pin = String(pin.id);
-      mark.dataset.fx = String(place.frac[0]);
-      Object.assign(mark.style, {
-        left: place.frac[0] * 100 + '%',
-        top: place.frac[1] * 100 + '%',
-        width: place.frac[2] * 100 + '%',
-        height: place.frac[3] * 100 + '%',
-      });
-      if (index === 0)
-        setHtml(
-          mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
-        );
-      place.page.appendChild(mark);
+      const number =
+        index === 0
+          ? html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`
+          : null;
+      const onPage = wanted.get(place.page) ?? [];
+      wanted.set(place.page, onPage);
+      onPage.push({ pin: pin.id, look, frac: place.frac, number });
     });
   });
+  placeMarks(wanted);
   syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
@@ -34301,7 +34440,7 @@ function watchPinPlacement() {
       if (MARK_COVER_TICK) return;
       MARK_COVER_TICK = requestAnimationFrame(() => {
         MARK_COVER_TICK = 0;
-        markCoverSkip();
+        markCoverSkip(true);
       });
     },
     { passive: true },
@@ -49261,6 +49400,7 @@ async function boot() {
   if (!hadWidth) autoFitWidth();
   bootVector();
   restoreView(view);
+  void loadPeople();
   const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true);

@@ -281,6 +281,7 @@ import {
   jumpPin,
   visitPin,
   openCardPreview,
+  loadPeople,
   loadPins,
   loadServerPins,
   serverActivePinIds,
@@ -1692,6 +1693,7 @@ async function boot() {
   bootVector();
   // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  void loadPeople(); // asked for first, they are there when the first list is drawn, and it is drawn once
   const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)

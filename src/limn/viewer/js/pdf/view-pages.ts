@@ -184,14 +184,16 @@ function sizePages() {
   });
   pageWidthVars();
 }
-// The page widths as the side column of the page verdict panel lays the blocks out (verdict-panel.css): each block's
-// page width (--pg-w) and the widest page's (--pg-max, on #doc), so that pages of different widths stand on one axis.
+// How much narrower than the widest page each page is, for the side column of the page verdict panel to lay the blocks
+// out by (--pg-short, verdict-panel.css), so that pages of different widths stand on one axis. Written where it changed
+// alone, and not inherited: a value every page hands down had the browser style the whole document again at each step of
+// a zoom.
 function pageWidthVars() {
-  const widest = widestPagePoints();
-  $('#doc').style.setProperty('--pg-max', pageWidth(widest, PAGE_SCALE) + 'px');
+  const widest = pageWidth(widestPagePoints(), PAGE_SCALE);
   findAll(document, '#doc .pgw>.pg', HTMLElement).forEach((pageBox) => {
-    const holder = pageBox.parentElement;
-    if (holder) holder.style.setProperty('--pg-w', pageBox.style.width);
+    const style = pageBox.parentElement?.style,
+      short = widest - parseFloat(pageBox.style.width) + 'px';
+    if (style && style.getPropertyValue('--pg-short') !== short) style.setProperty('--pg-short', short);
   });
 }
 // Whether the pages stand at a scale PAGE_SCALE that no PDF-area width has bounded since their sizes changed
