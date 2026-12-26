@@ -30,7 +30,7 @@ This module knows no run arguments and no HTTP. What the order needs from outsid
 set by the composition root (server.pin_store()): where the files are (PinFiles), the process-wide lock, the record
 parse of a live line and of a Trash line (parse, parse_trashed), the anchor re-sync of the pins against the .tex
 files (sync), the pins.md renderer (render) and, for a keeping reader, the run's kept lines (lines). It creates no
-lock and holds no state of its own, so a store or reader value is cheap to make per call.
+lock and holds no state of its own beyond what the run hands it, so a store or reader value is cheap to make per call.
 """
 
 import codecs
@@ -223,6 +223,21 @@ class PinLines:
     dropped: KeptLines[TrashedPin | Broken] = field(default_factory=KeptLines)
 
 
+class OwnWrite:
+    """The pins.jsonl this run wrote last together with the pins.md of the same pins, by its stamp (modification time,
+    size and inode): what tells the upkeep that a changed file is the run's own finished work and not somebody else's.
+    In memory only; callers hold the store lock."""
+
+    def __init__(self) -> None:
+        """Nothing written yet."""
+        self.stamp: tuple[int, int, int] | None = None
+
+    def finished(self, path: Path) -> None:
+        """The pins.jsonl at path and the pins.md that goes with it are both written. OSError when it is gone."""
+        st = path.stat()
+        self.stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def find_pin(rows: list[Row], pid: int) -> Row | None:
     """The first record whose id is pid, or None - a lookup over records as the API shows them (limn.revisions.core)."""
     return next((r for r in rows if r.get("id") == pid), None)
@@ -368,6 +383,8 @@ class PinStore(PinReader):
     render: Callable[[Sequence[Pin]], str]
     # The highest id this run knows of, the run's own (limn.runtime.resources.RuntimeResources.pin_numbers).
     numbers: HighWater = field(default_factory=HighWater)
+    # The run's last whole write, which the upkeep need not do again (limn.pins.maintenance.PinMaintenance).
+    own_write: OwnWrite = field(default_factory=OwnWrite)
 
     def __post_init__(self) -> None:
         """Refuse construction from GET/HEAD, including indirectly through captured feature services."""
@@ -446,7 +463,13 @@ class PinStore(PinReader):
             self._keep_corrupt(self.files.pins_jsonl)
         self._keep_vanished(prepared.pins)
         atomic_write(self.files.pins_jsonl, prepared.jsonl, settled=False)
-        self._after_commit("pins.md", lambda: atomic_write(self.files.pins_md, prepared.md, settled=False))
+
+        def write_md() -> None:
+            """The pins.md of these pins; once it is there, this write leaves the upkeep nothing to do."""
+            atomic_write(self.files.pins_md, prepared.md, settled=False)
+            self.own_write.finished(self.files.pins_jsonl)
+
+        self._after_commit("pins.md", write_md)
         settle_folder(self.files.state)
 
     def _after_commit(self, name: str, write: Callable[[], None]) -> None:

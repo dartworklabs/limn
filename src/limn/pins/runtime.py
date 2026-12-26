@@ -66,7 +66,7 @@ from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.pairing.service import LinkWriter, PairPlacing, PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.retention import TRASH_DAYS
-from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
+from limn.pins.store import KeptPinReader, OwnWrite, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
 from limn.pins.trash.service import PinTrash
 from limn.pins.verdict import (
@@ -272,6 +272,8 @@ class PinCommands:
     pin_listing: PinListing = field(init=False)
     # GET /api/pins answers given to the requests that waited for them together (limn.pins.listing.http.pins).
     shared_lists: SharedAnswers[bytes] = field(init=False, default_factory=SharedAnswers)
+    # The last write of the pins that was this run's own (limn.pins.store.OwnWrite).
+    own_write: OwnWrite = field(init=False, default_factory=OwnWrite)
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     page_words: PageWordsCache = field(default_factory=PageWordsCache, init=False)
@@ -535,6 +537,7 @@ class PinCommands:
             self.sync_all,
             self.pin_markdown.pins_md_text,
             self.RT.pin_numbers,
+            self.own_write,
         )
 
     def read_pins(self) -> tuple[list[Pin], list[int]]:
