@@ -95,6 +95,25 @@ class TexPlain(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(tex_plain(source), shown)
 
+    def test_the_numbers_and_spaces_of_chinese_and_japanese_classes_are_read(self):
+        """ctex ends a chapter's number with a space of a length and Japanese classes set one between a number and its
+        title: a space of a length is a space, one that draws back and a kern are none. A section sign, digits set
+        upright in a vertical line and the mark before an opening bracket read as the page prints them."""
+        for source, shown in (
+            (r"第一章\hspace  {.3em}", "第一章"),
+            (r"声\hspace  {1em}明 a\hspace *{2pt}b", "声 明 a b"),
+            (r"（1）\hspace  {-1em}x", "（1）x"),
+            (r"\hskip 1\zw {はじめに}", "はじめに"),
+            (r"摘\hskip 1em plus .5em minus 1fil\relax 要 a\hskip -2pt b", "摘 要 ab"),
+            (r"p\kern -.10em\TeX  系列", "pTeX系列"),
+            (r"\S  2.4", "§2.4"),
+            (r"$\S  $\,3.1", "§ 3.1"),
+            (r"第\rensuji  {1}章", "第1章"),
+            (r"規則\<（参考）", "規則（参考）"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(tex_plain(source), shown)
+
     def test_an_accent_without_its_letter_is_refused(self):
         """An accent at the end of the text, over a group of more than a letter or over a macro has no letter to write."""
         for text in (r"a\'", r"\'{ab}", r"\'\alpha"):
@@ -102,8 +121,20 @@ class TexPlain(unittest.TestCase):
                 tex_plain(text)
 
     def test_refuses_what_it_cannot_display(self):
-        """Math, an unknown macro, a stray brace, a wrapper without its group, over-deep or over-long text."""
-        for text in ("$x$", r"\alpha", "a}", r"\textbf", r"\texorpdfstring{a}", "{" * 14 + "}" * 14, "x" * 4001):
+        """Math, an unknown macro, a stray brace, a wrapper without its group, a space without its length, over-deep or
+        over-long text."""
+        for text in (
+            "$x$",
+            r"\hspace",
+            r"\hskip a",
+            r"\kern\wd0",
+            r"\alpha",
+            "a}",
+            r"\textbf",
+            r"\texorpdfstring{a}",
+            "{" * 14 + "}" * 14,
+            "x" * 4001,
+        ):
             with self.subTest(text=text[:20]), self.assertRaises(ValueError):
                 tex_plain(text)
 
@@ -173,6 +204,11 @@ class TocLabels(unittest.TestCase):
         )
         self.assertEqual(rows[0], {"number": "", "title": "", "page": "p" * 40, "level": "section", "anchor": "s.3"})
         self.assertEqual(rows[1]["number"], "4")
+
+    def test_a_chapter_of_a_chinese_book_keeps_its_number(self):
+        """ctex writes a space of a length after the number of every chapter."""
+        rows = toc_labels(toc("chapter", r"\numberline {第一章\hspace  {.3em}}绪论", "1", "chapter.1"))
+        self.assertEqual([(row["number"], row["title"]) for row in rows], [("第一章", "绪论")])
 
     def test_every_heading_the_viewer_lists_has_its_row(self):
         """The viewer lists the first 2,000 entries of a PDF's outline, and numbers an entry from its row here: the
