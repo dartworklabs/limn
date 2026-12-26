@@ -139,6 +139,38 @@ class Replay(IdemBase):
         self.assertEqual(self.post(self.body(idem=OTHER))[1], {"id": pid + 1})
         self.assertEqual((self.stored()[0]["lo"], self.stored()[0]["hi"]), (6, 7))  # the re-sync, written now
 
+    def test_a_replay_answers_when_what_it_named_is_no_longer_there(self):
+        """The first send landed, then its lines were cut from the file, the file was deleted or the assignee left the
+        member list. The same body sent again would be refused as a new pin (range_outside_file, file_not_found,
+        unknown_assignee), yet its key is held: each is answered with the first pin and writes nothing, while the
+        same body under a key nobody holds gets the refusal."""
+        ps.APP.people_directory.record(actor(ALICE))
+        sent = self.body(idem=KEY, assignee="alice@example.com")
+        code, first = self.post(sent)
+        self.assertEqual(code, 200, first)
+
+        def cut():
+            """Leave one line of the file."""
+            self.main.write_text("one line\n", encoding="utf-8")
+
+        def forget():
+            """Take every person out of the list, and the file back to its length."""
+            self.main.write_text("a\n" * 9, encoding="utf-8")
+            ps.APP.C.people_file.write_text('{"version": 1, "people": []}', encoding="utf-8")
+
+        for change, reason in (
+            (cut, "range_outside_file"),
+            (self.main.unlink, "file_not_found"),
+            (forget, "unknown_assignee"),
+        ):
+            with self.subTest(reason=reason):
+                change()
+                before = self.files()
+                code, fresh = self.post({**sent, "idem": OTHER})
+                self.assertEqual((code, fresh["reason"]), (400, reason))
+                self.assertEqual(self.post(sent), (200, {"id": first["id"], "replay": True}))
+                self.assertEqual(self.files(), before)
+
     def test_a_replay_whose_body_differs_still_answers_the_first_pin(self):
         """The first send wins: another note, other lines, a suggestion that would be refused, a verdict an agent may
         not make, a question - each is answered with the first pin, which keeps its first note and lines."""
