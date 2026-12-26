@@ -298,6 +298,70 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     the disk's (limn.platform.files.resolve_below).
     Returns the DocSpec, or the first rule the value breaks (DocSpecRefusal), checked in this order: form, key, name,
     path, then the files. Reads the file system only to resolve the paths and check that they exist."""
+    match _named_path(spec):
+        case _NamedPath(key=key, name=name, path=path):
+            pass
+        case (
+            DocNotKeyed()
+            | DocKeyInvalid()
+            | DocNameUnseparated()
+            | DocNameEmpty()
+            | DocNameTooLong()
+            | DocNameNotText()
+            | DocPathEmpty()
+        ) as refusal:
+            return refusal
+    ms = ms.resolve()
+    match _rooted_place(key, path, ms) if "::" in path else _plain_place(key, path, ms):
+        case _DocPlace(root=root, main=main):
+            pass
+        case (
+            DocOutsideManuscript()
+            | DocExtendedMalformed()
+            | DocRootMissing()
+            | DocDotNamed()
+            | DocMainAbsolute()
+            | DocMainOutsideRoot()
+            | DocExtendedWrongKind()
+        ) as refusal:
+            return refusal
+    if not main.is_file() and not (key in built and map_awaits_build(main, root)):
+        return DocFileMissing(key, main)
+    if is_lock_file(main.name):
+        return DocLockFile(key, main)
+    if (dot := dot_part(main, ms)) is not None:
+        return DocDotNamed(key, "path", dot, main)
+    kind = _kind_named(main.name)
+    if kind is None:
+        return DocKindUnknown(key, main)
+    if kind in PARAGRAPH_KINDS.values() and (why := unreadable_document(main)) is not None:
+        return DocNotReadable(key, main, why)
+    return DocSpec(key=key, name=name, kind=kind, src=root, main=main)
+
+
+@dataclass(frozen=True)
+class _NamedPath:
+    """What a --doc value says before any file is looked at: a valid key, a display name with its white space collapsed,
+    and the path as it was written, not empty."""
+
+    key: str
+    name: str
+    path: str
+
+
+def _named_path(
+    spec: str,
+) -> (
+    _NamedPath
+    | DocNotKeyed
+    | DocKeyInvalid
+    | DocNameUnseparated
+    | DocNameEmpty
+    | DocNameTooLong
+    | DocNameNotText
+    | DocPathEmpty
+):
+    """Take <key>=<display name>:<path> apart, or the first rule of form, key, name or path it breaks. Pure."""
     if "=" not in spec:
         return DocNotKeyed(spec)
     key, rest = spec.split("=", 1)
@@ -316,73 +380,89 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         return DocNameNotText(key, name)
     if not path.strip():
         return DocPathEmpty(key)
-    ms = ms.resolve()
+    return _NamedPath(key, name, path)
 
-    def written(text: str, folder: Path) -> str:
-        """The path in text: as it is written when a file or a folder of that name is there, else without the white space
-        around it."""
-        return text if text != text.strip() and os.path.lexists(folder / text) else text.strip()
 
-    def inside(p: Path, part: Literal["root", "path"]) -> Path | DocOutsideManuscript:
-        """p resolved against --manuscript, or the refusal when it lands outside the manuscript tree."""
-        p = p if p.is_absolute() else ms / p
-        try:
-            return resolve_below(p, ms)
-        except ValueError:
-            return DocOutsideManuscript(key, part, ms, p.resolve())
+@dataclass(frozen=True)
+class _DocPlace:
+    """Where a document is, both resolved: its build root and its main file, which may not be there."""
 
-    if "::" in path:
-        root_s, main_s = path.split("::", 1)
-        if "::" in main_s or not root_s.strip() or not main_s.strip():
-            return DocExtendedMalformed(key, path)
-        root = inside(Path(written(root_s, ms)), "root")
-        if isinstance(root, DocOutsideManuscript):
-            return root
-        if not root.is_dir():
-            return DocRootMissing(key, root)
-        if (dot := dot_part(root, ms)) is not None:
-            return DocDotNamed(key, "root", dot, root)
-        mp = Path(written(main_s, root))
-        if mp.is_absolute():
-            return DocMainAbsolute(key, mp)
-        try:
-            main = resolve_below(root / mp, root)
-        except ValueError:
-            return DocMainOutsideRoot(key, (root / mp).resolve())
-        if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
-            return DocExtendedWrongKind(key, main)
-    else:
-        found = inside(Path(written(path, ms)), "path")
-        if isinstance(found, DocOutsideManuscript):
-            return found
-        main, root = found, found.parent
-    if not main.is_file() and not (key in built and map_awaits_build(main, root)):
-        return DocFileMissing(key, main)
-    if is_lock_file(main.name):
-        return DocLockFile(key, main)
-    if (dot := dot_part(main, ms)) is not None:
-        return DocDotNamed(key, "path", dot, main)
-    suf = name_suffix(main.name)
-    kind: DocKind
-    if main.name.endswith(MAP_SUFFIX):
-        kind = "figure"
-    elif suf == ".tex":
-        kind = "tex"
-    elif suf == ".typ":
-        kind = "typst"
-    elif suf in PARAGRAPH_KINDS:
-        kind = PARAGRAPH_KINDS[suf]
-        if (why := unreadable_document(main)) is not None:
-            return DocNotReadable(key, main, why)
-    elif suf == ".pdf":
-        kind = "pdf"
-    elif suf == ".md":
-        kind = "markdown"
-    elif suf in TEXT_SUFFIXES and not main.name.lower().endswith(MAP_SUFFIX):  # Figures.LIMNMAP.JSON: no map, no text
-        kind = "text"
-    else:
-        return DocKindUnknown(key, main)
-    return DocSpec(key=key, name=name, kind=kind, src=root, main=main)
+    root: Path
+    main: Path
+
+
+def _path_as_named(text: str, folder: Path) -> str:
+    """The path in text: as it is written when a file or a folder of that name is in folder, else without the white
+    space around it."""
+    return text if text != text.strip() and os.path.lexists(folder / text) else text.strip()
+
+
+def _in_manuscript(key: str, text: str, part: Literal["root", "path"], ms: Path) -> Path | DocOutsideManuscript:
+    """The path in text resolved against the manuscript folder ms (resolved), or the refusal when it lands outside it."""
+    path = Path(_path_as_named(text, ms))
+    path = path if path.is_absolute() else ms / path
+    try:
+        return resolve_below(path, ms)
+    except ValueError:
+        return DocOutsideManuscript(key, part, ms, path.resolve())
+
+
+def _plain_place(key: str, path: str, ms: Path) -> _DocPlace | DocOutsideManuscript:
+    """The place of the plain form: the main file, and the folder that holds it as the build root."""
+    main = _in_manuscript(key, path, "path", ms)
+    return main if isinstance(main, DocOutsideManuscript) else _DocPlace(main.parent, main)
+
+
+def _rooted_place(
+    key: str, path: str, ms: Path
+) -> (
+    _DocPlace
+    | DocOutsideManuscript
+    | DocExtendedMalformed
+    | DocRootMissing
+    | DocDotNamed
+    | DocMainAbsolute
+    | DocMainOutsideRoot
+    | DocExtendedWrongKind
+):
+    """The place of the form <build root>::<main file>, or the first rule it breaks: its two sides, the root, the main
+    file below it, and a main file of a kind that can have a root of its own."""
+    root_text, main_text = path.split("::", 1)
+    if "::" in main_text or not root_text.strip() or not main_text.strip():
+        return DocExtendedMalformed(key, path)
+    root = _in_manuscript(key, root_text, "root", ms)
+    if isinstance(root, DocOutsideManuscript):
+        return root
+    if not root.is_dir():
+        return DocRootMissing(key, root)
+    if (dot := dot_part(root, ms)) is not None:
+        return DocDotNamed(key, "root", dot, root)
+    below = Path(_path_as_named(main_text, root))
+    if below.is_absolute():
+        return DocMainAbsolute(key, below)
+    try:
+        main = resolve_below(root / below, root)
+    except ValueError:
+        return DocMainOutsideRoot(key, (root / below).resolve())
+    if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
+        return DocExtendedWrongKind(key, main)
+    return _DocPlace(root, main)
+
+
+# The kind each suffix of one kind alone names, next to PARAGRAPH_KINDS.
+_SUFFIX_KINDS: Mapping[str, DocKind] = {".tex": "tex", ".typ": "typst", ".pdf": "pdf", ".md": "markdown"}
+
+
+def _kind_named(name: str) -> DocKind | None:
+    """The kind of document a file of this name is, None when Limn serves none such. A figure map is known by its whole
+    suffix in its exact case: Figures.LIMNMAP.JSON is no map, and no text either. Pure."""
+    if name.endswith(MAP_SUFFIX):
+        return "figure"
+    suffix = name_suffix(name)
+    kind = _SUFFIX_KINDS.get(suffix) or PARAGRAPH_KINDS.get(suffix)
+    if kind is None and suffix in TEXT_SUFFIXES and not name.lower().endswith(MAP_SUFFIX):
+        return "text"
+    return kind
 
 
 def doc_refusal_message(r: DocsRefusal) -> str:
