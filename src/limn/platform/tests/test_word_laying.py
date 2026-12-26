@@ -394,7 +394,7 @@ def _many_notes(number: int) -> list[str]:
 
 def _numbered(*homes: int) -> Text:
     """A text of one word that is printed with a number, which may be that of each of these lists of the page."""
-    return Text({home: [[home]] for home in homes}, set(homes), others=set(), laid=[[*homes]], rest=[[]])
+    return Text({home: [[home]] for home in homes}, set(homes), others=set(), laid=[[*homes]], rest=[[]], moved=[set()])
 
 
 def test_a_note_whose_number_only_one_text_may_hold_is_taken_from_the_others():
@@ -403,6 +403,22 @@ def test_a_note_whose_number_only_one_text_may_hold_is_taken_from_the_others():
     texts = [_numbered(1), _numbered(1, 2), _numbered(2, 3)]
     assert claimed(texts) == {1: 1, 2: 1, 3: 1}
     assert [text.told() for text in texts] == [[[1]], [[2]], [[3]]]
+
+
+def test_a_line_told_for_the_list_of_a_text_beside_it_falls_with_that_list():
+    """A text that stands on atom 3 when the text beside it is of the paragraph, and on 7, of a note, when that is of the
+    note: both are told until the note is another text's. What stands nowhere stays so."""
+    text = Text(
+        {0: [[1], []], 5: [[2], []]},
+        {5},
+        others=set(),
+        laid=[[1, 2], []],
+        rest=[[], []],
+        moved=[{(0, 3), (5, 7)}, {(0, 4)}],
+    )
+    assert text.told() == [[1, 2, 3, 7], []]
+    assert claimed([text, _numbered(5)]) == {5: 1}
+    assert text.told() == [[1, 3], []]
 
 
 SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes less than one

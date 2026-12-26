@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
 import time
+from collections import Counter
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -16,7 +17,7 @@ from limn.platform.page_nodes import Node, PageRecord, WordLines
 from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
-from limn.platform.word_matches import APART_WEIGHT_MIN, weight_of
+from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_of
 
 from helpers_cpu import cpu_budget
 from helpers_model_tex import Sheet, Word, Writer
@@ -114,16 +115,26 @@ def test_the_line_a_word_is_written_on_is_among_those_answered(folder, made):
 @given(made=manuscripts(unique=True))
 def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
     """Of a manuscript that writes each word once: that word is answered with its own line, and with no other but those of
-    a command that may print any text."""
+    a command that may print any text. Where commands print more than half of a paragraph, a word that stands alone among
+    theirs may be theirs too, so it is answered with every line it may be on, and said to be unsure."""
     writer, sheet = made
     source = "\n".join(writer.source)
-    for word, came in answered(folder, writer, sheet):
+    came_of = answered(folder, writer, sheet)
+    printed, written = Counter[int](), Counter[int]()  # what each paragraph's words weigh, and those the source holds
+    for word, came in came_of:
+        weight = sum(map(weight_of, runs_in(word.text)))
+        printed[came.text] += weight
+        written[came.text] += weight if word.text in source else 0
+    for word, came in came_of:
         if word.text.startswith("q") and word.text in source:
             assert source.count(word.text) == 1
             lines = {line for _tag, line in came.at}
             assert word.truth <= lines, (word, came, writer.source)
             others = [writer.source[line - 1] for line in lines - word.truth]
-            assert all("ref{" in other for other in others), (word, came, writer.source)
+            if 2 * written[came.text] < printed[came.text]:
+                assert came.how == "between" or not others, (word, came, writer.source)
+            else:
+                assert all("ref{" in other for other in others), (word, came, writer.source)
 
 
 def _told(folder, writer: Writer) -> list[tuple[str, frozenset[int], set[int]]]:
@@ -172,6 +183,52 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     items += [writer.word("12"), writer.note([("the", True), ("12", False)], whole=whole)]
     writer.close(items)
     assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_the_words_above_a_row_that_may_be_a_note_are_told_their_lines_for_when_it_is_none(folder):
+    """Of "2020 of 2021 of", and in the next row, which a box begins, "the the", a \\mbox and what \\nameref prints. A note
+    read above that row holds "the the" too, so the row may be the note, and then all that is printed before it was read
+    before the note; the row is told both, and so is each word above it."""
+    writer = Writer(counts_from=2020)
+    row = [item for _ in range(8) for item in (writer.word("loss"), writer.space(breaks=True))]
+    row += [writer.word("the"), writer.space(breaks=True), *writer.command("ref"), writer.space(breaks=True)]
+    row += [writer.word("of"), writer.note([("the", False), ("the", False)], whole=True), writer.space(breaks=True)]
+    row += [writer.word("of"), writer.space(breaks=False)]
+    writer.write("\\mbox{")
+    held = [writer.word("the")]
+    writer.write("}")
+    writer.close([*row, writer.boxed(held), writer.space(breaks=True), *writer.name(["the"])])
+    told = _told(folder, writer)
+    assert [text for text, _, _ in told[9:]] == ["2020", "of", "2021", "of", "the", "the", "2021", "the", "the"]
+    assert all(truth & lines for _, truth, lines in told), told
+
+
+def test_a_row_that_may_be_a_note_is_told_the_paragraph_too_where_a_reference_above_it_prints_a_word(folder):
+    """Of "the the 1", and in the next row, which a box begins, "the the", a \\mbox and what \\nameref prints. The note 1
+    is "the the". In the paragraph the row may be two words that lines write, and the word of a \\nameref the first above
+    it: that is lighter by what that one prints, though none of the row is printed by a command there."""
+    writer = Writer()
+    row = [item for _ in range(9) for item in (writer.word("loss"), writer.space(breaks=True))]
+    row += [*writer.name(["the"]), writer.space(breaks=True)]
+    row += [writer.word("the"), writer.note([("the", False)] * 2, whole=True), writer.space(breaks=True)]
+    writer.write("\\mbox{")
+    held = [writer.word("the")]
+    writer.write("}")
+    writer.close([*row, writer.boxed(held), writer.space(breaks=True), *writer.name(["the"])])
+    told = _told(folder, writer)
+    assert [text for text, _, _ in told[9:14]] == ["the", "the", "1", "the", "the"]
+    assert all(truth & lines for _, truth, lines in told), told
+
+
+def test_words_that_references_print_around_one_of_the_same_text_are_told_the_paragraph(folder):
+    """Of "a a a", the first and the last printed by \\nameref. A caption that is on another page is "a a a": any of the
+    three may be the one that the line writes, and still two of them are a command's."""
+    writer = Writer()
+    writer.figure([("a", False)] * 3, numbered=False)
+    writer.floats = []
+    items = [*writer.name(["a"]), writer.space(breaks=False), writer.word("a"), writer.space(breaks=False)]
+    writer.close([*items, *writer.name(["a"])])
+    assert [(truth, lines) for _, truth, lines in _told(folder, writer)] == [({7}, {5, 7})] * 3
 
 
 def test_a_caption_of_which_the_page_holds_one_of_two_is_told_both_lines(folder):
