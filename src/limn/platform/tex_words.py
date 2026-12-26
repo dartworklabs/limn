@@ -1,6 +1,7 @@
 """What the commands and the environments of LaTeX print, by name: which of their arguments are text, and which print
 something that no line of a manuscript holds."""
 
+import re
 from collections.abc import Mapping
 
 
@@ -196,3 +197,12 @@ LITERAL = _names(
     """
 )
 UNPRINTED = _names("comment filecontents luacode asy asydef pycode pythontexcode sagesilent verbatimSilent excludecode")
+
+# A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
+_BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
+
+
+def is_bare(line: str) -> bool:
+    """Whether a source line sets nothing itself: it is blank, a comment, or one end of an environment or of a display. TeX
+    names such a line for all it had read whole by then, each row of an align."""
+    return _BARE.fullmatch(line) is not None

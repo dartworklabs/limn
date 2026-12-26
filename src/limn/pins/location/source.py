@@ -17,7 +17,6 @@ from math import isfinite
 from pathlib import Path
 from typing import TypeAlias, TypeVar
 
-from limn.pins.location.box_lines_rules import sets_nothing as sets_nothing_between
 from limn.pins.location.mark_boxes import (
     ENV_BOX_LIMIT,
     FORWARD_LINES_MAX,
@@ -43,6 +42,7 @@ from limn.platform.pdf import page_report, special_pages
 from limn.platform.right_to_left import as_read, has_leftward, in_reading_order, pieces_joined, plain
 from limn.platform.synctex import PageShipped, PagesRecord, read_pages
 from limn.platform.synctex_pieces import piece_of_line, piece_of_page
+from limn.platform.tex_words import is_bare
 from limn.platform.tool_route import run_text_tool, run_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
@@ -501,7 +501,7 @@ def _lines_that_print(asked: Sequence[int], lines: Sequence[str], recorded: Sequ
 
     def prints(line: int) -> bool:
         """Whether a line may put ink on the page: it holds more than an end of an environment and a declaration."""
-        return not sets_nothing_between(lines, line, line) and not sets_no_ink(strip_comment(lines[line - 1]))
+        return not is_bare(lines[line - 1]) and not sets_no_ink(strip_comment(lines[line - 1]))
 
     own = set(asked)
     out: set[int] = set()

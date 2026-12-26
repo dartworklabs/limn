@@ -22,7 +22,6 @@ from limn.pins.location.box_lines_rules import (
     TracedWord,
     box_lines,
     is_number,
-    sets_nothing,
     sides,
 )
 from limn.pins.location.copies_store import SyncedCopies
@@ -61,6 +60,7 @@ from limn.platform.files import (
     tex_lines,
 )
 from limn.platform.row_ends import joined_rows
+from limn.platform.tex_words import is_bare
 from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
 from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source
@@ -400,8 +400,8 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
     what is printed at those lines. A refusal or a weak match does not, nor do lines of the same file that set nothing: the
     end of an align, which SyncTeX names for each of its rows."""
     match asked, known:
-        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if (
-            file == placed.file.path and sets_nothing(placed.lines, lo, hi)
+        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if file == placed.file.path and all(
+            map(is_bare, placed.lines[lo - 1 : hi])
         ):
             return False
         case Picked(traced=Traced(weak=False)), CalledOn():

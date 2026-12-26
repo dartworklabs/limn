@@ -14,12 +14,11 @@ from typing import Literal, NewType, TypeAlias
 
 from limn.platform.page_nodes import OnPage, WordLines
 from limn.platform.tex_order import ReadingOrder
+from limn.platform.tex_words import is_bare
 from limn.platform.text import SourceLine
 
 _NUMBER = re.compile(r"[\W\d_]+")
 _ROMAN = re.compile(r"\W*(?=\w)c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})\W*")  # as pages are numbered: no "civil"
-# A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
-_BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
 
 # The number SyncTeX gave an input as TeX opened it (PageRecord.names).
 InputNumber = NewType("InputNumber", int)
@@ -216,14 +215,8 @@ def _left(asked: Sequence[tuple[TracedWord, Sequence[SourceLine]]], best: _Piece
 
 
 def _is_next(above: SourceLine, below: SourceLine, source: Sequence[str]) -> bool:
-    """Whether two lines of source are one, or no line between them prints anything (_BARE)."""
-    return above <= below and sets_nothing(source, above + 1, below - 1)
-
-
-def sets_nothing(source: Sequence[str], lo: int, hi: int) -> bool:
-    """Whether lines lo..hi (1-based, inclusive) of source set nothing themselves: each is blank, a comment, or one end of an
-    environment or of a display. TeX names such a line for all it had read whole by then, each row of an align."""
-    return all(_BARE.fullmatch(line) for line in source[lo - 1 : hi])
+    """Whether two lines of source are one, or no line between them prints anything (is_bare)."""
+    return above <= below and all(map(is_bare, source[above : below - 1]))
 
 
 def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:
