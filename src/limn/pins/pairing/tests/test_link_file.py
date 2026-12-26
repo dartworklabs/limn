@@ -175,6 +175,19 @@ def test_unknown_entry_fields_and_undeclared_keys_survive_a_write(tmp_path):
     assert link_value(parse_links(json.dumps(written).encode()), reversed_pair) == LinkValue(True, None, None, None)
 
 
+def test_half_a_character_in_a_field_never_stops_a_switch():
+    """A JSON escape may name half a surrogate pair. The pair is switched all the same, and the field stays as it was."""
+    original = (
+        b'{"format": "limn-pairs/1", "links": {"ms=en": {"linked": true, "later": "a\\ud800"}}, "top": "\xea\xb0\x80"}'
+    )
+    written = switch(parse_links(original), [MS_EN], MS_EN, False)
+    assert written is not None
+    file = parse_links(written)
+    assert link_value(file, MS_EN).linked is False
+    obj = json.loads(written)
+    assert (obj["links"]["ms=en"]["later"], obj["top"]) == ("a\ud800", "가")
+
+
 def test_the_written_entry_has_linked_at_ts_and_by():
     written = json.loads(switch(LinkMissing(), [MS_EN], MS_EN, False))
     assert written == {
