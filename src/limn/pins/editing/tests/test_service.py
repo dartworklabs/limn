@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import unittest
 from pathlib import Path
 
@@ -34,7 +33,7 @@ from helpers import (
 )
 from helpers_access import ALICE_ACTOR, BOB_ACTOR, AccessBase
 from helpers_authority import post_authority
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_pin_service import STAMP, ServiceBase
 
 
@@ -616,9 +615,8 @@ class FollowedText(unittest.TestCase):
         now = text.splitlines()
         now[14_997:15_000] = ["9.9,"]
         follow = followed_from(text.splitlines(), now)
-        start = time.process_time()
-        self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
-        self.assertLess(time.process_time() - start, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
 
     @given(st.integers(0, 6), st.integers(0, 6), st.integers(0, 6), st.integers(1, 4))
     def test_text_that_stands_once_is_always_found(self, above, above2, below2, size):

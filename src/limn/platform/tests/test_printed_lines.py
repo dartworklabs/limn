@@ -7,7 +7,6 @@ words repeat, the line a word is written on is among the lines answered; and a w
 Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
-import time
 from collections import Counter
 
 import pytest
@@ -19,7 +18,7 @@ from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
 from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_of
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_model_tex import Sheet, Word, Writer
 
 COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
@@ -346,9 +345,8 @@ def test_a_word_between_far_lines_of_another_file_is_told_that_file_and_quickly(
         Word(12.0 + 30 * at, 12.0, 38.0 + 30 * at, 20.0, text, frozenset())
         for at, text in enumerate(["outer", "walls", "lose", "much", "heat"])
     ]
-    begun = time.process_time()
-    came = printed_lines(words, record, order)
-    assert time.process_time() - begun < cpu_budget(0.6)
+    with within_cpu(0.6):
+        came = printed_lines(words, record, order)
     assert [at is not None and (at.how, at.at) for at in came] == [("written", ((1, 2),))] * 4 + [("read", ((2, 1),))]
 
 

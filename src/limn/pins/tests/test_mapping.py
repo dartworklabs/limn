@@ -11,7 +11,6 @@ Run: uv run pytest -q src/limn/pins/tests/test_mapping.py
 """
 
 import ast
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,7 +32,7 @@ from limn.pins.location import (
 from limn.pins.location.tex_blocks import find_level
 
 from helpers import TEX, Base, ps
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 PURE_MODULES = (
     tex_lines,
@@ -1026,9 +1025,8 @@ class Ladder(Base):
             with self.subTest(line):
                 self.assertEqual(tex_blocks.end_document_at(line), -1)
         long = "\\verb" * 20_000 + "\\end{document}"
-        started = time.process_time()
-        tex_blocks.end_document_at(long)
-        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+        with within_cpu(1.0):
+            tex_blocks.end_document_at(long)
 
     def test_an_item_is_the_default_and_its_list_one_rung_up(self):
         """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate

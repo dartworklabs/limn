@@ -3,7 +3,6 @@ line in one block at most, blank and comment lines in none."""
 
 import random
 import re
-import time
 from dataclasses import replace
 
 from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, BlockLines, blocks_of, overlapping
@@ -20,7 +19,7 @@ from limn.pins.pairing.model import (
     Span,
 )
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 FILE = FileRel("paper.tex")
 LEVELS = {"section": 2, "subsection": 3}
@@ -332,10 +331,9 @@ def test_many_ranges_in_a_long_document_are_looked_up_in_time():
     """300 pins in a file of 20,000 paragraphs: only the blocks a range reaches are read, not a line test set up for
     each of them."""
     blocks = split("text\n\n" * 20_000)
-    started = time.process_time()  # a busy machine lengthens the wait, not the work
-    by_line = BlockLines(blocks)
-    found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
-    assert time.process_time() - started < cpu_budget(0.9)
+    with within_cpu(0.9):
+        by_line = BlockLines(blocks)
+        found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
     assert found[1] == (67, 68)
 
 

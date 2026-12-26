@@ -4,7 +4,6 @@ leftward_rows: the record of such a page in the order TeX made it (docs/adr/0107
 Run: uv run pytest -q src/limn/platform/tests/test_right_to_left.py
 """
 
-import time
 from dataclasses import dataclass
 
 import pytest
@@ -20,7 +19,7 @@ from limn.platform.right_to_left import (
     turned_stretches,
 )
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 @dataclass(frozen=True)
@@ -132,9 +131,8 @@ def test_a_row_of_both_directions_far_from_others_is_read_as_most_of_its_letters
 def test_a_row_of_thousands_of_letters_is_joined_quickly() -> None:
     """LuaTeX makes a word of every letter: each looks at the one before it alone."""
     words = row(*("א" for _ in range(30_000)), space=0.0)
-    start = time.process_time()
-    assert len(pieces_joined(words)) == 1
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        assert len(pieces_joined(words)) == 1
 
 
 class Page:
@@ -240,7 +238,6 @@ def test_a_long_page_read_from_the_right_is_put_in_order_quickly() -> None:
         page.node(line, "g", 132.0, 4)
         words.append(Printed(100.0, 12.0 * number, 130.0, 12.0 * number + 10.0, "חלון"))
     rows = printed_rows(words)
-    start = time.process_time()
-    record, _ = read_leftwards(PageRecord(tuple(page.nodes), {}), words, rows)
-    assert time.process_time() - start < cpu_budget(0.5)
+    with within_cpu(0.5):
+        record, _ = read_leftwards(PageRecord(tuple(page.nodes), {}), words, rows)
     assert sum(node.leftward for node in record.nodes) == 6_000

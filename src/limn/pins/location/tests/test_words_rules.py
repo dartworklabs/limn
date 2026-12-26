@@ -1,7 +1,6 @@
 """Where the words of a range are after an edit (limn.pins.location.words_rules): which words are sure, held against every
 longest common subsequence written out one by one, and what a range of lines is carried by."""
 
-import time
 import unittest
 from itertools import combinations
 
@@ -10,7 +9,7 @@ from hypothesis import given, strategies as st
 from limn.pins.location.words_rules import LineText, SureStretch, WordText, sure_words
 from limn.platform.text import SourceLine
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def every_longest(old, new):
@@ -101,10 +100,8 @@ class Carried(unittest.TestCase):
         what nothing closes, or every word is a label: it is read under the pin lock, so in the time its length takes."""
         for piece in ("a[", "\\input[", "\\label{a} b ", "<a =", "\\begin{"):
             line = "<a " + "=" * 50_000 + piece * (50_000 // len(piece))
-            with self.subTest(piece):
-                started = time.process_time()
+            with self.subTest(piece), within_cpu(1.0):
                 SureStretch([LineText(line)], [LineText("a")])
-                self.assertLess(time.process_time() - started, cpu_budget(1.0))
 
 
 if __name__ == "__main__":

@@ -7,13 +7,12 @@ Run: uv run pytest -q src/limn/platform/tests/test_tex_conditions.py
 """
 
 import re
-import time
 
 import pytest
 
 from limn.platform.tex_conditions import test_end as end_of_test
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def named(code: str) -> str:
@@ -78,6 +77,5 @@ def test_a_test_that_is_not_told_is_said_so(code: str) -> None:
 def test_a_long_line_is_looked_at_once(code: str) -> None:
     """No code makes the search for the end go back over it again and again."""
     name = named(code)
-    begun = time.process_time()
-    end_of_test(name, code, len(name) + 1)
-    assert time.process_time() - begun < cpu_budget(0.6)
+    with within_cpu(0.6):
+        end_of_test(name, code, len(name) + 1)

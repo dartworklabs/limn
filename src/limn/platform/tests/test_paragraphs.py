@@ -23,7 +23,7 @@ from limn.platform.paragraph_parts import Box, Caption, Cell, Elsewhere, Inside,
 from limn.platform.paragraphs import paragraph_lines, read_paragraphs
 from limn.platform.xml_paragraphs import Written
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, ole, record, zipped
 
 INNER = Table([[["안쪽"]]])
@@ -595,9 +595,8 @@ class TestMarkedCopy:
         start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
         body = b"<!--" + tags + b"-->" + start
         raw = replaced(docx("x"), "word/document.xml", start, body)
-        began = time.process_time()
-        assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
-        assert time.process_time() - began < cpu_budget(3)
+        with within_cpu(3):
+            assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
 
     def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
         """A list's number or a chart in a colour of the author's must not name a paragraph."""

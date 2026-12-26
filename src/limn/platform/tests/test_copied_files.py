@@ -5,7 +5,6 @@ Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
 """
 
 import threading
-import time
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 
@@ -14,7 +13,7 @@ from hypothesis import given, strategies as st
 from limn.platform.copied_files import Line, ReadWord, SourceLines, copied
 from limn.platform.tex_reader import folded
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 MANUSCRIPT = [
     "\\documentclass{article}",
@@ -209,6 +208,5 @@ def test_words_whose_lines_lie_far_apart_are_told_quickly() -> None:
     manuscript = ["heat of the wall", "cold air", "warm floor"]
     words = [ReadWord(at, text, 1, (1,)) for at, text in enumerate(["heat", "of", "the", "wall"])]
     words += [ReadWord(4, "cold", 1, (50_000_000, 2)), ReadWord(5, "air", 1, (2,))]
-    begun = time.process_time()
-    assert [found[1] for found in told(words, manuscript)] == [[1]] * 4 + [[2]] * 2
-    assert time.process_time() - begun < cpu_budget(0.6)
+    with within_cpu(0.6):
+        assert [found[1] for found in told(words, manuscript)] == [[1]] * 4 + [[2]] * 2

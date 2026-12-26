@@ -48,7 +48,7 @@ from limn.platform.process import run_logged
 from limn.runtime.documents import NO_APART, ApartPaths, DrawnMemo, FreshnessMemo, GoodMemo, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def NO_FILES(_name: str) -> bool:
@@ -412,10 +412,8 @@ class ReadsDigest(unittest.TestCase):
             (warm.up_to_date_target, ("Latexmk: All targets (" + "(" * 60_000 + "\n",), None),
         )
         for fn, args, want in cases:
-            with self.subTest(fn=fn.__name__):
-                start = time.process_time()  # the CPU it took: a backtracking regular expression has no count to read
+            with self.subTest(fn=fn.__name__), within_cpu(0.3):
                 self.assertEqual(fn(*args), want)
-                self.assertLess(time.process_time() - start, cpu_budget(0.3))
 
     def test_a_recipe_without_a_recorder_file_keeps_its_cold_digest(self):
         """A build that published no .fls records no reads (no skip) but its styles and cold digest."""

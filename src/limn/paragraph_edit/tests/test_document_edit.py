@@ -9,7 +9,6 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 
 import re
 import struct
-import time
 import zipfile
 import zlib
 from io import BytesIO
@@ -33,7 +32,7 @@ from limn.platform.ole import Ole
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.paragraphs import read_paragraphs
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph, ole, record
 
 KINDS = {".hwp": hwp, ".hwpx": hwpx, ".docx": lambda body: docx(*body)}
@@ -996,11 +995,10 @@ def test_a_comment_of_unfinished_tags_in_a_word_paragraph_is_read_in_one_pass():
     """It takes some hundred bytes in the file, and the person at the terminal would wait for minutes."""
     comment = "<!--%s-->" % ("<" * 40_000)
     raw = word_body("<w:p><w:pPr>%s</w:pPr></w:p>" % comment * 2)
-    began = time.process_time()
-    raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
-    raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
-    assert texts("a.docx", raw) == ["", "새 글"]
-    assert time.process_time() - began < cpu_budget(3)
+    with within_cpu(3):
+        raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
+        raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
+        assert texts("a.docx", raw) == ["", "새 글"]
 
 
 @pytest.mark.parametrize(("value", "copies"), [("0", 2), ("false", 2), ("off", 2), ("1", 1), ("true", 1), ("on", 1)])

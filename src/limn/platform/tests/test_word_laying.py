@@ -6,7 +6,6 @@ The search counts the best ways with a table; here every way is tried, so the tw
 Run: uv run pytest -q src/limn/platform/tests/test_word_laying.py
 """
 
-import time
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
@@ -19,7 +18,7 @@ from limn.platform.tex_reader import folded
 from limn.platform.word_laying import CHANGE_COST, JUMP_COST, Bounds, Laying, PlacedWord, Text, choices, claimed
 from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Pair
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 SIZE = 6  # the words of the source
 
@@ -451,7 +450,7 @@ def test_a_line_told_for_the_list_of_a_text_beside_it_falls_with_that_list():
     assert text.told() == [[1, 3], []]
 
 
-SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes less than one
+SECONDS_MAX = 3.5  # of the processor's time (within_cpu), for a page that takes less than one
 
 
 @pytest.mark.parametrize(
@@ -465,9 +464,8 @@ SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes
 )
 def test_a_page_is_laid_without_a_search_through_all_the_manuscript_for_each_word(rows, lines):
     """What a word may be is looked up, and each text is asked for in the lists that may hold it."""
-    begun = time.process_time()
-    assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
 
 
 LABELS = ["Figure 3", "Figure 3.1", "Figure D1", "Figure SI2", "Figure 3a", "Extended Data Figure 3"]

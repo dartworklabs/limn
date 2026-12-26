@@ -7,15 +7,13 @@ missing here gets no line, and one that is not printed and stands here draws ano
 Run: uv run pytest -q src/limn/platform/tests/test_tex_source.py
 """
 
-import time
-
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
 from limn.platform.tex_reader import exponents_first, folded
 from limn.platform.word_laying import choices
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def order_of(*files: str) -> ReadingOrder:
@@ -226,9 +224,8 @@ def test_the_branches_of_a_condition_are_printed_one_or_the_other(code: str, aft
 def test_many_branches_are_read_without_going_back_over_them() -> None:
     """Each may stand before what comes behind the condition, and is noted for that once."""
     branches = "a\\or " * 40_000
-    begun = time.process_time()
-    order_of(f"\\begin{{document}}\n\\ifcase1 {branches}\\fi\n\\end{{document}}")
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        order_of(f"\\begin{{document}}\n\\ifcase1 {branches}\\fi\n\\end{{document}}")
 
 
 def test_the_same_words_in_both_branches_of_a_condition_are_told_both_lines() -> None:
@@ -311,7 +308,7 @@ def test_words_are_compared_without_case_accents_and_forms() -> None:
     assert folded("na\u0131\u0308ve \u0237") == "naive j"  # an accent stands on a letter without its dot
 
 
-# Of the processor's time for a short manuscript (cpu_budget): each of these took longer, most of them many times so.
+# Of the processor's time for a short manuscript (within_cpu): each of these took longer, most of them many times so.
 SECONDS_MAX = 0.9
 
 
@@ -329,9 +326,8 @@ SECONDS_MAX = 0.9
 )
 def test_a_group_that_many_commands_open_and_none_closes_is_read_once(code: str, preamble: str) -> None:
     """The end of a group is looked for once, not from each command again, nor from each of the blanks before it."""
-    begun = time.process_time()
-    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
 
 
 def test_the_text_of_a_command_defined_deep_within_others_is_not_known() -> None:
@@ -358,9 +354,8 @@ def test_the_text_of_a_command_defined_deep_within_others_is_not_known() -> None
 )
 def test_what_closes_is_found_without_a_search_through_all_that_is_open(code: str) -> None:
     """Thousands of groups that stay open cost each sign that closes nothing."""
-    begun = time.process_time()
-    printed(code, "\\newcommand{\\sw}[2]{#2 #1}")
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        printed(code, "\\newcommand{\\sw}[2]{#2 #1}")
 
 
 def test_a_blank_line_ends_the_formulas_and_leaves_the_groups_around_them_open() -> None:
@@ -401,9 +396,8 @@ def test_an_exponent_is_read_before_the_index_it_is_written_behind(code: str, re
 )
 def test_the_indices_of_a_line_are_gone_through_once(code: str) -> None:
     """The line is not copied for each of them."""
-    begun = time.process_time()
-    exponents_first(code)
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        exponents_first(code)
 
 
 @pytest.mark.parametrize(
@@ -435,9 +429,8 @@ def test_the_indices_of_a_line_are_gone_through_once(code: str) -> None:
 )
 def test_the_rest_of_a_line_is_not_read_again_for_each_command_of_it(code: str, preamble: str) -> None:
     """A command that something may follow does not look for its end through all the text behind it."""
-    begun = time.process_time()
-    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
 
 
 @pytest.mark.parametrize(
@@ -452,9 +445,8 @@ def test_the_rest_of_a_line_is_not_read_again_for_each_command_of_it(code: str, 
 )
 def test_a_call_costs_what_it_prints(code: str, preamble: str) -> None:
     """Neither the text of its definition nor what was printed before is gone through again for each part of it."""
-    begun = time.process_time()
-    printed(code, preamble)
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        printed(code, preamble)
 
 
 def test_a_file_that_is_read_twice_has_its_lines_under_both_its_numbers():
@@ -487,9 +479,8 @@ TWICE = "\\newcommand{\\d}[1]{#1 #1 #1 #1 #1 #1 #1 #1 #1 #1}"
 )
 def test_what_a_manuscript_puts_in_again_and_again_ends_the_reading(code: str, preamble: str) -> None:
     """A few kilobytes may ask for millions of words. No order is told then, so that nobody is given a line by it."""
-    begun = time.process_time()
-    assert not order_of_body(code, preamble).is_whole
-    assert time.process_time() - begun < cpu_budget(2 * SECONDS_MAX)
+    with within_cpu(2 * SECONDS_MAX):
+        assert not order_of_body(code, preamble).is_whole
 
 
 def test_a_long_book_with_many_calls_is_read_whole() -> None:
@@ -548,9 +539,8 @@ def test_what_puts_in_itself_ends(code: str, preamble: str) -> None:
 )
 def test_a_command_takes_nine_arguments_at_most(defined):
     """TeX has no more. A count of more, or one that is no number, is read as any other text, and quickly."""
-    begun = time.process_time()
-    assert printed("\\x{} heat", defined) == "claim heat"
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        assert printed("\\x{} heat", defined) == "claim heat"
 
 
 @pytest.mark.parametrize(
@@ -751,9 +741,10 @@ def test_a_listing_of_the_manuscript_itself_defines_nothing_again():
 def test_a_command_that_is_made_anew_again_and_again_is_looked_up_quickly():
     """The one before the call is found without going through the others."""
     lines = "\\renewcommand{\\x}{heat %d}\n\\y\n"
-    begun = time.process_time()
-    order = order_of_body("".join(lines % at for at in range(4_000)), "\\newcommand{\\x}{}\\newcommand{\\y}{\\x wall}")
-    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+    with within_cpu(SECONDS_MAX):
+        order = order_of_body(
+            "".join(lines % at for at in range(4_000)), "\\newcommand{\\x}{}\\newcommand{\\y}{\\x wall}"
+        )
     assert order.atoms.texts[-3:] == ("heat", "3999", "wall")
 
 

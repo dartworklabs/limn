@@ -6,7 +6,6 @@ Run: uv run pytest src/limn/revisions/tests/test_unmarked_parse.py
 """
 
 import re
-import time
 import unittest
 
 from limn.revisions.listing_parse import (
@@ -20,7 +19,7 @@ from limn.revisions.listing_parse import (
 )
 from limn.revisions.unmarked_parse import unmarked_text
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 class Listings(unittest.TestCase):
@@ -90,11 +89,9 @@ class Listings(unittest.TestCase):
         the blanks out among the places that may hold some."""
         blanks = b" " * 3000
         for command in (rb"\vskip", rb"\vskip-", rb"\vskip1pt plus", rb"\MakeShortVerb", rb"\lstMakeShortInline[a]"):
-            with self.subTest(command=command):
-                start = time.process_time()
+            with self.subTest(command=command), within_cpu(0.1):
                 self.assertEqual(show_hidden(hide_lengths(command + blanks + b"word")), command + blanks + b"word")
                 self.assertEqual(short_verb_characters([command + blanks + b"word"]), b"")
-                self.assertLess(time.process_time() - start, cpu_budget(0.1))
 
 
 class UnmarkedText(unittest.TestCase):
@@ -126,7 +123,5 @@ class UnmarkedText(unittest.TestCase):
     def test_a_torn_source_costs_one_pass(self):
         """Openers that never close, a repository's to write in any number, are read once and not once for each."""
         for piece in ("\\a{word", "\\begin{tabular}", "$", "\\a[", "{", "\\DIFaddbegin \\a{"):
-            with self.subTest(piece=piece):
-                start = time.process_time()
+            with self.subTest(piece=piece), within_cpu(10):
                 unmarked_text(("\\DIFaddbegin " + piece * 60000 + " \\DIFaddend").encode(), [b"code"])
-                self.assertLess(time.process_time() - start, cpu_budget(10))

@@ -35,7 +35,7 @@ from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 PURE_MODULES = (estimation, overlaps, likeness, line_diff, rewordings, followed_lines, anchor_search, anchor_resync)
 PURE_IMPORTS = {
@@ -242,9 +242,8 @@ class Overlap(unittest.TestCase):
         """10,000 open pins of one file, each on lines of its own, are fifty million pairs: a pin is compared only with
         the pins that start before it ends, not with every other."""
         pins = parsed({"id": i, "file": "a", "lo": 3 * i, "hi": 3 * i + 1} for i in range(1, 10_001))
-        started = time.process_time()  # a busy machine lengthens the wait, not the work
-        rel = overlaps.overlaps_by_id(pins, stored_file)
-        self.assertLess(time.process_time() - started, cpu_budget(0.6))
+        with within_cpu(0.6):
+            rel = overlaps.overlaps_by_id(pins, stored_file)
         self.assertEqual(sum(map(len, rel.values())), 0)
 
     def test_selection_relation_names_equal_separately(self):
@@ -443,26 +442,23 @@ class DiffFollow(unittest.TestCase):
         now = ["%d other words stand here now." % k for k in range(n)]
         diff = line_diff.line_diff(prev, now)
         self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, 1, diff))
-        started = time.process_time()
-        for lo in range(2, n, n // 500):
-            self.assertIsNone(followed_lines.follow_by_diff(prev, now, lo, lo, diff))
-        self.assertLess(time.process_time() - started, cpu_budget(1.0))
+        with within_cpu(1.0):
+            for lo in range(2, n, n // 500):
+                self.assertIsNone(followed_lines.follow_by_diff(prev, now, lo, lo, diff))
 
     def test_a_long_range_of_one_repeated_line_is_not_sought_at_every_line(self):
         """A lost pin on thousands of lines alike, in a file of nothing else: whether its text is back is not compared
         at each of the file's lines under the pin lock, and the pin stays lost."""
         lines = ["\\\\"] * 30_000
-        started = time.process_time()
-        self.assertFalse(line_diff.Previous(lines, lines).as_often(lines[:6_000]))
-        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertFalse(line_diff.Previous(lines, lines).as_often(lines[:6_000]))
 
     def test_a_long_line_of_brackets_is_compared_in_the_time_its_length_takes(self):
         """Data pasted into one line of the manuscript, every other sign of it a bracket that nothing closes, gets one
         sign more: the lines are compared under the pin lock."""
         line = "a[" * 50_000
-        started = time.process_time()
-        followed_lines.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
-        self.assertLess(time.process_time() - started, cpu_budget(1.5))
+        with within_cpu(1.5):
+            followed_lines.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
 
     def test_a_paragraph_of_one_long_line_is_followed_among_others_edited_with_it(self):
         """A manuscript that writes a paragraph on one line, as those edited in a browser do: three neighbours of six
@@ -665,9 +661,8 @@ class DiffFollow(unittest.TestCase):
         not rescanned for every line of it."""
         n = 20000
         prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
-        self.assertLess(time.process_time() - started, cpu_budget(2.0))
+        with within_cpu(2.0):
+            self.assertEqual(followed_lines.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
 
     def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
         """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
@@ -1185,9 +1180,8 @@ class DiffFollow(unittest.TestCase):
         for now, follows in ((in_place, (1, half)), (moved_in, None)):
             with self.subTest(follows=follows):
                 diff = line_diff.line_diff(prev, now)
-                started = time.process_time()  # a busy machine lengthens the wait, not the work
-                self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, half, diff), follows)
-                self.assertLess(time.process_time() - started, cpu_budget(1.8))
+                with within_cpu(1.8):
+                    self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, half, diff), follows)
 
     def test_a_row_edited_above_a_long_table_is_told_from_its_rows_quickly(self):
         """A pinned row takes a word of the rows of a long table below it, in the save that rewrites that table:
@@ -1200,9 +1194,8 @@ class DiffFollow(unittest.TestCase):
         prev = ["| heat pump test bench run once | 7 |", *FILLER[:2], *table("old")]
         now = ["| heat pump test bench run old | 99999 |", *FILLER[:2], *table("fresh")]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
-        self.assertLess(time.process_time() - started, cpu_budget(0.9))
+        with within_cpu(0.9):
+            self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
 
     def test_a_pin_is_lost_when_the_steps_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no steps left to tell it from them, the same
@@ -1523,9 +1516,8 @@ class DiffFollow(unittest.TestCase):
             ["Head", *["\\hline"] * n, "Foot"],
             ["New", "Head", *["\\hline"] * (n - 1), "Changed", "Foot", "End"],
         )
-        started = time.process_time()
-        self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, n + 2), (2, n + 3))
-        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertEqual(followed_lines.follow_by_diff(prev, now, 1, n + 2), (2, n + 3))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
@@ -1534,9 +1526,8 @@ class DiffFollow(unittest.TestCase):
         prev = ["Distinct line number %d." % i for i in range(n)]
         now = prev[:1] + [line for line in prev[1:] for _ in range(2)]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, n, diff))
-        self.assertLess(time.process_time() - started, cpu_budget(0.2))
+        with within_cpu(0.2):
+            self.assertIsNone(followed_lines.follow_by_diff(prev, now, 1, n, diff))
 
     def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
         """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
@@ -1547,9 +1538,8 @@ class DiffFollow(unittest.TestCase):
         prev += ["Line after %d." % i for i in range(n)]
         now = prev[:n] + prev[2 * n :]
         diff = line_diff.line_diff(prev, now)
-        started = time.process_time()
-        self.assertIsNone(followed_lines.follow_by_diff(prev, now, n + 1, 2 * n, diff))
-        self.assertLess(time.process_time() - started, cpu_budget(0.5))
+        with within_cpu(0.5):
+            self.assertIsNone(followed_lines.follow_by_diff(prev, now, n + 1, 2 * n, diff))
 
 
 def weigh(text, lines):
@@ -2110,10 +2100,9 @@ class SuggestionApplied(unittest.TestCase):
         """A suggestion of thousands of equal lines, wrapped otherwise than the as many that the same save put in, is
         not compared line by line at each of them: the pin is judged as if it had none, and at once."""
         now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + ["x"] * 60_000
-        started = time.process_time()
-        new = self.after(now, "x\n" * 7_000 + "x x")
-        self.assertEqual(new[2], "lost")
-        self.assertLess(time.process_time() - started, cpu_budget(5))
+        with within_cpu(5):
+            new = self.after(now, "x\n" * 7_000 + "x x")
+            self.assertEqual(new[2], "lost")
 
     def test_a_text_of_one_word_is_followed_too(self):
         """A suggested line of one word that no line of the version before was is the pin's, however little it says."""

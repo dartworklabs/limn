@@ -4,14 +4,13 @@ Run: uv run pytest -q src/limn/platform/tests/test_tex_names.py
 """
 
 import posixpath
-import time
 import unittest
 
 from hypothesis import given, strategies as st
 
 from limn.platform.tex_names import Asked, names_in, sought
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 class NamesIn(unittest.TestCase):
@@ -85,10 +84,8 @@ class NamesIn(unittest.TestCase):
             "\\a<" * 170_000,
             "\\" * 500_000,
         ):
-            with self.subTest(text=text[:12]):
-                start = time.process_time()
+            with self.subTest(text=text[:12]), within_cpu(5):
                 names_in(text)
-                self.assertLess(time.process_time() - start, cpu_budget(5))
 
     @given(st.text(alphabet="\\{}[]%,./ \nabinputgraphicsusepackage", max_size=200))
     def test_no_text_leads_out_of_the_manuscript(self, text):
@@ -125,9 +122,8 @@ class Sought(unittest.TestCase):
         """400 folders times 400 names in a few kilobytes are millions of paths: the answer is that it is not known."""
         folders = "".join("{d%d/}" % i for i in range(400))
         text = r"\graphicspath{%s}" % folders + "".join(r"\ourfigure{a%d}" % i for i in range(400))
-        start = time.process_time()
-        self.assertIsNone(sought([names_in(text)], "", set(), ()))
-        self.assertLess(time.process_time() - start, cpu_budget(3))
+        with within_cpu(3):
+            self.assertIsNone(sought([names_in(text)], "", set(), ()))
 
     def test_a_file_that_was_not_there_is_sought_beside_the_main_file(self):
         """An optional file read by nobody is sought where TeX ran, with .tex and as it is written."""

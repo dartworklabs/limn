@@ -5,7 +5,6 @@ test_mistakes.py.
 """
 
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +14,7 @@ from hypothesis import example, given, settings, strategies as st
 from limn.builds import latex_errors_queries, mistake_parse, tex_log_parse
 from limn.platform.text import split_lines
 
-from helpers_cpu import cpu_budget
+from helpers_cpu import within_cpu
 
 
 def told(log: str, files: dict[str, str], main: str = "main.tex", **said: object) -> list[tuple[int | None, str]]:
@@ -362,10 +361,8 @@ class NamedPlaces(unittest.TestCase):
         ):
             manuscript = mistake_parse.Manuscript({"main.tex": source}, main="main.tex")
             error = tex_log_parse.LoggedError(file="main.tex", line=len(source), **said)
-            with self.subTest(said["message"]):
-                start = time.process_time()
+            with self.subTest(said["message"]), within_cpu(1.5):
                 mistake_parse.mistakes([error], manuscript)
-                self.assertLess(time.process_time() - start, cpu_budget(1.5))
 
     @given(
         st.lists(
