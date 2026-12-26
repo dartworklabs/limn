@@ -129,6 +129,31 @@ class RealRepository(unittest.TestCase):
         self._run(["git", "push", "--quiet"], other)
         return self._head(other)
 
+    def test_git_has_tidied_the_repository_when_the_pull_is_over(self):
+        """git packs loose objects after a fetch or a merge, by default behind the command. The build that asked for the
+        pull copies the folder next, .git with it, and fails when files go away meanwhile: when the pull is over, they
+        are packed already, and a pull that merges nothing leaves them as they are."""
+        for dirty in (True, False):
+            with self.subTest(dirty=dirty):
+                d = self._clone("tidied-%s" % dirty)
+                self._run(["git", "config", "gc.auto", "1"], d)
+                many = d / ("many-%s" % dirty)
+                many.mkdir()
+                for n in range(600):
+                    (many / str(n)).write_text("%d %s\n" % (n, dirty), encoding="utf-8")
+                self._run(["git", "add", "-A"], d)
+                self._run(["git", "-c", "gc.auto=0", "commit", "--quiet", "-m", "many files"], d)
+                self._run(["git", "push", "--quiet"], d)
+                self._push_change("other-%s" % dirty)
+                if dirty:
+                    (d / "f.txt").write_text("mine\n", encoding="utf-8")
+                state = gitsync.pull(d, False, gitrun.git)
+                loose = len(list((d / ".git" / "objects").glob("[0-9a-f][0-9a-f]/*")))
+                time.sleep(0.5)
+                self.assertEqual(len(list((d / ".git" / "objects").glob("[0-9a-f][0-9a-f]/*"))), loose)
+                self.assertIsInstance(state, PullSkipped if dirty else Pulled)
+                self.assertEqual(loose > 600, dirty)
+
     def test_not_git_outside_a_repository(self):
         """A plain folder is skipped with no heads; its record is the contract's not_git object."""
         plain = self.root / "plain"
@@ -848,12 +873,16 @@ class ScriptedGit:
         return self.answers[command]
 
 
-MERGE = "-c branch.main.mergeOptions= -c merge.autoStash=false merge --ff-only --no-overwrite-ignore @{u}"
+FETCH = "-c gc.auto=0 -c maintenance.auto=false fetch --quiet --no-recurse-submodules"
+MERGE = (
+    "-c branch.main.mergeOptions= -c merge.autoStash=false -c gc.autoDetach=false -c maintenance.autoDetach=false "
+    "merge --ff-only --no-overwrite-ignore @{u}"
+)
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
     "rev-parse --git-path objects/pack": (0, ".git/objects/pack\n", ""),
-    "fetch --quiet --no-recurse-submodules": (0, "", ""),
+    FETCH: (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
     "rev-parse --git-path FETCH_HEAD": (0, ".git/FETCH_HEAD\n", ""),
     "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
@@ -873,7 +902,7 @@ class ScriptedPull(unittest.TestCase):
 
     def test_fetch_timeout_stops_the_pull(self):
         """A fetch that did not finish (rc None) is error:fetch_timeout; no later step runs."""
-        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet --no-recurse-submodules": (None, "", "")}))
+        git = ScriptedGit(dict(SCRIPT, **{FETCH: (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("fetch_timeout", A))
         self.assertEqual(
             git.calls,
@@ -881,7 +910,7 @@ class ScriptedPull(unittest.TestCase):
                 "rev-parse --show-toplevel",
                 "rev-parse HEAD",
                 "rev-parse --git-path objects/pack",
-                "fetch --quiet --no-recurse-submodules",
+                FETCH,
             ],
         )
 

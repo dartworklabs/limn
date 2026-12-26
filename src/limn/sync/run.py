@@ -71,6 +71,11 @@ FETCH_SILENCE_S = 60
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
+# git tidies a repository on its own after a fetch or a merge, by default behind the command that started it. That takes
+# files away from .git while the build that asked for the pull copies the folder, and the copy fails. So no fetch
+# here starts it, and a merge, which has the time, waits for it. git 2.47 and later read the maintenance.* names.
+NO_TIDYING = ("-c", "gc.auto=0", "-c", "maintenance.auto=false")
+TIDYING_IN_FRONT = ("-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false")
 
 Clock: TypeAlias = Callable[[], float]
 Stamp: TypeAlias = Callable[[], str]
@@ -148,7 +153,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). The options a person set for
     their own merges into the branch do not count: with a strategy among them git makes a merge commit in spite of
-    --ff-only, with --squash it leaves the change staged. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    --ff-only, with --squash it leaves the change staged. git tidies the repository only within the merge (NO_TIDYING).
+    A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
     nothing from a request reaches them."""
@@ -159,7 +165,7 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
     drop_given_up_packs(git, root)
-    rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
+    rc, _, _ = git(["-C", root, *NO_TIDYING, "fetch", "--quiet", "--no-recurse-submodules"], root)
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
@@ -185,7 +191,7 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     before = before_merge(git, root, head)
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    merge = [*own, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
     rc, _, _ = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
         refusal = refused_merge(git, root, rc, head)
@@ -205,7 +211,9 @@ def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
     ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
     from it (fetched_no_upstream)."""
     fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules", "--no-write-fetch-head"]
-    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
+    return (
+        git(stop, ["-C", str(manuscript), *NO_TIDYING, *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
+    )
 
 
 def fetched_no_upstream(git: Git, root: str) -> bool:

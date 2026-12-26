@@ -276,13 +276,12 @@ class NobodyIsAsked(unittest.TestCase):
         self.assertEqual(gitrun.git(["status", "--porcelain", "--untracked-files=no"], self.repo), (0, "", ""))
         self.assertEqual(index.read_bytes(), before)
 
-    def test_a_clean_up_git_starts_does_not_keep_the_fetch_waiting(self):
-        """git tidies the repository after a fetch or a merge; it does so behind them even where the account asks for
-        it in front, or a pull would run out of time with its commits already there."""
-        plain_git(self.repo, "config", "gc.autoDetach", "false")
-        plain_git(self.repo, "config", "maintenance.autoDetach", "false")
+    def test_where_git_tidies_the_repository_is_the_accounts_choice(self):
+        """git tidies the repository after a fetch or a merge. Whether it does so in front stays as the account set it:
+        behind a pull it would take files away from under the build that copies the folder next."""
         for name in ("gc.autoDetach", "maintenance.autoDetach"):
-            self.assertEqual(gitrun.git(["config", "--type=bool", name], self.repo), (0, "true\n", ""))
+            plain_git(self.repo, "config", name, "false")
+            self.assertEqual(gitrun.git(["config", "--type=bool", name], self.repo), (0, "false\n", ""))
 
 
 def kill_quietly(pid: int) -> None:

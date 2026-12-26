@@ -76,8 +76,6 @@ UNATTENDED = (
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
     "credential.interactive=false",  # read by credential helpers: no browser window of theirs
-    "gc.autoDetach=true",
-    "maintenance.autoDetach=true",  # what git 2.47 and later read in place of gc.autoDetach
 )
 
 
