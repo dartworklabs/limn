@@ -1033,24 +1033,6 @@
                     "lineCount": 1
                 }
             }
-        ],
-        "./src/limn/web/parse.py": [
-            {
-                "code": "reportExplicitAny",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUnknownVariableType",
-                "range": {
-                    "startColumn": 62,
-                    "endColumn": 63,
-                    "lineCount": 1
-                }
-            }
         ]
     }
 }

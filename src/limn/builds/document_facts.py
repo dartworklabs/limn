@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeGuard
 
 from limn.builds import build_history_parse, document_store, page_folder_store, published_maps
 from limn.builds.figure_map import FigureMap, MapRejected
@@ -112,7 +113,7 @@ class DocumentFacts:
         """The name of D's page directory on screen."""
         return document_store.cur_pages(self._doc).name
 
-    def valid_build_name(self, value: object) -> bool:
+    def valid_build_name(self, value: object) -> TypeGuard[str]:
         """Return whether ``value`` names a page directory."""
         return build_history_parse.valid_build_name(value)
 
