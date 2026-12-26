@@ -171,6 +171,28 @@ def test_a_recovery_that_failed_for_good_says_what_to_do(fake_account, monkeypat
         assert step in said
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
+def test_an_update_cut_off_by_a_power_failure_is_recovered_at_the_start_of_systemd(fake_account, monkeypatch):
+    """The servers were down until the timer's next hour. An account that enabled the timer before gets the unit by a check."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    calls = []
+    monkeypatch.setattr(schedule, "_systemctl", lambda *args: calls.append(args) or "enabled")
+    monkeypatch.setattr(schedule, "reload_units", lambda: calls.append("reload"))
+    monkeypatch.setattr(swap, "latest_version", lambda: "0.4.79")
+    schedule._run(state, tools, "0.4.79")
+    unit = schedule.user_units() / schedule.RECOVERY
+    text = unit.read_text()
+    assert f"ConditionPathExists={state}/pending.json\n" in text and "WantedBy=default.target" in text
+    assert f'"{state}/runner.pyz"' in text
+    assert calls[-2:] == ["reload", ("enable", schedule.RECOVERY)]
+    (unit.parent / "default.target.wants").mkdir()
+    (unit.parent / "default.target.wants" / unit.name).symlink_to(unit)
+    calls.clear()
+    schedule._run(state, tools, "0.4.79")
+    assert calls == [("is-enabled", schedule.TIMER)]
+
+
 def test_a_check_during_a_manual_update_is_no_failure(fake_account, monkeypatch, capsys):
     """The timer's unit was failed with a traceback when somebody ran `limn update` at that minute."""
     state, tools, _ = fake_account
@@ -241,14 +263,16 @@ def test_enable_twice_disable_and_check_do_not_change_the_fleet(fake_account, mo
     assert not log
 
 
+@pytest.mark.parametrize("name", [schedule.TIMER, schedule.RECOVERY])
 @pytest.mark.parametrize("symlink", [False, True])
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
-def test_never_replaces_a_foreign_timer(fake_account, monkeypatch, symlink, tmp_path):
+def test_never_replaces_a_foreign_unit(fake_account, monkeypatch, symlink, name, tmp_path):
+    """A unit of the person's own under one of the updater's names is kept, and nothing is written beside it."""
     _, tools, _ = fake_account
     monkeypatch.setattr(schedule, "_tools", lambda binary: tools)
     monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
     monkeypatch.setattr(schedule, "_systemctl", lambda *args: pytest.fail("unexpected systemctl"))
-    timer = schedule.user_units() / schedule.TIMER
+    timer = schedule.user_units() / name
     timer.parent.mkdir(parents=True)
     if symlink:
         timer.symlink_to(tmp_path / "other")
