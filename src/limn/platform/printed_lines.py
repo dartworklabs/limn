@@ -24,7 +24,7 @@ from limn.platform.right_to_left import has_leftward, printed_rows, turned_stret
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import LONE_WEIGHT_MAX, WHOLE_PAGE, Laying, PlacedWord, choices, claimed
+from limn.platform.word_laying import LONE_WEIGHT_MAX, WHOLE_PAGE, Laying, PlacedWord, choices, claimed, is_number
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -248,6 +248,19 @@ def _read_paragraphs(
                 yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
+def _label(runs: Sequence[str]) -> int:
+    """How many of the runs an entry of a list begins with are what the class calls its heading: Chapter 3, Appendix C,
+    제3장, 제 3 장. None where it begins with the number, or with a word that no number follows."""
+    if len(runs) < 2:
+        return 0
+    first, second = runs[:2]
+    if not first.isdigit() and any(letter.isdigit() for letter in first):
+        return 1
+    if first.isdigit() or not (second.isascii() and is_number(second)):
+        return 0
+    return 3 if len(runs) > 2 and len(runs[2]) == 1 and not runs[2].isascii() else 2
+
+
 def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnother]) -> Iterator[tuple[int, WordLines]]:
     """The words of a table of contents or another list by their number, and the headings or captions that the entries
     are of. TeX wrote each entry as a line of a file as it read the heading, so the entries of a page are laid on the
@@ -270,7 +283,10 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         for entry, texts in zip(entries, runs, strict=True):
             chosen = [(run, atoms) for run, atoms in zip(texts, islice(laid, len(texts)), strict=True) if atoms]
             letters = sum(len(run) for run, _ in chosen if not run.isdigit())
-            known = 2 * letters > sum(len(run) for run in texts if not run.isdigit())
+            held = {run for run, _ in chosen}
+            label = _label(texts)
+            said = [run for at, run in enumerate(texts) if not run.isdigit() and (at >= label or run in held)]
+            known = 2 * letters > sum(map(len, said))
             places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms}) if known else ()
             places = places or _whole_text(texts, order)
             at = order.named(places) or by

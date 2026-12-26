@@ -854,8 +854,8 @@ class Laying:
             most = UNWRITTEN_WEIGHT if not pairs[number] or text.isdigit() else UNWRITTEN_WEIGHT_OF_HELD
             window = self._words[owner[number]].window
             held = atoms.between(window.first, window.last)
-            counts = _is_number(text)
-            named = counts or any(map(_is_number, texts[max(0, number - 1) : number + 2]))
+            counts = is_number(text)
+            named = counts or any(map(is_number, texts[max(0, number - 1) : number + 2]))
             extra = [
                 (atom, min(weight_of(text), most))
                 for atom in more
@@ -1235,7 +1235,7 @@ def _around(spans: Sequence[tuple[int, int] | None]) -> Iterator[tuple[int | Non
             above = span[1] if above is None else max(above, span[1])
 
 
-def _is_number(text: str) -> bool:
+def is_number(text: str) -> bool:
     """Whether text is a number that TeX counts, as it is printed: 12, a letter, xii, and with the letters of an appendix
     or a supplement before it (D1, SI2) or that of a part behind it (3a)."""
     return text.isdigit() or len(text) == 1 or _ROMAN.issuperset(text) or _LETTERED.fullmatch(text) is not None

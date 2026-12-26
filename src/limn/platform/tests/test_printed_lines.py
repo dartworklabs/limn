@@ -401,6 +401,28 @@ def test_an_entry_of_the_contents_is_told_the_line_of_its_heading():
     ]
 
 
+@pytest.mark.parametrize(
+    "label",
+    ["Chapter 3:", "제3장", "Appendix C", "제 3 장", "3", "Chapter IV"],
+    ids=lambda label: label.replace(" ", "_"),
+)
+def test_a_short_entry_of_the_contents_is_told_its_heading_whatever_the_class_calls_it(label):
+    """The name and the number that a class prints before a heading are no words of the source, and may hold more letters
+    than the heading. An entry that shares one word with a heading beside others that none holds is not of that heading."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\chapter{Methods}",
+        "\\chapter{기타}",
+        "\\end{document}",
+    ]
+    rows = [(2, 1, label + " Methods 2"), (2, 2, label + " 기타 7"), (2, 3, label + " Other unwritten Methods 8")]
+    told = _rows_told(rows, source)
+    assert told == [
+        [("listed", (line,))] * len(text.split()) for (_, _, text), line in zip(rows, (3, 4, 2), strict=True)
+    ]
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]
