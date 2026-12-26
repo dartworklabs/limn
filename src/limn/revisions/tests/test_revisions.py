@@ -1127,6 +1127,26 @@ class ManuscriptRevisions(Base):
         for word in ("oldword", "newword", "after"):
             self.assertIn(word, text)
 
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_line_goes_on_behind_an_import_that_tex_reads(self):
+        """latexdiff writes a comment behind an \\import whose file it does not find, so the rest of the line was lost, with
+        the closing brace when the \\import stands in a command's definition."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\name{one}\n"
+            "\\newcommand{\\fig}[1]{\\import{parts/}{#1.tex}}\n\\begin{document}\nThe %s.\n\n"
+            "\\import{parts/}{\\name} Behind the import %s.\n\n\\fig{two}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (main % ("oldword", "before")).encode(),
+                "parts/one.tex": b"Part one.\n",
+                "parts/two.tex": b"Part two.\n",
+            }
+        )
+        text = self.comparison_text(self.commit_files({"main.tex": (main % ("newword", "after")).encode()}))
+        for word in ("oldword", "newword", "Part one", "Part two", "Behind the import", "before", "after"):
+            self.assertIn(word, text)
+
     @needs_tex("bwrap", "latexdiff", "latexmk", "bibtex", "pdftotext")
     def test_an_error_in_the_bibliography_is_the_manuscripts_own(self):
         """TeX meets an error of the bibliography on its second pass only. The manuscript alone was set in one, so its error

@@ -78,6 +78,10 @@ INPUT_BEFORE_INPUT = re.compile(
 # is the new side's for both sides. Older versions (1.3.1) know \import but not its other name \inputfrom.
 IMPORT_ALIAS = re.compile(rb"\\(sub)?inputfrom(?=[ \t]*\{)")
 IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
+# An \import whose names hold a command or an argument, which only TeX can read. latexdiff finds no file for it, and
+# writes a comment behind the command, which takes the rest of the line; so it reads another name instead.
+IMPORT_BY_TEX = re.compile(rb"\\(?=(?:sub)?" + IMPORTS + rb"[ \t]*\{(?:[^{}\n]*\}\s*\{)?[^{}\n]*[\\#])")
+IMPORT_HIDDEN = re.compile(rb"\\Limn(?=(?:sub)?" + IMPORTS + rb"\b)")
 # The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
 # while latexdiff reads.
 LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
@@ -577,6 +581,7 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
     data = spell_include_only(data)
     data = name_inner_pictures(FORMULA_START.sub(rb"\1 ", data))
+    data = IMPORT_BY_TEX.sub(rb"\\Limn", data)
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
 
@@ -600,7 +605,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
     diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
-    diff = diff.replace(b"\\Limnincludeonly", b"\\includeonly")
+    diff = IMPORT_HIDDEN.sub(rb"\\", diff.replace(b"\\Limnincludeonly", b"\\includeonly"))
     return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
 
