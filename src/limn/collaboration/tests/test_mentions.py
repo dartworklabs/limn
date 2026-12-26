@@ -13,7 +13,7 @@ import unicodedata
 import unittest
 from pathlib import Path
 
-from hypothesis import example, given, strategies as st
+from hypothesis import assume, example, given, strategies as st
 
 from limn.pins import mentions
 from limn.pins.mentions import (
@@ -301,6 +301,70 @@ class NoteTagging(unittest.TestCase):
                 before = "Ask %s about this. @Alice Kim adds." % tag
                 self.assertEqual(tag_note(before + " More.", before, left, None, BL, (S,)), NoteTags((S, A), []))
                 self.assertEqual(tag_note("@Alice Kim adds.", before, left, None, BL, (S,)), NoteTags((A,), []))
+
+    def test_each_tag_of_several_people_gone_is_its_own_persons(self):
+        """Two people the note called are off the list. Taking one tag out ends that call and no other, whether the tags
+        say their logins, the first name a login begins with or names that nobody knows any more."""
+        left, carl = {A: PEOPLE[A]}, "carl.oh@example.com"
+        for one, other in (("@Bob", "@Carl"), ("@김서준", "@Carl"), ("@김서준", "@오칼"), ("@bob", "@오칼")):
+            first = S if one == "@김서준" else B
+            both = "%s and %s look" % (one, other)
+            with self.subTest(note=both):
+                self.assertEqual(tag_note(both + ".", both, left, None, A, (first, carl)), NoteTags((first, carl), []))
+                self.assertEqual(tag_note(one + " look", both, left, None, A, (first, carl)), NoteTags((first,), []))
+                self.assertEqual(tag_note(other + " look", both, left, None, A, (first, carl)), NoteTags((carl,), []))
+
+    def test_a_tag_that_never_called_anybody_is_not_taken_for_someone_gone(self):
+        """Beside the tag of Bob, who is off the list, stand one that names two people and calls neither, one of nobody
+        at all and the writer's own: whom the editor picks for the first is called, and each of the others is read as
+        what it says."""
+        first, second = "alex1@example.com", "alex2@example.com"
+        left = {A: PEOPLE[A], first: {"name": "Alex One"}, second: {"name": "Alex Two"}}
+        for note in ("@Alex", "@Alex @TODO"):
+            with self.subTest(note=note):
+                self.assertEqual(tag_note(note, note + " @Bob", left, [first], A, (B,)), NoteTags((first,), [first]))
+        # Alex One is gone too, which leaves one Alex: nobody called him, nor by the writer's own tag.
+        left = {A: PEOPLE[A], B: PEOPLE[B], second: {"name": "Alex Two"}}
+        self.assertEqual(tag_note("@Alice", "@Alice @Alex", left, None, B, (first,)), NoteTags((A,), []))
+        self.assertEqual(tag_note("@Alice @Alex.", "@Alice @Alex", left, None, B, (first,)), NoteTags((A, first), []))
+
+    def test_whom_the_editor_picks_takes_the_place_of_someone_gone(self):
+        """'@Bob' called Bob Park, who is off the list. An editor who picks Bob Lee for it calls Bob Lee; one who picked
+        him for a tag of his own beside it leaves '@Bob' as it was."""
+        left = {login: row for login, row in PEOPLE.items() if login != B}
+        self.assertEqual(tag_note("@Bob, look now", "@Bob, look", left, [BL], A, (B,)), NoteTags((BL,), [BL]))
+        self.assertEqual(
+            tag_note("@Bob, look with @Bob Lee", "@Bob, look", left, [BL], A, (B,)), NoteTags((B, BL), [BL])
+        )
+
+    @given(
+        names=st.permutations(["Bob Park", "Bob Lee", "Alex", "김서준", "Kim 서준"]),
+        note=st.lists(
+            st.sampled_from(
+                ["@Bob", "@Bob Park", "@p0", "@p1", "@p2@example.com", "@Alex", "@김서준님", "@Kim", "@TODO"]
+            )
+        ),
+        picked=st.sets(st.integers(0, 4)),
+        gone=st.sets(st.integers(0, 4)),
+        writer=st.integers(0, 5),
+        editor=st.integers(0, 5),
+    )
+    def test_an_edit_of_the_other_words_ends_no_call_whoever_is_gone(self, names, note, picked, gone, writer, editor):
+        """Whatever a note's tags say and whoever of the people it called leaves the list: when its other words are edited
+        everyone it called stays called, and nobody hears of it. One case is left out: the tag of who is gone is now
+        the name of somebody whom the note called too."""
+        logins = ["p%d@example.com" % at for at in range(6)]
+        people = {login: {"name": name} for login, name in zip(logins, names, strict=False)}
+        old = " ".join(note)
+        hints = [logins[at] for at in sorted(picked)]
+        called = tag_note(old, "", people, hints, logins[writer], ()).mentions
+        left = {login: row for login, row in people.items() if login not in {logins[at] for at in gone}}
+        for tag in note:
+            who, reads = resolve_mentions(tag, people, hints), resolve_mentions(tag, left, called)
+            assume({*who} <= {*left} or not {*reads} & {*called})
+        after = tag_note(old + " please", old, left, None, logins[editor], called)
+        self.assertLessEqual({*called}, {*after.mentions})
+        self.assertEqual(after.notify, [])
 
     def test_the_editor_is_never_tagged(self):
         """me is left out of both the mentions and the newly tagged."""
