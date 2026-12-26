@@ -262,12 +262,13 @@ def _set_aside(state: Path, names: list[str], rules: PinRules) -> list[Trouble]:
 
 
 def _copies(state: Path, names: list[str], known: set[int], rules: PinRules) -> list[Trouble]:
-    """Copies of the pin file that a sync program made, with the pins that only they have."""
+    """Copies of the pin files that a sync program made, with the pins that only they have."""
     found: list[Trouble] = []
     for name in names:
-        if copied_file(name, ("pins.jsonl",)) is None:
+        origin = copied_file(name, ("pins.jsonl", "pins.dropped.jsonl"))
+        if origin is None:
             continue
-        missing = _ids(read_lines(state / name, rules.live)) - known
+        missing = _ids(read_lines(state / name, rules.live if origin == "pins.jsonl" else rules.dropped)) - known
         what = (
             "%s is a copy that a sync program made: another machine writes this folder too, and one of the two loses "
         )

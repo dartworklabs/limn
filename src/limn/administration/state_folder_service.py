@@ -7,17 +7,17 @@ What the pin files hold is the pins capability's to judge; the command line hand
 import os
 import shutil
 import textwrap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.administration.audit_parse import last_switched
+from limn.administration.audit_parse import RecordedAccess, recorded_access
 from limn.platform.sync_copies import copied_file
 from limn.runtime.paths import ACCESS_FILE, AUDIT_FILE, PEOPLE_FILE
 from limn.runtime.trouble import Trouble
-from limn.security.access_service import FLAG_AUDIT_ACTION
 from limn.security.access_store import read_access
-from limn.security.people_store import PeopleUnreadable, load_people
+from limn.security.people_store import PeopleUnreadable, load_people, row_login
+from limn.security.values import Role, role_value
 
 CheckPins: TypeAlias = Callable[[Path], Sequence[Trouble]]
 CheckState: TypeAlias = Callable[[Path], Sequence[Trouble]]
@@ -26,27 +26,33 @@ WhyUnusable: TypeAlias = Callable[[Path], str | None]  # why no token of a token
 TOKENS_FILE = "tokens.json"
 FREE_MIN = 1 << 20  # bytes; with less a server cannot write its files anew, which it does at every change
 WIDTH = 116
+RANK: Mapping[Role, int] = {"viewer": 0, "agent": 1, "editor": 2, "owner": 3}  # more may change more
 GIVE = "Give the folder and its files to the account that runs Limn."
 
 
 def _access_troubles(state: Path, tokens_unusable: WhyUnusable) -> list[Trouble]:
     """What is wrong with who may come in: a file that cannot be used, or one that is gone."""
     found: list[Trouble] = []
+    recorded = _recorded(state / AUDIT_FILE)
+    access = read_access(state / ACCESS_FILE)
     match load_people(state / PEOPLE_FILE):
         case PeopleUnreadable(reason):
-            what = "%s. The roles in it are not in force: until it is repaired everybody is a viewer, the owners too."
+            what = (
+                "%s. The roles in it are not in force: until it is repaired nobody from another device is more than a "
+            )
+            what += "viewer, the owners neither, and a member list lets nobody in."
             found.append(Trouble(what % reason, "Put people.json back from a backup, or correct it."))
-        case list():
-            pass
+        case list() as rows:
+            roles: dict[str, Role] = {row_login(row): role_value(row.get("role")) for row in rows}
+            found.extend(_role_troubles(state / PEOPLE_FILE, roles, recorded, access.managed == "managed"))
     if (why := tokens_unusable(state / TOKENS_FILE)) is not None:
         what = "%s. No agent token is accepted until it is repaired."
         do = "Put tokens.json back from a backup, or move it away and create the tokens again."
         found.append(Trouble(what % why, do))
-    access = read_access(state / ACCESS_FILE)
     if access.managed == "unusable":
         what = "%s. Everybody from another device is refused until it is repaired."
         found.append(Trouble(what % access.reason, "Put access.json back from a backup, or correct it."))
-    elif not (state / ACCESS_FILE).exists() and _was_managed(state / AUDIT_FILE):
+    elif recorded.managed and not (state / ACCESS_FILE).exists():
         what = "%s is gone, although an owner had limited this instance to its member list: the list no longer "
         what += "decides who comes in."
         do = (
@@ -56,14 +62,37 @@ def _access_troubles(state: Path, tokens_unusable: WhyUnusable) -> list[Trouble]
     return found
 
 
-def _was_managed(audit: Path) -> bool:
-    """Did the last press of the access switch that the audit log records limit the instance to its member list? No
-    when there is no log, or none that can be read."""
+def _role_troubles(people: Path, roles: Mapping[str, Role], recorded: RecordedAccess, managed: bool) -> list[Trouble]:
+    """The logins that people.json gives more than the last recorded change did, as an older copy of the file does. Less
+    than that is no trouble: nobody gains by it, and an owner's hand edit looks the same."""
+    if not people.exists():
+        if not any(recorded.roles.values()):
+            return []
+        what = "%s is gone, and with it the roles that were given: "
+        what += "the member list lets nobody in." if managed else "whoever comes in is an editor, the viewers too."
+        return [Trouble(what % people, "Put it back from a backup, or add the members again with `limn member add`.")]
+    found: list[Trouble] = []
+    for login, last in recorded.roles.items():
+        now = roles.get(login)
+        if now is None and managed or last is None and not managed:  # not let in; or let in anew, as anybody is
+            continue
+        role = role_value(None) if now is None else now
+        if last is not None and RANK[role] <= RANK[role_value(last)]:
+            continue
+        was = "removed them" if last is None else "made them %s" % last
+        what = "%s makes %s %s, although the last recorded change %s. It is an older copy, or was edited by hand."
+        do = "If nobody did that on purpose, set it again with `limn member role` or `limn member remove`."
+        found.append(Trouble(what % (people, login, role, was), do))
+    return found
+
+
+def _recorded(audit: Path) -> RecordedAccess:
+    """What the audit log says of the access; nothing when there is no log, or none that can be read."""
     try:
         with audit.open("rb") as lines:
-            return last_switched(lines, FLAG_AUDIT_ACTION)
+            return recorded_access(lines)
     except OSError:
-        return False
+        return RecordedAccess(False, {})
 
 
 def _folder_troubles(state: Path) -> list[Trouble]:

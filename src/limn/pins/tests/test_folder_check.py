@@ -133,6 +133,10 @@ def test_a_synced_folder_names_the_pins_that_only_the_copy_has(state):
     copy = state / "pins.sync-conflict-20260102-030405-ABCDEFG.jsonl"
     copy.write_text(row(1) + row(7))
     assert "#7 is only in the copy" in told(state)
+    copy.unlink()
+    trash = state / "pins.dropped.sync-conflict-20260102-030405-ABCDEFG.jsonl"
+    trash.write_text(row(8, dropped_at="2026-01-02 03:04:05", dropped_by={"login": "a", "name": "A"}))
+    assert "#8 is only in the copy" in told(state)
 
 
 def test_a_file_from_tomorrow_points_to_the_clock(state):

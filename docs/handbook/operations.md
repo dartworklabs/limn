@@ -510,7 +510,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 
 **상태 폴더를 Dropbox·Syncthing 같은 동기화 폴더에 두지 않는다.** `.serve.lock` 은 다른 기기의 서버를 막지 못한다. 두 기기가 함께 쓰면 한쪽의 핀이 충돌 사본(`pins.sync-conflict-….jsonl`)으로 밀려난다. `limn doctor` 와 `limn status` 가 그 사본과 거기에만 있는 핀을 말한다.
 
-**`access.json` 이 없어지면 입장이 넓어진다.** 없는 파일은 관리 모드가 아니라는 뜻이라, 명단 밖 사람이 `--allow`·`--members-only` 대로 들어온다. 서버는 이것을 막지 않는다. `limn doctor` 와 `limn status` 는 `audit.jsonl` 의 마지막 전환이 켜는 것이었는데 파일이 없으면 알린다. 판정은 [`administration/state_folder_service.py`](../../src/limn/administration/state_folder_service.py)에 있다.
+**`access.json` 이 없어지면 입장이 넓어진다.** 없는 파일은 관리 모드가 아니라는 뜻이라, 명단 밖 사람이 `--allow`·`--members-only` 대로 들어온다. 서버는 이것을 막지 않는다. `limn doctor` 와 `limn status` 는 `audit.jsonl` 의 마지막 전환이 켜는 것이었는데 파일이 없으면 알린다. 옛 `people.json` 을 되살려 누가 마지막으로 적힌 변경보다 큰 역할을 얻었을 때, 준 역할이 있는데 `people.json` 이 없을 때도 같다. 작은 역할은 말하지 않는다. 판정은 [`administration/state_folder_service.py`](../../src/limn/administration/state_folder_service.py)에 있다.
 
 ### 여러 문서
 
