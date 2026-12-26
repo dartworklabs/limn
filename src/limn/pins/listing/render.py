@@ -693,12 +693,9 @@ def code_fence(text: str) -> str:
 
 def _number_of(row: tuple[Record, PinFacts]) -> int:
     """The pin's number, which the sections below the open tables are ordered by."""
-    match row[0]:
-        case {"id": int(number)}:
-            return number
-        case {}:
-            pass
-    return 0
+    record: Mapping[str, object] = row[0]
+    pid = record["id"]
+    return pid if is_int(pid) else 0
 
 
 def suggestions_md(rows: Sequence[tuple[Record, PinFacts]], base: str, sectioned: bool) -> list[str]:
