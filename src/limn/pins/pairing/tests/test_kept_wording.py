@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 
 from limn.pins.pairing import git_queries
+from limn.pins.pairing.lag_service import KeptHistory
 from limn.pins.pairing.model import SourceLine
 from limn.pins.pairing.tests.test_lag_git import EN_BLOCKS, KR_BLOCKS, Repo, en, kr
 from limn.pins.pairing.wording_rules import wording
@@ -70,6 +71,25 @@ def test_a_translation_wrapped_or_indented_anew_keeps_the_paragraph_that_is_behi
     pair.write(translation=en(b2="  " + WRAPPED_EN.replace("\n", "\n  ")))
     pair.record()
     assert pair.listed() == [(NEWER_B2, pair.first)]
+
+
+def test_two_pairs_of_a_repository_wrapped_in_one_commit_each_keep_their_row(tmp_path):
+    """The commit that wraps both translations anew is looked at once for each pair: what it took out of the first
+    pair's files says nothing about the second's."""
+    first = Ahead(tmp_path / "paper")
+    second = Repo(first.top, source="b-kr.tex", translation="b-en.tex")
+    second.seconds = first.seconds
+    second.write(kr(), en(b2="Equation \\ref{eq:a} gives 42 here."))
+    base = second.commit()
+    second.write(kr(b2=NEWER_B2))
+    second.commit()
+    first.write(translation=en(b2=WRAPPED_EN))
+    second.write(translation=en(b2="Equation \\ref{eq:a}\ngives 42 here."))
+    first.seconds = second.seconds
+    first.record()
+    kept = KeptHistory()
+    found = [[(row.head, row.since and row.since.commit) for row in repo.rows(kept)] for repo in (first, second)]
+    assert found == [[(NEWER_B2, first.first)], [(NEWER_B2, base)]]
 
 
 def test_a_translation_wrapped_and_brought_up_to_date_leaves_the_list(pair):
