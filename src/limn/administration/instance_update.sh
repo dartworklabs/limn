@@ -9,7 +9,8 @@
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
 #   1  an error before any restart: bad arguments, a limn that uv tool did not install, another update is running, no remote tag,
-#      an older version that cannot go on with the documents or pins here, the install failed, the unit file could not be written
+#      an older version that cannot go on with the documents or pins here, a version whose server does not start (try_release),
+#      the install failed, the unit file could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
@@ -68,6 +69,17 @@ tell_left_behind() {
         [[ -z "$runs" || "$runs" == "$VERSION" ]] ||
             warn "$n still runs limn $runs — limn update --force restarts the running instances on $VERSION"
     done
+}
+# try_release <source> — installs the release apart and starts a server of it there (update_trial_service.py), before the installed
+# one is touched. Fails, with the reason said, when it does not serve; one that cannot be set up apart is left to the installation.
+try_release() {
+    local rc=0
+    say "trying the new version first, apart from the installed one"
+    "$PYTHON" -I -c "$WITHOUT_LOCKS" "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.update_trial_service import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" "$1" || rc=$?
+    [[ $rc -ne 3 ]] # FAULTY there
 }
 cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
@@ -132,6 +144,9 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[
         fi
         say "(dry-run) rollback: limn update --ref v$VERSION"
         return 0
+    fi
+    if ! try_release "$spec"; then
+        [[ "$force" == 1 ]] || die "nothing was installed — the servers go on with $VERSION (--force installs it all the same)"
     fi
     say "installing: ${cmd[*]}"
     "$PYTHON" -I -c 'import sys
