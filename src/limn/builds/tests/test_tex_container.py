@@ -300,7 +300,8 @@ def test_a_docker_program_that_is_replaced_meanwhile_is_asked_again(private_env,
         (private_env / "replaced").unlink()
         (private_env / "docker.old").rename(private_env / "docker")
         assert wait_for(lambda: "runs again" in capsys.readouterr().out)
-        assert (private_env / "runs").read_text() == "one\none\n"
+        # The stand-in answers for any container once the first one ran, so the second may still be on its way.
+        assert wait_for(lambda: (private_env / "runs").read_text() == "one\none\n")
     finally:
         containers.close()
 
