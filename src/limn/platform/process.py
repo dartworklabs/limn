@@ -7,7 +7,8 @@ the output for a bounded time: a process that left the group (its own session) c
 it runs, and nothing may wait for it.
 
 Such a group does not hear what ends Limn either - Ctrl+C and a closed terminal reach Limn's own group only - and
-nobody would be left to end it when its time is up. What runs under ends_with_limn() is killed when Limn exits.
+nobody would be left to end it when its time is up. What runs under ends_with_limn() is killed when Limn exits, and
+when Limn is killed.
 """
 
 import atexit
@@ -83,17 +84,46 @@ def _signals_later() -> Generator[None]:
             signal.raise_signal(number)
 
 
+# A shell that hears nothing until its input ends. The input is a pipe that only Limn holds: a line on it says that the
+# group needs no watching any more, and its end without one that Limn is gone.
+OUTLIVED = 'read -r _ || kill -9 "-$1"'
+
+
+@contextlib.contextmanager
+def _outlived(group: int) -> Generator[None]:
+    """While the body runs, a process of its own kills the process group `group` as soon as Limn is gone without having
+    ended it: killed, or out of memory. Where no shell can be started the body runs all the same, unwatched."""
+    try:
+        watch = subprocess.Popen(
+            ["/bin/sh", "-c", OUTLIVED, "limn-watch", str(group)],
+            cwd="/",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            watch.communicate(b"\n")
+
+
 @contextlib.contextmanager
 def ends_with_limn(start: Callable[[], subprocess.Popen[str]]) -> Generator[subprocess.Popen[str]]:
     """The process that `start` starts as the leader of its own group. While the body runs, the group does not outlive
     Limn: it is killed when an exception leaves the body (Ctrl+C in the main thread) and when Limn exits (end_running).
-    That holds from the moment it runs: what ends Limn while `start` is still at work waits until it is done. A SIGKILL
-    of Limn itself leaves the group behind. An error of `start` is raised as it is."""
+    That holds from the moment it runs: what ends Limn while `start` is still at work waits until it is done. After a
+    SIGKILL of Limn itself, _outlived ends the group. An error of `start` is raised as it is."""
     with _starting, _signals_later():
         process = start()
         _running.add(process)
     try:
-        yield process
+        with _outlived(process.pid):
+            yield process
     except BaseException:
         end_group(process)
         raise

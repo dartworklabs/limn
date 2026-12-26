@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from limn.platform.process import end_group
+from limn.platform.process import end_group, ends_with_limn
 
 from helpers_process import process_gone
 
@@ -46,6 +46,47 @@ def written_pid(process: subprocess.Popen[str] | subprocess.Popen[bytes], folder
                 return int(text)
         time.sleep(0.02)
     raise AssertionError("the child wrote no pid within %ss" % within)
+
+
+class KilledLimn(unittest.TestCase):
+    """What runs under ends_with_limn does not outlive a Limn that had no time to end it (SIGKILL, out of memory)."""
+
+    CODE = (
+        "import subprocess, sys, time; from limn.platform.process import ends_with_limn\n"
+        "start = lambda *command: subprocess.Popen(command, text=True, start_new_session=True)\n"
+        "with ends_with_limn(lambda: start('true')) as short: short.wait()\n"
+        "with ends_with_limn(lambda: start('sh', '-c', 'sleep 60 & echo $! > \"$0\"; wait', sys.argv[1])): time.sleep(60)"
+    )
+
+    def test_a_sigkill_of_limn_ends_what_a_running_tool_started(self):
+        """The sleep below the shell stands for the pdflatex below latexmk: with nobody left to count its time it would
+        run on, beside the build of the next Limn and in the same folder."""
+        with tempfile.TemporaryDirectory() as folder:
+            limn = subprocess.Popen([sys.executable, "-c", self.CODE, str(Path(folder) / "pid")])
+            self.addCleanup(limn.wait)
+            self.addCleanup(limn.kill)
+            tool = written_pid(limn, folder)
+            self.addCleanup(stop, tool)
+            limn.kill()
+            self.assertTrue(process_gone(tool), "the tool goes on without Limn")
+
+    def test_a_tool_that_ended_leaves_nothing_running(self):
+        """Neither the group nor what watches over it is there when the body has ended, and an end that Limn saw is not
+        taken for Limn's own: another process of the group is left alone, as before."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = 'sleep 60 > /dev/null 2>&1 & echo $! > "$0/pid"'
+            with ends_with_limn(
+                lambda: subprocess.Popen(["sh", "-c", script, folder], text=True, start_new_session=True)
+            ) as tool:
+                tool.wait()
+            left = int((Path(folder) / "pid").read_text())
+            self.addCleanup(stop, left)
+            self.assertFalse(process_gone(left, 0.2), "a process of an ended tool was killed")
+            children = subprocess.run(
+                ["ps", "-A", "-o", "ppid=,args="], capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+            mine = [row for row in children if row.split()[0] == str(os.getpid()) and " -A -o " not in row]
+            self.assertEqual([row for row in mine if "kill" in row], [])
 
 
 class EndGroup(unittest.TestCase):
