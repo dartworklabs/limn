@@ -1,5 +1,118 @@
 # Changelog
 
+## 0.8.4 — 2026-12-27
+
+New:
+
+- A pin goes along when its text moves into another file of the same document: ten
+  chapters put into one file, one file cut into chapters, a paragraph taken to
+  another section. Limn moves it only when the text stands once in the whole
+  document before and after; a text that stands twice or was changed on the way
+  leaves the pin lost, as before.
+- The pins of a Word or Markdown document follow a file that got a new name while
+  no server ran, or was saved under a new name beside the old one.
+- `limn serve` says where the pins of a renamed or moved manuscript folder are, and
+  with which `--state-dir` they come back. `limn doctor` puts that option into its
+  command. `limn start` stops and names the setting when an instance's folder is
+  gone, and `limn remove` says how its pins come back under another name.
+- Manuscripts in other scripts. A drag on a Hebrew, Arabic or Persian page gives
+  its lines; it often gave the line above or below, without a warning. So does one
+  on Japanese set from the top of the page down, where every answer was wrong. The
+  words of a LuaLaTeX PDF in Hebrew or Arabic can be searched for.
+- A pin follows an edited line in any script. In Arabic, Hebrew, Hindi, Thai,
+  Japanese and Chinese it was often said to be lost, though the line stood there.
+
+Faster:
+
+- New pages are there sooner after an edit: 1.5 s instead of 2.2 s for a paper, 4.4
+  instead of 6.8 s for a thesis of 343 pages. Only the pages that changed are drawn
+  again.
+- A manuscript that is corrected after a failed build starts from what the last good
+  build left: 1.5 s instead of 4.2 s for the same paper.
+- Limn works on a slow line. At 400 kbit/s the first page shows after 27 s instead
+  of 55 s and another document after 6 s instead of 32 s. The list of 300 pins comes
+  (35 s); it used to be thrown away most of the way through, again and again, with
+  words that the server could not be reached.
+- A server with a Typst document no longer lists its whole folder every second: with
+  20,000 files beside it, 3 seconds of CPU time an hour instead of 447. Nor does one
+  whose last build failed.
+
+Fixed:
+
+- A PDF or the PDF library that never came over a dead connection is asked for
+  again. Such a page stayed blurred, without search and outline, until it was
+  reloaded.
+- The words "could not read the pins" go away by themselves when the server answers
+  again.
+- A PDF or picture of a document that the reader has left is given up. It used to
+  hold the line, so that a reply waited behind it.
+- A pin on the last row of a table, or on a row that once was the last, was lost
+  when a cell of the table was broken into lines (`\makecell{Seoul \\ north}`).
+- The agent token no longer goes to a proxy named by `http_proxy` when an agent on
+  the same machine uses the `curl` lines that `limn token create --save`, `limn
+  snippet` and the skill give. Copy the new line into an agent's instructions that
+  hold the old one.
+- Search finds a Greek word whichever small sigma it is written with, and a German
+  word with ß by its capitals (STRASSE).
+- A Markdown document with certain broken tags showed its source lines instead of
+  the document (markdown-it 15.2.1).
+- A place inside a diagram is held when the document is built again.
+- The person who brings a pin back from the Trash is not told of a new pin.
+- Reopening a pin that is open already changes nothing. It named whoever sent the
+  second request as the one who had reopened it.
+- A person called by a note stays called when they edit that note themselves. The
+  question went to an agent and later replies did not reach them.
+- A claim made while the server's clock ran ahead no longer holds a pin for as long
+  as the clock was ahead.
+- A build whose `.bib` file is gone says so also when an older `.bbl` is there.
+- The mark of a pin on Hebrew or Arabic lines stood over the margin or the other
+  column.
+- The head of a page whose section title has a colour or a `\label` in it was
+  answered with another line.
+- A person whose name, picture or time in `people.json` is not a text keeps the role
+  that stands beside it. The whole row was skipped, so a listed viewer could edit on
+  an instance open to the tailnet, an owner was locked out of a managed one, and the
+  row was gone at the next save.
+- A notice reaches only the people it lists. A line of `events.jsonl` whose `to` was
+  a text also went to a person whose login was a part of it.
+- A state file with half a character or NaN in it (`people.json`, `tokens.json`,
+  `access.json`, `events.jsonl`, the status of a comparison) no longer ends requests
+  with an error 500.
+- `--auth local` starts where `$USER` is not UTF-8 or the name of an agent.
+- An author's name that holds a control character no longer shifts the columns of
+  the change list.
+- A line that holds words of both directions, such as a Hebrew sentence with an
+  English name in it, is read in the order it was set.
+- Search finds a phrase that goes over the end of a line on a Hebrew or Arabic page.
+- A sentence that only shares a few Chinese or Japanese names with a pin's old text
+  is no longer taken for that text.
+- A person who was taken off the list of people and is called in an open question
+  stays called for as long as their `@name` stands in the note.
+- While a build ends, the pins of the build before it are dashed instead of shown as
+  sure on the new pages.
+- The first line of a file that begins with a byte order mark is read like any other
+  line.
+- `GET / HTTP/3.0` and other versions that Limn does not speak are refused with a
+  status line on Python 3.10 to 3.13 too.
+- `limn token create` and `revoke` work beside an entry of `tokens.json` that holds
+  half a character in a field Limn does not read.
+- PDF.js is 6.5.438: an accent or a vowel sign comes with its letter in the text of
+  a PDF.
+- A page left open all day no longer fills the browser's storage: it keeps the
+  copies of the newest build and of the two copied last, besides what was kept for
+  offline use and what a waiting pin was drawn on. A page where nothing changes
+  draws nothing, and a hidden tab sets no timer.
+
+Development:
+
+- The code of the server was changed on purpose, rule by rule, and the rules whose
+  loss no test noticed have a test now. Code that nothing used is gone.
+- Tests that passed or failed by the speed of the machine, the order they ran in or
+  the settings of the person who ran them have a cause less: each waits for what it
+  checks.
+
+The agent contract (`pins.md`, the HTTP API) is unchanged.
+
 ## 0.8.3 — 2026-12-26
 
 If you build LaTeX through Docker, Limn makes its TeX image anew once (about three
