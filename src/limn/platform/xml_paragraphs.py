@@ -103,14 +103,6 @@ class XmlParagraph:
         return flat("".join(atom.text for atom in self.atoms))
 
     @property
-    def depth(self) -> int:
-        """How many levels inside the body the paragraph lies."""
-        depth, outer = 0, self.row.outer
-        while outer is not None:
-            depth, outer = depth + 1, outer.row.outer
-        return depth
-
-    @property
     def place(self) -> Place:
         """The paragraph's place in the structure."""
         steps: list[Inside] = []

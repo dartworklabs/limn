@@ -35,13 +35,11 @@ from limn.builds.values import (
     BuildSkipped,
     BuildStarted,
     FailedBuild,
-    FinishedBuild,
-    ViewOnlyNoRebuild,
 )
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
-from limn.security.access import AuthorityScope, PostAuthority
+from limn.security.access import AuthorityScope
 
 if TYPE_CHECKING:
     from limn.web.routes import RouteBundle
@@ -65,18 +63,6 @@ class BuildCommands:
     def authority_scope(self) -> AuthorityScope:
         """Return the authority scope bound by the underlying build service."""
         return self._requests.authority_scope
-
-    def rebuild(
-        self, doc: Doc, authority: PostAuthority, force: bool = False
-    ) -> FinishedBuild | BuildBusy | ViewOnlyNoRebuild:
-        """Run a synchronous authorized rebuild; force builds cold and never answers unchanged."""
-        return self._requests.rebuild(doc, authority, force)
-
-    def rebuild_async(
-        self, doc: Doc, authority: PostAuthority, force: bool = False
-    ) -> BuildStarted | BuildBusy | ViewOnlyNoRebuild:
-        """Start an asynchronous authorized rebuild; force as in rebuild."""
-        return self._requests.rebuild_async(doc, authority, force)
 
     def build_async(self, doc: Doc) -> BuildStarted | BuildBusy:
         """Start an internal asynchronous build."""
