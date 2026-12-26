@@ -127,13 +127,7 @@ def _label_links(
     torn_t = {j for j, is_ in links_t.items() if len(is_) > 1} | {
         j for js in links_s.values() if len(js) > 1 for j in js
     }
-    pairs: dict[BlockIndex, BlockIndex] = {}
-    for i, js in links_s.items():
-        if len(js) != 1 or i in torn_s:
-            continue
-        (j,) = js
-        if j not in torn_t:
-            pairs[i] = j
+    pairs = {i: j for i, js in links_s.items() if i not in torn_s for j in js}  # one j, which no other block has
     return pairs, torn_s, torn_t
 
 

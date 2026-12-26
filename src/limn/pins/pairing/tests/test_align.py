@@ -113,6 +113,22 @@ def test_a_block_linked_by_labels_to_two_blocks_goes_to_a_group():
     ]
 
 
+def test_a_block_labels_join_to_two_blocks_pairs_with_no_third_one():
+    """The translation puts two labelled equations in one, which also holds what a third equation of the source does:
+    what it holds does not pair the two against the labels, from either side."""
+    apart = Doc().env("equation", "\\label{eq:a}", "\\cite{p,q,r}").env("equation", "\\label{eq:b}", "\\cite{x,y,z}")
+    apart.env("equation", numbers(1, 30))
+    joined = Doc().env("equation", "\\label{eq:a} \\\\ \\label{eq:b}", numbers(1, 30)).para("\\cite{p,q,r,x,y,z}")
+    assert shape(run(apart, joined)) == [("group", "between", (0, 1, 2), (0, 1))]
+    assert shape(run(joined, apart)) == [("group", "between", (0, 1), (0, 1, 2))]
+
+
+def test_a_label_without_a_name_is_no_evidence():
+    """An empty \\label{ } in each document says nothing of the two blocks that hold one."""
+    source, translation = Doc().env("equation", "\\label{} a"), Doc().env("equation", "\\label{ } b")
+    assert shape(run(source, translation)) == [("group", "between", (0,), (0,))]
+
+
 def test_a_float_label_pair_is_a_pair_but_no_anchor():
     figure = ("\\begin{figure}", "\\caption{가}\\label{fig:a}", "\\end{figure}")
     source = Doc().env("figure", *figure, floating=True).para("\\cite{p1}").para("\\cite{p2}")

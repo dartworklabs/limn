@@ -57,6 +57,12 @@ def test_what_survives_translation_is_collected():
     }
 
 
+def test_a_printed_percent_sign_starts_no_comment():
+    """After an odd number of backslashes a % is text, after an even number the comment it starts is left out."""
+    assert tokens_of(block("\\cite{a} 12\\% \\cite{b} % \\cite{c}")) == bag("C:a", "N:12", "C:b")
+    assert tokens_of(block("\\cite{a} \\\\% \\cite{b}")) == bag("C:a")
+
+
 def test_a_korean_text_keeps_its_latin_terms_and_numbers():
     assert tokens_of(block("공기열원 히트펌프(ASHP)의 COP는 3.2이고 \\cite{han2019} 를 따른다.")) == bag(
         "W:ashp", "W:cop", "N:3.2", "C:han2019"
