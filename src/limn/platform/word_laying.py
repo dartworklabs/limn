@@ -578,6 +578,7 @@ class Laying:
                 if text in counted:  # one line may hold the item's number, or one that only equals it
                     pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
         broken = self._broken(texts, pairs, owner) | self._split(texts, pairs, owner)
+        self._cut_off(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner, counted)
         base = self._atoms.start
         words = [self._words[number] for number in owner]
@@ -827,6 +828,22 @@ class Laying:
                         pairs[part] = sorted([*pairs[part], (atom, PART_WEIGHT * weight_of(texts[part]))])
                 out.add((number, atom))
         return out
+
+    def _cut_off(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> None:
+        """Let the Hangul syllable or the Chinese letter that the text begins with be the last of a word, and the one it ends
+        with the first, for a part's weight: the page ends within a word there, and the rest is on another."""
+        if len(texts) < 2 or len(self._atoms) > PART_ATOMS_MAX:
+            return
+        for number, step in ((0, 1), (len(texts) - 1, -1)):
+            text, word = texts[number], self._words[owner[number]]
+            if len(text) != 1 or weight_of(text) < LONE_WEIGHT_MAX or word.text[::step][0] != text:
+                continue
+            held = {atom for atom, _ in pairs[number]}
+            for atom in self._order.atoms.between(word.window.first, word.window.last):
+                written = self._order.atoms.texts[atom]
+                if len(written) > 1 and written[::-step][0] == text and atom not in held and self._is_open(atom):
+                    pairs[number].append((atom, PART_WEIGHT * weight_of(text)))
+            pairs[number].sort()
 
     def _let_commands_print(
         self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int], counted: Collection[str]

@@ -183,6 +183,16 @@ def test_a_particle_that_is_printed_apart_from_its_word_is_on_the_line_of_that_w
     assert lines_told(["글자 bold 는 다음"], "글자 bold", "는 다음", "bold는") == "1, 1, 2, 2"
 
 
+def test_a_syllable_left_alone_by_the_end_of_a_page_is_on_the_line_of_its_word():
+    """A Korean word is broken between any two syllables, and the page or the column may end there: what is left at the top
+    of the next, or at the foot of this one, is told by the word beside it."""
+    lines = ("\\section{개요}", "위한 외부 파일 기법", "나눈 것이 다른 내부 규칙")
+    assert lines_told(["부 파일 기법"], *lines) == "2, 2, 2"
+    assert lines_told(["위한 외"], *lines) == "2, 2"
+    assert lines_told(["이 다른 내부"], "이 글", *lines) == "4, 4, 4"
+    assert lines_told(["이 다른 내부"], *lines, "이 다른 내부") == "4, 4, 4"
+
+
 def test_a_part_of_a_word_is_looked_for_only_at_the_ends_of_a_row_or_where_no_whole_is():
     """In the middle of a row "heat" is no part of "heater", at its end it may be."""
     assert lines_told(["a heat b"], "a heater", "heat b") == "1, 2, 2"
