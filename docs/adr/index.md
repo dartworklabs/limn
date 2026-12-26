@@ -115,6 +115,7 @@
 | [ADR-0127](0127-a-row-is-told-by-its-name.md) | 값이 모두 바뀐 표의 행은 이름으로 따라간다 | 숫자를 도려낸 칸이 서로 다른 열을 이름으로 듣고, 글자로 된 열이 하나라도 딴말을 하면 답하지 않는다. 정렬하고 행을 뺀 표에서도 핀이 제 행에 남고, 이름이 고쳐지지 않는 한 답은 참이다 | 제안 (2026-12-26) | 부분 대체: [ADR-0083](0083-whose-rewording-a-line-is.md)과 [ADR-0110](0110-follow-by-sure-words.md) 가운데 말의 절반이 남지 않은 행은 `lost` 라는 조건 | — |
 | [ADR-0128](0128-a-paragraph-written-anew-stays-the-paragraph.md) | Word와 HWP 문서에서 제자리에서 새로 쓴 문단은 같은 문단이다 | 다른 규칙이 모두 `lost` 라고 하는 한 문단 핀은, 그 문단만 새로 쓰였고 글이 오간 데가 없으면 새 문단을 따라간다. 글 파일에는 이 규칙이 없다 | 제안 (2026-12-26) | 부분 대체: [ADR-0064](0064-resync-follows-edits-by-line-diff.md) D2 가운데 말이 남지 않은 범위는 `lost` 라는 조건 | — |
 | [ADR-0129](0129-outdated-by-what-was-read.md) | PDF가 낡았는지는 그 PDF가 읽은 파일로 가른다 | 화면 빌드가 남긴 다이제스트를 지금 원고에서 다시 만들어 비교하고, 있었다면 먼저 읽혔을 파일이 생겼는지 본다. 옛 시각을 단 편집과 삭제를 놓치지 않고, 읽지 않은 파일에는 켜지지 않는다 | 제안 (2026-12-26) | 부분 대체: [ADR-0065](0065-latex-documents-sharing-a-build-root.md) D3 가운데 `stale_build` 와 변경 없는 재빌드의 몫 | — |
+| [ADR-0136](0136-a-build-records-what-it-found-unread.md) | 빌드는 찾던 자리에 있던 파일을 그 쪽의 기록에 남긴다 | 새로 생긴 파일인지를 빌드 사본이 아니라 쪽의 `recipe.json` 과 맞대어 안다. 쪽을 만들지 못하고 끝난 빌드가 복사해 둔 파일도 놓치지 않는다 | 제안 (2026-12-26) | 부분 대체: [ADR-0129](0129-outdated-by-what-was-read.md) D2 가운데 무엇과 맞대는지 | — |
 
 ## 읽는 법
 

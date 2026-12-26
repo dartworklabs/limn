@@ -15,6 +15,18 @@ def is_object(value: object) -> TypeGuard[dict[str, object]]:
     return isinstance(value, dict)
 
 
+def number_pairs(value: object) -> dict[str, tuple[int, int]] | None:
+    """A JSON object whose every value is a list of two whole numbers, as pairs by name; None for anything else."""
+    if not is_object(value):
+        return None
+    pairs: dict[str, tuple[int, int]] = {}
+    for name, given in value.items():
+        if not (isinstance(given, list) and len(given) == 2 and all(isinstance(number, int) for number in given)):
+            return None
+        pairs[name] = (given[0], given[1])
+    return pairs
+
+
 def publication_matches(history: Mapping[str, object], current: str, fingerprint: str) -> bool:
     """Match the recorded source of the published folder even if a later attempt failed.
 

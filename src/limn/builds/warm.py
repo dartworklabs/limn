@@ -14,7 +14,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeAlias
 
-from limn.builds.source_parse import is_object
+from limn.builds.source_parse import is_object, number_pairs
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
 BYPRODUCT_SUFFIXES = (
@@ -287,17 +287,7 @@ def stored_reads(stored: object) -> Reads | None:
 def stored_unread(stored: object) -> FilesThere | None:
     """The files a recipe says were there and not read (recipe's unread), or None when it does not say, as an older
     Limn's."""
-    files = stored.get("unread") if is_object(stored) else None
-    if not is_object(files):
-        return None
-    found: dict[str, tuple[int, int]] = {}
-    for rel, seen in files.items():
-        match seen:
-            case [int(size), int(when)]:
-                found[rel] = (size, when)
-            case _:
-                return None
-    return found
+    return number_pairs(stored.get("unread")) if is_object(stored) else None
 
 
 def stored_styles(stored: object) -> list[str]:
