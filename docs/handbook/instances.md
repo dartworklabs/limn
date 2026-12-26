@@ -26,11 +26,11 @@
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`para`·`auto-update`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 읽기만 하는 명령도 받지 않는 인자가 있으면 `unknown argument: <인자>`로 끝난다. `limn status a b`가 `a`만 보여 주고 성공한 것처럼 보이지 않게 하려는 것이다. 없는 명령은 `unknown command: <이름>`과 `limn --help`를 가리키는 한 줄로 2로 끝난다.
 
-모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말을 잡는다.
+모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말과 아래 표에 없는 명령, README·스킬·Handbook이 적은 없는 명령과 옵션을 잡는다.
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -40,6 +40,7 @@
 | `limn stop <이름>` | 유닛만 끄고 비활성화한다. 설정·포트·serve 항목은 남는다 |
 | `limn update [--ref <tag\|branch>] [--from <설치 원본>] [--dry-run] [--force] [--no-restart]` | `limn`을 다시 설치하고 켜져 있던 인스턴스를 재시작한다. 재시작이나 준비 확인이 실패한 인스턴스가 있으면 3으로 끝난다. 아래 '업데이트와 되돌리기' 절, `limn update --help` |
 | `limn auto-update enable` · `disable` · `check` · `status` | 현재 계정의 자동 업데이트를 켜고 끈다. 설치 없이 후보를 확인하거나 예약과 최근 결과를 본다. |
+| `limn auto-update allow-viewer <이름> <인증 방식> <로그인> […]` · `deny-viewer` | 설정 화면에서 업데이트를 승인할 소유자를 정하거나 모두 거둔다 |
 | `limn list` (`ls`) | 인스턴스 표. 이름, 이름표, 로컬 포트, 테일넷 포트, 상태, 열린 핀 수, 문서 수, 원고 폴더를 보여 준다 |
 | `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목(tailscale이 답하지 않거나 답을 읽을 수 없으면 `unknown`), 문서 목록, 상태 폴더와 열린 핀 수, 그 폴더에 탈이 있으면 무엇이 잘못됐고 무엇을 할지([operations.md](operations.md) §백업과 되살리기), 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
@@ -59,6 +60,10 @@
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
 | `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
+| `limn para show`·`set`·`insert`·`delete`·`setup …` | HWP·Word 문서의 문단을 읽고 고친다([operations.md](operations.md) §문단 고치기) |
+| `limn serve` · `limn demo` | 원고 하나나 예제를 터미널에서 연다([operations.md](operations.md) §실행 인자) |
+| `limn migrate [--dry-run] [<이름> …]` | 예전 이름으로 설치한 인스턴스의 설정을 옮긴다. 옛 파일은 지우지 않는다 |
+| `limn version` | 설치된 판을 출력한다 |
 
 명령은 0으로 끝나면 된 것, 1이면 하지 못한 것(없는 인스턴스, 쓸 수 없는 폴더 등), 2면 명령줄을 잘못 쓴 것이다(모르는 인자나 하위 명령, 빠진 이름, 값이 없는 옵션). 이유는 stderr의 `limn: …` 줄에 나온다. 잘못된 인자를 1로 답하는 `limn update`([종료 코드](#종료-코드))와 78로 끝나는 `limn run`·`limn serve`의 담당 충돌처럼 따로 정한 명령은 그 절을 따른다.
 
@@ -389,7 +394,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 - `MAIN` 파일(링크를 따라간 실제 파일)과 `DOCS` 의 경로·`::` 빌드 루트가 원고 폴더 기준으로 점으로 시작하는 이름 아래가 아니다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)).
 - `PORT`가 1024–65535 안의 값이다. 비어 있어도 자동으로 고르지 않는다.
 - `ACCENT`가 `#rrggbb` 형식이다.
-- 접근 설정 키가 위 '접근 설정 키 (v0.2)' 표의 규칙을 지킨다. 예를 들어 loopback이 아닌 `BIND`에는 `AUTH=trusted-proxy`가 있고, `AGENT_LOOPBACK=1`은 `tailscale` 방식과 loopback `BIND`에서만 쓴다. `TAILNET_AGENT=1`도 같은 조건에 `AGENT_LOOPBACK=0`이 아니어야 한다.
+- 접근 설정 키가 위 '접근 설정 키' 표의 규칙을 지킨다. 예를 들어 loopback이 아닌 `BIND`에는 `AUTH=trusted-proxy`가 있고, `AGENT_LOOPBACK=1`은 `tailscale` 방식과 loopback `BIND`에서만 쓴다. `TAILNET_AGENT=1`도 같은 조건에 `AGENT_LOOPBACK=0`이 아니어야 한다.
 
 ### 점 파일 메인을 쓰던 설정
 
@@ -534,7 +539,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 - 유닛이 꺼져 있을 때 `limn start`는 더 넓게 본다. 위 두 경우가 아니어도 어느 주소에서든 그 로컬 포트를 듣는 서버가 있으면 유닛을 켜지 않고 `local port <포트> is already in use`로 끝난다. `BIND`를 정한 인스턴스도 같다.
 - 포트가 겹쳐 멈췄으면 `limn remove <이름>`으로 지우고 다시 추가해 다른 포트를 받는다. 설정도 지워지므로 추가할 때 옵션을 다시 준다. 원고 저장소의 `.limn/claims.json`이 옛 주소를 담당으로 적고 있으면 `limn add`가 거절한다. 이때는 그 파일의 주소를 비어 있는 테일넷 포트로 고치고, `limn add … --ts-port <그 포트>`로 추가한 뒤, 고친 파일을 커밋한다(위 '문서 담당 선언' 절). 부팅이나 `limn update`로 유닛이 다시 뜰 때는 이 검사를 하지 않는다.
 - 포트는 1024–65535 안이어야 하고, 로컬 포트와 테일넷 포트가 같으면 안 된다.
-- 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18004 ↔ 18104). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
+- 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18005 ↔ 18105). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
 - 기기 공용 포트 장부(선택): `~/.config/served/reserved-ports.txt`(`LIMN_LEDGER`)가 있으면 그 `<포트> <주인>` 줄도 피한다.
 - `LIMN_LEDGER_GEN=<스크립트>`를 주면 `add`와 `remove`가 장부를 다시 만든다. 스크립트는 `<스크립트> <유닛 폴더> <설정 폴더>`로 불리고 `<포트> <주인>` 줄을 찍는다. `LIMN_SOURCE_DIR`가 설정 폴더와 다르면 설정 폴더 자리에 그 폴더를 주어 한 번 더 부르고, 두 번 나온 줄은 한 번만 적는다. 생성기가 없으면 장부를 읽기만 한다. 남의 파일을 반쯤 덮어쓰지 않으려는 것이다.
 

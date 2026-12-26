@@ -117,7 +117,7 @@ USER_UNIT_DIR="${LIMN_USER_UNIT_DIR:-$_XDG_CONFIG/systemd/user}"
 LEDGER="${LIMN_LEDGER:-$_XDG_CONFIG/served/reserved-ports.txt}"
 LEDGER_GEN="${LIMN_LEDGER_GEN:-}"
 LEDGER_UNITS_DIR="${LIMN_LEDGER_UNITS_DIR:-$USER_UNIT_DIR}"
-# Auto-assign band: pairs tailnet port N with local port N+100 (18004↔18104) — the pairing is obvious from the address alone.
+# Auto-assign band: pairs tailnet port N with local port N+100 (18005↔18105) — the pairing is obvious from the address alone.
 TS_MIN="${LIMN_TS_MIN:-18005}"
 TS_MAX="${LIMN_TS_MAX:-18099}"
 LOCAL_OFFSET="${LIMN_LOCAL_OFFSET:-100}"
