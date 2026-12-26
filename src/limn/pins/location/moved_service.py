@@ -148,9 +148,7 @@ class MovedTexts:
             return {}
         read = [] if document.alone else [DocumentText(build) for build in builds or ()]
         reads = now.reads.union(*(builds or ())[:1])  # and what the build on screen read
-        alone: dict[
-            int, DocumentText
-        ] = {}  # each version of a document of one file, indexed once however many pins it has
+        alone: dict[int, DocumentText] = {}  # the versions of a document of one file, each indexed once
         answers: dict[_Asked, NewPlace] = {}
         for pin, file, version in strays:
             if self._clock() >= until:
