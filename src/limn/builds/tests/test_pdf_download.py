@@ -201,6 +201,14 @@ class DownloadInput(AccessBase):
                 self.assertFalse(build_input.parse_download(q))
 
 
+def test_a_character_that_would_break_the_quoted_name_is_kept_in_the_second_form_only():
+    """A percent sign and a semicolon may stand in a file name but not in the plain `filename`, which some browsers
+    decode or cut there; filename* carries them encoded."""
+    assert attachment_disposition("50% off; v2") == (
+        "attachment; filename=\"50_ off_ v2.pdf\"; filename*=UTF-8''50%25%20off%3B%20v2.pdf"
+    )
+
+
 @given(st.text(max_size=80))
 def test_the_header_is_one_safe_ascii_line_for_any_label(label):
     """Whatever the label, the value is ASCII on one line, and what it names is a plain file name ending in .pdf that
