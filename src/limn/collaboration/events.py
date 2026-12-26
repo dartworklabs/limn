@@ -30,7 +30,6 @@ from limn.collaboration.contracts import EventType as EventType, Notice
 from limn.platform.files import atomic_write
 from limn.platform.text import flat
 from limn.platform.values import is_int
-from limn.runtime.paths import EVENTS_FILE as EVENTS_FILE
 
 # One notice or events.jsonl record, a pin record, an actor or a thread post as read from JSON.
 Row: TypeAlias = dict[str, Any]

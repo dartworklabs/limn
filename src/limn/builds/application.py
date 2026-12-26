@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from limn.builds import document_store, run
 from limn.builds.answer import build_failure_log
@@ -46,8 +46,6 @@ from limn.security.access import AuthorityScope, PostAuthority
 
 if TYPE_CHECKING:
     from limn.web.routes import RouteBundle
-
-Json = dict[str, Any]
 
 
 @dataclass(frozen=True)

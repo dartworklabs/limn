@@ -92,7 +92,6 @@ from limn.runtime.resources import RuntimeResources
 from limn.runtime.startup import APP_NAME as APP_NAME, StartupRefused, app_version as app_version
 from limn.security import access, routes as access_routes
 from limn.security.access import (
-    DEFAULT_ROLE as DEFAULT_ROLE,
     file_present,
     hdr_text as hdr_text,
 )

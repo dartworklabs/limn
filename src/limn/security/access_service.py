@@ -45,7 +45,6 @@ from limn.security.people_store import (
 from limn.security.values import (
     DEFAULT_ROLE,
     ROLES,
-    SETTABLE_ROLES as SETTABLE_ROLES,
     ManagedAccess,
     is_role,
     is_settable_role,

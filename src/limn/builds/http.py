@@ -65,14 +65,6 @@ def hold(
     return {"build": name, "until": None if until is None else until.isoformat(timespec="seconds")}, 200
 
 
-def _read(path: Path) -> bytes | None:
-    """Read a build artifact, or return None if it has vanished since selection."""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
-
-
 # A URL that names a timestamped build always means the same bytes: a page folder is never written again once
 # published, and its name is never given to another build (page_publication_service.render_pages). The legacy folder
 # `pages` is not one.

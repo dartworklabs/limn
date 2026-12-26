@@ -8,7 +8,6 @@ import traceback
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from limn.builds import (
     build_history_store,
@@ -49,8 +48,6 @@ from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc, document_authority_target
 from limn.security.access import AuthorityScope, PostAuthority, require_authority
-
-Json = dict[str, Any]
 
 
 def _signed(doc: Doc, files: bytes) -> bytes:
