@@ -85,6 +85,8 @@ class RealRepository(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.bare = self.root / "upstream.git"
         self._run(["git", "init", "--quiet", "--bare", str(self.bare)], self.root)
+        # git packs the upstream's objects behind a push that brought many, and a clone that copies them then fails.
+        self._run(["git", "config", "receive.autogc", "false"], self.bare)
         seed = self.root / "_seed"
         self._run(["git", "clone", "--quiet", str(self.bare), str(seed)], self.root)
         self._configure(seed)
