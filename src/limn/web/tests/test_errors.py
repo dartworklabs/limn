@@ -409,7 +409,6 @@ class RefusalBodies(AccessBase):
             mock.patch.object(
                 SecurityApplication, "people_roles", side_effect=RuntimeError("cannot read /state/people.json")
             ),
-            mock.patch("limn.web.handler.diagnostics", BoundedDiagnostics()),  # a cause is written once
             contextlib.redirect_stderr(err),
         ):
             code, d = self.call("GET", "/api/pins", headers=BOB)
