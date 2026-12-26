@@ -9,6 +9,7 @@ Files (all in the state directory; names and bytes are the stored format, docs/h
     pins.seq            the last pin id handed out - ids are never reused
     pins_<ts>.jsonl.bak, *.corrupt-<ts>.bak   an archive made by clear, and the original bytes of a file
                         that had unreadable lines, kept before the first rewrite
+    pins.md.lost-<ts>.bak   a pins.md that named pins no pin file holds any more, kept before it is drawn again
 
 The write-order invariant (docs/handbook/architecture.md 불변식 4): every change to the pins goes through
 PinStore.transact() - with the lock: read -> re-sync line numbers -> apply the request's change -> atomic write of
@@ -48,6 +49,7 @@ from typing import Any, Generic, TypeAlias, TypeVar
 from limn.pins.model import Pin, TrashedPin
 from limn.pins.record import Broken
 from limn.pins.retention import TRASH_HOLD_S, due_now, expired, without_live_shadows
+from limn.pins.work_list_parse import listed_ids, numbers_text
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import changed, require_writer
 from limn.platform.files import atomic_write, replace_files, settle_folder, staged_write
@@ -82,6 +84,7 @@ class PinsMdNotWritten:
 class PreparedPinWrite:
     """The complete live JSONL and Markdown replacement, rendered before either file changes."""
 
+    pins: tuple[Pin, ...]
     jsonl: str
     md: str
     bad: tuple[int, ...]
@@ -390,6 +393,33 @@ class PinStore(PinReader):
             replace_files({kept: path.read_bytes()})
             shutil.copystat(path, kept)
 
+    def _keep_vanished(self, pins: Sequence[Pin]) -> None:
+        """Before pins.md is drawn again from pins: when it names pins that are in none of pins, the Trash and the
+        archives, keep it as pins.md.lost-<local time>.bak, because it is then the last file with their notes, and say so
+        on stderr. Nobody deleted those: a deleted pin is in the Trash until after pins.md was drawn without it. Nothing
+        when pins.md cannot be read. A failure to keep the copy propagates, and the old pins.md stays."""
+        try:
+            shown = self.files.pins_md.read_bytes()
+        except OSError:
+            return
+        gone = listed_ids(shown.decode("utf-8", errors="replace")) - {pin.core.pid for pin in pins}
+        if not gone:
+            return
+        for path in (self.files.dropped, *self._archives()):
+            with contextlib.suppress(OSError):  # what cannot be read accounts for nothing
+                gone -= {pin.core.pid for pin in self._pins_in(path)}
+        if not gone:
+            return
+        kept = self.unique_path("pins.md.lost-%s" % time.strftime("%Y%m%d-%H%M%S"), ".bak")
+        replace_files({kept: shown})
+        print(
+            "warning: pins.jsonl no longer holds %s, and neither the Trash nor an archive does. pins.md still had their "
+            "notes and is kept as %s. Put pins.jsonl back from a backup, or enter them again."
+            % (numbers_text(gone), kept.name),
+            file=sys.stderr,
+            flush=True,
+        )
+
     def write_pins(self, pins: Sequence[Pin], bad: list[int] | None = None) -> None:
         """Rewrites pins.jsonl with pins, each as its stored record, then pins.md from them. Callers hold the lock
         (transact does).
@@ -402,7 +432,7 @@ class PinStore(PinReader):
     def prepare_pins(self, pins: Sequence[Pin], bad: Sequence[int] | None = None) -> PreparedPinWrite:
         """Render and serialize a complete live replacement without touching disk; callers hold the store lock."""
         md = self.render(pins)
-        return PreparedPinWrite(dump_jsonl(pin.record for pin in pins), md, tuple(bad or ()))
+        return PreparedPinWrite(tuple(pins), dump_jsonl(pin.record for pin in pins), md, tuple(bad or ()))
 
     def write_prepared(self, prepared: PreparedPinWrite) -> None:
         """Commit prepared live bytes in JSONL then Markdown order, backing up unreadable original lines first.
@@ -414,6 +444,7 @@ class PinStore(PinReader):
         require_writer()
         if prepared.bad:
             self._keep_corrupt(self.files.pins_jsonl)
+        self._keep_vanished(prepared.pins)
         atomic_write(self.files.pins_jsonl, prepared.jsonl, settled=False)
         self._after_commit("pins.md", lambda: atomic_write(self.files.pins_md, prepared.md, settled=False))
         settle_folder(self.files.state)
@@ -485,6 +516,7 @@ class PinStore(PinReader):
     def render_md(self, pins: Sequence[Pin]) -> None:
         """Rewrites pins.md from pins alone (startup). Callers hold the lock."""
         require_writer()
+        self._keep_vanished(pins)
         atomic_write(self.files.pins_md, self.render(pins), settled=False)
 
     def clear(self, before_archive: Callable[[Sequence[Pin]], None] | None = None) -> tuple[int, str | None]:
@@ -663,6 +695,7 @@ class PinStore(PinReader):
                 for path, text in replacements.items()
                 if not path.exists() or path.read_bytes() != (text.encode("utf-8") if isinstance(text, str) else text)
             }
+            self._keep_vanished(pins)
             replace_files(replacements)
             held = None
             if due.noted != noted:

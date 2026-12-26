@@ -460,6 +460,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── pins.jsonl.corrupt-*.bak  # 깨진 줄이 있을 때 첫 쓰기 전 원본 보존(조건부)
 ├── pins_<ts>.jsonl.bak       # /api/clear 보관본
 ├── pins.md                   # 에이전트 진입점 — 이 한 장만 읽는다
+├── pins.md.lost-*.bak        # 핀 파일에서 사라진 핀을 적고 있던 pins.md(조건부, domain.md §저장소 안전성)
 ├── pairs.json                # 번역 짝의 연결(limn-pairs/1) — 핀 잠금 아래 pins.md 보다 먼저 원자적으로 교체. 짝을 선언하고 연결을 처음 바꾸기 전에는 없다
 ├── pairs.json.corrupt-*.bak  # 깨진 pairs.json 을 다음 스위치가 새로 쓰기 전 원본 보존(조건부)
 ├── people.json               # @태그 후보이자 멤버 — 실제 변경 POST를 한 사람과 `limn member` 로 넣은 사람(선택 `role`, 에이전트 제외, 원자적 교체, 권한 0600)

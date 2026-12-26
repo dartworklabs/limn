@@ -131,6 +131,7 @@ class ModuleBoundaryTest(unittest.TestCase):
                 "limn.pins.retention",
                 "limn.pins.model",
                 "limn.pins.record",
+                "limn.pins.work_list_parse",
                 "limn.platform.high_water",
                 "limn.runtime.paths",
             },

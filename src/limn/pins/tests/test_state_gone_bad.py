@@ -1,11 +1,13 @@
 """The pin files after something outside Limn changed them or the clock (docs/handbook/domain.md §저장소 안전성).
 
-A clock that jumps must not empty the Trash for good, and a backup put back must not make a number be given out twice.
+A clock that jumps must not empty the Trash for good, a backup put back must not make a number be given out twice, and
+a pins.jsonl that lost its pins must not take their notes out of pins.md without a copy and a sentence.
 
 Run: uv run pytest -q src/limn/pins/tests/test_state_gone_bad.py
 """
 
 import io
+import json
 import shutil
 import time
 from contextlib import redirect_stderr
@@ -15,6 +17,7 @@ from hypothesis import given, settings, strategies as st
 
 from limn.pins.model import TrashedPin
 from limn.pins.retention import TRASH_HOLD_S, due_now, expires_ts
+from limn.pins.work_list_parse import listed_ids
 
 from helpers import ps
 from helpers_access import ALICE, AccessBase
@@ -74,6 +77,28 @@ def test_a_steady_clock_deletes_every_entry_within_two_weeks_of_its_day(ages, ev
             assert now <= max(over, NOW) + 2 * TRASH_HOLD_S + 3 * step
 
 
+def test_the_numbers_of_a_work_list_are_those_of_its_tables():
+    """Rows count below a table's header alone: the text of a suggested edit may be a table of the manuscript."""
+    text = "\n".join(
+        [
+            "# 수정 요청 핀",
+            "| # | 쪽 | 위치 | 범위 | 메모 |",
+            "|---|---|---|---|---|",
+            "| 3 | p.1 | `a.tex` L1 | 줄 | one |",
+            "| 14 · 처리 중(x) | p.1 | `a.tex` L1 | 줄 | two |",
+            "",
+            "```",
+            "| 7 | a row of the manuscript |",
+            "```",
+            "| # | 위치 | 확인할 사람 | 닫을 때 남긴 답 |",
+            "|---|---|---|---|",
+            "| 21 | `a.tex` | A | done |",
+        ]
+    )
+    assert listed_ids(text) == {3, 14, 21}
+    assert listed_ids("| # | 쪽 |\n|---|---|\n| — | — | 열린 핀 없음 | | |") == set()
+
+
 class StateGoneBad(AccessBase):
     """The same through the server's own requests and upkeep, over a real state folder."""
 
@@ -96,6 +121,10 @@ class StateGoneBad(AccessBase):
     def trash_ids(self):
         """The numbers GET /api/pins/dropped lists."""
         return [row["id"] for row in self.call("GET", "/api/pins/dropped", None, ALICE)[1]["dropped"]]
+
+    def lost_lists(self):
+        """The copies of pins.md kept because it named pins that are gone."""
+        return sorted(ps.APP.C.state.glob("pins.md.lost-*.bak"))
 
     def test_a_clock_a_year_ahead_empties_no_trash(self):
         """The year passes for upkeep and for a write; the pin is out of sight meanwhile, the log says why, and it is
@@ -138,3 +167,66 @@ class StateGoneBad(AccessBase):
         ps.APP.C.pins_jsonl.write_text(old[1])
         with redirect_stderr(io.StringIO()):
             self.assertEqual(self.new_pin("next"), today + 1)
+
+    def test_an_emptied_pins_file_leaves_its_notes_in_a_copy(self):
+        """Whether upkeep, a new pin or a start comes first, the notes that only pins.md still has are kept and the log
+        names the pins; the next pass has nothing more to say."""
+
+        def write():
+            """A new pin."""
+            self.new_pin("after")
+            return ""
+
+        def start():
+            """What a start does with pins.md before its first upkeep pass."""
+            ps.APP.assembly.pins.startup.render_markdown()
+            return ""
+
+        for after in (self.upkeep, write, start):
+            for damage in ("", None):
+                with self.subTest(after=after.__name__, damage=damage):
+                    for copy in self.lost_lists():
+                        copy.unlink()
+                    pid = self.new_pin("words nobody has elsewhere")
+                    if damage is None:
+                        ps.APP.C.pins_jsonl.unlink()
+                    else:
+                        ps.APP.C.pins_jsonl.write_text(damage)
+                    said = io.StringIO()
+                    with redirect_stderr(said):
+                        told = after()
+                    self.assertIn("pins.jsonl no longer holds", told + said.getvalue())
+                    self.assertIn("#%d" % pid, told + said.getvalue())
+                    (copy,) = self.lost_lists()
+                    self.assertIn("words nobody has elsewhere", copy.read_text(encoding="utf-8"))
+                    self.assertNotIn("no longer holds", self.upkeep())
+                    self.assertEqual(len(self.lost_lists()), 1)
+
+    def test_what_people_delete_themselves_is_not_called_lost(self):
+        """A drop, a purge, a restore, a closed pin and a clear change the list without a copy or a sentence."""
+        self.set_people([{"login": "alice@example.com", "name": "Alice", "role": "owner"}])
+        said = io.StringIO()
+        with redirect_stderr(said):
+            a, b, c = (self.new_pin(note) for note in ("a", "b", "c"))
+            for path, body in (
+                ("/api/pins/%d/drop" % a, None),
+                ("/api/pins/%d/purge" % a, None),
+                ("/api/pins/%d/drop" % b, None),
+                ("/api/pins/%d/restore" % b, None),
+                ("/api/pins/%d/close" % c, {"reply": "done"}),
+                ("/api/clear", {"confirm": "clear all pins"}),
+            ):
+                self.assertEqual(self.call("POST", path, body, ALICE)[0], 200, path)
+        self.assertNotIn("no longer holds", said.getvalue() + self.upkeep())
+        self.assertEqual(self.lost_lists(), [])
+
+    def test_a_list_drawn_before_a_drop_was_finished_is_not_called_lost(self):
+        """A process that dies between pins.jsonl and pins.md leaves a list that still names the dropped pin; its Trash
+        copy accounts for it at the next start."""
+        pid = self.new_pin("dropped")
+        before = ps.APP.C.pins_md.read_bytes()
+        self.call("POST", "/api/pins/%d/drop" % pid, None, ALICE)
+        ps.APP.C.pins_md.write_bytes(before)
+        self.assertNotIn("no longer holds", self.upkeep())
+        self.assertEqual(self.lost_lists(), [])
+        self.assertEqual(json.loads(ps.APP.C.dropped.read_text())["id"], pid)
