@@ -85,7 +85,7 @@ def test_the_origin_of_a_magnified_page_stays_an_inch_from_its_edges(tmp_path):
     and what stands an inch from there, 86.4."""
     inch = 4736287  # as every engine that writes a DVI file gives the offsets
     head = HEAD.replace("Magnification:1000", "Magnification:1200").replace("Offset:0", "Offset:%d" % inch)
-    got = record(tmp_path, "(1,3:0,0:9,9,0\n)(1,3:%d,%d:9,9,0\n)" % (inch, inch), head=head)
+    got = record(tmp_path, "(1,3:0,0:9,9,0\n)\n(1,3:%d,%d:9,9,0\n)" % (inch, inch), head=head)
     assert got is not None
     at = [(node.h, node.v) for node in got.nodes if node.kind == "("]
     assert at == [pytest.approx((72, 72), abs=0.01), pytest.approx((158.4, 158.4), abs=0.01)]
