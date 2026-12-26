@@ -136,11 +136,9 @@ class _Drawing:
         else:
             (self._work / "clean.docx").write_bytes(shown_copy(self._raw))
             (self._work / "marked.docx").write_bytes(marked_copy(self._raw))
-        status, log, late = self._tools.run(
-            SCRIPT, [self._kind, FOLDER, str(self._seconds)], self._work, self._seconds + 10
-        )
+        status, log, late = self._tools.run(SCRIPT, [self._kind, FOLDER], self._work, self._seconds)
         log = log[-8000:]
-        if late or status == 124:
+        if late:
             return CompilerRun(log, CompilerLate())
         if status != 0:
             return CompilerRun(log, CompilerFailed("exit %s" % status))

@@ -267,7 +267,8 @@ def run_logged(
     the group. Only a process in a session of its own goes on.
 
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
-    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
+    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it; subprocess.PIPE keeps it open
+    and empty until the command is over or Limn is gone). Returns (returncode or
     None, combined output, timed out); of a long output the two ends are kept (_Output). A program that is not there
     answers None and a sentence; any other failure to start it (no permission, not an executable format) raises
     OSError."""
@@ -290,8 +291,9 @@ def run_logged(
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
     if ended:
-        if p.stdout is not None:
-            p.stdout.close()
+        for pipe in (p.stdin, p.stdout):
+            if pipe is not None:
+                pipe.close()
         with contextlib.suppress(OSError):  # as a rule nobody is left in the group
             os.killpg(p.pid, signal.SIGKILL)
         return p.returncode, output.text(), False

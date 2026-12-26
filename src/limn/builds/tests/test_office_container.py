@@ -9,8 +9,12 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_container.py
 
 import itertools
 import json
+import os
 import shutil
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +38,7 @@ from limn.runtime.startup import StartupRefused
 from helpers_docker import refusing_docker
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
 from helpers_office_image import IMAGE, docker_reached as docker_reached, in_image, needs_docker
+from helpers_process import process_gone
 
 # ---------------------------------------------------------------- the choice
 
@@ -149,13 +154,11 @@ def test_a_container_sees_the_work_folder_alone_and_has_no_network(tmp_path, sta
     docker = Docker(str(fake_docker(tmp_path, "sha256:1", log, status)))
     work = tmp_path / "my work"
     work.mkdir()
-    done = office.InContainer(docker, "limn-office:x", "sha256:1").run(
-        office.SCRIPT, ["hwp", office.FOLDER, "9"], work, 20
-    )
+    done = office.InContainer(docker, "limn-office:x", "sha256:1").run(office.SCRIPT, ["hwp", office.FOLDER], work, 20)
     assert (done[0], done[2]) == (status, False)
     run, *after = calls(log)
-    assert run[-5:] == ["limn-office:x", "/script.sh", "hwp", "/work", "9"]
-    options = run[: run.index("limn-office:x")]
+    options, inside = run[: run.index("limn-office:x")], run[run.index("limn-office:x") + 1 :]
+    assert "/script.sh" in inside[1] and inside[3:] == ["hwp", "/work"]
     assert options[options.index("--network") + 1] == "none"
     assert options[options.index("--cap-drop") + 1] == "ALL"
     mounts = [options[at + 1] for at, word in enumerate(options) if word == "--mount"]
@@ -170,8 +173,65 @@ def test_the_script_gets_the_folder_as_it_is_on_this_machine(tmp_path):
     """Outside a container there is no /work."""
     script = tmp_path / "say.sh"
     script.write_text('printf "%s|" "$@"; pwd\n')
-    done = office.OnHost().run(script, ["word", office.FOLDER, "9"], tmp_path, 20)
-    assert done == (0, "word|%s|9|%s\n" % (tmp_path, tmp_path), False)
+    done = office.OnHost().run(script, ["word", office.FOLDER], tmp_path, 20)
+    assert done == (0, "word|%s|%s\n" % (tmp_path, tmp_path), False)
+
+
+@pytest.fixture
+def slow_office(tmp_path, monkeypatch):
+    """A soffice on PATH that goes on for a minute; the file its process id is written to."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    pid = tmp_path / "pid"
+    (folder / "soffice").write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 60\n' % pid)
+    (folder / "soffice").chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(folder), os.environ["PATH"])))
+    return pid
+
+
+def running_office(pid: Path) -> int:
+    """The process id slow_office wrote, once it runs."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if pid.exists() and pid.read_text().endswith("\n"):
+            return int(pid.read_text())
+        time.sleep(0.02)
+    raise AssertionError("the tool did not start")
+
+
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGKILL])
+def test_a_tool_on_this_machine_ends_with_limn(slow_office, tmp_path, sent):
+    """A server that is stopped or killed while LibreOffice draws leaves none running: the next server draws the same
+    document again, and the two would share the machine until the first one's time is up."""
+    code = (
+        "import signal, sys\nfrom pathlib import Path\nfrom limn.builds import office_container_service as office\n"
+        "import limn.platform.process\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        "office.OnHost().run(office.SCRIPT, ['word', office.FOLDER], Path(sys.argv[1]), 60)\n"
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    limn = subprocess.Popen([sys.executable, "-c", code, str(work)])
+    try:
+        tool = running_office(slow_office)
+        limn.send_signal(sent)
+        limn.wait(20)
+        gone = process_gone(tool)
+        if not gone:
+            os.kill(tool, signal.SIGKILL)
+        assert gone, "LibreOffice goes on without Limn"
+    finally:
+        limn.kill()
+        limn.wait()
+
+
+def test_a_word_document_that_takes_too_long_is_late_and_not_damaged(slow_office, tmp_path):
+    """The person reads that time ran out, not that LibreOffice could not draw the document."""
+    work = tmp_path / "work"
+    work.mkdir()
+    status, _said, late = office.OnHost().run(office.SCRIPT, ["word", office.FOLDER], work, 1)
+    assert (status, late) == (None, True)
+    assert process_gone(running_office(slow_office))
 
 
 # ---------------------------------------------------------------- startup
@@ -631,3 +691,42 @@ def test_a_run_that_takes_too_long_ends_and_leaves_no_container(docker_reached, 
     status, said, late = office.InContainer(docker, IMAGE, "").run(script, [], tmp_path, 3)
     assert status != 0 and late and said.startswith("started\n")
     assert docker.ask("ps", "-aq", "--filter", "name=limn-office-", "--filter", "volume=%s" % tmp_path) == ""
+
+
+@needs_docker
+def test_a_container_ends_with_a_limn_that_was_killed(docker_reached, tmp_path):
+    """Nobody is left to remove it, and killing docker's client does not end what the container runs."""
+    script = tmp_path / "long.sh"
+    script.write_text("echo started > /work/started; sleep 300\n")
+    code = (
+        "import sys\nfrom pathlib import Path\nfrom limn.builds import office_container_service as office\n"
+        "from limn.builds.tex_container_service import Docker\n"
+        "folder = Path(sys.argv[1])\n"
+        "office.InContainer(Docker('docker'), sys.argv[2], '').run(folder / 'long.sh', [], folder, 300)\n"
+    )
+    limn = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), IMAGE])
+    deadline = time.monotonic() + 60
+    while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    limn.kill()
+    limn.wait()
+    assert (tmp_path / "started").exists()
+    left = ["ps", "-aq", "--filter", "volume=%s" % tmp_path]
+    deadline = time.monotonic() + 20
+    while (seen := Docker("docker").ask(*left)) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if seen:
+        Docker("docker").ask("rm", "--force", seen)
+    assert seen == ""
+
+
+@needs_docker
+@pytest.mark.parametrize("status", [0, 7])
+def test_a_container_answers_with_the_scripts_status_and_output(docker_reached, tmp_path, status):
+    """What waits for Limn's end inside the container neither holds up the answer nor changes it."""
+    script = tmp_path / "say.sh"
+    script.write_text('cat; printf "%%s|" "$@"; exit %d\n' % status)
+    began = time.monotonic()
+    done = office.InContainer(Docker("docker"), IMAGE, "").run(script, ["word", office.FOLDER], tmp_path, 60)
+    assert done == (status, "word|/work|", False)
+    assert time.monotonic() - began < 30

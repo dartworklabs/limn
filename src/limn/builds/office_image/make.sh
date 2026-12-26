@@ -1,6 +1,7 @@
 #!/bin/sh
 # Turn the document in folder $2 into what a build publishes (limn.builds.office_build_service), with the tools of the
-# machine or of the container it runs in. $1 says which document it is, $3 how many seconds the work may take.
+# machine or of the container it runs in. $1 says which document it is. Whoever runs it ends it when its time is up, by its
+# process group: nothing here may lead a group of its own, as `timeout` does with its command.
 #
 #   hwp    document.hwp -> tree/*.json (the layout), layout.json (the pages' sections), document.pdf
 #          Each page is drawn for itself, some at the same time: a page whose drawing is that of an earlier build, kept in
@@ -11,7 +12,6 @@
 # A folder fonts/ beside the document is searched for fonts first.
 set -eu
 kind=$1
-seconds=$3
 cd "$2"
 work=$PWD
 export HOME="$work/home"
@@ -24,10 +24,6 @@ if [ -d fonts ]; then
     } > fonts.conf
     export FONTCONFIG_FILE="$work/fonts.conf"
 fi
-limited() {
-    if command -v timeout > /dev/null; then timeout -k 5 "$seconds" "$@"; else "$@"; fi
-}
-
 digest_of() {
     if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
@@ -36,11 +32,11 @@ case $kind in
 hwp)
     if [ -d fonts ]; then set -- --font-path fonts; else set --; fi
     mkdir -p svg tree pages have
-    limited rhwp export-svg document.hwp -o svg "$@" > svg.log 2>&1 &
+    rhwp export-svg document.hwp -o svg "$@" > svg.log 2>&1 &
     svg=$!
-    limited rhwp export-render-tree document.hwp -o tree > tree.log 2>&1 &
+    rhwp export-render-tree document.hwp -o tree > tree.log 2>&1 &
     tree=$!
-    limited rhwp dump-pages document.hwp --json > layout.json 2> layout.log &
+    rhwp dump-pages document.hwp --json > layout.json 2> layout.log &
     layout=$!
     failed=
     wait "$svg" || failed=svg.log
@@ -79,7 +75,7 @@ hwp)
     [ "$together" -le 16 ] || together=16
     # shellcheck disable=SC2016  # the inner shell expands them
     # an xargs without input may run its command once all the same
-    [ ! -s wanted ] || limited xargs -P "$together" -n 2 sh -c '
+    [ ! -s wanted ] || xargs -P "$together" -n 2 sh -c '
         [ -f "pages/$2.pdf" ] && exit 0
         if [ -n "$0" ]; then set -- "$1" "$2" --font-path "$0"; fi
         page=$1; digest=$2; shift 2
@@ -97,22 +93,22 @@ hwp)
         split -l 100 -a 4 parts joined/part.
         for part in joined/part.*; do
             # shellcheck disable=SC2046  # the names are digests
-            if [ "$(wc -l < "$part")" -eq 1 ]; then cp "$(cat "$part")" "$part.pdf"; else limited pdfunite $(cat "$part") "$part.pdf"; fi
+            if [ "$(wc -l < "$part")" -eq 1 ]; then cp "$(cat "$part")" "$part.pdf"; else pdfunite $(cat "$part") "$part.pdf"; fi
         done
         set -- joined/part.*.pdf
-        if [ $# -eq 1 ]; then mv "$1" document.pdf; else limited pdfunite "$@" document.pdf; fi
+        if [ $# -eq 1 ]; then mv "$1" document.pdf; else pdfunite "$@" document.pdf; fi
     fi
     ;;
 word)
     office=$(command -v soffice || command -v libreoffice)
-    limited "$office" "-env:UserInstallation=file://$work/home/office" --headless --norestore --convert-to pdf \
+    "$office" "-env:UserInstallation=file://$work/home/office" --headless --norestore --convert-to pdf \
         --outdir "$work" clean.docx marked.docx 2>&1 | tail -c 4000
     if [ ! -s clean.pdf ] || [ ! -s marked.pdf ]; then
         echo "LibreOffice made no PDF"
         exit 1
     fi
     for copy in clean marked; do
-        limited pdftohtml -xml -i -q -noroundcoord -stdout "$copy.pdf" > "$copy.xml"
+        pdftohtml -xml -i -q -noroundcoord -stdout "$copy.pdf" > "$copy.xml"
     done
     mv clean.pdf document.pdf
     ;;
