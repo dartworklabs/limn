@@ -287,6 +287,15 @@ def test_restart_certifies_loopback_http(account: Path, response: int, same_proc
     assert (account / "restarts").read_text() == "try-restart paper\n"
 
 
+def test_a_server_that_would_not_start_again_is_not_restarted(account: Path) -> None:
+    """A server goes on without its manuscript folder and does not start without it. An update restarted it, went back and
+    could not start it on the old version either, so the recovery failed for good."""
+    unit(account, "paper", pid=os.getpid())
+    (account / "paper.env").write_text(f"PORT=18999\nMANUSCRIPT={account}/moved-away\n")
+    with pytest.raises(RuntimeError, match="paper: its manuscript folder is gone"):
+        update_fleet_service.preflight_fleet({"paper": os.getpid()}, "1.0.0", binary=account / "limn")
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux systemd readiness checks use /proc")
 def test_unaccepted_connection_never_reads_or_sends_proof() -> None:
     """Owning a listening socket is insufficient until the server has accepted this connection."""

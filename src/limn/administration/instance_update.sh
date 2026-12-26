@@ -33,6 +33,7 @@ auto_ready() {
     [[ ( $# == 2 || $# == 3 ) && "$2" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
     need_name "$1"
     load "$1" && valid_port "$C_PORT" || return 1
+    [[ -z "$C_MANUSCRIPT" || -d "$C_MANUSCRIPT" ]] || return 4 # it runs, and would not start again
     "$PYTHON" -I -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn import __version__

@@ -185,6 +185,8 @@ def _ready(name: str, pid: int, version: str, binary: Path) -> bool:
         raise RuntimeError(f"{name}: cannot run local readiness check") from None
     if result.returncode == 3:
         raise RuntimeError(f"{name}: local readiness check refused (HTTP 401)")
+    if result.returncode == 4:
+        raise RuntimeError(f"{name}: its manuscript folder is gone, so its server would not start again")
     return result.returncode == 0
 
 
