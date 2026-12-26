@@ -56,6 +56,11 @@ def NO_FILES(_name: str) -> bool:
     return False
 
 
+def read_back(made: object) -> warm.Recipe | None:
+    """What the next build reads of a recipe that was stored as JSON."""
+    return warm.parsed_recipe(json.dumps(made).encode())
+
+
 @dataclass
 class WarmDoc:
     """A LaTeX document as the build sees it (the BuildDoc protocol), every path given: the main .tex sits in a
@@ -378,8 +383,9 @@ class ReadsDigest(unittest.TestCase):
         another value of any, another format or a damaged recipe refuses, and goes_cold for all of those."""
         reads = warm.Reads(frozenset({"a.csv"}), frozenset({"/t/a.sty"}))
         made = warm.recipe(150, PurePosixPath("1st/m.tex"), ("-pdf",), reads, "d", ["/c/s.ist"], "c")
-        stored = json.loads(json.dumps(made))
-        self.assertEqual((warm.stored_reads(stored), warm.stored_styles(stored)), (reads, ["/c/s.ist"]))
+        stored = read_back(made)
+        assert stored is not None
+        self.assertEqual((stored.reads, stored.styles), (reads, ("/c/s.ist",)))
         self.assertTrue(warm.recipe_matches(stored, 150, PurePosixPath("1st/m.tex"), ("-pdf",), "d", "c"))
         self.assertFalse(warm.goes_cold(stored, "c"))
         self.assertTrue(warm.goes_cold(stored, "other"))
@@ -391,13 +397,15 @@ class ReadsDigest(unittest.TestCase):
             (150, PurePosixPath("1st/m.tex"), ("-pdf",), "d", "x"),
         ):
             self.assertFalse(warm.recipe_matches(stored, *args))
-        for bad in (None, [], dict(stored, format=2), dict(stored, styles=None), dict(stored, cold=3)):
-            self.assertIsNone(warm.stored_reads(bad))
-            self.assertEqual(warm.stored_styles(bad), [])
+        for damaged in (None, [], dict(made, format=2), dict(made, styles=None), dict(made, cold=3)):
+            bad = read_back(damaged)
+            self.assertIsNone(bad)
             self.assertTrue(warm.goes_cold(bad, "c"))
             self.assertFalse(warm.recipe_matches(bad, 150, PurePosixPath("1st/m.tex"), ("-pdf",), "d", "c"))
-        for no_reads in (dict(stored, inside="a.csv"), dict(stored, outside=[1]), dict(stored, digest=None)):
-            self.assertIsNone(warm.stored_reads(no_reads))  # never skipped ...
+        for unread in (dict(made, inside="a.csv"), dict(made, outside=[1]), dict(made, digest=None)):
+            no_reads = read_back(unread)
+            assert no_reads is not None
+            self.assertIsNone(no_reads.reads)  # never skipped ...
             self.assertFalse(warm.recipe_matches(no_reads, 150, PurePosixPath("1st/m.tex"), ("-pdf",), "d", "c"))
             self.assertFalse(warm.goes_cold(no_reads, "c"))  # ... but its cold digest still keeps the copy warm
 
@@ -421,10 +429,11 @@ class ReadsDigest(unittest.TestCase):
         """A build that published no .fls records no reads (no skip) but its styles and cold digest."""
         made = json.loads(json.dumps(warm.recipe(150, PurePosixPath("m.tex"), ("-pdf",), None, None, ["/s.ist"], "c")))
         self.assertEqual((made["inside"], made["outside"], made["digest"]), ([], [], None))
-        self.assertIsNone(warm.stored_reads(made))
-        self.assertEqual(warm.stored_styles(made), ["/s.ist"])
-        self.assertFalse(warm.goes_cold(made, "c"))
-        self.assertTrue(warm.goes_cold(made, "d"))
+        stored = read_back(made)
+        assert stored is not None
+        self.assertEqual((stored.reads, stored.styles), (None, ("/s.ist",)))
+        self.assertFalse(warm.goes_cold(stored, "c"))
+        self.assertTrue(warm.goes_cold(stored, "d"))
 
 
 class RcFiles(unittest.TestCase):
@@ -1699,7 +1708,7 @@ class WarmWithLatexmk(unittest.TestCase):
         res = self.tracked()
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
-        stored = json.loads((self.D.dir / res.build / warm.RECIPE_NAME).read_text())
+        stored = warm.parsed_recipe((self.D.dir / res.build / warm.RECIPE_NAME).read_bytes())
         self.assertFalse(warm.goes_cold(stored, cold_recipe.cold_digest(self.D, [], 5)))
         self.assertTrue(warm.goes_cold(stored, cold_recipe.cold_digest(self.D, [], 4)))
 

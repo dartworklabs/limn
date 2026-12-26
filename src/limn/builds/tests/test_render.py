@@ -515,7 +515,7 @@ class OnlyTheChangedPages(StandIns):
         with mock.patch.object(document_store, "state_update", lambda _doc, **told: seen.append(told.get("drawn"))):
             old, new, drawn = self.after(rect_pdf(10), edited(rect_pdf(10), 7), 10)
         self.assertEqual(drawn, [(7, 7)])
-        self.assertEqual(seen[-2:], [PagesDrawn(9, 10), PagesDrawn(10, 10)])
+        self.assertEqual(seen[-2:], [{"done": 9, "total": 10}, {"done": 10, "total": 10}])
         self.assertEqual(sorted(p.name for p in new.glob("page-*")), ["page-%02d.png" % n for n in range(1, 11)])
         self.assertEqual((new / "page-03.png").read_bytes(), (old / "page-03.png").read_bytes())
 

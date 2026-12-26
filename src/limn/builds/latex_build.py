@@ -19,7 +19,6 @@ from limn.builds import (
     mistake_parse,
     page_folder_store,
     source_mtime_store,
-    source_parse,
     source_scan_queries,
     tex_log_parse,
     warm,
@@ -433,7 +432,8 @@ def _compile(
         keep = _kept(D)
         cur = document_store.cur_pages(D)
         stored = stored_recipe(cur)
-        stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
+        recorded_reads = (cur / (D.main.stem + ".fls")).is_file()
+        stored_reads = stored.reads if stored is not None and recorded_reads else None
         taken = copied_signature(D, cfg.state)  # before the copy: an edit during it is another input
         attempted(taken)
         try:
@@ -459,10 +459,11 @@ def _compile(
     # a recipe (recorder off, an older Limn) is rebuilt.
     digest_now = reads_digest(D.build, stored_reads, digest=copy_digest(D)) if stored_reads is not None else None
     # latexmk knows no file that a run looked for in vain, so a warm copy with a new one would be up to date to it.
-    changed_reads = source_parse.is_object(stored) and digest_now is not None and stored.get("digest") != digest_now
-    came = stored_reads is not None and not changed_reads and came_in_copy(D, stored_reads, warm.stored_unread(stored))
+    changed_reads = stored is not None and digest_now is not None and stored.digest != digest_now
+    unread = None if stored is None else stored.unread
+    came = stored_reads is not None and not changed_reads and came_in_copy(D, stored_reads, unread)
     magic = magic_mode(D)
-    cold_now = cold_digest(D, warm.stored_styles(stored), magic)
+    cold_now = cold_digest(D, () if stored is None else stored.styles, magic)
     args = latexmk_args(D, magic)
     pages = len(list(cur.glob("page-*.png")))
     holds = digest_now is not None and warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
@@ -488,15 +489,17 @@ def _compile(
     # The same when the text prints a picture of the PDF's name: TeX would find the last build's PDF before it.
     good, given_back = D.good.take(), False
     if not force and keep:
-        if warm.goes_cold(stored, cold_now) or prints_its_own_name(D, stored_reads):
-            clear_byproducts(D)
-        elif good is None and _left_unfinished(D, cur):
+        if (
+            stored is None
+            or warm.goes_cold(stored, cold_now)
+            or prints_its_own_name(D, stored_reads)
+            or good is None
+            and _left_unfinished(D, cur)
+        ):
             clear_byproducts(D)
         elif good is None:
-            hold(D, keep, stored, taken)
-        elif good.taken != taken and not warm.goes_cold(
-            good.recipe, cold_digest(D, warm.stored_styles(good.recipe), magic)
-        ):
+            hold(D, keep, stored.styles, stored.cold, taken)
+        elif good.taken != taken and good.cold == cold_digest(D, good.styles, magic):
             give_back(D, good.files, keep)
             give_back(D, good.files, _kept(D))  # its chapters, which the main file's .aux names
             given_back = True

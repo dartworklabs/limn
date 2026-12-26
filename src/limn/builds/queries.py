@@ -1,13 +1,12 @@
 """Interpret build storage into consumer answers at the build-owned I/O boundary."""
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
 
 from limn.builds import (
     build_history_store,
@@ -22,6 +21,7 @@ from limn.builds import (
     source_parse,
     typst_parse,
 )
+from limn.builds.build_history_parse import BuildEntry, content_entries
 from limn.builds.contracts import (
     BuildHeading,
     BuiltVersion,
@@ -65,7 +65,6 @@ from limn.builds.line_map_rules import Held, SourceFile, letters_in, lines_at_bo
 from limn.builds.values import Json
 from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
 from limn.platform.text import FreeText, PageNumber, SourceLine
-from limn.platform.values import is_num
 from limn.runtime.documents import Doc
 from limn.web.parse import DocumentFacts
 
@@ -104,25 +103,24 @@ def _epoch(value: str | None) -> float | None:
         return None
 
 
-def _same_source(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
+def _same_source(a: BuildEntry, b: BuildEntry) -> bool:
     """Prefer source hashes, falling back to recorded mtimes within the legacy tolerance."""
-    if not a or not b:
-        return False
-    if a.get("src_hash") and b.get("src_hash"):
-        return bool(a["src_hash"] == b["src_hash"])
+    hash_a, hash_b = a.get("src_hash"), b.get("src_hash")
+    if hash_a and hash_b:
+        return hash_a == hash_b
     ma, mb = a.get("src_mtime"), b.get("src_mtime")
-    return is_num(ma) and is_num(mb) and abs(float(ma) - float(mb)) < 0.01
+    return ma is not None and mb is not None and abs(float(ma) - float(mb)) < 0.01
 
 
 def position_basis(
-    cur: str, history: Mapping[str, Mapping[str, Any]], mtime: float | None, built_at: float | None
+    cur: str, history: Mapping[str, BuildEntry], mtime: float | None, built_at: float | None
 ) -> PositionHistory:
     """Interpret owned history without mutating it, including a missing current entry."""
-    by = dict(history)
-    by.setdefault(cur, {"src_mtime": mtime, "src_hash": None})
-    if mtime is None and is_num(by[cur].get("src_mtime")):
-        mtime = float(by[cur]["src_mtime"])
-    exact = frozenset(name for name, entry in by.items() if _same_source(entry, by[cur]))
+    shown = history.get(cur, {"build": cur, "src_mtime": mtime, "src_hash": None})
+    recorded = shown.get("src_mtime")
+    if mtime is None and recorded is not None:
+        mtime = float(recorded)
+    exact = frozenset(name for name, entry in {**history, cur: shown}.items() if _same_source(entry, shown))
     return PositionHistory(cur, exact, built_at, mtime)
 
 
@@ -262,6 +260,7 @@ class BuildQueries:
         document) and whether the build on screen is outdated. No stamp file is read - neither built_at.txt nor head.txt is
         in a brief - and built_src_mtime.txt only when the history does not name the build on screen."""
         b = document_store.build_state(doc)
+        last = b.get("last")
         pages = document_store.cur_pages(doc)
         sm = source_mtime_store.shown_src_mtime(doc, state)
         stale = doc.builds_from_source and freshness_queries.shown_outdated(doc, pages, sm, self.judge)
@@ -277,7 +276,7 @@ class BuildQueries:
             "building": doc.lock.locked(),
             "build": {"state": b["state"], "phase": b["phase"]},
             "build_seq": b.get("seq", 0),
-            "last_state": (b.get("last") or {}).get("state"),
+            "last_state": last.get("state") if source_parse.is_object(last) else None,
             "pages_build": pages.name,
         }
         return ShownBuild(fields, pages, b)
@@ -316,19 +315,18 @@ class BuildQueries:
         }
         return meta
 
-    def page_facts(self, doc: Doc, build: str, pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def page_facts(self, doc: Doc, build: str, pages: Iterable[Mapping[str, object]]) -> list[Json]:
         """Meta's pages of build `build` with, on a figure document whose map for that build loads, what its map says of
         each page (in map order, after name and sizes): `figure` (the root element's id), `title` when the map has one,
         `verdict: false` when the page takes no verdict, and where the viewer arrives on a page with a figure body
         (figure_arrival): `figure_top`, and `figure_above` when an element ends above it. Pages the map does not name,
         and every page of any other document or of a map that does not load, keep {name, pt_w, pt_h}. Reads the map
         copy through the run's cache, and no file the map names."""
-        if not doc.has_element_map:
-            return pages
-        fmap = self.maps().get(doc, build)
+        facts: list[Json] = [dict(page) for page in pages]
+        fmap = self.maps().get(doc, build) if doc.has_element_map else None
         if not isinstance(fmap, FigureMap):
-            return pages
-        for n, entry in enumerate(pages, 1):
+            return facts
+        for n, entry in enumerate(facts, 1):
             found = fmap.page(n)
             if found is None:
                 continue
@@ -342,7 +340,7 @@ class BuildQueries:
                 entry["figure_top"] = arrival.top
                 if arrival.above is not None:
                     entry["figure_above"] = arrival.above
-        return pages
+        return facts
 
     def publication(self, doc: Doc, name: str, state: Path) -> Publication:
         """Bind pick assets and status to the requested publication, not pages.cur. Its built_lines reads that
@@ -381,7 +379,7 @@ class BuildQueries:
         history = build_history_store.load_builds(doc)
         return position_basis(
             document_store.cur_pages(doc).name,
-            source_parse.content_entries(history) if doc.view_only else history["by"],
+            content_entries(history) if doc.view_only else history["by"],
             document_store.read_built_src_mtime(doc),
             _epoch(document_store.read_built_at(doc)),
         )
@@ -614,7 +612,7 @@ class BuildQueries:
         (limn.runtime.documents.doc_for_file)."""
         return build_inputs_queries.build_reads(doc) if doc.builds_from_source else build_inputs_queries.NO_INPUTS
 
-    def overlay(self, doc: Doc, dpi: int) -> dict[str, Any] | None:
+    def overlay(self, doc: Doc, dpi: int) -> Json | None:
         """The two builds figure document doc's changes view lays one over the other, as the JSON fragment
         {build, pages, prev_build, prev_pages}: the build on screen and its page images, and the build shown before it
         (build_history_store.previous_pages) with its page images, or None and [] when that is not kept. Pages are

@@ -8,7 +8,6 @@ from typing import TypeAlias
 from limn.builds.build_history_store import load_builds
 from limn.builds.document_store import BuildDoc, cur_pages, cur_pdf, pages_dir_for, read_built_src_mtime
 from limn.builds.source_mtime_store import SRC_MEMO_S, SRC_WATCH_TRUST_S, src_mtime
-from limn.platform.values import is_num
 from limn.runtime.documents import GivenVerdict
 
 
@@ -18,9 +17,10 @@ def build_ref_mtime(D: BuildDoc, name: str, shown: Path | None = None) -> float 
     shown is the page directory on screen when the caller has already read it (cur_pages) and `name` is its name:
     the page pointer is then not read again, neither to learn whether `name` is the build on screen nor to find its
     PDF."""
-    ent = load_builds(D)["by"].get(name)
-    if ent and is_num(ent.get("src_mtime")):
-        return float(ent["src_mtime"])
+    entry = load_builds(D)["by"].get(name)
+    recorded = None if entry is None else entry.get("src_mtime")
+    if recorded is not None:
+        return float(recorded)
     if shown is not None or name == cur_pages(D).name:
         v = read_built_src_mtime(D)
         if v is not None:

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TypeAlias
@@ -116,8 +116,8 @@ def render_pages(
     companions (SyncTeX, .aux, a figure map) and notes (text files by name: recipe.json, the source record
     source.json) join it before publication, and so does what `beside` writes into the hidden folder it is given: it runs
     on a thread of its own while the pages are drawn, and what it raises is raised here. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
-    D's build state turns to phase render with no count, then holds the count of pages drawn (draw_pages) under
-    "drawn"; state_snapshot answers it as `progress` while the build runs (document_store.render_progress).
+    D's build state turns to phase render with no count, then holds the count of pages drawn (draw_pages) as
+    JSON under "drawn"; state_snapshot answers it as `progress` while the build runs (document_store.render_progress).
     A page that shows what a page of the last render showed keeps that image (D.drawn, page_drawing_service.same_pages).
     The others are drawn in parallel (draw_pages, at most `workers` at once, render_workers() by default) into a hidden
     folder (.<name>.part) that no client can name; only when every page and companion is in place does it get its
@@ -153,7 +153,7 @@ def render_pages(
                 part,
                 dpi,
                 render_workers() if workers is None else workers,
-                lambda c: document_store.state_update(D, drawn=c),
+                lambda c: document_store.state_update(D, drawn=asdict(c)),
                 reports.append if remember_geometry is not None else None,
                 same_pages(now, D.drawn.last, D.dir),
             )

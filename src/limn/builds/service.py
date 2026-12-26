@@ -87,18 +87,19 @@ class BuildRequests:
         not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing."""
         self.watched_attempts: dict[str, bytes] = {}
         self.watched_folders: source_list_queries.KeptFolders = source_list_queries.KeptFolders()
-        self.settings = settings
+        self.settings: Callable[[], RunConfig] = settings
         self.failures: FailedInputs = FailedInputs(
             self._taken, _tools
         )  # the inputs no build nobody asked for tries again
-        self.pull = pull
-        self.docs = docs
-        self.now = now
-        self.describe = describe
-        self.figure_shown = figure_shown
+        self.pull: page_publication_service.Checkout = pull
+        self.docs: Callable[[], Sequence[Doc]] = docs
+        self.now: Callable[[], str] = now
+        self.describe: Describe = describe
+        self.figure_shown: Callable[[], None] = figure_shown
         self.rebuild_asked: Callable[[], None] = rebuild_asked
         self.remember_geometry: Callable[[Path, bytes], None] | None = remember_geometry
-        self.figure_looks = figure.MapLooks()  # this run's memo of each figure document's map parse (figure.MapLooks)
+        # this run's memo of each figure document's map parse
+        self.figure_looks: figure.MapLooks = figure.MapLooks()
         self.diagnostics: BoundedDiagnostics = (
             diagnostics  # where the manuscript watch reports a failure, once per cause
         )

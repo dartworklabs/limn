@@ -222,8 +222,7 @@ class HistoryFacts(unittest.TestCase):
         """Hashes decide when both exist; otherwise src_mtime within 0.01 s; a missing entry is a different source."""
         self.assertTrue(_same_source({"src_hash": "x", "src_mtime": 1}, {"src_hash": "x", "src_mtime": 9}))
         self.assertTrue(_same_source({"src_mtime": 100.0}, {"src_hash": "y", "src_mtime": 100.004}))
-        self.assertFalse(_same_source({"src_mtime": True}, {"src_mtime": True}))
-        self.assertFalse(_same_source(None, {"src_hash": "x"}))
+        self.assertFalse(_same_source({}, {"src_hash": "x"}))
 
     def test_est_basis_fills_a_current_build_missing_from_history(self):
         """Before the history has the current build, it is judged by the recorded mtime; without one, by history."""
@@ -241,5 +240,5 @@ class HistoryFacts(unittest.TestCase):
         a = {"src_hash": None, "src_mtime": 100.0}
         self.assertTrue(_same_source(a, {"src_hash": None, "src_mtime": 100.0}))
         self.assertFalse(_same_source(a, {"src_hash": None, "src_mtime": 101.0}))
-        self.assertFalse(_same_source(a, None))
+        self.assertFalse(_same_source(a, {}))
         self.assertFalse(_same_source({"src_hash": "x"}, {"src_hash": "y", "src_mtime": 1}))

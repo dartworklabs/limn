@@ -35,7 +35,6 @@ from limn.builds import (
     run as build_run,
     run_reads,
     source_mtime_store,
-    warm,
 )
 from limn.builds.answer import build_failure_log
 from limn.builds.service import BuildRequests
@@ -244,7 +243,8 @@ class StandIn(Built):
         self.assertIn(str(near), opened_files)
         self.assertEqual(len(styles), 32)
         recipe = page_validity.stored_recipe(document_store.cur_pages(self.doc))
-        reads_now = warm.stored_reads(recipe)
+        assert recipe is not None
+        reads_now = recipe.reads
         assert reads_now is not None
         self.assertEqual(reads_now.inside, {"main.tex", "data.csv", "chapter.tex", "linked.tex"})
         self.assertIn(str(far), reads_now.outside)

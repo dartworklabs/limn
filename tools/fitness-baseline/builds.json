@@ -4,7 +4,7 @@
   },
   "builds/built_source.py": {
     "role-unknown": 1,
-    "isinstance": 4
+    "isinstance": 1
   },
   "builds/cold_recipe.py": {
     "role-unknown": 1
@@ -31,7 +31,7 @@
     "isinstance": 19
   },
   "builds/hold_store.py": {
-    "isinstance": 7
+    "isinstance": 2
   },
   "builds/http.py": {
     "role-imports": 3
@@ -48,9 +48,6 @@
   },
   "builds/page_drawing_service.py": {
     "isinstance": 1
-  },
-  "builds/page_folder_store.py": {
-    "isinstance": 4
   },
   "builds/page_validity.py": {
     "role-unknown": 1
@@ -85,7 +82,6 @@
     "primitive": 30
   },
   "builds/warm.py": {
-    "role-unknown": 1,
-    "isinstance": 7
+    "role-unknown": 1
   }
 }

@@ -2,8 +2,8 @@
 state that each leaves."""
 
 from dataclasses import dataclass
-from typing import Any
 
+from limn.builds.build_history_parse import BuildEntry, LastBuild
 from limn.builds.values import (
     BuildAborted,
     BuildFailed,
@@ -26,8 +26,8 @@ class BuildCompletion:
     Payload dictionaries preserve the existing serialized insertion order.
     """
 
-    last: Json
-    entry: Json | None
+    last: LastBuild
+    entry: BuildEntry | None
     pages: int
     log: str
 
@@ -62,7 +62,7 @@ class BuildCompletion:
 def project_completion(
     res: FinishedBuild,
     finished_at: str,
-    started_at: Any,
+    started_at: object,
     src_mtime_for_build: float | None,
     log: str,
 ) -> BuildCompletion:
@@ -73,7 +73,7 @@ def project_completion(
     outcomes naming a page directory receive a history entry; every outcome receives last.
     """
     new_pages = res if isinstance(res, BuildOk | BuildOkWithErrors) else None
-    last = {
+    last: LastBuild = {
         "state": finished_state(res),
         "errors": list(build_errors(res))[:5],
         "finished_at": finished_at,
@@ -83,7 +83,7 @@ def project_completion(
         "pull": build_pull(res),
         "started_at": started_at,
     }
-    entry = None
+    entry: BuildEntry | None = None
     if new_pages is not None and new_pages.build:
         entry = {
             "build": new_pages.build,
