@@ -38,6 +38,7 @@ from limn.sync.undo_service import before_merge, undo_merge
 from helpers import Base, needs_tex, ps, set_config
 from helpers_authority import post_authority
 from helpers_old_git import old_git
+from helpers_time import longer_limits
 
 GITSYNC_PY = Path(gitsync.__file__)
 A, B = "a" * 40, "b" * 40
@@ -895,15 +896,23 @@ class RealRepository(unittest.TestCase):
         the next pull then goes through."""
         d = self._clone("c21")
         new = self._slow_to_check_out(d)
+        goes_on, half_way = Path(self.tmp.name) / "goes-on", Path(self.tmp.name) / "half-way"
+        smudge = "if [ %%f = b.dat ]; then touch '%s'; while [ -e '%s' ] && [ ! -e '%s' ]; do sleep 0.05; done; fi; cat"
+        self._run(["git", "config", "filter.slow.smudge", smudge % (half_way, half_way, goes_on)], d)
         before = self._head(d)
+        for limit in longer_limits(1.5):
 
-        def hurried(args, cwd, timeout=30):
-            """The real git, whose merge has time for one file of the three."""
-            return gitrun.git(args, cwd, timeout=1.5 if "merge" in args else timeout)
+            def hurried(args, cwd, timeout=30, limit=limit):
+                """The real git, whose merge writes one file of the three and stands still in the second."""
+                return gitrun.git(args, cwd, timeout=limit if "merge" in args else timeout)
 
-        self.assertEqual(pull(d, True, hurried), PullFailed("merge_timeout", before))
-        self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+            self.assertEqual(pull(d, True, hurried), PullFailed("merge_timeout", before))
+            self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+            if half_way.exists():
+                break
+            (d / ".git" / "index.lock").unlink(missing_ok=True)
         (d / ".git" / "index.lock").unlink()
+        goes_on.touch()
         self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
 
     def test_a_merge_stopped_after_it_moved_the_branch_keeps_its_files(self):
