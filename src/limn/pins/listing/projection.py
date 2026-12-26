@@ -22,7 +22,10 @@ document's line ranges print (asked the same way, only for one with a listed lin
 already computed over all rows, when a Trash entry expires, and the clock.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, TypeAlias
 
 from limn.pins.element import element_of
@@ -208,6 +211,52 @@ def element_marks(r: Row, fmap: FollowElement | None) -> Json:
     return {"mark": list(got.frac), "mark_page": got.page, "el_sync": got.sync}
 
 
+@dataclass(frozen=True)
+class PinNow:
+    """What one GET /api/pins record says beside the pin itself (pin_view): its overlaps, whether its mark is an
+    estimate, its document, the verdict pin that supersedes it, the fields of its element on the current map
+    (element_marks), those of its lines (line_marks), its place in a translation pair's other document as the wire has
+    it, and the start of a claim that holds now and was written without one. All of it is found out again for every
+    answer; with the pin and where its file is now, it decides every byte of the record."""
+
+    rel: list[Json]
+    est: bool
+    doc: str
+    superseded_by: int | None
+    element: Json
+    lines: Json
+    pair: Json | None
+    claim_ts: float | None
+
+    @classmethod
+    def of(
+        cls,
+        pin: Pin,
+        r: Row,
+        shown: Json,
+        rel: list[Json],
+        est: bool,
+        doc: str,
+        now: float,
+        fmap: FollowElement | None,
+        superseded_by: int | None,
+        boxes: BoxesFor | None,
+        pair: PairPlace | None,
+    ) -> PinNow:
+        """The facts of pin at epoch now, as pin_view() takes them. Of shown, the record as the API shows it, only its
+        file, lo and hi are read."""
+        return cls(
+            rel=rel,
+            est=est,
+            doc=doc,
+            superseded_by=superseded_by,
+            element=element_marks(r, fmap),
+            lines=line_marks(pin.core.anchor, shown, None if _on_screen_as_drawn(shown, est) else boxes),
+            pair=None if pair is None else {"doc": pair.doc, **place_wire(pair.place)},
+            claim_ts=epoch(r.get("claimed_at")) if claim_holds(r, now) and not is_num(r.get("claim_ts")) else None,
+        )
+
+
 def pin_view(
     pin: Pin,
     r: Row,
@@ -234,20 +283,48 @@ def pin_view(
         20:02 (23 min in)"); none when claimed_at is not a readable time. A suggest_state that shown carries
         (public_record) moves to the very end, so it is the last field here as in a change response's pin. Never changes r
         or shown."""
-    rec = dict(shown, rel=rel, est=est, doc=doc, state=pin.state, addressed=addressed_to(pin), fyi=fyi_mentions_to(pin))
-    if superseded_by is not None:
-        rec["superseded_by"] = superseded_by
-    rec.update(element_marks(r, fmap))
-    rec.update(line_marks(pin.core.anchor, shown, None if _on_screen_as_drawn(shown, est) else boxes))
-    if pair is not None:
-        rec["pair"] = {"doc": pair.doc, **place_wire(pair.place)}
-    if claim_holds(r, now) and not is_num(r.get("claim_ts")):
-        ts = epoch(r.get("claimed_at"))
-        if ts is not None:
-            rec["claim_ts"] = ts
+    return _with_facts(pin, shown, PinNow.of(pin, r, shown, rel, est, doc, now, fmap, superseded_by, boxes, pair))
+
+
+def _with_facts(pin: Pin, shown: Json, facts: PinNow) -> Json:
+    """The record pin_view() describes, from pin, its record as the API shows it and its facts. A function of these
+    three alone, which is what lets listed_text() keep what it made of them. Never changes any of them."""
+    rec = dict(
+        shown,
+        rel=facts.rel,
+        est=facts.est,
+        doc=facts.doc,
+        state=pin.state,
+        addressed=addressed_to(pin),
+        fyi=fyi_mentions_to(pin),
+    )
+    if facts.superseded_by is not None:
+        rec["superseded_by"] = facts.superseded_by
+    rec.update(facts.element)
+    rec.update(facts.lines)
+    if facts.pair is not None:
+        rec["pair"] = facts.pair
+    if facts.claim_ts is not None:
+        rec["claim_ts"] = facts.claim_ts
     if "suggest_state" in rec:
         rec["suggest_state"] = rec.pop("suggest_state")
     return rec
+
+
+@dataclass(frozen=True)
+class _Listed:
+    """One pin a list answers, with what the list asked its document for: the arguments of pin_view() but shown."""
+
+    pin: Pin
+    record: Row
+    rel: list[Json]
+    est: bool
+    doc: str
+    now: float
+    fmap: FollowElement | None
+    superseded_by: int | None
+    boxes: BoxesFor | None
+    pair: PairPlace | None
 
 
 def pins_payload(
@@ -281,11 +358,30 @@ def pins_payload(
     is handed each pin's anchor check, which it runs on the lines it measures (line_marks).
     pair_placer binds where a document's line pins stand in its translation pair's other document; it is asked at most
     once per document too, and only for a document with a listed line pin - it may align the pair."""
+    listed = _listed(pins, allp, rel, doc_of, est_context, now, figure_map, superseded, line_boxes, pair_placer)
+    return [
+        pin_view(x.pin, x.record, show(x.record), x.rel, x.est, x.doc, x.now, x.fmap, x.superseded_by, x.boxes, x.pair)
+        for x in listed
+    ]
+
+
+def _listed(
+    pins: Sequence[Pin],
+    allp: bool,
+    rel: Mapping[int, list[Json]],
+    doc_of: Callable[[Row], str],
+    est_context: Callable[[str], EstContext | None],
+    now: float,
+    figure_map: Callable[[str], FollowElement | None],
+    superseded: Mapping[int, int] | None,
+    line_boxes: Callable[[str], BoxesFor | None],
+    pair_placer: Callable[[str], PairPlacer | None],
+) -> Iterator[_Listed]:
+    """The pins a list answers, in their order, each document asked at most once as pins_payload() says."""
     ctxs: dict[str, EstContext | None] = {}
     maps: dict[str, FollowElement | None] = {}
     askers: dict[str, BoxesFor | None] = {}
     placers: dict[str, PairPlacer | None] = {}
-    out = []
     for pin in pins:
         if not (allp or state_of(pin.record) is OpenPin):
             continue
@@ -309,9 +405,59 @@ def pins_payload(
             place = None if placer is None else placer(pin)
         est = pin_est(r, ctx) if ctx is not None else True
         pid = pin.core.pid
-        out.append(
-            pin_view(pin, r, show(r), rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask, place)
-        )
+        yield _Listed(pin, r, rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask, place)
+
+
+@dataclass(frozen=True)
+class Shown:
+    """Where a record's file is now, absolute and under the root (None: public_record()), and the state of its
+    suggested edit when it has one: what public_record() needs to know beside the record."""
+
+    place: tuple[str, str] | None
+    suggest: SuggestState | None
+
+
+@dataclass(frozen=True)
+class KeptText:
+    """The JSON text of one listed pin and everything it was made of."""
+
+    pin: Pin
+    shown: Shown
+    facts: PinNow
+    text: str
+
+
+def listed_text(
+    pins: Sequence[Pin],
+    allp: bool,
+    rel: Mapping[int, list[Json]],
+    placed: Callable[[Row], Shown],
+    doc_of: Callable[[Row], str],
+    est_context: Callable[[str], EstContext | None],
+    now: float,
+    figure_map: Callable[[str], FollowElement | None],
+    superseded: Mapping[int, int],
+    line_boxes: Callable[[str], BoxesFor | None],
+    pair_placer: Callable[[str], PairPlacer | None],
+    kept: Mapping[int, KeptText],
+    encode: Callable[[Json], str],
+) -> list[KeptText]:
+    """The records of pins_payload(), each as its JSON text: for the list every open viewer reads after every change of
+    one pin. Only the text is not always made anew. Where the pin's file is and all its facts (PinNow) are found out
+    for every pin of every list, and the text kept for the same pin object is used when they equal those it was made
+    of; a text is a function of these alone, so it is the one that would be made now. kept is by id() of the pin; it is
+    read, never changed. encode gives a record's JSON text, always the same for the same record."""
+    out: list[KeptText] = []
+    for x in _listed(pins, allp, rel, doc_of, est_context, now, figure_map, superseded, line_boxes, pair_placer):
+        r, shown = x.record, placed(x.record)
+        where: Json = {"file": r.get("file") if shown.place is None else shown.place[0]}
+        where.update(lo=wire_value(r.get("lo")), hi=wire_value(r.get("hi")))
+        facts = PinNow.of(x.pin, r, where, x.rel, x.est, x.doc, x.now, x.fmap, x.superseded_by, x.boxes, x.pair)
+        had = kept.get(id(x.pin))
+        if had is None or had.pin is not x.pin or had.shown != shown or had.facts != facts:
+            record = _with_facts(x.pin, public_record(r, shown.place, shown.suggest), facts)
+            had = KeptText(x.pin, shown, facts, encode(record))
+        out.append(had)
     return out
 
 
