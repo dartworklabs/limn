@@ -479,6 +479,43 @@ def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_
     ]
 
 
+def test_an_exponent_that_no_row_holds_leaves_two_matrices_of_a_slide_beside_each_other_in_their_order():
+    """TeX reads a slide whole, so its rows name one line, and their order alone tells which of two like matrices a number
+    is of. An exponent raised out of every row is no reason to read the slide as the eye does, a row of both at a time."""
+    source = [
+        "\\begin{frame}",
+        "given $x^2$",
+        "$1 & 2",
+        "3 & 4$",
+        "$1 & 5",
+        "3 & 6$",
+        "\\end{frame}",
+        "\\end{document}",
+    ]
+    sheet = Node("[", 1, 7, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None, True)
+    nodes, words = [sheet], [Word(48.0, 2.0, 52.0, 6.0, "2", frozenset({2}))]
+    for left, top, texts, lines in (
+        (10.0, 30.0, ("given", "x"), (2, 2)),
+        (10.0, 60.0, ("1", "2"), (3, 3)),
+        (10.0, 80.0, ("3", "4"), (4, 4)),
+        (210.0, 60.0, ("1", "5"), (5, 5)),
+        (210.0, 80.0, ("3", "6"), (6, 6)),
+    ):
+        row = Node("(", 1, 7, left, top, 60.0, 8.0, 0.0, len(nodes), sheet, True)
+        sheet.kids.append(row)
+        nodes.append(row)
+        for at, (text, line) in enumerate(zip(texts, lines, strict=True)):
+            row.kids.append(Node("$", 1, 7, left + 30 * at, top, 0.0, 0.0, 0.0, len(nodes), row, True))
+            nodes.append(row.kids[-1])
+            words.append(Word(left + 30 * at + 1, top - 8, left + 30 * at + 28, top, text, frozenset({line})))
+    words.sort(key=lambda word: (word.top // 10, word.left))
+    words.insert(2, words.pop(0))  # a viewer reads the exponent behind its base
+    record = PageRecord(tuple(nodes), {1: "/copy/main.tex"})
+    came = printed_lines(words, record, reading_order(record.names, lambda _name: source))
+    told = [(word.text, at and {line for _tag, line in at.at}) for word, at in zip(words, came, strict=True)]
+    assert told == [(word.text, word.truth) for word in words]
+
+
 def test_a_page_after_the_last_text_is_told_lines_only_where_the_manuscript_holds_it():
     """What \\end{document} puts out may be a text a package kept, which has its line, or another file's, which has none."""
     source = ["\\begin{document}", "outer walls lose much heat in winter", "\\end{document}"]

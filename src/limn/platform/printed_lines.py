@@ -40,6 +40,8 @@ SYLLABLE_SPACE = 0.25  # the narrowest space before a Korean word, in widths of 
 
 ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
 
+MISSING_SHARE = 0.25  # of a slide's words, how many without a row of the record may be told by their neighbours
+
 
 def _nearest(kids: Sequence[Node], before: int, after: int) -> Iterator[Node]:
     """The nearest of kids at or before the number `before`, and at or after `after`, that are of a telling kind."""
@@ -338,15 +340,30 @@ def _placed_on_whole(
     words: Sequence[OnPage], here: Sequence[tuple[int, Spot | None]], whole: Window
 ) -> Iterator[PlacedWord]:
     """The words `here` of a page that TeX read whole before it printed any of it: one unit, in the record's order, or in
-    the page's where the record has no row for some of them (LuaTeX)."""
-    recorded = all(spot is not None for _, spot in here)
-    for index, spot in here:
+    the page's where the record has no row for many of them (_beside_recorded)."""
+    spots = _beside_recorded([words[index] for index, _ in here], [spot for _, spot in here])
+    recorded = all(spot is not None for spot in spots)
+    for (index, _), spot in zip(here, spots, strict=True):
         word = words[index]
         text = folded(word.text)
         if recorded and spot is not None:
             yield PlacedWord(index, text, WHOLE_PAGE, spot.row.at, spot.row.v, (spot.at, spot.left), whole)
         else:
             yield PlacedWord(index, text, WHOLE_PAGE, round(word.bottom), word.bottom, (index, 0.0), whole)
+
+
+def _beside_recorded(words: Sequence[OnPage], spots: Sequence[Spot | None]) -> Sequence[Spot | None]:
+    """spots, those of words, where each of the few that the record has no row for, a slide's exponents, stands behind the
+    word before it on the page. As they are where those are more than a few, or the first word is one. The page's order is
+    no way out for the rest: it takes two matrices beside each other row by row."""
+    missing = sum(spot is None for spot in spots)
+    if not missing or spots[0] is None or missing > MISSING_SHARE * len(spots):
+        return spots
+    out: list[Spot | None] = []
+    for word, spot in zip(words, spots, strict=True):
+        near = out[-1] if out else None
+        out.append(replace(near, left=word.left) if spot is None and near is not None else spot)
+    return out
 
 
 def _blocks(
