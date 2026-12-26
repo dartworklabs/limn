@@ -35,8 +35,9 @@ class Word:
 
 @dataclass
 class Item:
-    """A node of a horizontal list, or a word, which SyncTeX does not record: the kind of the node ("w" for a word), the
-    line it was made at, its text, the lines the word is written on, how wide it is, and what a box holds."""
+    """A node of a horizontal list, or a word, which SyncTeX does not record: the kind of the node ("w" for a word, "p" for
+    a picture, of whose words it records nothing), the line it was made at, its text, the lines the word is written on, how
+    wide it is, and what a box holds."""
 
     kind: str
     line: int
@@ -48,7 +49,8 @@ class Item:
     @property
     def wide(self) -> float:
         """How far the item moves what comes after it."""
-        return sum(item.wide for item in self.held) if self.held else self.width
+        spaces = SPACE * len(self.held) if self.kind == "p" else 0.0
+        return sum(item.wide for item in self.held) + spaces if self.held else self.width
 
 
 @dataclass
@@ -92,8 +94,17 @@ class Sheet:
                 self._node("(", item.line, h, v, (item.wide, 8.0, 2.0))
                 self._set(item.held, h, v)
                 self._out.append(")")
+            elif item.kind == "p":
+                self._node("(", item.line, h, v, (item.wide, 8.0, 2.0))
+                self._out.append(")")
+                left = h
+                for word in item.held:
+                    self.words.append(Word(left, v - 8, left + word.width, v + 2, word.text, word.truth))
+                    left += word.width + SPACE
             elif item.kind == "k":
                 self._node("k", item.line, h if self._begins else h + item.width, v, (item.width,))
+            elif item.kind == "g":
+                self._node("g", item.line, h + item.width, v)  # TeX records a space where it ends
             else:
                 self._node(item.kind, item.line, h, v)
             h += item.wide
@@ -260,20 +271,36 @@ class Writer:
         self.source.append("")
         return paragraph
 
-    def figure(self, texts: Sequence[tuple[str, bool]], *, numbered: bool = True) -> None:
+    def figure(
+        self,
+        texts: Sequence[tuple[str, bool]],
+        *,
+        numbered: bool = True,
+        name: Sequence[str] = ("Figure",),
+        appendix: str = "",
+        picture: Sequence[str] | None = None,
+    ) -> None:
         """Write a float with a caption, which TeX reads whole; it is put at the top of the page. numbered: whether a class
-        prints its number after the name, as LaTeX's own do."""
+        prints its number after the name, as LaTeX's own do, behind the letter of an appendix. picture: the words in the
+        picture that stands above the caption, on a line of its own; None for no picture."""
         self.write("\\begin{figure}")
+        made = len(self.floats)
+        if picture is not None:
+            self.source.append("\\includegraphics{plan}")
+            drawn = [Item("w", self.line, text, frozenset({self.line}), LETTER * len(text)) for text in picture]
+            self.floats.append(Paragraph([Item("p", self.line, held=drawn)], self.line))
         self.source.append("\\caption{")
         begun = self.line
         items = self._argument(texts, whole=True)
         closed = self.line
         self.source += ["\\end{figure}", ""]
-        words = ("Figure", str(next(self._numbers))) if numbered else ("Figure",)
+        words = (*name, f"{appendix}{next(self._numbers)}") if numbered else name
         label: list[Item] = []
         for word in words:
             label += [Item("w", closed, word, frozenset({begun}), LETTER * len(word)), Item("g", closed, width=SPACE)]
-        self.floats.append(Paragraph([*label, *items], closed, self.line - 1))
+        self.floats.append(Paragraph([*label, *items], closed))
+        for paragraph in self.floats[made:]:
+            paragraph.box = self.line - 1
 
     def page(self, strays: Sequence[int], *, begins: bool = False) -> Sheet:
         """The page TeX puts out at \\end{document}: the floats, the text, the notes."""

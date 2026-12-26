@@ -113,11 +113,13 @@ def told(
     *lines: str,
     window: tuple[int, int] | None = None,
     opens: Collection[int] = (),
+    apart: bool = False,
     **of_first: int | bool,
 ) -> list[tuple[str, str]]:
     """Each word of a text printed in these rows with how it is known and the lines of the manuscript it is told. window:
     the first and the last line that the text was read at, None for all of them; opens: the rows, from 1, that begin with
-    a box, whose first word, when it is a number, counts a note; of_first: what else holds for the first row's first
+    a box, whose first word, when it is a number, counts a note; apart: whether a node parts each word from the last;
+    of_first: what else holds for the first row's first
     word."""
     names = {1: "/copy/main.tex"}
     order = reading_order(names, {"/copy/main.tex": lines}.get)
@@ -134,6 +136,7 @@ def told(
             line=row,
             opens=row in opens,
             counts=row in opens and not at and text.isdigit(),
+            behind=(row, at) if apart else None,
         )
         for row, texts in enumerate(rows, 1)
         for at, text in enumerate(texts.split())
@@ -465,3 +468,44 @@ def test_a_page_is_laid_without_a_search_through_all_the_manuscript_for_each_wor
     begun = time.process_time()
     assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
     assert time.process_time() - begun < cpu_budget(SECONDS_MAX)
+
+
+LABELS = ["Figure 3", "Figure 3.1", "Figure D1", "Figure SI2", "Figure 3a", "Extended Data Figure 3"]
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_words_that_tex_set_apart_below_a_picture_are_the_captions(label):
+    """In a picture TeX sets no words, so one line prints them all: the caption's, with its name, its number and the signs
+    in it."""
+    lines = ["loss", "\\begin{figure}", "\\includegraphics{plan}", "\\caption{a robust gap}", "\\end{figure}"]
+    came = told([f"{label} - a robust gap"], *lines, window=(3, 4), apart=True)
+    assert [how.split()[1:] for _, how in came] == [["4"]] * len(came)
+
+
+@pytest.mark.parametrize("apart", [False, True])
+def test_a_picture_may_hold_words_that_nothing_sets_apart(apart):
+    """The record tells of no word in it. Two that nodes part are the paragraph's below it."""
+    came = told(["wall heat"], "\\includegraphics{plan}", "", "wall heat", window=(1, 3), apart=apart)
+    assert [how for _, how in came] == ["written 3"] * 2 if apart else ["between 1 3"] * 2
+
+
+def test_what_one_list_that_a_text_may_be_of_leaves_open_is_open():
+    """The label command may print the number, and no more is known of the name before it; the picture may print all."""
+    lines = ["\\begin{figure}", "\\includegraphics{plan}", "\\caption{of heat}", "\\end{figure}"]
+    came = told(["Figure SI-3 of heat"], *lines)
+    assert [how for _, how in came] == ["between 2 3"] * 4
+
+
+def test_a_picture_explains_no_row_of_words_better_than_a_caption_that_holds_few_of_them():
+    """What a caption's name holds and the source does not is no reason to take all of it for the picture's."""
+    lines = ["\\begin{figure}", "\\includegraphics{plan}", "\\caption{of of of of}", "\\end{figure}"]
+    came = told(["Extended Data Fig. D2020 of of of of"], *lines, apart=True)
+    assert all("3" in how.split() for _, how in came), came
+
+
+@pytest.mark.parametrize(("row", "line"), [("of the", "4"), ("the of", "1")])
+def test_the_command_that_may_print_the_word_beside_one_may_print_that_one_too(row, line):
+    """The caption, which is on another page, holds one of the two words that the reference below or above it prints."""
+    caption = ["\\begin{figure}", "\\caption{the}", "\\end{figure}"]
+    lines = [*caption, "\\nameref{a}"] if line == "4" else ["\\nameref{a}", *caption]
+    assert all(line in how.split() for _, how in told([row], *lines, apart=True))

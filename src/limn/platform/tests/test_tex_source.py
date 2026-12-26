@@ -304,6 +304,7 @@ def test_words_are_compared_without_case_accents_and_forms() -> None:
     assert folded("𝐱") == "x"
     assert folded("Café") == "cafe" == folded("Cafe\u0301")
     assert folded("한글") == "한글"
+    assert folded("na\u0131\u0308ve \u0237") == "naive j"  # an accent stands on a letter without its dot
 
 
 # Of the processor's time for a short manuscript (cpu_budget): each of these took longer, most of them many times so.
@@ -776,3 +777,13 @@ def test_each_round_of_a_loop_has_a_note_of_its_own() -> None:
     order = order_of_body("\\loop\nround \\ref{a}\\footnote{note}\n\\repeat")
     rounds = told_of(order).removeprefix("? ").split(" round ")
     assert rounds[:3] == ["round ?@ref ?#1 note/1", "?@ref ?#2 note/2", "?@ref ?#3 note/3"]
+
+
+def test_the_pictures_of_a_document_are_known_where_a_macro_moves_them_too() -> None:
+    """A picture is told from the other commands that print what no line holds, also in an argument that is printed out of
+    its turn."""
+    swap = "\\newcommand{\\swap}[2]{#2 then #1}"
+    order = order_of_body("one \\swap{\\includegraphics{a} two}{\\ref{b} three} \\includepdf{c}", swap)
+    held = order.atoms.between(3, len(order.lines) - 1)
+    told = ["picture" if atom in order.atoms.pictures else order.atoms.texts[atom] or "?" for atom in held]
+    assert " ".join(told) == "one ? three then picture two picture"
