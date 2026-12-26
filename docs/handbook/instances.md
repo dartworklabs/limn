@@ -469,7 +469,8 @@ limn auto-update disable
 - 공유 포트를 쓰는 기존 설치는 먼저 `limn update --ref <태그>`로 관리 서버를 한 번 갱신하고 재시작한다. 실행 버전을 확인하고 `limn auto-update enable`로 복구 프로그램과 예약을 갱신한다. 준비 검사에 에이전트 토큰을 발급할 필요가 없다. [ADR-0072](../adr/0072-shared-port-readiness.md) D1–D3을 따른다.
 - `$XDG_STATE_HOME/limn/auto-update`(기본 `~/.local/state/limn/auto-update`)에 복구 프로그램, 설치한 wheel과 해시, 최근 결과를 둔다. 교체 중에는 두 패키지와 원래 유닛, 복구 기록 `pending.json`을 보관한다. 이 폴더는 0700, 생성 파일은 0600이다. 예약을 꺼도 현재 설치의 출처 확인에 필요한 자료는 남는다. 원고별 설정과 핀 파일은 교체 대상에서 제외한다.
 - 교체 도중 중단되면 다음 실행에서 별도 복구 프로그램이 먼저 동작한다. `limn` 실행 파일을 잃어도 사용자 systemd, 등록한 Python과 uv, 보관 자료가 남아 있으면 네트워크 없이 복구할 수 있다. 바로 복구하려면 미완료 기록을 확인하고 `systemctl --user start limn-auto-update.service`를 실행한다.
-- 복구까지 실패한 `failed` 상태에서는 새 교체를 멈춘다. `systemctl --user disable --now limn-auto-update.timer`로 예약을 끄고 `journalctl --user -u limn-auto-update.service`에서 원인을 확인한다. 서비스 종료를 확인한 뒤 복구 폴더를 다른 이름으로 보존한다. 기록의 `previous`에 해당하는 공식 태그를 uv로 재설치하고 `names`에 적힌 각 인스턴스를 `limn start <이름>`으로 다시 확인한 뒤 예약을 켠다.
+- 복구 중 uv가 이전 판을 설치하지 못하면(디스크 부족, uv의 강제 종료 등) 기록을 `recovering`으로 남기고 다음 검사나 다음 기동 때 다시 복구한다. 보관한 패키지가 기록과 다르거나 이전 판의 서버가 돌아오지 않으면 `failed`로 끝낸다.
+- 복구까지 실패한 `failed` 상태에서는 새 교체를 멈춘다. `limn auto-update status`가 아래 순서를 그 계정의 판과 인스턴스 이름을 넣은 명령으로 보여 준다. `systemctl --user disable --now limn-auto-update.timer`로 예약을 끄고 `journalctl --user -u limn-auto-update.service`에서 원인을 확인한다. 서비스 종료를 확인한 뒤 복구 폴더를 다른 이름으로 보존한다(`<폴더>.failed`). 기록의 `previous`에 해당하는 공식 태그를 uv로 재설치하고 `names`에 적힌 각 인스턴스를 `limn start <이름>`으로 다시 확인한 뒤 예약을 켠다.
 
 예약과 복구 자료를 계정 단위로 두는 이유는 [ADR-0071](../adr/0071-account-auto-update.md) D1–D3에 있다.
 

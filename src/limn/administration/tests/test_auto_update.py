@@ -132,6 +132,45 @@ def test_corrupt_rollback_never_installs_and_stops_retries(fake_account, monkeyp
     assert not log
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [subprocess.CalledProcessError(2, ["/usr/bin/uv", "tool"]), subprocess.TimeoutExpired(["/usr/bin/uv"], 180)],
+)
+def test_a_recovery_uv_could_not_make_is_made_by_the_next_check(fake_account, monkeypatch, fault):
+    """A full disk or a killed uv once ended the recovery for good, with the account's servers down."""
+    state, tools, log = fake_account
+
+    def broken(*args):
+        """uv replaces nothing now."""
+        raise fault
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "install", broken)
+        with pytest.raises(RuntimeError, match=r"0\.4\.79 is not back yet \(uv .*the next check tries again"):
+            swap.run_update(state, tools, "0.4.79")
+    assert "/usr/bin" not in (state / "last").read_text() and not log
+    swap.run_update(state, tools, "0.4.79")
+    assert log == [("install", "0.4.79", "0.4.79"), (["paper", "review"], "0.4.79", True)]
+    assert not (state / "pending.json").exists()
+
+
+def test_a_recovery_that_failed_for_good_says_what_to_do(fake_account, monkeypatch, capsys):
+    """The status names every command of the way back, for the instances that were running."""
+    state, tools, _ = fake_account
+
+    def fail(*args, **kwargs):
+        """No server comes back, on either version."""
+        raise RuntimeError("no server")
+
+    monkeypatch.setattr(swap, "restart_fleet", fail)
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        swap.run_update(state, tools, "0.4.79")
+    schedule._status(state, "0.4.79")
+    said = capsys.readouterr().out
+    for step in ("limn@v0.4.79; limn start paper; limn start review;", f"mv {state} {state}.failed"):
+        assert step in said
+
+
 def test_lock_and_unsafe_state(fake_account, tmp_path):
     state, _, _ = fake_account
     with account_lock(state), pytest.raises(RuntimeError, match="another"), account_lock(state):

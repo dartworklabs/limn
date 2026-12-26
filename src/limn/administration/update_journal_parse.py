@@ -17,6 +17,11 @@ def _list(value: object) -> TypeGuard[list[object]]:
     return isinstance(value, list)
 
 
+def program_name(command: object) -> str:
+    """The program of a command that failed, without its folder and its arguments."""
+    return str(command[0]).rpartition("/")[2] if _list(command) and command else "a command"
+
+
 def version_key(version: str) -> tuple[int, ...]:
     """Compare only canonical three-component release versions."""
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", version):

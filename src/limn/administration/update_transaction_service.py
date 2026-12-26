@@ -2,16 +2,18 @@
 
 import hashlib
 import json
+import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+from operator import attrgetter
 from pathlib import Path
 
-from .update_artifacts_parse import wheel_name
+from .update_artifacts_parse import REPOSITORY, wheel_name
 from .update_artifacts_service import latest_version, prepare
 from .update_fleet_service import ManualWindow, idle_fleet, preflight_fleet, restart_fleet
-from .update_journal_parse import Pending, read_pending, version_key
+from .update_journal_parse import Pending, program_name, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
 from .update_leftovers_service import drop_leftovers
 from .update_systemd_service import reload_units
@@ -68,6 +70,30 @@ def install(tools: Tools, wheel: Path, version: str) -> None:
         raise RuntimeError("installed version mismatch")
 
 
+_command: Callable[[Exception], object] = attrgetter("cmd")
+
+
+def cause(error: Exception) -> str:
+    """The error in words for the account's owner: a command that failed by its name, not by its whole command line."""
+    match error:
+        case subprocess.CalledProcessError(returncode=status):
+            return f"{program_name(_command(error))} ended with status {status}"
+        case subprocess.TimeoutExpired(timeout=seconds):
+            return f"{program_name(_command(error))} did not end in {seconds:.0f} s"
+        case Exception():
+            return str(error)
+
+
+def repair_steps(state: Path, pending: Pending) -> str:
+    """What a person does about a recovery that failed for good (instances.md, 계정별 자동 업데이트)."""
+    source = f"git+{REPOSITORY}@v{pending.previous}"
+    starts = "".join(f"; limn start {name}" for name in pending.names)
+    return (
+        f"repair by hand: systemctl --user disable --now limn-auto-update.timer; mv {shlex.quote(str(state))} "
+        f"{shlex.quote(str(state) + '.failed')}; uv tool install --force {source}{starts}; limn auto-update enable"
+    )
+
+
 def _record(state: Path, entry: Pending) -> None:
     write(state / "pending.json", json.dumps(asdict(entry)))
 
@@ -90,18 +116,31 @@ def _template() -> Path:
     return unit
 
 
+class _RecoveryUnfinished(RuntimeError):
+    """The previous release could not be installed now; nothing else has been touched."""
+
+
 def recover(state: Path, tools: Tools) -> None:
-    """Restore every original target, including any that failed to restart."""
+    """Restore every original target, including any that failed to restart.
+
+    When uv could not put the previous release back (a full disk, a killed process), nothing has been restarted: the
+    journal stays, and the next check or the next start of the account's systemd tries again. Any later failure, and a
+    package that is not the recorded one, is final and waits for a person."""
     pending = read_pending(read(state / "pending.json"))
     if pending.phase == "failed":
-        raise RuntimeError("recovery failed previously; manual intervention required")
+        raise RuntimeError(f"recovery failed previously; manual intervention required — {repair_steps(state, pending)}")
     _record(state, replace(pending, phase="recovering"))
     try:
         private_dir(state / "installed")
         wheel = state / "installed" / wheel_name(pending.previous)
         if not owned(wheel) or hashlib.sha256(wheel.read_bytes()).hexdigest() != pending.digest:
             raise RuntimeError("rollback wheel changed")
-        install(tools, wheel, pending.previous)
+        try:
+            install(tools, wheel, pending.previous)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _RecoveryUnfinished(
+                f"{pending.previous} is not back yet ({cause(exc)}); the next check tries again"
+            ) from exc
         template = _template()
         if pending.template:
             backup = read(state / "old-unit")
@@ -120,11 +159,15 @@ def recover(state: Path, tools: Tools) -> None:
             pending.candidate,
             f"rolled back to {pending.previous}; quarantined {pending.candidate}",
         )
+    except _RecoveryUnfinished as unfinished:
+        write(state / "last", str(unfinished))
+        raise
     except Exception as exc:
+        failed = f"recovery failed ({cause(exc)}); manual intervention required — {repair_steps(state, pending)}"
         if owned(state / "pending.json"):
             _record(state, replace(pending, phase="failed"))
-            write(state / "last", f"recovery failed ({exc}); manual intervention required")
-        raise RuntimeError(f"recovery failed ({exc}); manual intervention required") from exc
+            write(state / "last", failed)
+        raise RuntimeError(failed) from exc
 
 
 @dataclass(frozen=True)
@@ -214,5 +257,5 @@ def run_update(state: Path, tools: Tools, current: str, approval: Approval | Non
     except Exception as exc:
         if owned(state / "pending.json"):
             recover(state, tools)
-            raise RuntimeError(f"rolled back to {current} after {candidate} failed ({exc})") from exc
+            raise RuntimeError(f"rolled back to {current} after {candidate} failed ({cause(exc)})") from exc
         raise

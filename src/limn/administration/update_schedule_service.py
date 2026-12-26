@@ -15,7 +15,7 @@ from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
 from .update_journal_store import account_lock, owned, private_dir, read, state_dir, user_units, write
 from .update_systemd_service import reload_units
-from .update_transaction_service import Tools, recover, run_update
+from .update_transaction_service import Tools, cause, recover, repair_steps, run_update
 
 SERVICE = "limn-auto-update.service"
 TIMER = "limn-auto-update.timer"
@@ -189,6 +189,8 @@ def _status(state: Path, version: str) -> None:
                 f"Update {pending.previous} to {pending.candidate}: {pending.phase}. Check journalctl --user -u",
                 SERVICE,
             )
+            if pending.phase == "failed":
+                print(repair_steps(state, pending).capitalize())
         if blocked := read(state / "blocked"):
             print("Quarantined release:", blocked)
         print("Last check:", read(state / "last") or "none")
@@ -226,7 +228,7 @@ def _run(state: Path, tools: Tools, version: str) -> None:
     except FleetDeferred as exc:
         write(state / "last", f"deferred: {exc}")
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        write(state / "last", str(exc))
+        write(state / "last", cause(exc))
         raise
     print(read(state / "last"))
 
