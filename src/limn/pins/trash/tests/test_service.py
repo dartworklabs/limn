@@ -66,9 +66,9 @@ class Trash(ServiceBase):
         )
         self.assertEqual(self.store.files.dropped.read_bytes(), trash_before)
 
-    def test_drop_restore_and_purge_log_the_expired_entries_they_delete(self):
-        """An operation that rewrites the Trash deletes the entries past their days for good in the same write, and
-        says how many on stderr as an upkeep pass does; an old copy of the pin it is about is none of them."""
+    def test_drop_restore_and_purge_keep_the_expired_entries_of_other_pins(self):
+        """An operation that rewrites the Trash deletes no entry for its age, whatever the clock says at that moment:
+        upkeep does (limn.pins.retention.due_now). An old copy of the pin it is about goes."""
         trash = PinTrash(lambda: self.ctx)
         for name, operation, copy in (
             ("drop", trash.drop_pin, 31),  # a stale copy of the live pin
@@ -86,9 +86,10 @@ class Trash(ServiceBase):
                     with redirect_stderr(io.StringIO()) as output:
                         operation(pid, post_authority(self.store, ALICE_ACTOR, name, pid, role="owner"))
                     lines = [t for t in output.getvalue().splitlines() if t.startswith("trash: purged")]
-                    self.assertEqual(lines, ["trash: purged 2 pin(s) deleted more than 30 days ago"] * bool(expired))
+                    self.assertEqual(lines, [])
                     left = [e.pin.core.id for e in self.store.read_dropped()[0]]
-                    self.assertEqual(sorted(left), sorted([900] + [pid] * (name == "drop")))
+                    stay = [900, *(901 + i for i in range(expired))]
+                    self.assertEqual(sorted(left), sorted(stay + [pid] * (name == "drop")))
 
     def test_restore_of_a_pin_that_is_live_again_is_refused(self):
         """A live pin refuses restore while its interrupted Trash shadow is removed."""

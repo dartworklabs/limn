@@ -65,6 +65,7 @@ from limn.pins.pairing.model import LinkFile, PairsMd, PinPlace as PairPlace
 from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.pairing.service import LinkWriter, PairPlacing, PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
+from limn.pins.retention import TRASH_DAYS
 from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
 from limn.pins.trash.service import PinTrash
@@ -90,7 +91,6 @@ from limn.security.people_store import is_actor as _is_actor
 from limn.web.parse import DocumentFacts
 
 THREAD_MAX = 200
-TRASH_DAYS = 30
 # How many times pair_printed makes its asker again when a rebuild lands while it is made (GET /api/pair-place).
 PRINT_TRIES = 3
 
@@ -529,6 +529,7 @@ class PinCommands:
             self.parse_trashed,
             self.sync_all,
             self.pin_markdown.pins_md_text,
+            self.RT.pin_numbers,
         )
 
     def read_pins(self) -> tuple[list[Pin], list[int]]:

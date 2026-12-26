@@ -455,10 +455,12 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── pages/                    # 옛 배치 — pages.cur 가 없거나 유효한 쪽 폴더를 가리키지 않으면 이 경로를 쓴다
 ├── pins.jsonl                # 현재 핀 전체(매번 원자적으로 다시 씀)
 ├── pins.seq                  # 마지막으로 발급한 id
-├── pins.dropped.jsonl        # 휴지통: 삭제한 핀(restore 원천). 30일 지난 항목은 기동·삭제·되살리기 때 빠진다
+├── pins.dropped.jsonl        # 휴지통: 삭제한 핀(restore 원천). 30일 지난 항목은 숨고, 유지 실행이 7–14일 뒤 뺀다
+├── pins.dropped.due          # 유지 실행이 30일 지난 항목을 처음 본 시각(epoch 초, 그런 항목이 있는 동안만)
 ├── pins.jsonl.corrupt-*.bak  # 깨진 줄이 있을 때 첫 쓰기 전 원본 보존(조건부)
 ├── pins_<ts>.jsonl.bak       # /api/clear 보관본
 ├── pins.md                   # 에이전트 진입점 — 이 한 장만 읽는다
+├── pins.md.lost-*.bak        # 핀 파일에서 사라진 핀을 적고 있던 pins.md(조건부, domain.md §저장소 안전성)
 ├── pairs.json                # 번역 짝의 연결(limn-pairs/1) — 핀 잠금 아래 pins.md 보다 먼저 원자적으로 교체. 짝을 선언하고 연결을 처음 바꾸기 전에는 없다
 ├── pairs.json.corrupt-*.bak  # 깨진 pairs.json 을 다음 스위치가 새로 쓰기 전 원본 보존(조건부)
 ├── people.json               # @태그 후보이자 멤버 — 실제 변경 POST를 한 사람과 `limn member` 로 넣은 사람(선택 `role`, 에이전트 제외, 원자적 교체, 권한 0600)
@@ -482,7 +484,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 
 `builds.json` 을 읽지 못하면(권한, I/O 오류) 서버는 그 파일을 덮어쓰지 않는다. 그동안 끝난 빌드는 이력에 남지 않고 stderr에 경고가 찍힌다. 내용이 깨졌으면 다음 쓰기가 원본을 `builds.json.corrupt-<시각>.bak` 으로 보존하고 새 이력을 시작한다. 되살리려면 서버를 멈추고 보존본을 고쳐 `builds.json` 으로 되돌린다([build-sync.md](build-sync.md) §비동기 재빌드).
 
-`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서, `people.json`을 먼저 쓴 뒤에 쓴다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다. 읽지 못한 결과는 붙들지 않는다. 열 수 있는 파일 수가 모자라 한 번 실패한 것처럼 파일과 무관하게 지나가는 실패라면, 파일이 그대로여도 다음 요청이 다시 읽어 역할과 토큰이 돌아온다.
+`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서 쓴다. 전환은 새 `access.json`을 준비하고, 더하거나 바꿀 줄을 `people.json`에 쓰고, `access.json`을 놓고, 빠질 줄을 뺀다. 어디서 멈춰도 목록에 있던 사람이 모르는 사람이 되어 더 큰 권한을 얻지 않는다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다. 읽지 못한 결과는 붙들지 않는다. 열 수 있는 파일 수가 모자라 한 번 실패한 것처럼 파일과 무관하게 지나가는 실패라면, 파일이 그대로여도 다음 요청이 다시 읽어 역할과 토큰이 돌아온다.
 
 `people.json`이 있는데 쓸 수 없으면(읽기 권한 없음, 대상이 없는 심볼릭 링크, 서버가 도는 동안 사라진 상태 폴더, 잘림, 빈 파일, 깨진 JSON, `{"people": [...]}`가 아닌 모양) 서버는 닫힌 쪽으로 동작한다. 헤더로 들어온 사람은 명단의 역할과 관계없이 모두 `viewer`이고, `--members-only`는 `--allow`에 있는 사람만 들이며, 실제 변경 때도 사람을 기록하지 않아 파일을 다시 쓰지 않는다. stderr에 경고가 한 번 찍힌다. 이런 파일을 빈 명단으로 읽으면 모두를 `editor`로 들이고, 첫 변경자 한 명만 담아 덮어써 소유자까지 모든 역할을 잃기 때문이다. `limn member`도 같은 판단으로 이 파일을 고치기를 거부하므로 손으로 되살리거나 백업에서 돌려놓는다. 고치면 재시작 없이 다음 요청부터 원래 역할이 적용된다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않아 영향이 없다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스 이력에 달리고(재시작하면 바뀐다) `tokens.json`과도 어긋나기 때문이다.
 
@@ -493,6 +495,22 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 **소유자를 교체하는 순서는 더하기가 먼저다.** 마지막 `owner`는 뷰어에서도 `limn member`에서도 빼거나 내릴 수 없다(`limn member remove`·`limn member role` 모두 `limn: …` 한 줄로 거절하고, HTTP는 `409 last_owner`다). 그래서 소유자를 바꿀 때는 **새 소유자를 `limn member add <인스턴스> <로그인> --role owner`로 먼저 더한 뒤** 옛 소유자를 지운다. 거꾸로 하면 첫 명령이 거절된다. 소유자가 자기를 잠그는 상태를 두 문 모두에서 막는 규칙이고, `people.json`을 손으로 고치는 길은 막지 않는다(파일은 소유자의 것이다. 그렇게 소유자가 없어진 파일의 복구는 바로 위 '쓸 수 없는 `people.json`'과 같은 자리에서 `limn member add … --role owner`로 한다). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D8·D9.
 
 `audit.jsonl`은 누가 되돌릴 수 없는 일을 했는지 남기는 감사 기록이다. 서버는 `/api/clear`·영구 삭제와 소유자가 화면에서 한 멤버 추가·역할 변경·제거(전환이 한 변경도 하나씩)를 그 소유자의 로그인으로, `limn token`·`limn member` 명령은 토큰 발급·폐기와 멤버 추가·역할 변경·제거를 명령을 돌린 OS 계정 이름으로 덧붙인다. 두 문이 같은 세 가지 행동 이름(`member_added`·`member_role`·`member_removed`)을 쓴다. 접근 관리 플래그 자체는 화면에만 있는 동작이라 행동 이름이 하나 더 있다 — 성공한 전환마다 한 줄인 `access_managed`(켠 값과 그 소유자)다. `events.jsonl` 과 달리 회전하지 않으므로 오래 운영한 인스턴스에서는 필요할 때 옮겨 보관한다. 이 파일을 모르는 이전 버전으로 되돌려도 서버는 이 파일을 열지 않고 그대로 돈다. 레코드 모양은 [api.md](api.md) §감사 기록 (`audit.jsonl`)에 있다.
+
+### 백업과 되살리기
+
+상태 폴더 하나를 통째로 복사하면 백업이다. 파일 하나하나는 원자적으로 바뀌므로 서버가 돌아도 반쯤 쓰인 파일을 복사하지는 않지만, 파일끼리 맞으려면 서버를 끄고 복사한다. 다시 만들 수 있는 것(`build/`, `pages-*/`)은 빼도 된다. 토큰 해시와 사람 목록이 들어 있으므로 백업도 같은 권한으로 지킨다.
+
+되살릴 때는 이 순서를 지킨다.
+
+1. 서버를 끈다(`limn stop <이름>`). 도는 서버 아래에서 파일을 바꾸면 그사이의 핀을 잃고, 서버가 번호만 지킨다.
+2. 지금 폴더를 지우지 말고 이름을 바꿔 둔다. 백업 뒤에 단 핀은 거기에만 있다.
+3. 백업을 제자리에 복사한다.
+4. **`pins.seq` 의 수를 그동안 낸 가장 큰 번호 이상으로 올린다.** 옛 폴더의 `pins.seq` 를 그대로 가져오면 된다. 그 파일도 잃었으면 넉넉히 큰 수를 적는다. 올리지 않으면 이미 대화와 커밋에 쓴 번호가 다른 핀에 붙는다.
+5. 서버를 켜고 `limn status <이름>` 이 상태 폴더 아래에 아무 탈도 적지 않는지 본다.
+
+**상태 폴더를 Dropbox·Syncthing 같은 동기화 폴더에 두지 않는다.** `.serve.lock` 은 다른 기기의 서버를 막지 못한다. 두 기기가 함께 쓰면 한쪽의 핀이 충돌 사본(`pins.sync-conflict-….jsonl`)으로 밀려난다. `limn doctor` 와 `limn status` 가 그 사본과 거기에만 있는 핀을 말한다.
+
+**`access.json` 이 없어지면 입장이 넓어진다.** 없는 파일은 관리 모드가 아니라는 뜻이라, 명단 밖 사람이 `--allow`·`--members-only` 대로 들어온다. 서버는 이것을 막지 않는다. `limn doctor` 와 `limn status` 는 `audit.jsonl` 의 마지막 전환이 켜는 것이었는데 파일이 없으면 알린다. 옛 `people.json` 을 되살려 누가 마지막으로 적힌 변경보다 큰 역할을 얻었을 때, 준 역할이 있는데 `people.json` 이 없을 때도 같다. 작은 역할은 말하지 않는다. 판정은 [`administration/state_folder_service.py`](../../src/limn/administration/state_folder_service.py)에 있다.
 
 ### 여러 문서
 

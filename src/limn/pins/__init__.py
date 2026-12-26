@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .application import PinSubsystem as PinSubsystem, assemble_pins as assemble_pins
+    from .folder_check_application import pin_folder_troubles as pin_folder_troubles
     from .location import (
         SyncedCopies as SyncedCopies,
         TokenCache as TokenCache,
@@ -13,7 +14,16 @@ if TYPE_CHECKING:
     )
     from .store import PinLines as PinLines
 
-__all__ = ["PinLines", "PinSubsystem", "SyncedCopies", "TokenCache", "assemble_pins", "entry_marks", "range_boxes"]
+__all__ = [
+    "PinLines",
+    "PinSubsystem",
+    "SyncedCopies",
+    "TokenCache",
+    "assemble_pins",
+    "entry_marks",
+    "pin_folder_troubles",
+    "range_boxes",
+]
 
 _EXPORTS = {
     "PinLines": ("store", "PinLines"),
@@ -22,6 +32,7 @@ _EXPORTS = {
     "TokenCache": ("location", "TokenCache"),
     "assemble_pins": ("application", "assemble_pins"),
     "entry_marks": ("location", "entry_marks"),
+    "pin_folder_troubles": ("folder_check_application", "pin_folder_troubles"),
     "range_boxes": ("location", "range_boxes"),
 }
 

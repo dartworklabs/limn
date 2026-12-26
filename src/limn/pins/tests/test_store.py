@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,7 @@ from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
 from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl, find_pin
 from limn.platform import files
+from limn.platform.high_water import HighWater
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
@@ -129,6 +131,8 @@ class ModuleBoundaryTest(unittest.TestCase):
                 "limn.pins.retention",
                 "limn.pins.model",
                 "limn.pins.record",
+                "limn.pins.work_list_parse",
+                "limn.platform.high_water",
                 "limn.runtime.paths",
             },
         )
@@ -403,16 +407,19 @@ class MaintainTest(StoreBase):
             '{"id": 2, "dropped_at": "2026-01-01 00:00:00", "dropped_by": {"login": "local", "name": "Agent"}}\n'
         )
         self.sync_result = True
-        self.store.maintain(30, time.time())
+        self.store.maintain(30, time.time() - 8 * 86400)
         self.assertEqual(self.store.files.pins_md.read_text(encoding="utf-8"), "#1\n")
         self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
+        self.store.maintain(30, time.time())
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
 
     def test_the_trash_gives_up_expired_entries_and_copies_of_live_pins_and_the_pass_counts_them_apart(self):
         """An entry past its days goes for good and a copy of a live pin goes as a shadow, whatever its age; a young
-        entry and one whose age cannot be read stay. A second pass finds nothing to take out."""
+        entry and one whose age cannot be read stay. The age counts once a pass has found it so for a week: a clock
+        may be wrong. A later pass finds nothing to take out."""
         self.put('{"id": 1}\n')
         now = 1790000000.0
+        week = 7 * 86400
 
         def entry(pid, days_ago):
             """A Trash line of pin pid dropped days_ago, or without a readable time."""
@@ -421,9 +428,13 @@ class MaintainTest(StoreBase):
 
         rows = [entry(1, 31), entry(2, 31), entry(3, 1), entry(4, None)]
         self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
-        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=1, shadows=1))
+        held = store.TrashHeld(1, now + week)
+        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=1, held=held))
+        self.assertEqual(records(self.store.read_dropped()[0]), rows[1:])
+        self.assertEqual(self.store.maintain(30, now + week - 1), store.TrashPruned(expired=0, shadows=0))
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=1, shadows=0))
         self.assertEqual(records(self.store.read_dropped()[0]), rows[2:])
-        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=0))
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=0, shadows=0))
 
     def test_a_crash_between_two_replacements_never_loses_the_bytes_of_a_damaged_line(self):
         """The pass may be cut off after any one of its file replacements, with no rollback. At each of them the
@@ -522,11 +533,13 @@ class IdTest(StoreBase):
     def test_an_unreadable_seq_never_hands_out_the_id_of_a_dropped_or_archived_pin(self):
         """A pins.seq that holds no number (empty after a full disk, garbled) or is gone while the server runs says
         nothing about the ids handed out, so the next id is past the Trash and the archives too: a live pin with a
-        trashed pin's id hides that Trash entry, and the next cleanup deletes it."""
+        trashed pin's id hides that Trash entry, and the next cleanup deletes it. Each case is a run of its own, which
+        knows no number yet."""
         self.put('{"id": 2}\n')
         for text in ("", "\n", "x", None):
             for path, last in ((self.store.files.dropped, 7), (self.state / "pins_260101_000000.jsonl.bak", 9)):
                 with self.subTest(seq=text, file=path.name):
+                    self.store = replace(self.store, numbers=HighWater())
                     if text is None:
                         self.store.files.seq.unlink()
                     else:

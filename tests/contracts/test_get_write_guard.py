@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -271,6 +272,8 @@ class TestReadContract(Base):
         path = self.state / "pins.jsonl"
         path.write_text(path.read_text().replace("invalid\n", ""))
         upkeep = PinMaintenance(ps.APP.pin_store, 30)
+        with mock.patch("limn.pins.maintenance.time.time", return_value=time.time() - 8 * 86400):
+            upkeep.run()  # finds the entry past its days; a week later it is deleted
         upkeep.run()
         self.assertEqual((self.state / "pins.dropped.jsonl").read_text(), "")
         self.assertEqual(json.loads(path.read_text().splitlines()[0])["lo"], 5)

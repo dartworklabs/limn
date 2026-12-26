@@ -1,7 +1,7 @@
 """The Trash and bulk clear through the feature slice: delete, restore, purge, expiry, clear.
 
-v0.2.2 (issue #8) replaced the dropped section with a Trash: a deleted pin is kept 30 days, then purged - on startup,
-on a drop, and on normal reads at most once an hour (never on a light poll). Someone else's delete notifies the
+v0.2.2 (issue #8) replaced the dropped section with a Trash: a deleted pin is kept 30 days, then hidden, and purged by
+upkeep once the clock has said so for a week (never on a read or another write). Someone else's delete notifies the
 author, only the owner deletes permanently, and pins.md never lists the Trash. ClearEndpoint is POST /api/clear, the
 one bulk-destructive operation (the v0.2.1 QA, finding B): owner only, behind a confirmation phrase, archived to a
 backup and recorded as an event. The audit lines of clear and purge are test_audit.py; the Trash in the viewer is
@@ -52,6 +52,15 @@ def restarted_application() -> Iterator[ApplicationFixture]:
         fresh.RT.stop()
 
 
+def upkeep_over_a_week(after=0):
+    """An upkeep pass `after` seconds from now by the clock and another eight days later: an entry past its days at the
+    first is deleted for good at the second (limn.pins.retention.due_now)."""
+    begin = time.time() + after
+    for now in (begin, begin + 8 * 86400):
+        with mock.patch.object(ps.time, "time", return_value=now):
+            ps.APP.assembly.pins.startup.maintain()
+
+
 class TrashApi(AccessBase):
     """Trash routes retain deleted pins, notify authors, and enforce purge ownership."""
 
@@ -91,7 +100,7 @@ class TrashApi(AccessBase):
     def test_iso_timestamps_with_an_offset_expire_too(self):
         """An ISO dropped_at with an offset is a readable age, so the entry expires like any other."""
         self.put_dropped(71, None, dropped_at="2026-01-01T10:00:00+09:00")
-        ps.APP.assembly.pins.startup.maintain()
+        upkeep_over_a_week()
         self.assertEqual(self.dropped_file(), [])
 
     def test_unreadable_trash_lines_are_kept_in_a_backup(self):
@@ -112,7 +121,7 @@ class TrashApi(AccessBase):
         self.assertIn("warning: pin maintenance failed: read-only", output.getvalue())
         self.assertNotIn("trash: purged", output.getvalue())
         self.assertEqual([r["id"] for r in self.dropped_file()], [72])
-        ps.APP.assembly.pins.startup.maintain()
+        upkeep_over_a_week()
         self.assertEqual(self.dropped_file(), [])
 
     def test_someone_elses_delete_notifies_the_author(self):
@@ -152,17 +161,19 @@ class TrashApi(AccessBase):
         ids = sorted(r["id"] for r in ps.APP.pin_listing.dropped_payload())
         self.assertEqual(ids, [51, 52])  # a read never shows an expired pin...
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [50, 51, 52])  # ...and never writes
-        ps.APP.assembly.pins.startup.maintain()
+        upkeep_over_a_week()  # #51 is past its days after the first pass
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [51, 52])
-        with mock.patch.object(ps.time, "time", return_value=time.time() + 2 * 86400):  # #51 is 31 days old then
-            ps.APP.assembly.pins.startup.maintain()
+        upkeep_over_a_week(after=8 * 86400)
         self.assertEqual([r["id"] for r in self.dropped_file()], [52])
 
-    def test_a_drop_purges_expired_pins(self):
+    def test_a_drop_leaves_expired_pins_to_upkeep(self):
+        """The clock may be wrong at the moment of a write, so only upkeep, which has seen it for a week, deletes for
+        good; the entry past its days stays out of sight."""
         self.put_dropped(60, 40)
         pid = self.pin_id(ALICE)
         self.call("POST", "/api/pins/%d/drop" % pid, None, ALICE)
-        self.assertEqual([r["id"] for r in self.dropped_file()], [pid])
+        self.assertEqual([r["id"] for r in self.dropped_file()], [60, pid])
+        self.assertEqual([r["id"] for r in ps.APP.pin_listing.dropped_payload()], [pid])
 
     def test_an_expired_pin_cannot_be_restored(self):
         self.put_dropped(61, 45)
@@ -336,7 +347,8 @@ class TrashRecovery(AccessBase):
         self.put_dropped(900, 31)
         output = io.StringIO()
         with redirect_stderr(output):
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
+        self.assertIn("trash: 1 pin(s) are past their 30 days", output.getvalue())
         self.assertIn("trash: purged 1 pin(s) deleted more than 30 days ago", output.getvalue())
         self.assertIn("trash: reconciled 1 live shadow(s)", output.getvalue())
         self.assertEqual(self.dropped_file(), [])
@@ -525,7 +537,8 @@ class LazyTrashExpiry(AccessBase):
         return sorted(r["id"] for r in trash_records())
 
     def test_only_an_upkeep_pass_purges_with_a_fake_clock(self):
-        """Neither a light poll nor a list read removes an expired entry; every pass does, however recent the last."""
+        """Neither a light poll nor a list read removes an expired entry; upkeep does, once it has found the entry so
+        for a week, however recent the last pass."""
         from unittest import mock
 
         t0 = time.time()
@@ -535,7 +548,7 @@ class LazyTrashExpiry(AccessBase):
             self.assertEqual(self.ids(), [80])
             self.assertEqual(self.call("GET", "/api/pins")[0], 200)  # a normal read never purges
             self.assertEqual(self.ids(), [80])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
             self.put_dropped(81, t0 - 31 * 86400)
             self.call("GET", "/api/pins?all=1")
@@ -543,7 +556,7 @@ class LazyTrashExpiry(AccessBase):
         with mock.patch.object(ps.time, "time", return_value=t0 + 3601):
             self.call("GET", "/pins.md")
             self.assertEqual(self.ids(), [81])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
 
     def test_an_entry_expiring_while_the_server_runs(self):
@@ -557,7 +570,7 @@ class LazyTrashExpiry(AccessBase):
         with mock.patch.object(ps.time, "time", return_value=t0 + 2 * 3600):
             self.call("GET", "/api/pins")
             self.assertEqual(self.ids(), [82])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
 
 

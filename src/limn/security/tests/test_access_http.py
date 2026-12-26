@@ -7,6 +7,8 @@ Run: uv run pytest -q src/limn/security/tests/test_access_http.py
 """
 
 import json
+import os
+from pathlib import Path
 from unittest import mock
 
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
@@ -438,13 +440,22 @@ class AccessHttp(AccessBase):
         generic one, and says the member list stands, the flag did not change, and pressing again is safe."""
         self.manage()
         body = dict(CONFIRM, managed=True, members=[{"login": "carol@example.com", "role": "viewer"}])
-        with mock.patch.object(access_service, "write_access", side_effect=OSError("disk full")):
+        real = os.replace
+
+        def replace(src, dst):
+            """os.replace on a disk that fails for access.json."""
+            if Path(dst).name == "access.json":
+                raise OSError("input/output error")
+            real(src, dst)
+
+        with mock.patch("limn.platform.files.os.replace", replace):
             code, d = self.call("POST", "/api/access/managed", body, ALICE)
         self.assertEqual((code, d["reason"]), (500, "flag_not_written"), d)
         self.assertNotIn(str(ps.APP.C.state), json.dumps(d))
         self.assertIn("carol@example.com", [x["login"] for x in self.people_file()])
         # the rows the press wrote are audited; the flag it could not write is not
-        self.assertEqual([x["action"] for x in self.audit_lines()], ["member_removed", "member_added"])
+        self.assertEqual([x["action"] for x in self.audit_lines()], ["member_added"])
+        self.assertIn("bob@example.com", [x["login"] for x in self.people_file()])  # the row that was to go stands
 
     def test_a_switch_records_its_own_audit_line(self):
         """Every access change is recorded: the flag the owner wrote, by whom, through "http" - including a press

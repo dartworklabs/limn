@@ -34,6 +34,7 @@ SYSTEM = (
     *("bash", "sh", "awk", "sed", "grep", "cat", "cut", "tr", "head", "tail", "sort", "uniq", "wc", "id", "uname"),
     *("dirname", "basename", "readlink", "realpath", "mkdir", "mktemp", "mv", "cp", "rm", "chmod", "ln", "ls", "stat"),
     *("date", "sleep", "env", "curl", "git", "ss", "lsof", "hostname", "touch", "flock", "timeout", "tee", "find"),
+    "sync",
 )
 TEX = ("latexmk", "synctex", "pdfinfo", "pdftoppm", "pdftotext")
 HOST = "laptop.tail0000.ts.net"
@@ -906,3 +907,24 @@ def test_wrong_usage_and_an_absent_path_end_with_their_reason(account):
     absent = account.limn("doctor", str(account.home / "nowhere"))
     assert (absent.returncode, absent.stdout) == (1, "")
     assert absent.stderr == "limn: no such folder or file: %s\n" % (account.home / "nowhere")
+
+
+# ── pins that are gone or damaged ──
+
+
+def test_pins_that_vanished_are_said_with_what_to_do(account):
+    """An emptied pins.jsonl shows a person an empty list. The doctor says which pins are gone and where their notes are,
+    for the folder of a server that has ended and for an instance's."""
+    answer = account.doctor()
+    assert "Pins\n" not in answer.text
+    address = account.serve(answer.command("limn serve"))
+    account.pin(address, str(account.paper / "notes.md"))
+    account.stop()
+    [pins] = account.home.rglob("pins.jsonl")
+    pins.write_text("")
+    account.instance("notes", free_port(), 'STATE_DIR="%s"' % pins.parent)
+    for _ in range(2):
+        said = " ".join(account.doctor().text.split())
+        assert "Pins ! %s no longer holds #1" % pins in said
+        assert "Stop the server, put pins.jsonl back from a backup" in said
+        (account.home / ".config" / "limn" / "notes.env").unlink(missing_ok=True)

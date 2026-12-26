@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from limn.pins.store import PinStore, TrashPruned, log_expired
+from limn.pins.store import PinStore, TrashPruned
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import require_writer
 
@@ -86,9 +86,21 @@ class PinMaintenance:
             self._running.release()
 
     def _report(self, pruned: TrashPruned) -> None:
-        """Log what a pass took out of the Trash: the entries deleted for their age (log_expired) and, on a line of
-        their own, the stale copies of live pins; nothing when there were none."""
-        log_expired(pruned.expired, self.days)
+        """Log what a pass took out of the Trash: the entries deleted for good for their age - nothing else records that
+        they are gone - and, on a line of their own, the stale copies of live pins; and the entries it will delete, with
+        the day the clock says it is, so that a wrong clock is seen in time. Nothing when there were none."""
+        if pruned.expired:
+            text = "trash: purged %d pin(s) deleted more than %d days ago" % (pruned.expired, self.days)
+            print(text, file=sys.stderr, flush=True)
+        if pruned.held is not None:
+            today, until = (time.strftime("%Y-%m-%d", time.localtime(t)) for t in (time.time(), pruned.held.until))
+            print(
+                "trash: %d pin(s) are past their %d days, as this machine's clock says it is %s; they are deleted for good "
+                "after %s. If the clock is wrong, correct it before then and they are back."
+                % (pruned.held.entries, self.days, today, until),
+                file=sys.stderr,
+                flush=True,
+            )
         if pruned.shadows:
             print("trash: reconciled %d live shadow(s)" % pruned.shadows, file=sys.stderr, flush=True)
 

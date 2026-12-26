@@ -100,9 +100,12 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "cmd_skill",
         "cmd_wait",
         "migrate_main",
+        "pin_folder_troubles",
         "run_demo",
         "set_up_office",
+        "state_troubles",
         "temporary_token",
+        "trouble_lines",
     },
     "limn.__main__": set(),
 }
