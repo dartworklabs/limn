@@ -53,8 +53,10 @@ from limn.pins.location.resolve import (
 )
 from limn.pins.location.service import PinLocationService
 from limn.pins.location.source import PageGeometryCache, PageWordsCache, TokenCache
+from limn.pins.location.synced_rules import Stood
+from limn.pins.location.synced_service import MatchedPin, recall
 from limn.pins.mentions import note_tags as pin_note_tags
-from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, Record, Region, ReviewPin, TrashedPin
+from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing import model as pair_model
@@ -76,6 +78,7 @@ from limn.pins.verdict import (
 )
 from limn.platform.files import tex_lines, tree_part
 from limn.platform.sharing import SharedAnswers
+from limn.platform.text import SourceLine
 from limn.platform.traced_pages import TracedPages
 from limn.runtime import documents
 from limn.runtime.config import RunConfig
@@ -139,6 +142,20 @@ class PinPlaces:
         alone = doc.renders_in_browser or doc.numbers_paragraphs
         only = doc.main if alone else None
         return PinnedFile(path, self.at.root, self.at.state, doc.src, only, pin.core.synced_at)
+
+    def matched_pin(self, pin: Pin, file: PinnedFile) -> MatchedPin | None:
+        """Where the text of pin, whose file is file (missing_file), stood when the pin was last matched. None when the
+        re-sync could not follow it from there: a lost pin, or one without an anchor or never matched."""
+        match pin.core:
+            case PinCore(place=LineSpan(lo=lo, hi=hi), anchor={"head": str(head), "tail": str(tail)} as anchor) as core:
+                head_at = SourceLine(lo + mapping.anchor_offset(anchor.get("head_off")))
+                tail_at = SourceLine(hi - mapping.anchor_offset(anchor.get("tail_off")))
+                if not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
+                    stood = Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
+                    return MatchedPin(file.path, file.root, core.synced_at, stood)
+            case PinCore():
+                pass
+        return None
 
     def lost_file(self, pin: Pin) -> LostFile | None:
         """What the upkeep's last look found out about the file of a pin that pin_file() does not find (MissingFiles.
@@ -433,10 +450,14 @@ class PinCommands:
         return locate_sync_all(pins, places.pin_file, self.has_pages, self.RT.pin_copies, places.lost_file)
 
     def look_for_files(self) -> None:
-        """Find out where the files of open line pins that are gone went, for the re-sync that follows. The upkeep calls
-        it before it takes the pin lock: it may run git and read files (limn.pins.location.missing_service)."""
+        """Get ready what the re-sync that follows cannot look for itself: the version each open line pin was matched on,
+        when this run did not keep it (limn.pins.location.synced_service), and where the files that are gone went
+        (limn.pins.location.missing_service). The upkeep calls it before it takes the pin lock: it may run git and read
+        files."""
         places = self.places()
-        self.missing.look(file for pin in self.read_pins()[0] if (file := places.missing_file(pin)) is not None)
+        files = [(pin, file) for pin in self.read_pins()[0] if (file := places.missing_file(pin)) is not None]
+        recall((at for pin, file in files if (at := places.matched_pin(pin, file)) is not None), self.RT.pin_copies)
+        self.missing.look(file for _, file in files)
 
     def maintenance_files(self) -> set[Path]:
         """Find sources of pins in served documents and their main files using metadata only.
@@ -728,6 +749,7 @@ class PinCommands:
             verdict_keys=self.verdict_keys,
             has_pages=self.has_pages,
             counted=self.RT.counted_copies,
+            synced=self.RT.pin_copies,
         )
 
     def render_pins_md(self, pins: Sequence[Pin]) -> None:

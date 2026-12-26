@@ -37,6 +37,9 @@ PURE_IMPORTS = {
     "limn.pins.model",
     "limn.pins.thread",
     "limn.pins.location.position",
+    "limn.pins.location.words_rules",  # where the words of a range are after an edit; pure, and itself checked below
+    "operator",
+    "itertools",
     "limn.pins.editing.values",
     "limn.platform.values",
     "limn.platform.text",
@@ -100,6 +103,7 @@ class Purity(unittest.TestCase):
                     "retention.py",
                     "mentions.py",
                     "location/position.py",
+                    "location/words_rules.py",
                     "listing/render.py",
                     "listing/projection.py",
                     "editing/values.py",

@@ -687,6 +687,18 @@ def read_file_bounded(path: Path, limit: int) -> BoundedBytes | OverLimit | Read
 _TEX_SUFFIXES = (".tex", ".ltx", ".sty", ".cls", ".bib", ".bbl")
 
 
+def text_lines(path: Path, raw: bytes) -> list[str] | None:
+    """The lines of the text file at path, by its bytes in some version; None for bytes that are no text. A TeX file may
+    be in an encoding of before UTF-8 (limn.platform.text.manuscript_text); any other text is UTF-8. Reads nothing."""
+    if path.suffix.lower() in _TEX_SUFFIXES:
+        text = manuscript_text(raw)
+        return None if text is None else split_lines(text)
+    try:
+        return split_lines(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+
+
 class ManuscriptReadError(OSError):
     """A checked manuscript could not be read; callers must not persist inferred anchors."""
 
@@ -756,13 +768,12 @@ class ManuscriptFile:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
                 with os.fdopen(descriptor, "rb", closefd=False) as stream:
-                    raw = stream.read()
-            text = manuscript_text(raw) if self.path.suffix.lower() in _TEX_SUFFIXES else raw.decode("utf-8")
+                    lines = text_lines(self.path, stream.read())
         except (OSError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
-        if text is None:
+        if lines is None:
             raise ManuscriptReadError("cannot read manuscript: %s is no text" % self.path.name)
-        return split_lines(text), metadata.st_mtime
+        return lines, metadata.st_mtime
 
     def _paragraphs_checked(self) -> tuple[list[str], float]:
         """snapshot_checked for a document file. A version whose times have settled is read once and then remembered."""
