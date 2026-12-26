@@ -87,6 +87,7 @@ def glyphs():
                 "SEARCH_MARK",
                 "SEARCH_RAGGED",
                 "SLANT_MAX",
+                "TURN_MIN",
             ),
         ),
         (selection, ("PARAGRAPH_INDENT", "PITCH_JOIN", "PITCH_MAX", "passagePages", "widestPitches")),

@@ -20,7 +20,8 @@ interface Column {
 /** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
  * tells a form only a caption has from one that a sentence can open with, too: a title or a full stop behind the number.
  * `form` is how the name is printed, its word and the marks round its number, which a document's captions have in
- * common. `end` is where the number ends in the row's text. */
+ * common. `end` is where the number ends in the row's text. `parts` are the rows of the numbers (4a), (4b) and (4c) where
+ * the target is the equation 4 that they make up and that prints no number of its own. */
 interface PageTarget {
   row: number;
   kind: ObjectKind;
@@ -29,6 +30,7 @@ interface PageTarget {
   sure: boolean;
   form: string;
   end: number;
+  parts?: readonly number[];
 }
 
 const OPENING = '<[(【〈《「『{';
@@ -49,11 +51,30 @@ const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
 const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
 const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+// A number that a line of an equation leaves too little room before to stand apart: + l + m (12).
+const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 /** The end of a row's text, long enough for dot leaders and a number. The patterns that look for them start anew at each
  * dot, so a whole line of dots would cost its length squared. */
 function endOf(text: string) {
   return text.trimEnd().slice(-40);
+}
+
+/** Whether a text is a part of an equation: it has a sign and no words. */
+function isFormula(text: string) {
+  return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
+}
+
+/** How close to its number a text beside it may end, in type sizes: a formula closer than words, which may be a sentence
+ * that names an equation. A formula with one word in it, per A(I) or rank M, stands in between. */
+function leastGap(text: string) {
+  if (isFormula(text)) return 0.3;
+  const words = text.replace(FUNCTION_WORD, '').match(/\p{L}{3,}|\p{Script=Hangul}{2,}/gu) ?? [];
+  return SIGN.test(text) && words.length <= 1 ? 0.8 : 1.2;
 }
 
 /** Whether two rows stand on one line. */
@@ -109,8 +130,10 @@ function pageColumns(rows: readonly PageRow[], pageWidth: number): Column[] {
           }
         : null;
     const mirror = (column: Column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
+    const pair = left ? [left, right ?? mirror(left)] : right && [mirror(right), right];
+    // The columns of a table that fills the page stand further apart than two columns of text.
+    if (pair && pair[1].left - pair[0].right > 0.12 * pageWidth) return [{ left: pair[0].left, right: pair[1].right }];
+    if (pair) return pair;
   }
   return [
     {
@@ -134,6 +157,17 @@ function columnOf(columns: readonly Column[], left: number, right: number): Colu
   if (columns.length === 1) return all;
   if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
   return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+/** Whether one row stands in the page's other column than another, where what is printed at the same height is another
+ * text. */
+function isAcross(columns: readonly Column[], row: PageRow, other: PageRow) {
+  if (columns.length < 2) return false;
+  const [first, second] = columns;
+  return (
+    (row.right <= second.left - 6 && other.left >= second.left - 6) ||
+    (row.left >= first.right + 6 && other.right <= first.right + 6)
+  );
 }
 
 /** The row right over another that shares some of its width, no further off than 2.6 lines, or null. */
@@ -175,12 +209,17 @@ function goesOn(rows: readonly PageRow[], index: number, pitch: number) {
 
 /** Whether a row is a line of a list of tables or figures: dot leaders, or a page number at the line's far end with
  * another such line right over or under it. */
-function isListed(rows: readonly PageRow[], index: number, starts: ReadonlySet<number>) {
+function isListed(rows: readonly PageRow[], index: number, starts: ReadonlySet<number>, columns: readonly Column[]) {
   const row = rows[index];
   if (LEADERS.test(endOf(row.text))) return true;
   const numbered = (line: PageRow) =>
-    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
-    LEADERS.test(endOf(line.text));
+    rows.some(
+      (other) =>
+        other.left > line.right &&
+        onOneLine(line, other) &&
+        PAGE_NUMBER.test(other.text.trim()) &&
+        !isAcross(columns, line, other),
+    ) || LEADERS.test(endOf(line.text));
   if (!numbered(row)) return false;
   return [...starts].some((other) => {
     const line = rows[other];
@@ -191,7 +230,7 @@ function isListed(rows: readonly PageRow[], index: number, starts: ReadonlySet<n
 
 /** The caption a row has the form of, or null. A caption closes its number with a bracket or a mark, or goes straight to a title;
  * a sentence that opens with the same words goes on with a particle or a verb. */
-function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
+function captionAt(rows: readonly PageRow[], index: number, columns: readonly Column[]): PageTarget | null {
   const { text, printed } = rows[index];
   const start = START.exec(text);
   const open = start?.groups?.open;
@@ -235,63 +274,114 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
   }
   if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
   // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
-  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+  if (
+    !rest.trim() &&
+    (!titled(rows, index, columns) ||
+      endsParagraph(rows, index) ||
+      (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+  )
     return null;
   return { ...target, sure, form: form.replace(/ /g, '') }; // 그 림 and 그림 are one
 }
 
-/** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */
-function titled(rows: readonly PageRow[], index: number) {
+/** Whether a label alone on its row is the short last line of the paragraph over it: "as we have seen in / Figure 1." The
+ * line over it starts at the same edge and is no further off than the page's lines are. */
+function endsParagraph(rows: readonly PageRow[], index: number) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  return (
+    !!above &&
+    Math.abs(above.size - row.size) <= 0.1 * row.size &&
+    Math.abs(above.left - row.left) <= 0.3 * row.size &&
+    above.right - above.left >= 8 * row.size &&
+    /\p{L}{2,} \p{L}/u.test(above.text) &&
+    row.base - above.base <= 1.1 * linePitch(rows) * row.size
+  );
+}
+
+/** Whether a label alone on its row can be a caption: nothing stands beside it in its column, or its title does, a little
+ * apart. */
+function titled(rows: readonly PageRow[], index: number, columns: readonly Column[]) {
   const row = rows[index];
   const beside = rows.filter(
-    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+    (other) =>
+      other !== row &&
+      onOneLine(row, other) &&
+      Math.abs(other.left - row.left) < 40 * row.size &&
+      !isAcross(columns, row, other),
   );
   const next = beside.filter((other) => other.left >= row.right);
   if (!beside.length) return true;
   return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
 }
 
-/** The equation number a row prints, or null: a number in round brackets that ends its line at the column's right edge,
- * apart from what stands before it, or behind dot leaders. The head of a table's columns, (1) (2) (3), is none. */
+/** Which edge of its column a number stands at, or null for neither. */
+function numberSide(row: PageRow, column: Column): 'left' | 'right' | null {
+  const slack = Math.max(4, 0.6 * row.size);
+  if (Math.abs(row.right - column.right) <= slack) return 'right';
+  return Math.abs(row.left - column.left) <= slack ? 'left' : null;
+}
+
+/** The equation number a row prints, or null: a number in round brackets at the column's right or left edge, apart from
+ * the equation on its line, or behind dot leaders. An equation as wide as its column comes close to its number. The head
+ * of a table's columns, (1) (2) (3), is none, and neither is the (1) of a list, which words follow. */
 function equationAt(rows: readonly PageRow[], index: number, columns: readonly Column[]): PageTarget | null {
   const row = rows[index];
   if (row.turn !== 0) return null;
   const text = row.text.trim();
   const alone = EQUATION_NUMBER.exec(text);
-  const found = alone ?? EQUATION_END.exec(endOf(text));
-  const column = columnOf(columns, row.right - row.size, row.right);
-  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
-  if (alone) {
-    const line = rows.filter(
-      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
-    );
-    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
-      return null;
-    const near = rows.some(
-      (other) =>
-        other !== row &&
-        other.turn === row.turn &&
-        other.right <= row.left - 2 * row.size &&
-        other.left >= column.left - 6 &&
-        Math.abs(other.base - row.base) <= 1.5 * row.size,
-    );
-    if (!near) return null;
+  const tail = alone ? null : EQUATION_TAIL.exec(endOf(text));
+  const found =
+    alone ?? EQUATION_END.exec(endOf(text)) ?? (tail && isFormula(text.slice(0, -tail[0].length)) ? tail : null);
+  if (!found?.groups) return null;
+  let side: 'left' | 'right' | null = null;
+  for (const at of alone ? ['right', 'left'] : ['right']) {
+    const column =
+      at === 'right'
+        ? columnOf(columns, row.right - row.size, row.right)
+        : columnOf(columns, row.left, row.left + row.size);
+    if (!column || numberSide(row, column) !== at) continue;
+    if (!alone || hasEquation(rows, row, column, at)) side = at;
+    if (side) break;
   }
+  if (!side) return null;
   const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
   const end = start + found.groups.label.length;
   const printed = labelOf(row.printed.slice(start, end));
   return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
 }
 
+/** Whether an equation stands beside a number that is alone in its row at one edge of the column. */
+function hasEquation(rows: readonly PageRow[], row: PageRow, column: Column, side: 'left' | 'right') {
+  const right = side === 'right';
+  const beside = rows.filter(
+    (other) =>
+      other !== row &&
+      other.turn === row.turn &&
+      (right
+        ? other.right <= row.left && other.left >= column.left - 6
+        : other.left >= row.right && other.right <= column.right + 6),
+  );
+  const gap = (other: PageRow) => (right ? row.left - other.right : other.left - row.right);
+  const line = beside.filter((other) => onOneLine(row, other));
+  const crowds = (other: PageRow) => gap(other) < leastGap(other.text) * row.size;
+  if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
+  const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || leastGap(other.text) < 1);
+  return (
+    near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
+  );
+}
+
 /** The captions and equation numbers of a page, in the order of its rows. A line of a list of tables or figures is none.
  * Pure. */
 function targetsOn(rows: readonly PageRow[], pageWidth: number): PageTarget[] {
   const columns = pageColumns(rows, pageWidth);
-  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index, columns) ?? []);
   const starts = new Set(captions.map((target) => target.row));
   const pitch = captions.length ? linePitch(rows) : 0;
   const kept = captions.filter(
-    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch), //
+    (target) => !isListed(rows, target.row, starts, columns) && !goesOn(rows, target.row, pitch), //
   );
   // Of two with one name on a page, the one punctuated unlike the page's other captions is a sentence at a page's top.
   const alike = (target: PageTarget) => kept.filter((other) => other.form === target.form).length;
@@ -301,14 +391,38 @@ function targetsOn(rows: readonly PageRow[], pageWidth: number): PageTarget[] {
     ),
   );
   const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
+  return [...own, ...equations, ...wholeEquations(equations)].sort((one, other) => one.row - other.row);
+}
+
+/** The equations that a page prints only in parts: (4a), (4b) and (4c) are the equation 4 that a text names. */
+function wholeEquations(equations: readonly PageTarget[]): PageTarget[] {
+  const groups = new Map<string, PageTarget[]>();
+  for (const target of equations) {
+    if (!/\d[a-z]$/.test(target.label)) continue;
+    const whole = target.label.slice(0, -1);
+    groups.set(whole, [...(groups.get(whole) ?? []), target]);
+  }
+  return [...groups].flatMap(([label, parts]) => {
+    const letters = new Set(parts.map((part) => part.label));
+    if (letters.size < 2 || letters.size < parts.length || equations.some((target) => target.label === label))
+      return [];
+    const [first] = parts;
+    return [{ ...first, label, printed: first.printed.slice(0, -1), parts: parts.map((part) => part.row) }];
+  });
 }
 
 /** The caption among those with one name that the name stands for, or null where nothing tells them apart. A sentence at
  * a page's top can open like a caption, so the form that most captions have is the right one. A surer form decides
  * between two as frequent, and nothing is chosen against it. */
-function likeliest<Target extends PageTarget>(targets: readonly Target[], uses: ReadonlyMap<string, number>) {
+function likeliest<Target extends PageTarget>(
+  targets: readonly Target[],
+  uses: ReadonlyMap<string, number>,
+): Target | null {
   if (targets.length === 1) return targets[0];
+  // An equation in parts goes on over a page's end: it is named where it begins, and not where a number is its own.
+  const single = targets.filter((target) => !target.parts);
+  if (!single.length) return targets[0];
+  if (single.length < targets.length) return likeliest(single, uses);
   const count = (target: Target) => uses.get(target.kind + target.form) ?? 0;
   const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
   const usual = targets.filter((target) => count(target) === most),
@@ -346,5 +460,17 @@ function chooseTarget<Target>(
   return null;
 }
 
-export { chooseTarget, columnOf, goesOn, linePitch, nameTargets, onOneLine, pageColumns, targetsOn };
+export {
+  FUNCTION_WORD,
+  MATH,
+  chooseTarget,
+  columnOf,
+  goesOn,
+  linePitch,
+  nameTargets,
+  numberSide,
+  onOneLine,
+  pageColumns,
+  targetsOn,
+};
 export type { Column, PageRow, PageTarget };

@@ -27,8 +27,9 @@ import { popoverFreeArea } from './view-area.ts';
 import { pageSelection } from './state-seams.ts';
 
 // A page's lines from PDF.js text items: the items up to one marked hasEOL are one line, whatever their fonts, so a
-// query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
-// \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
+// query may span them. Text turned sharply from the text before it (TURN_MIN) starts a line, too. A line that jumps
+// across a gap wider than its font's size - a table's cells, a centred row, an \hfill, a line TeX had to stretch - is
+// cut there into pieces that are never joined to each other or to the lines
 // around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
 // its piece began, for without the cut the piece would hold text that does not run left to right (passageLines). In a
 // line that holds an item PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as
@@ -46,7 +47,8 @@ import { pageSelection } from './state-seams.ts';
 // left out. Pure.
 function searchLines(items: PdfTextItem[]): SearchLine[] {
   const rows: SearchRowItem[][] = [];
-  let row: SearchRowItem[] = [];
+  let row: SearchRowItem[] = [],
+    direction = 0; // of the last text
   items.forEach((item, index) => {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
@@ -56,6 +58,16 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     // The line's direction; its up is a quarter turn from it.
     const runX = ok ? matrix[0] / runScale : 1,
       runY = ok ? matrix[1] / runScale : 0;
+    const angle = Math.round((Math.atan2(runY, runX) * 180) / Math.PI);
+    if (ok && item.str.trim()) {
+      // PDF.js marks no line end between a plot's upright axis title and the caption written after it.
+      const turned = Math.abs(angle - direction) % 360;
+      if (row.length && Math.min(turned, 360 - turned) >= TURN_MIN) {
+        rows.push(row);
+        row = [];
+      }
+      direction = angle;
+    }
     row.push({
       i: index,
       it: item,
@@ -64,7 +76,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       w: Number(item.width) || 0,
       y: matrix[5] * runX - matrix[4] * runY,
       size,
-      ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
+      ang: angle,
     });
     if (item.hasEOL) {
       rows.push(row);
@@ -203,6 +215,9 @@ const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.
 // slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
 // drawing.
 const SLANT_MAX = 0.5;
+// How far, in degrees, a text turned from the one before it starts a line of its own. Letters set along a curve turn by
+// less from one to the next and stay one line.
+const TURN_MIN = 60;
 /** The font size of a text item's matrix: its height square to its line, however far its letters are slanted. 0 for a
  * matrix without a direction, negative for mirrored text. Pure. */
 function searchHeight(matrix: number[]) {

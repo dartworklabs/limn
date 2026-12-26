@@ -9794,7 +9794,8 @@ function popoverFreeArea() {
 
 function searchLines(items) {
   const rows = [];
-  let row = [];
+  let row = [],
+    direction = 0;
   items.forEach((item, index) => {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
@@ -9803,6 +9804,15 @@ function searchLines(items) {
       ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
     const runX = ok ? matrix[0] / runScale : 1,
       runY = ok ? matrix[1] / runScale : 0;
+    const angle = Math.round((Math.atan2(runY, runX) * 180) / Math.PI);
+    if (ok && item.str.trim()) {
+      const turned = Math.abs(angle - direction) % 360;
+      if (row.length && Math.min(turned, 360 - turned) >= TURN_MIN) {
+        rows.push(row);
+        row = [];
+      }
+      direction = angle;
+    }
     row.push({
       i: index,
       it: item,
@@ -9811,7 +9821,7 @@ function searchLines(items) {
       w: Number(item.width) || 0,
       y: matrix[5] * runX - matrix[4] * runY,
       size,
-      ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
+      ang: angle,
     });
     if (item.hasEOL) {
       rows.push(row);
@@ -9935,6 +9945,7 @@ function searchTurned(run) {
 }
 const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.:]?)$/u;
 const SLANT_MAX = 0.5;
+const TURN_MIN = 60;
 function searchHeight(matrix) {
   const runScale = Math.hypot(matrix[0], matrix[1]);
   return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
@@ -11315,6 +11326,24 @@ function readNumber(text, end, length, open, korean) {
   return { to, number: end - length, labels };
 }
 
+const BARE = new RegExp(
+  '^[ ,;(\\[]*(?:' +
+    KIND_WORDS +
+    SPACE +
+    '?)?\\(?(?:(?<number>' +
+    NUMBER +
+    ')(?<part>[a-z])?|(?<roman>' +
+    ROMAN +
+    '))[ .,;:)\\]]*$',
+  'u',
+);
+function bareLabels(text) {
+  const found = BARE.exec(text)?.groups;
+  if (!found) return null;
+  const label = labelOf(found.number || found.roman);
+  return found.part ? [label + found.part, label] : [label];
+}
+
 
 
 const OPENING = '<[(【〈《「『{';
@@ -11335,9 +11364,24 @@ const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
 const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
 const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
 const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉⊂⊆∪∩|]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 function endOf(text) {
   return text.trimEnd().slice(-40);
+}
+
+function isFormula(text) {
+  return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
+}
+
+function leastGap(text) {
+  if (isFormula(text)) return 0.3;
+  const words = text.replace(FUNCTION_WORD, '').match(/\p{L}{3,}|\p{Script=Hangul}{2,}/gu) ?? [];
+  return SIGN.test(text) && words.length <= 1 ? 0.8 : 1.2;
 }
 
 function onOneLine(one, other) {
@@ -11386,8 +11430,9 @@ function pageColumns(rows, pageWidth) {
           }
         : null;
     const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
+    const pair = left ? [left, right ?? mirror(left)] : right && [mirror(right), right];
+    if (pair && pair[1].left - pair[0].right > 0.12 * pageWidth) return [{ left: pair[0].left, right: pair[1].right }];
+    if (pair) return pair;
   }
   return [
     {
@@ -11409,6 +11454,15 @@ function columnOf(columns, left, right) {
   if (columns.length === 1) return all;
   if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
   return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+function isAcross(columns, row, other) {
+  if (columns.length < 2) return false;
+  const [first, second] = columns;
+  return (
+    (row.right <= second.left - 6 && other.left >= second.left - 6) ||
+    (row.left >= first.right + 6 && other.right <= first.right + 6)
+  );
 }
 
 function rowAbove(rows, row) {
@@ -11444,12 +11498,17 @@ function goesOn(rows, index, pitch) {
   return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
 }
 
-function isListed(rows, index, starts) {
+function isListed(rows, index, starts, columns) {
   const row = rows[index];
   if (LEADERS.test(endOf(row.text))) return true;
   const numbered = (line) =>
-    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
-    LEADERS.test(endOf(line.text));
+    rows.some(
+      (other) =>
+        other.left > line.right &&
+        onOneLine(line, other) &&
+        PAGE_NUMBER.test(other.text.trim()) &&
+        !isAcross(columns, line, other),
+    ) || LEADERS.test(endOf(line.text));
   if (!numbered(row)) return false;
   return [...starts].some((other) => {
     const line = rows[other];
@@ -11458,7 +11517,7 @@ function isListed(rows, index, starts) {
   });
 }
 
-function captionAt(rows, index) {
+function captionAt(rows, index, columns) {
   const { text, printed } = rows[index];
   const start = START.exec(text);
   const open = start?.groups?.open;
@@ -11499,19 +11558,47 @@ function captionAt(rows, index) {
     }
   }
   if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
-  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+  if (
+    !rest.trim() &&
+    (!titled(rows, index, columns) ||
+      endsParagraph(rows, index) ||
+      (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+  )
     return null;
   return { ...target, sure, form: form.replace(/ /g, '') };
 }
 
-function titled(rows, index) {
+function endsParagraph(rows, index) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  return (
+    !!above &&
+    Math.abs(above.size - row.size) <= 0.1 * row.size &&
+    Math.abs(above.left - row.left) <= 0.3 * row.size &&
+    above.right - above.left >= 8 * row.size &&
+    /\p{L}{2,} \p{L}/u.test(above.text) &&
+    row.base - above.base <= 1.1 * linePitch(rows) * row.size
+  );
+}
+
+function titled(rows, index, columns) {
   const row = rows[index];
   const beside = rows.filter(
-    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+    (other) =>
+      other !== row &&
+      onOneLine(row, other) &&
+      Math.abs(other.left - row.left) < 40 * row.size &&
+      !isAcross(columns, row, other),
   );
   const next = beside.filter((other) => other.left >= row.right);
   if (!beside.length) return true;
   return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+function numberSide(row, column) {
+  const slack = Math.max(4, 0.6 * row.size);
+  if (Math.abs(row.right - column.right) <= slack) return 'right';
+  return Math.abs(row.left - column.left) <= slack ? 'left' : null;
 }
 
 function equationAt(rows, index, columns) {
@@ -11519,38 +11606,55 @@ function equationAt(rows, index, columns) {
   if (row.turn !== 0) return null;
   const text = row.text.trim();
   const alone = EQUATION_NUMBER.exec(text);
-  const found = alone ?? EQUATION_END.exec(endOf(text));
-  const column = columnOf(columns, row.right - row.size, row.right);
-  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
-  if (alone) {
-    const line = rows.filter(
-      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
-    );
-    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
-      return null;
-    const near = rows.some(
-      (other) =>
-        other !== row &&
-        other.turn === row.turn &&
-        other.right <= row.left - 2 * row.size &&
-        other.left >= column.left - 6 &&
-        Math.abs(other.base - row.base) <= 1.5 * row.size,
-    );
-    if (!near) return null;
+  const tail = alone ? null : EQUATION_TAIL.exec(endOf(text));
+  const found =
+    alone ?? EQUATION_END.exec(endOf(text)) ?? (tail && isFormula(text.slice(0, -tail[0].length)) ? tail : null);
+  if (!found?.groups) return null;
+  let side = null;
+  for (const at of alone ? ['right', 'left'] : ['right']) {
+    const column =
+      at === 'right'
+        ? columnOf(columns, row.right - row.size, row.right)
+        : columnOf(columns, row.left, row.left + row.size);
+    if (!column || numberSide(row, column) !== at) continue;
+    if (!alone || hasEquation(rows, row, column, at)) side = at;
+    if (side) break;
   }
+  if (!side) return null;
   const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
   const end = start + found.groups.label.length;
   const printed = labelOf(row.printed.slice(start, end));
   return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
 }
 
+function hasEquation(rows, row, column, side) {
+  const right = side === 'right';
+  const beside = rows.filter(
+    (other) =>
+      other !== row &&
+      other.turn === row.turn &&
+      (right
+        ? other.right <= row.left && other.left >= column.left - 6
+        : other.left >= row.right && other.right <= column.right + 6),
+  );
+  const gap = (other) => (right ? row.left - other.right : other.left - row.right);
+  const line = beside.filter((other) => onOneLine(row, other));
+  const crowds = (other) => gap(other) < leastGap(other.text) * row.size;
+  if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
+  const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || leastGap(other.text) < 1);
+  return (
+    near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
+  );
+}
+
 function targetsOn(rows, pageWidth) {
   const columns = pageColumns(rows, pageWidth);
-  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index, columns) ?? []);
   const starts = new Set(captions.map((target) => target.row));
   const pitch = captions.length ? linePitch(rows) : 0;
   const kept = captions.filter(
-    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch),
+    (target) => !isListed(rows, target.row, starts, columns) && !goesOn(rows, target.row, pitch),
   );
   const alike = (target) => kept.filter((other) => other.form === target.form).length;
   const own = kept.filter((target) =>
@@ -11559,11 +11663,33 @@ function targetsOn(rows, pageWidth) {
     ),
   );
   const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
+  return [...own, ...equations, ...wholeEquations(equations)].sort((one, other) => one.row - other.row);
 }
 
-function likeliest(targets, uses) {
+function wholeEquations(equations) {
+  const groups = new Map();
+  for (const target of equations) {
+    if (!/\d[a-z]$/.test(target.label)) continue;
+    const whole = target.label.slice(0, -1);
+    groups.set(whole, [...(groups.get(whole) ?? []), target]);
+  }
+  return [...groups].flatMap(([label, parts]) => {
+    const letters = new Set(parts.map((part) => part.label));
+    if (letters.size < 2 || letters.size < parts.length || equations.some((target) => target.label === label))
+      return [];
+    const [first] = parts;
+    return [{ ...first, label, printed: first.printed.slice(0, -1), parts: parts.map((part) => part.row) }];
+  });
+}
+
+function likeliest(
+  targets,
+  uses,
+) {
   if (targets.length === 1) return targets[0];
+  const single = targets.filter((target) => !target.parts);
+  if (!single.length) return targets[0];
+  if (single.length < targets.length) return likeliest(single, uses);
   const count = (target) => uses.get(target.kind + target.form) ?? 0;
   const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
   const usual = targets.filter((target) => count(target) === most),
@@ -11596,6 +11722,243 @@ function chooseTarget(
     if (target !== undefined) return target;
   }
   return null;
+}
+
+
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+const SAME_SPOT = 0.05;
+const SAME_END = 0.05;
+
+function numbers(value, count) {
+  const list = Array.isArray(value)
+    ? value
+    : value instanceof Float32Array || value instanceof Float64Array
+      ? Array.from(value)
+      : null;
+  return list?.length === count &&
+    list.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+    ? list
+    : null;
+}
+
+function combined(outer, inner) {
+  return [
+    outer[0] * inner[0] + outer[2] * inner[1],
+    outer[1] * inner[0] + outer[3] * inner[1],
+    outer[0] * inner[2] + outer[2] * inner[3],
+    outer[1] * inner[2] + outer[3] * inner[3],
+    outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+    outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
+  ];
+}
+
+function advance(state, distance) {
+  state.x += distance * state.stretch;
+}
+
+function pen(state) {
+  const matrix = combined(state.page, state.text);
+  return [
+    matrix[0] * state.x + matrix[2] * (state.y + state.rise) + matrix[4],
+    matrix[1] * state.x + matrix[3] * (state.y + state.rise) + matrix[5],
+  ];
+}
+
+function showGlyphs(state, shown, spots) {
+  if (!Array.isArray(shown)) return;
+  const run = shown;
+  for (const entry of run) {
+    if (typeof entry === 'number') {
+      advance(state, (-entry * state.size) / 1000);
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null || !('width' in entry) || typeof entry.width !== 'number') continue;
+    const [x, y] = pen(state);
+    advance(state, entry.width * state.size * state.advance);
+    const [endX, endY] = pen(state);
+    if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
+      spots.push({ text: entry.unicode, x, y, endX, endY });
+    advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
+  }
+}
+
+function drawnGlyphs(list, codes, glyphUnit) {
+  const spots = [],
+    saved = [];
+  let state = {
+    page: IDENTITY,
+    text: IDENTITY,
+    x: 0,
+    y: 0,
+    lineX: 0,
+    lineY: 0,
+    leading: 0,
+    size: 0,
+    advance: 0.001,
+    charSpacing: 0,
+    wordSpacing: 0,
+    stretch: 1,
+    rise: 0,
+  };
+  const transform = (matrix) => {
+    if (matrix) state.page = combined(state.page, matrix);
+  };
+  const place = (matrix) => {
+    state.text = matrix;
+    state.x = state.y = state.lineX = state.lineY = 0;
+  };
+  const move = (x, y) => {
+    state.x = state.lineX += x;
+    state.y = state.lineY += y;
+  };
+  const setFont = (name, size) => {
+    if (typeof name !== 'string' || typeof size !== 'number') return;
+    state.size = size;
+    state.advance = glyphUnit(name);
+  };
+  const save = () => {
+    saved.push({ ...state });
+  };
+  const restore = () => {
+    state = saved.pop() ?? state;
+  };
+  const scalar = (args) => numbers(args, 1)?.[0] ?? 0;
+  const actions = {
+    save,
+    restore,
+    transform: (args) => {
+      transform(numbers(args, 6));
+    },
+    beginGroup: save,
+    endGroup: restore,
+    paintFormXObjectBegin: (args) => {
+      save();
+      transform(numbers(args[0], 6));
+    },
+    paintFormXObjectEnd: restore,
+    beginText: () => {
+      place(IDENTITY);
+    },
+    setTextMatrix: (args) => {
+      place(numbers(args[0], 6) ?? IDENTITY);
+    },
+    moveText: (args) => {
+      const offset = numbers(args, 2);
+      if (offset) move(offset[0], offset[1]);
+    },
+    setLeadingMoveText: (args) => {
+      const offset = numbers(args, 2);
+      if (!offset) return;
+      state.leading = offset[1];
+      move(offset[0], offset[1]);
+    },
+    nextLine: () => {
+      move(0, state.leading);
+    },
+    setLeading: (args) => {
+      state.leading = -scalar(args);
+    },
+    setCharSpacing: (args) => {
+      state.charSpacing = scalar(args);
+    },
+    setWordSpacing: (args) => {
+      state.wordSpacing = scalar(args);
+    },
+    setHScale: (args) => {
+      state.stretch = scalar(args) / 100;
+    },
+    setTextRise: (args) => {
+      state.rise = scalar(args);
+    },
+    setFont: (args) => {
+      setFont(args[0], args[1]);
+    },
+    setGState: (args) => {
+      for (const entry of Array.isArray(args[0]) ? args[0] : [])
+        if (Array.isArray(entry) && entry[0] === 'Font' && Array.isArray(entry[1])) setFont(entry[1][0], entry[1][1]);
+    },
+    showText: (args) => {
+      showGlyphs(state, args[0], spots);
+    },
+  };
+  const byCode = new Map(Object.entries(actions).map(([name, action]) => [codes[name], action]));
+  list.fnArray.forEach((code, index) => {
+    const args = list.argsArray[index];
+    byCode.get(code)?.(Array.isArray(args) ? args : []);
+  });
+  return spots;
+}
+
+function itemEdges(item, glyphs, first) {
+  const [runX, runY, upX, upY, originX, originY] = item.transform;
+  const run = Math.hypot(runX, runY);
+  const along = (x, y) => ((x - originX) * runX + (y - originY) * runY) / run;
+  const edges = [];
+  let next = first,
+    end = 0;
+  while (edges.length < item.str.length) {
+    const at = edges.length;
+    if (!item.str[at].trim()) {
+      edges.push(end);
+      continue;
+    }
+    if (next >= glyphs.length) return null;
+    const glyph = glyphs[next++];
+    const text = item.str.startsWith(glyph.text, at) ? glyph.text : glyph.text.normalize('NFKC');
+    if (!text || !item.str.startsWith(text, at)) return null;
+    const start = Math.max(along(glyph.x, glyph.y), edges[at - 1] ?? 0),
+      stop = Math.max(along(glyph.endX, glyph.endY), start);
+    for (let i = 0; i < text.length; i++) edges.push(start + ((stop - start) * i) / text.length);
+    end = stop;
+  }
+  if (item.str !== item.str.trimEnd()) end = Math.max(end, item.width);
+  edges.push(end);
+  return Math.abs(end - item.width) <= SAME_END * Math.hypot(upX, upY) ? { edges, next } : null;
+}
+
+function textEdges(items, glyphs) {
+  let cursor = 0,
+    budget = 8 * (glyphs.length + items.length);
+  return items.map((item) => {
+    if (typeof item.str !== 'string' || !item.str.trim() || ('dir' in item && item.dir === 'rtl')) return null;
+    if (!Array.isArray(item.transform) || !(Math.hypot(item.transform[0], item.transform[1]) > 0)) return null;
+    for (let i = cursor; i < glyphs.length && budget > 0; i++, budget--) {
+      if (
+        Math.abs(glyphs[i].x - item.transform[4]) > SAME_SPOT ||
+        Math.abs(glyphs[i].y - item.transform[5]) > SAME_SPOT
+      )
+        continue;
+      const found = itemEdges(item, glyphs, i);
+      if (!found) continue;
+      cursor = found.next;
+      return found.edges;
+    }
+    return null;
+  });
+}
+
+
+function glyphUnit(page, font) {
+  const loaded = page.commonObjs.has(font) ? page.commonObjs.get(font) : null;
+  const matrix = typeof loaded === 'object' && loaded !== null && 'fontMatrix' in loaded ? loaded.fontMatrix : null;
+  const unit = Array.isArray(matrix) ? matrix[0] : null;
+  return typeof unit === 'number' && Number.isFinite(unit) && unit > 0 ? unit : 0.001;
+}
+
+async function readGlyphPage(
+  library,
+  doc,
+  number,
+  text,
+) {
+  const page = await doc.getPage(number);
+  try {
+    const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+    const edges = textEdges(text.items, glyphs);
+    return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  } finally {
+    releasePageData(page);
+  }
 }
 
 
@@ -11655,17 +12018,21 @@ function pageRows(page) {
   return { rows, lines, places };
 }
 
-function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
-  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+function pageMentions(page, { rows, lines }) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
     const { at, cut, n: length } = page.flow.rows[lines[index]];
     for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
   });
+  return mentionsIn(page.flow.t, printed.join(''));
+}
+
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
   let line = 0;
-  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
@@ -11758,7 +12125,7 @@ function printedLinks(doc, number) {
 function printedElsewhere(doc, kind, labels, number) {
   const index = INDEXES.get(doc);
   if (!index?.links) return null;
-  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind && !target.parts);
   if (alike.some(({ label }) => labels.includes(label))) return null;
   const target = chooseTarget(index.named, kind, labels);
   return target && (target.sure || alike.length) ? target : null;
@@ -11771,6 +12138,49 @@ async function mentionAt(doc, number, x, y) {
       ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
     ) ?? null
   );
+}
+
+const MEASURED = new WeakMap();
+
+function measuredPage$1(doc, number) {
+  const known = MEASURED.get(doc);
+  if (known?.number === number) return known.page;
+  const library = VECTOR_PDF.lib;
+  const page = readTextPage(doc, number, true).then(
+    async (text) => (library && (await readGlyphPage(library, doc, number, text).catch(() => null))) || text,
+  );
+  MEASURED.set(doc, { number, page });
+  return page;
+}
+
+function flowUnder(page, [left, top, width, height]) {
+  const middle = top + height / 2;
+  for (const [index, line] of page.lines.entries()) {
+    const { at, cut, n: length } = page.flow.rows[index];
+    if (!length) continue;
+    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
+    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+      continue;
+    const under = [];
+    for (let place = cut; place < cut + length; place++) {
+      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
+      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    }
+    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
+  }
+  return null;
+}
+
+async function labelsUnder(doc, number, kind, box) {
+  const page = await measuredPage$1(doc, number);
+  const under = flowUnder(page, box);
+  if (!under) return null;
+  const { from, to } = under;
+  const near = pageMentions(page, pageRows(page)).filter((mention) => mention.from < to && mention.to > from);
+  const numbered = (mention) => mention.number >= from && mention.number < to;
+  const mention = near.find(numbered) ?? near[0];
+  if (mention) return mention.kind === kind ? mention.labels : null;
+  return bareLabels(page.flow.t.slice(from, to));
 }
 
 function watchReaderActivity() {
@@ -12626,243 +13036,6 @@ function setOutlineSelected(value) {
 }
 
 
-const IDENTITY = [1, 0, 0, 1, 0, 0];
-const SAME_SPOT = 0.05;
-const SAME_END = 0.05;
-
-function numbers(value, count) {
-  const list = Array.isArray(value)
-    ? value
-    : value instanceof Float32Array || value instanceof Float64Array
-      ? Array.from(value)
-      : null;
-  return list?.length === count &&
-    list.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
-    ? list
-    : null;
-}
-
-function combined(outer, inner) {
-  return [
-    outer[0] * inner[0] + outer[2] * inner[1],
-    outer[1] * inner[0] + outer[3] * inner[1],
-    outer[0] * inner[2] + outer[2] * inner[3],
-    outer[1] * inner[2] + outer[3] * inner[3],
-    outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
-    outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
-  ];
-}
-
-function advance(state, distance) {
-  state.x += distance * state.stretch;
-}
-
-function pen(state) {
-  const matrix = combined(state.page, state.text);
-  return [
-    matrix[0] * state.x + matrix[2] * (state.y + state.rise) + matrix[4],
-    matrix[1] * state.x + matrix[3] * (state.y + state.rise) + matrix[5],
-  ];
-}
-
-function showGlyphs(state, shown, spots) {
-  if (!Array.isArray(shown)) return;
-  const run = shown;
-  for (const entry of run) {
-    if (typeof entry === 'number') {
-      advance(state, (-entry * state.size) / 1000);
-      continue;
-    }
-    if (typeof entry !== 'object' || entry === null || !('width' in entry) || typeof entry.width !== 'number') continue;
-    const [x, y] = pen(state);
-    advance(state, entry.width * state.size * state.advance);
-    const [endX, endY] = pen(state);
-    if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
-      spots.push({ text: entry.unicode, x, y, endX, endY });
-    advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
-  }
-}
-
-function drawnGlyphs(list, codes, glyphUnit) {
-  const spots = [],
-    saved = [];
-  let state = {
-    page: IDENTITY,
-    text: IDENTITY,
-    x: 0,
-    y: 0,
-    lineX: 0,
-    lineY: 0,
-    leading: 0,
-    size: 0,
-    advance: 0.001,
-    charSpacing: 0,
-    wordSpacing: 0,
-    stretch: 1,
-    rise: 0,
-  };
-  const transform = (matrix) => {
-    if (matrix) state.page = combined(state.page, matrix);
-  };
-  const place = (matrix) => {
-    state.text = matrix;
-    state.x = state.y = state.lineX = state.lineY = 0;
-  };
-  const move = (x, y) => {
-    state.x = state.lineX += x;
-    state.y = state.lineY += y;
-  };
-  const setFont = (name, size) => {
-    if (typeof name !== 'string' || typeof size !== 'number') return;
-    state.size = size;
-    state.advance = glyphUnit(name);
-  };
-  const save = () => {
-    saved.push({ ...state });
-  };
-  const restore = () => {
-    state = saved.pop() ?? state;
-  };
-  const scalar = (args) => numbers(args, 1)?.[0] ?? 0;
-  const actions = {
-    save,
-    restore,
-    transform: (args) => {
-      transform(numbers(args, 6));
-    },
-    beginGroup: save,
-    endGroup: restore,
-    paintFormXObjectBegin: (args) => {
-      save();
-      transform(numbers(args[0], 6));
-    },
-    paintFormXObjectEnd: restore,
-    beginText: () => {
-      place(IDENTITY);
-    },
-    setTextMatrix: (args) => {
-      place(numbers(args[0], 6) ?? IDENTITY);
-    },
-    moveText: (args) => {
-      const offset = numbers(args, 2);
-      if (offset) move(offset[0], offset[1]);
-    },
-    setLeadingMoveText: (args) => {
-      const offset = numbers(args, 2);
-      if (!offset) return;
-      state.leading = offset[1];
-      move(offset[0], offset[1]);
-    },
-    nextLine: () => {
-      move(0, state.leading);
-    },
-    setLeading: (args) => {
-      state.leading = -scalar(args);
-    },
-    setCharSpacing: (args) => {
-      state.charSpacing = scalar(args);
-    },
-    setWordSpacing: (args) => {
-      state.wordSpacing = scalar(args);
-    },
-    setHScale: (args) => {
-      state.stretch = scalar(args) / 100;
-    },
-    setTextRise: (args) => {
-      state.rise = scalar(args);
-    },
-    setFont: (args) => {
-      setFont(args[0], args[1]);
-    },
-    setGState: (args) => {
-      for (const entry of Array.isArray(args[0]) ? args[0] : [])
-        if (Array.isArray(entry) && entry[0] === 'Font' && Array.isArray(entry[1])) setFont(entry[1][0], entry[1][1]);
-    },
-    showText: (args) => {
-      showGlyphs(state, args[0], spots);
-    },
-  };
-  const byCode = new Map(Object.entries(actions).map(([name, action]) => [codes[name], action]));
-  list.fnArray.forEach((code, index) => {
-    const args = list.argsArray[index];
-    byCode.get(code)?.(Array.isArray(args) ? args : []);
-  });
-  return spots;
-}
-
-function itemEdges(item, glyphs, first) {
-  const [runX, runY, upX, upY, originX, originY] = item.transform;
-  const run = Math.hypot(runX, runY);
-  const along = (x, y) => ((x - originX) * runX + (y - originY) * runY) / run;
-  const edges = [];
-  let next = first,
-    end = 0;
-  while (edges.length < item.str.length) {
-    const at = edges.length;
-    if (!item.str[at].trim()) {
-      edges.push(end);
-      continue;
-    }
-    if (next >= glyphs.length) return null;
-    const glyph = glyphs[next++];
-    const text = item.str.startsWith(glyph.text, at) ? glyph.text : glyph.text.normalize('NFKC');
-    if (!text || !item.str.startsWith(text, at)) return null;
-    const start = Math.max(along(glyph.x, glyph.y), edges[at - 1] ?? 0),
-      stop = Math.max(along(glyph.endX, glyph.endY), start);
-    for (let i = 0; i < text.length; i++) edges.push(start + ((stop - start) * i) / text.length);
-    end = stop;
-  }
-  if (item.str !== item.str.trimEnd()) end = Math.max(end, item.width);
-  edges.push(end);
-  return Math.abs(end - item.width) <= SAME_END * Math.hypot(upX, upY) ? { edges, next } : null;
-}
-
-function textEdges(items, glyphs) {
-  let cursor = 0,
-    budget = 8 * (glyphs.length + items.length);
-  return items.map((item) => {
-    if (typeof item.str !== 'string' || !item.str.trim() || ('dir' in item && item.dir === 'rtl')) return null;
-    if (!Array.isArray(item.transform) || !(Math.hypot(item.transform[0], item.transform[1]) > 0)) return null;
-    for (let i = cursor; i < glyphs.length && budget > 0; i++, budget--) {
-      if (
-        Math.abs(glyphs[i].x - item.transform[4]) > SAME_SPOT ||
-        Math.abs(glyphs[i].y - item.transform[5]) > SAME_SPOT
-      )
-        continue;
-      const found = itemEdges(item, glyphs, i);
-      if (!found) continue;
-      cursor = found.next;
-      return found.edges;
-    }
-    return null;
-  });
-}
-
-
-function glyphUnit(page, font) {
-  const loaded = page.commonObjs.has(font) ? page.commonObjs.get(font) : null;
-  const matrix = typeof loaded === 'object' && loaded !== null && 'fontMatrix' in loaded ? loaded.fontMatrix : null;
-  const unit = Array.isArray(matrix) ? matrix[0] : null;
-  return typeof unit === 'number' && Number.isFinite(unit) && unit > 0 ? unit : 0.001;
-}
-
-async function readGlyphPage(
-  library,
-  doc,
-  number,
-  text,
-) {
-  const page = await doc.getPage(number);
-  try {
-    const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
-    const edges = textEdges(text.items, glyphs);
-    return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
-  } finally {
-    releasePageData(page);
-  }
-}
-
-
 const PARAGRAPH_INDENT = 2.5;
 const PITCH_JOIN = 2.25;
 const PITCH_MAX = 3;
@@ -13638,31 +13811,58 @@ function pinQuotePieces(pin) {
 
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
 const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,](?!\d)|[;)]|$)/;
-const numberedStart = /^\d{1,5}[.)]\s/;
+const numberedStart = /^(?:\d{1,3}[.)]|\(\d{1,3}\))\s/;
+const authorLabel = /^\[[\p{L}\p{M}+*'’-]{1,12}\d{2}(?:\d{2})?[a-z]?\]/u;
 
 function mayCite(name) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
-const UNLABELLED_INSET = 2.2;
+const UNLABELLED_INSET = 2.8;
+const LABELLED_INSET = 3.5;
+const WIDE_PITCH = 2.4;
 
 
-function continuationRows(rows, first, right) {
+function marked(row) {
+  return !!row.label || authorLabel.test(row.text);
+}
+
+function flushEnd(rows, { x0, y, size }) {
+  const flush = rows
+    .filter(({ box }) => Math.abs(box.x0 - x0) <= 0.65 * size && Math.abs(box.size - size) <= 0.15 * size)
+    .sort((one, other) => other.box.y - one.box.y);
+  const first = flush.findIndex(({ box }) => box.y <= y + 0.1 * size);
+  const entry = flush.slice(first, first + 12);
+  const pitches = entry.slice(1).map((row, index) => (entry[index].box.y - row.box.y) / size);
+  const [pitch] = pitches;
+  if (!(pitch >= 0.9 && pitch <= WIDE_PITCH) || pitches.some((other) => other >= 0.9 && pitch > 1.25 * other))
+    return null;
+  if (first > 0 && (flush[first - 1].box.y - y) / size < 1.25 * pitch) return null;
+  if (entry.slice(0, 2).every((row) => publicationYear.test(row.text))) return null;
+  if (entry.slice(1).some((row) => row.label || numberedStart.test(row.text))) return null;
+  const wide = pitches.findIndex((other) => other > 1.25 * pitch);
+  if (wide >= 0) return entry[wide].box.y;
+  return first + entry.length === flush.length && entry.length <= 6 ? entry[entry.length - 1].box.y : null;
+}
+
+function continuationRows(rows, first, right, hang = first.x0) {
   const { size, x0, y } = first;
+  const furthest = Math.max(x0 + (rows.some((row) => row.box === first && marked(row)) ? 5.5 : 4) * size, hang + size);
+  const flushTo = flushEnd(rows, first);
   const below = rows
-    .filter(
-      (row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, x0 + 4 * size),
-    )
+    .filter((row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, furthest))
     .sort((one, other) => other.box.y - one.box.y);
   const found = [];
   for (const row of below) {
     const next = row.box;
     const pitch = ((found.at(-1)?.box.y ?? y) - next.y) / size;
+    const flush = flushTo !== null && next.y >= flushTo - 0.1 * size;
+    if (found.length && pitch < 0.2) continue;
     if (
       pitch < 0.9 ||
-      pitch > 1.6 ||
+      pitch > (found.length ? Math.max(1.6, (y - found[0].box.y) / size + 0.1) : WIDE_PITCH) ||
       Math.abs(next.size - size) > size * 0.15 ||
-      next.x0 < x0 + size * 0.65 ||
+      (next.x0 < x0 + size * 0.65 && !flush) ||
       row.label ||
       numberedStart.test(row.text) ||
       (found.length && Math.abs(next.x0 - found[0].box.x0) > size * 0.25)
@@ -13671,6 +13871,18 @@ function continuationRows(rows, first, right) {
     found.push(row);
   }
   return found;
+}
+
+function wholeLine(rows, box) {
+  let { x1 } = box;
+  const pieces = rows
+    .filter((row) => Math.abs(row.box.y - box.y) < 0.2 * box.size && row.box.x0 >= x1 - 0.1 * box.size && !row.label)
+    .sort((one, other) => one.box.x0 - other.box.x0);
+  for (const piece of pieces) {
+    if (piece.box.x0 - x1 > 1.2 * box.size) break;
+    ({ x1 } = piece.box);
+  }
+  return x1 === box.x1 ? box : { ...box, x1 };
 }
 
 function citationLines(lines, point, name) {
@@ -13688,25 +13900,31 @@ function citationLines(lines, point, name) {
     const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
     return [{ box, text, label }];
   });
+  const stands = (box, lowest) => {
+    const inset = (box.x0 - point.x) / box.size,
+      drop = (point.y - box.y) / box.size;
+    return drop >= 0.6 && drop <= lowest && inset >= -0.3 && inset <= LABELLED_INSET;
+  };
+  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH + 0.2;
   const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
       const ascent = (point.y - 10 - box.y) / box.size;
       return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
     }
-    const drop = (point.y - box.y) / box.size;
-    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= UNLABELLED_INSET)) return false;
-    if (label) return inset <= 1.6;
-    if (inset <= 0.3 && numberedStart.test(text)) return true;
+    if (!stands(box, reach)) return false;
+    if (label || authorLabel.test(text)) return inset <= LABELLED_INSET;
+    if (inset <= 0.8 && numberedStart.test(text)) return true;
     return (
-      /^\p{L}/u.test(text) &&
+      inset <= UNLABELLED_INSET &&
+      /^[\p{L}—–]/u.test(text) &&
       [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
     );
   });
   const wrapped = new Set(
-    starts.flatMap((row) => (row.label ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
+    starts.flatMap((row) => (marked(row) ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
   );
-  const labelled = starts.filter((row) => row.label);
+  const labelled = starts.filter(marked);
   const candidates = labelled.length ? labelled : starts.filter((row) => !wrapped.has(row.box));
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
@@ -13714,17 +13932,25 @@ function citationLines(lines, point, name) {
   const boxes = [box];
   const result = { boxes, number: label?.[1] ?? null };
   let dated = dateField.test(text);
-  if (label && label[0] === text) {
-    const title = rows.find(
-      (row) =>
-        Math.abs(row.box.y - y) < size * 0.2 && row.box.x0 >= box.x1 && row.box.x0 - box.x1 < size * 2 && !row.label,
-    );
+  let hang = x0;
+  if ((label ?? authorLabel.exec(text))?.[0] === text) {
+    const [title] = rows
+      .filter(
+        (row) =>
+          Math.abs(row.box.y - y) < size * 0.2 &&
+          row.box.x0 >= box.x1 &&
+          row.box.x0 - box.x1 < size * (name ? 5 : 2) &&
+          !row.label,
+      )
+      .sort((one, other) => one.box.x0 - other.box.x0);
     if (!title) return name ? result : null;
     boxes[0] = { ...box, x1: title.box.x1 };
+    hang = title.box.x0;
     dated = dateField.test(title.text);
   }
-  for (const row of continuationRows(rows, box, boxes[0].x1)) {
-    boxes.push(row.box);
+  boxes[0] = wholeLine(rows, boxes[0]);
+  for (const row of continuationRows(rows, box, boxes[0].x1, hang)) {
+    boxes.push(wholeLine(rows, row.box));
     dated ||= dateField.test(row.text);
   }
   if (!name) {
@@ -13750,6 +13976,10 @@ function destinationKind(name) {
   if (!found) return null;
   const word = (found[2] || found[3] || 'equation').toLowerCase();
   return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
+}
+
+function isOtherObject(name) {
+  return /^[a-z]+\*?\.[^ ]/i.test(name ?? '') && !destinationKind(name);
 }
 
 function destinationTarget(
@@ -14360,10 +14590,8 @@ function withoutInk(grid, areas) {
 
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+const LETTERED_NOTE = /^[a-z]\p{Lu}/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
-const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const FUNCTION_WORD =
-  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 function rowArea({ left, right, base, size }) {
   return { left, right, top: base - 0.95 * size, bottom: base + 0.28 * size };
@@ -14380,6 +14608,10 @@ function contains(outer, inner, slack) {
   );
 }
 
+function middle({ left, right }) {
+  return (left + right) / 2;
+}
+
 function captionRows(rows, target, starts, pitch) {
   const first = rows[target.row];
   const block = [first];
@@ -14387,7 +14619,21 @@ function captionRows(rows, target, starts, pitch) {
     (row) =>
       row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
   );
-  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
+  if (title && bare) block.push(title);
+  for (let end = first.right; !bare;) {
+    const piece = rows.find(
+      (row) =>
+        !block.includes(row) &&
+        row.right > end &&
+        onOneLine(first, row) &&
+        Math.abs(row.left - end) <= first.size &&
+        Math.abs(row.size - first.size) <= 0.4,
+    );
+    if (!piece) break;
+    block.push(piece);
+    end = piece.right;
+  }
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {
@@ -14396,21 +14642,20 @@ function captionRows(rows, target, starts, pitch) {
         (row) =>
           row.turn === first.turn &&
           row.base - base > 0.6 * first.size &&
-          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          row.base - base <= Math.max(1.5, 1.2 * pitch) * first.size &&
           across(row, last) > 0,
       )
       .sort((one, other) => one.base - other.base);
     const next = under.filter((row) => onOneLine(under[0], row));
     const [row] = next;
-    if (
-      next.length !== 1 ||
-      starts.has(row) ||
-      Math.abs(row.size - first.size) > 0.4 ||
-      row.right > last.right + first.size ||
-      row.left < last.left - 2 * first.size ||
-      last.right - last.left < 16 * first.size
-    )
-      break;
+    if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
+    const centred = Math.abs(middle(row) - middle(last)) <= first.size;
+    const flush = target.kind === 'table' && Math.abs(row.left - last.left) <= 0.5 * first.size;
+    const titles = bare && block.length === 1 && (centred || flush);
+    const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
+    const aligned = row.left >= last.left - 0.5 * first.size || centred;
+    const wraps = full && aligned && row.right <= last.right + first.size && row.left >= last.left - 2 * first.size;
+    if (!wraps && !(titles && /\p{L}{2}/u.test(row.text))) break;
     block.push(row);
     base = row.base;
     last = rowArea(row);
@@ -14457,6 +14702,19 @@ function isJustified(rows, row, pitch) {
   return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
 }
 
+function besideEdge(rows, caption, size, side) {
+  const edges = rows.flatMap((row) => {
+    const { left, right, top, bottom } = rowArea(row);
+    const near = bottom > caption.top - 8 * size && top < caption.bottom + 8 * size && right - left >= 8 * size;
+    if (!near || row.text.trim().split(' ').length < 3) return [];
+    if (side === 'left') return right <= caption.left ? [right] : [];
+    return left >= caption.right ? [left] : [];
+  });
+  const met = edges.filter((edge) => edges.filter((other) => Math.abs(other - edge) <= 0.5 * size).length >= 3);
+  if (!met.length) return null;
+  return side === 'left' ? Math.max(...met) : Math.min(...met);
+}
+
 function proseRows(rows, frames, columns, pitch) {
   const prose = new Set();
   const inCells = (row, column) =>
@@ -14467,11 +14725,24 @@ function proseRows(rows, frames, columns, pitch) {
         across(other, column) > 0 &&
         (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
     );
+  const celled = [];
+  const goesOnInCell = (row, column) =>
+    row.left > column.left + 3 * row.size &&
+    celled.some(
+      (other) =>
+        other.base < row.base &&
+        row.base - other.base <= 1.3 * pitch * row.size &&
+        Math.abs(other.left - row.left) <= 0.3 * row.size,
+    );
   const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
   for (const { row, index } of order) {
-    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
-    const column = columnOf(columns, row.left, row.right);
-    if (!column || inCells(row, column)) continue;
+    const column = row.turn === 0 ? columnOf(columns, row.left, row.right) : null;
+    if (!column) continue;
+    if (inCells(row, column) || goesOnInCell(row, column)) {
+      celled.push(row);
+      continue;
+    }
+    if (frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
     const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
     const long =
       letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
@@ -14523,6 +14794,9 @@ function layoutOf(
     const lines = block.map(rowArea);
     const area = areaAround(lines);
     const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
+    const { size } = block[0];
+    span.left = Math.max(span.left, besideEdge(rest, area, size, 'left') ?? span.left);
+    span.right = Math.min(span.right, besideEdge(rest, area, size, 'right') ?? span.right);
     for (const row of [...prose, ...taken]) {
       const other = rowArea(row);
       if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
@@ -14531,9 +14805,9 @@ function layoutOf(
       else if (other.left >= area.right)
         span.right = Math.min(span.right, other.left - share * (other.left - area.right));
     }
-    return { target, area, lines, size: block[0].size, span };
+    return { target, area, lines, size, span };
   });
-  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height, pitch };
 }
 
 function opposite(side) {
@@ -14614,10 +14888,24 @@ function likelyRooms(layout, caption) {
     ]);
   };
   const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
-  if (!holds(caption, usual))
-    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  const atPageEnd = usual.open && usual.limit < 0.3 * layout.height && !usual.rows.length;
+  if (!holds(caption, usual)) return { rooms: atPageEnd ? [] : second, sure: true };
   if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
-    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    const labels = (area) =>
+      usual.parts.some(
+        (part) =>
+          part.right - part.left >= 3 * size &&
+          area.left >= part.left - 1.5 * size &&
+          area.right <= part.right + 1.5 * size &&
+          area.top - part.bottom < 1.5 * size &&
+          part.top - area.bottom < 1.5 * size,
+      );
+    const between = usual.rows
+      .filter((row) => !/^[(<[]/.test(row.text))
+      .flatMap((row) => {
+        const area = rowArea(row);
+        return labels(area) ? [] : [area];
+      });
     if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
     return { rooms: [usual, other], sure: false };
   }
@@ -14692,10 +14980,16 @@ function tableReach(layout, caption, side) {
   const { size } = caption;
   const items = outward(layout, caption, side);
   const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  const lefts = [...cells].map((row) => row.left);
+  const edge = Math.min(...lefts);
+  const isCell = (row) =>
+    cells.has(row) ||
+    (row.left > edge + size && lefts.filter((left) => Math.abs(left - row.left) <= 0.3 * size).length >= 3);
   let first = null,
     end = null,
     last = 0,
     rules = 0,
+    ruled = false,
     text = false;
   for (const { area, row, near, far } of items) {
     if (near - last > (end === null ? 6 : 1.8) * size) break;
@@ -14705,8 +14999,10 @@ function tableReach(layout, caption, side) {
       if (!first || !rules || rules > 2) break;
       text = true;
     } else if (row) {
-      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+      if (isCell(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
+      else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
+        text = true;
     } else if (!first) {
       if (!wide) continue;
       first = area;
@@ -14715,10 +15011,12 @@ function tableReach(layout, caption, side) {
     } else {
       const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
       if (text && !(same && thin)) continue;
+      if (ruled && rules > 1 && !same && !thin && near - last > 0.5 * size) break;
       end = Math.max(end ?? 0, far);
       if (same && thin) rules++;
       text = false;
     }
+    ruled = !row && !!first && area.bottom - area.top <= 3 * size && Math.abs(area.right - first.right) <= 5;
     last = Math.max(last, far);
   }
   return end;
@@ -14733,7 +15031,12 @@ function noteRows(layout, table, size) {
     const last = notes[notes.length - 1];
     const gap = area.top - end;
     if (gap > 1.6 * size || notes.length >= 6) break;
-    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    if (
+      !NOTE.test(row.text.trim()) &&
+      !LETTERED_NOTE.test(row.printed.trim()) &&
+      !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
+    )
+      break;
     notes.push(row);
     end = area.bottom;
   }
@@ -14797,7 +15100,11 @@ function captionedExtent(layout, target) {
     const side = opposite(room.side);
     const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
     const end = table && tableReach(layout, table, side);
-    const free = (area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    const free = (area) => {
+      if (!table || end === null) return true;
+      const { near, far } = reachOf(table, side, area);
+      return near >= end - 1 && far > end + 0.5;
+    };
     areas = figureAreas(caption, {
       ...room,
       parts: room.parts.filter(free),
@@ -14829,7 +15136,11 @@ function equationExtent(
 ) {
   const row = rows[target.row];
   const { size, base } = row;
-  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
+  const columns = pageColumns(rows, width);
+  const alone = row.text.trim().length === target.label.length + 2;
+  const from = alone ? columnOf(columns, row.left, row.left + size) : null;
+  const atLeft = !!from && numberSide(row, from) === 'left';
+  const column = atLeft ? from : columnOf(columns, row.right - size, row.right);
   const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
   const number = { ...rowArea(row), left: numberLeft };
   const unknown = { area: null, marked: [number], blank: null };
@@ -14862,7 +15173,8 @@ function equationExtent(
   while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
   for (const other of targets) {
     const sibling = rows[other.row];
-    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    const aside = atLeft ? sibling.left - row.left : sibling.right - row.right;
+    if (other.row === target.row || other.kind !== 'equation' || Math.abs(aside) > 2 * size) continue;
     if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue;
     const between = [];
     const under = sibling.base > base;
@@ -14879,12 +15191,26 @@ function equationExtent(
     else first = Math.max(first, between[0].index + 1);
   }
   const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
-  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  const formula = inkWithin(grid, atLeft ? { ...lines, left: number.right + 1 } : { ...lines, right: number.left - 1 });
   if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  const [before, after] = atLeft ? [number, formula] : [formula, number];
   return {
     area: areaAround([formula, number]),
     marked: [number],
-    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+    blank: after.left - before.right > 2 * size ? { left: before.right, right: after.left } : null,
+  };
+}
+
+function partsExtent(extents) {
+  const marked = extents.flatMap((extent) => extent.marked);
+  const areas = extents.flatMap((extent) => extent.area ?? []);
+  const blanks = extents.flatMap((extent) => extent.blank ?? []);
+  const left = Math.max(...blanks.map((blank) => blank.left)),
+    right = Math.min(...blanks.map((blank) => blank.right));
+  return {
+    area: areas.length ? areaAround([...areas, ...marked]) : null,
+    marked,
+    blank: blanks.length === extents.length && left < right ? { left, right } : null,
   };
 }
 
@@ -14896,6 +15222,10 @@ function objectExtent(
   width,
   height,
 ) {
+  if (target.parts) {
+    const parts = targets.filter((other) => !other.parts && target.parts?.includes(other.row));
+    return partsExtent(parts.map((part) => equationExtent(rows, grid, targets, part, width, height)));
+  }
   return target.kind === 'equation'
     ? equationExtent(rows, grid, targets, target, width, height)
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
@@ -14943,7 +15273,7 @@ function findObject(
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
   const target =
-    targets.find((known) => known.row === row) ??
+    targets.find((known) => known.row === row && (meant.labels?.includes(known.label) ?? true)) ??
     destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];
@@ -15181,17 +15511,18 @@ async function meantObject({ source, doc, destination, target }) {
   if (target) return { kind: target.kind, labels: [target.label] };
   const host = source.closest('.pg');
   if (!(host instanceof HTMLElement)) return null;
-  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const name = typeof destination === 'string' ? destination : undefined;
+  if (isOtherObject(name)) return null;
+  const kind = destinationKind(name);
   const page = host.getBoundingClientRect(),
     box = source.getBoundingClientRect();
-  const mention = await mentionAt(
-    doc,
-    Number(host.dataset.page),
-    (box.left + box.width / 2 - page.left) / page.width,
-    (box.top + box.height / 2 - page.top) / page.height,
-  );
-  if (!kind) return mention;
-  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+  const number = Number(host.dataset.page),
+    left = (box.left - page.left) / page.width,
+    top = (box.top - page.top) / page.height,
+    width = box.width / page.width,
+    height = box.height / page.height;
+  if (!kind) return mentionAt(doc, number, left + width / 2, top + height / 2);
+  return { kind, labels: await labelsUnder(doc, number, kind, [left, top, width, height]).catch(() => null) };
 }
 
 async function drawReference(current) {
