@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.administration.doctor_answer_parse import LeftPin, pins_left
+from limn.platform.files import BadPath, ManuscriptFile, ManuscriptReadError, NotAFile, OutsideTree, file_in_tree
 from limn.runtime.paths import PinFiles
 from limn.runtime.startup import state_dir
 
@@ -74,31 +75,34 @@ def _left_in(folder: Path, manuscript: Path) -> EarlierState | None:
     except OSError:
         return None
     roots = list(dict.fromkeys(pin.root for pin in pins))
-    if len(roots) != 1 or roots[0].exists() or not _stands_in(manuscript, pins):
+    if len(roots) != 1 or roots[0].exists() or not _stands_in(manuscript, pins, folder):
         return None
     return EarlierState(folder, roots[0], pins)
 
 
-def _stands_in(manuscript: Path, pins: tuple[LeftPin, ...]) -> bool:
-    """Whether the first line of the text of one of pins is a line of its file below manuscript. Files that have the same
-    names, as a main.tex has in every manuscript, tell nothing."""
+def _stands_in(manuscript: Path, pins: tuple[LeftPin, ...], state: Path) -> bool:
+    """Whether the first line of the text of one of pins, which state keeps, is a line of its file below manuscript. Files
+    that have the same names, as a main.tex has in every manuscript, tell nothing."""
     lines: dict[Path, frozenset[str]] = {}
     for pin in pins:
         if sum(map(str.isalnum, pin.head)) < TELLING:
             continue
         if pin.below not in lines:
-            lines[pin.below] = _lines(manuscript / pin.below)
+            lines[pin.below] = _lines(pin.below, manuscript, state)
         if pin.head in lines[pin.below]:
             return True
     return False
 
 
-def _lines(file: Path) -> frozenset[str]:
-    """The lines of a file, each run of white space one space; none for a file that cannot be read."""
-    try:
-        if file.stat().st_size > FILE_BYTES:
+def _lines(file: Path, manuscript: Path, state: Path) -> frozenset[str]:
+    """The lines of a file below manuscript as a pin counts them, the paragraphs of a Word or Hangul file too, each run of
+    white space one space; none for a file that cannot be read or that a link takes out of the folder."""
+    match file_in_tree(str(file), manuscript, state):
+        case ManuscriptFile() as found:
+            try:
+                read = [] if found.path.stat().st_size > FILE_BYTES else found.snapshot_checked()[0]
+            except (ManuscriptReadError, OSError):
+                return frozenset()
+            return frozenset(" ".join(line.split()) for line in read)
+        case BadPath() | OutsideTree() | NotAFile():
             return frozenset()
-        text = file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return frozenset()
-    return frozenset(" ".join(line.split()) for line in text.splitlines())

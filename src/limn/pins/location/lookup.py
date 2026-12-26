@@ -568,7 +568,7 @@ def sync_all(
         lo, hi = there.text.lo, there.text.hi
         if written(lines[lo - 1 : hi]) != there.text.text:
             return None
-        return settle(pin, span, str(there.location.path), lo, hi, lines, mtime)
+        return settle(pin, span, str(there.location.path), there.location.rel, lo, hi, lines, mtime)
 
     for i, pin in enumerate(pins):
         match pin:
@@ -608,7 +608,18 @@ def sync_all(
             left = copies.left(str(f), pin.core.id)
         stood = None if left is None else stood_on.setdefault((f, left.mtime), Previous(left.lines, lines))
         new = resync(
-            pin, span, lines, nlines, mtime, str(f), prev, weigh, earlier, renamed=gone is not None, stood=stood
+            pin,
+            span,
+            lines,
+            nlines,
+            mtime,
+            str(f),
+            prev,
+            weigh,
+            earlier,
+            rel=loc.rel,
+            renamed=gone is not None,
+            stood=stood,
         )
         astray = pin.core.stale or gone is not None if new is None else new.core.stale
         if astray:

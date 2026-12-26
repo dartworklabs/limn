@@ -13,12 +13,13 @@ Pure: texts in, a place out.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TypeAlias, final
 
-from limn.platform.tex_names import names_in
+from limn.platform.tex_code import code_of, quoting
+from limn.platform.tex_names import Wants, names_in
 from limn.platform.text import FreeText, SourceLine
 
 Text: TypeAlias = Sequence[FreeText]  # a file's lines
@@ -68,19 +69,52 @@ def read_part(file: PurePosixPath, lines: Text) -> Text:
     return lines[: next(iter(ends), len(lines))]
 
 
-def named_files(file: PurePosixPath, lines: Text, main: PurePosixPath) -> frozenset[PurePosixPath]:
-    """The files a file of the document whose main file is main may read, all by their paths below its folder: every
-    path that a name in its lines could mean, for the caller to see which are there. A comment names nothing, and a name
-    a macro puts together is not known."""
+@dataclass(frozen=True)
+class NamedFiles:
+    """The files a file of a document names, by their paths below the document's folder, whether they are there or not:
+    those it may read, and those of them that it says it reads."""
+
+    may: frozenset[PurePosixPath]
+    does: frozenset[PurePosixPath]
+
+
+def named_files(file: PurePosixPath, lines: Text, main: PurePosixPath) -> NamedFiles:
+    """What a file of the document whose main file is main names: every path that a name in its lines could mean, for the
+    caller to see which are there. A comment names nothing, and a name a macro puts together is not known.
+
+    A name given to a command that is not known, as in \\chapterfile{intro} and in \\todo{draft}, and one in a part TeX
+    passes over (\\iffalse, a comment environment) may be a file of the document, and only a build can tell."""
     if file.suffix.lower() == ".typ":
-        said = "\n".join(line for line in lines if not line.lstrip().startswith("//"))
+        said = "\n".join(line for line in _without_blocks(lines).split("\n") if not line.lstrip().startswith("//"))
         names = [match.group(1) for match in _TYPST_READS_RE.finditer(said)]
-        return frozenset(_below(file.parent, name) for name in names)
-    found = names_in("\n".join(lines))
-    names = [one.name for one in found.asked if one.wants in ("text", "any")]
+        read = frozenset(_below(file.parent, name) for name in names)
+        return NamedFiles(read, read)
+    code = code_of(lines, quoting([lines]))
+    said = "\n".join(line for line, literal in zip(code.lines, code.literal, strict=True) if not literal)
+    does = _named(file, said, main, ("text",))
+    return NamedFiles(does | _named(file, "\n".join(lines), main, ("text", "any")), does)
+
+
+def _named(
+    file: PurePosixPath, said: FreeText, main: PurePosixPath, wants: Collection[Wants]
+) -> frozenset[PurePosixPath]:
+    """The paths that the names said gives to commands of these kinds could mean."""
+    found = names_in(said)
+    names = [one.name for one in found.asked if one.wants in wants]
     folders = {main.parent, file.parent}  # TeX counts from the one, a \subfile and a \subimport from the other
     folders |= {folder / named for folder in tuple(folders) for named in found.folders}
     return frozenset(_below(folder, name + end) for folder in folders for name in names for end in ("", ".tex"))
+
+
+def _without_blocks(lines: Text) -> FreeText:
+    """Typst text without its /* block comments */. One that nothing closes takes the rest."""
+    kept, _, rest = "\n".join(lines).partition("/*")
+    parts = [kept]
+    while rest:
+        _, _, after = rest.partition("*/")
+        kept, _, rest = after.partition("/*")
+        parts.append(kept)
+    return "".join(parts)
 
 
 def _below(folder: PurePosixPath, name: FreeText) -> PurePosixPath:

@@ -5,7 +5,9 @@ The upkeep asks (look) before it takes the pin lock; the re-sync takes the answe
 would lose, looks at the lines once more, and never searches itself. Only a pin whose text is not in its file any more is
 looked for. The document is then read twice: as the builds whose pages are kept read it, and as it is, from its main file
 through the files each file names. A file that is not reached so - a draft, a letter that quotes the paper - is not part
-of it. What makes an answer certain is said in moved_rules.
+of it. One that is only reached by a name that may mean it (\\todo{draft}, an \\input in an \\iffalse) counts when it is
+asked whether a text stands once, and no pin goes there before a build has read it. What makes an answer certain is said
+in moved_rules.
 
 A document of one file (Word, Markdown) has nothing else to read, then or now. When it is served from a file of another
 name, because the first was renamed or a new version was saved beside it, its pins stand on a file that is no part of
@@ -20,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import final
+from typing import TypeAlias, final
 
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.moved_rules import DocumentText, MovedText, Text, moved_text, named_files, read_part, written
@@ -73,6 +75,17 @@ class NewPlace:
     left_behind: bool
 
 
+@dataclass(frozen=True)
+class DocumentNow:
+    """All that a document says now, and those of its files that it says it reads."""
+
+    text: DocumentText
+    reads: frozenset[PurePosixPath]
+
+
+_Asked: TypeAlias = tuple[int, Path, Stood, float | None]  # a PinnedText's id, path, stood and synced_at
+
+
 @final
 class MovedTexts:
     """What one run knows of the texts that went to another file. look() runs on the upkeep thread alone; place() may be
@@ -82,12 +95,13 @@ class MovedTexts:
         """Nothing looked for yet. copies are the texts the re-sync keeps, clock what a look is timed by."""
         self._copies = copies
         self._clock = clock
-        self._answers: Mapping[tuple[int, Path, int, int], NewPlace] = {}
+        self._answers: Mapping[_Asked, NewPlace] = {}
 
-    def place(self, pin_id: int, path: Path, lo: int, hi: int) -> NewPlace | None:
-        """Where the last look found the text of the pin pin_id, which stood on lines lo..hi of path; None when it did not,
-        or when the pin stood elsewhere then."""
-        return self._answers.get((pin_id, path, lo, hi))
+    def place(self, pin_id: int, path: Path, stood: Stood, synced_at: float | None) -> NewPlace | None:
+        """Where the last look found the text of the pin pin_id, which stood so in path and was matched on its version of
+        synced_at; None when it did not, or when the pin was another then: a person may have put it on another text of the
+        same lines since."""
+        return self._answers.get((pin_id, path, stood, synced_at))
 
     def look(self, pins: Iterable[PinnedText]) -> None:
         """Look for the text of each of pins that is not in its file any more. Past SEARCH_S no more are looked
@@ -96,15 +110,13 @@ class MovedTexts:
         for pin in pins:
             documents.setdefault(pin.document.main, []).append(pin)
         until = self._clock() + SEARCH_S
-        answers: dict[tuple[int, Path, int, int], NewPlace] = {}
+        answers: dict[_Asked, NewPlace] = {}
         for asked in documents.values():
             if self._clock() < until:
                 answers.update(self._found(asked[0].document, asked, until))
         self._answers = answers
 
-    def _found(
-        self, document: ReadDocument, pins: Sequence[PinnedText], until: float
-    ) -> dict[tuple[int, Path, int, int], NewPlace]:
+    def _found(self, document: ReadDocument, pins: Sequence[PinnedText], until: float) -> dict[_Asked, NewPlace]:
         """The answers for the pins of one document, those found until then."""
         files: dict[Path, DocumentText | None] = {}
         builds: Sequence[Mapping[PurePosixPath, Text]] | None = None
@@ -134,17 +146,24 @@ class MovedTexts:
         now = document_now(document) if document.alone or builds else None
         if now is None:
             return {}
-        read = [DocumentText(build) for build in builds or ()]
-        answers: dict[tuple[int, Path, int, int], NewPlace] = {}
+        read = [] if document.alone else [DocumentText(build) for build in builds or ()]
+        reads = now.reads.union(*(builds or ())[:1])  # and what the build on screen read
+        alone: dict[
+            int, DocumentText
+        ] = {}  # each version of a document of one file, indexed once however many pins it has
+        answers: dict[_Asked, NewPlace] = {}
         for pin, file, version in strays:
             if self._clock() >= until:
                 break
             at = pin.stood
-            before = [DocumentText({file: version})] if document.alone else read
-            found = (moved_text(was, now, file, version, at.lo, at.hi) for was in before)
+            if document.alone and id(version) not in alone:
+                alone[id(version)] = DocumentText({file: version})
+            before = [alone[id(version)]] if document.alone else read
+            found = (moved_text(was, now.text, file, version, at.lo, at.hi) for was in before)
             to = next((place for place in found if place is not None), None)
-            if to is not None:
-                answers[pin.id, pin.path, at.lo, at.hi] = NewPlace(document.folder / to.file, to, pin.left_behind)
+            if to is not None and to.file in reads:
+                there = NewPlace(document.folder / to.file, to, pin.left_behind)
+                answers[pin.id, pin.path, at, pin.synced_at] = there
         return answers
 
     def _kept(self, pin: PinnedText) -> Text | None:
@@ -155,34 +174,43 @@ class MovedTexts:
         return version
 
 
-def document_now(document: ReadDocument) -> DocumentText | None:
-    """All that document says now: its main file and every file reached from it by name. None when a file cannot be read,
-    or when they are more than FILES or DOCUMENT_BYTES: a part of a document does not tell what stands in it once."""
+def document_now(document: ReadDocument) -> DocumentNow | None:
+    """All that document says now: its main file and every file reached from it by name. A file outside its folder, by its
+    name or through a link, is not looked at: no pin of the document can stand there. None when a file cannot be read, or
+    when they are more than FILES or DOCUMENT_BYTES: a part of a document does not tell what stands in it once."""
     main = _name(document, document.main)
     if main is None:
         return None
     texts: dict[PurePosixPath, Text] = {}
+    says: dict[PurePosixPath, frozenset[PurePosixPath]] = {}
     waiting = [main]
     seen = {main}
     size = 0
     while waiting:
         file = waiting.pop()
-        path = document.folder / file
-        if not path.is_file():
-            continue  # a name that means no file
-        size += 0 if document.alone else path.stat().st_size
-        if size > DOCUMENT_BYTES or len(texts) >= FILES:
+        found = _in_folder(document, document.folder / file)
+        if found is None:
+            continue  # a name that means no file of the document
+        try:
+            size += 0 if document.alone else found.path.stat().st_size
+            if size > DOCUMENT_BYTES or len(texts) >= FILES:
+                return None
+            lines = found.snapshot_checked()[0]
+        except (ManuscriptReadError, OSError):
             return None
-        lines = _lines(document, path)
-        if lines is None:
-            return None
+        texts[file] = lines if document.alone else read_part(file, lines)
         if document.alone:
-            return DocumentText({file: lines})
-        texts[file] = read_part(file, lines)
-        named = named_files(file, texts[file], main) - seen
-        seen |= named
-        waiting += [name for name in named if name.suffix.lower() in _SOURCES]
-    return DocumentText(texts)
+            break
+        named = named_files(file, texts[file], main)
+        says[file] = named.does
+        waiting += [name for name in named.may - seen if name.suffix.lower() in _SOURCES]
+        seen |= named.may
+    reads, waiting = {main}, [main]
+    while waiting:
+        more = says.get(waiting.pop(), frozenset()) & texts.keys() - reads
+        reads |= more
+        waiting += more
+    return DocumentNow(DocumentText(texts), frozenset(reads)) if texts else None
 
 
 _SOURCES = (".tex", ".typ", ".ltx")  # the files whose lines a pin of such a document stands on
@@ -196,18 +224,22 @@ def _name(document: ReadDocument, path: Path) -> PurePosixPath | None:
         return None
 
 
-def _lines(document: ReadDocument, path: Path) -> Text | None:
-    """The lines of a file of the document, None when a pin of it could not be there or the file cannot be read."""
+def _in_folder(document: ReadDocument, path: Path) -> ManuscriptFile | None:
+    """The file of the document at path, None when none is there or a pin of the document could not be on it."""
     match file_in_tree(str(path), document.root, document.state):
         case ManuscriptFile() as found:
-            if not found.path.is_relative_to(document.folder):
-                return None
-            try:
-                return found.snapshot_checked()[0]
-            except (ManuscriptReadError, OSError):
-                return None
+            return found if found.path.is_relative_to(document.folder) else None
         case BadPath() | OutsideTree() | NotAFile():
             return None
+
+
+def _lines(document: ReadDocument, path: Path) -> Text | None:
+    """The lines of a file of the document, None when a pin of it could not be there or the file cannot be read."""
+    found = _in_folder(document, path)
+    try:
+        return None if found is None else found.snapshot_checked()[0]
+    except (ManuscriptReadError, OSError):
+        return None
 
 
 def _mtime(path: Path) -> float | None:

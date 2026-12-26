@@ -183,11 +183,10 @@ class PinPlaces:
         doc = self.doc_by_key(self.doc_key(pin.record))
         there = self.at.pin(pin, doc)
         path = self.at.missing(pin, doc) if there is None else there.path
-        match pin.core:
-            case PinCore(id=int(pin_id), place=LineSpan(lo=lo, hi=hi)) if path is not None:
-                found = self.moved.place(pin_id, path, lo, hi)
-            case PinCore():
-                found = None
+        stood, core = _stood(pin), pin.core
+        if path is None or stood is None or core.id is None:
+            return None
+        found = self.moved.place(core.id, path, stood, core.synced_at)
         location = None if found is None else self.at.file(str(found.path), None, doc)
         return None if found is None or location is None else TextElsewhere(location, found.text, found.left_behind)
 

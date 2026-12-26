@@ -10,12 +10,14 @@ Run: uv run pytest -q src/limn/pins/tests/test_moved_texts.py
 
 from __future__ import annotations
 
+import contextlib
 import os
 import unittest
+from collections.abc import Iterator
 from pathlib import PurePosixPath
 from unittest import mock
 
-from limn.builds import built_source
+from limn.builds import build_history_store, built_source
 from limn.pins.location import moved_service
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.missing_service import MissingFiles
@@ -24,7 +26,7 @@ from limn.platform.text import SourceLine
 from limn.runtime.documents import Doc, DocKind
 from limn.security.access import LOCAL_ACTOR
 
-from helpers import Base, add_pin, ps, records
+from helpers import Base, add_pin, edit_pin, ps, records
 from helpers_office import docx
 
 A = ["Pump number %d was opened and cleaned before the winter." % k for k in range(1, 9)]
@@ -83,7 +85,7 @@ class Named(unittest.TestCase):
     def named(self, file: str, lines: list[str]) -> set[str]:
         """The names found in the lines of file, of a document whose main file is paper/main."""
         main = PurePosixPath("paper/main" + PurePosixPath(file).suffix)
-        return {name.as_posix() for name in named_files(PurePosixPath(file), lines, main)}
+        return {name.as_posix() for name in named_files(PurePosixPath(file), lines, main).may}
 
     def test_a_latex_name_counts_from_the_main_file_or_from_its_own(self):
         """The suffix may be left out; a comment names nothing, and neither does a label."""
@@ -105,6 +107,17 @@ class Named(unittest.TestCase):
         lines = ["a", r"\end{document}", "b"]
         self.assertEqual(read_part(PurePosixPath("m.tex"), lines), ["a"])
         self.assertEqual(read_part(PurePosixPath("m.typ"), lines), lines)
+
+    def test_what_typst_passes_over_names_nothing(self):
+        """A line comment, a block comment, and one that nothing closes."""
+        lines = [
+            '#include "a.typ"',
+            '// #include "b.typ"',
+            '/* #include "c.typ"',
+            '*/ #include "d.typ" /*',
+            '#include "e.typ"',
+        ]
+        self.assertEqual(self.named("main.typ", lines), {"a.typ", "d.typ"})
 
 
 class Upkeep(Base):
@@ -138,6 +151,14 @@ class Upkeep(Base):
         pages.mkdir(parents=True, exist_ok=True)
         (pages / built_source.SOURCE_NAME).write_text(built_source.encode(self.files), encoding="utf-8")
 
+    @contextlib.contextmanager
+    def built_again(self) -> Iterator[None]:
+        """A build of the manuscript as it is saved now, which keeps the one before it."""
+        (ps.APP.docs[0].dir / "pages").rename(ps.APP.docs[0].dir / "pages.old")
+        with mock.patch.object(build_history_store, "previous_pages", lambda doc: doc.dir / "pages.old"):
+            self.build()
+            yield
+
     def upkeep(self) -> None:
         """One pass, as the maintenance thread makes one when a watched file changes."""
         ps.APP.assembly.pins.startup.maintain()
@@ -153,6 +174,7 @@ class Upkeep(Base):
         pin = self.pin()
         self.assertEqual((pin["file"], pin["lo"], pin["hi"]), (str(self.root / name), line, line), pin)
         self.assertEqual((pin["name"], pin.get("stale")), (name.rpartition("/")[2], None))
+        self.assertEqual(pin["file_rel"], name)
         self.assertGreater(pin["rev"], 0)
         self.assertEqual(pin["synced_at"], (self.root / name).stat().st_mtime)
         shown = ps.APP.C.pins_md.read_text(encoding="utf-8")
@@ -218,6 +240,51 @@ class Upkeep(Base):
         self.save({"a.tex": [*A[:3], A[3].replace("cleaned", "oiled"), *A[4:]], "b.tex": [*B, A[3]]})
         pin = self.pin()
         self.assertEqual((pin["file"], pin["lo"], pin.get("stale")), (str(self.root / "a.tex"), 4, None), pin)
+
+    def test_a_text_that_was_copied_and_built_before_it_was_deleted_takes_its_pin_along(self):
+        """The two steps of a move by hand, with a build of their own between them. The build before tells which was first."""
+        self.save({"b.tex": [*B, A[3]]})
+        with self.built_again():
+            self.assertEqual(self.pin()["name"], "a.tex")
+            self.save({"a.tex": [*A[:3], *A[4:]]})
+            self.assert_at("b.tex", 9)
+
+    def test_a_file_that_the_document_may_not_read_waits_for_a_build(self):
+        """A name in a part TeX passes over, or given to a command nobody knows, is no sign that the file is read: the
+        cut text is in a draft. When a build read the file, it is."""
+        dead = (
+            [r"\iffalse", r"\input{draft}", r"\fi"],
+            [r"\begin{comment}", r"\input{draft}", r"\end{comment}"],
+            [r"\todo{draft}"],
+        )
+        for n, lines in enumerate(dead):
+            with self.subTest(lines=lines):
+                self.save({self.main: [*MAIN[:4], *lines, *MAIN[4:]], "a.tex": A[:3], "draft.tex": [f"Draft {n}.", *A]})
+                self.assert_lost()
+        with self.built_again():
+            self.assert_at("draft.tex", 5)
+
+    def test_a_file_outside_the_folder_is_passed_over(self):
+        """A paper reads the macros of its group from the folder above. They are not read here, nor asked for."""
+        (self.root.parent / "shared.tex").write_text("A macro.", encoding="utf-8")
+        (self.root / "link.tex").symlink_to(self.root.parent / "shared.tex")
+        main = [MAIN[0], r"\input{../shared}", r"\input{link}", *MAIN[1:]]
+        self.save({self.main: main, "a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        self.assert_at("b.tex", 9)
+
+    def test_a_pin_put_on_another_text_of_the_same_line_stays_with_it(self):
+        """The last look knows where the text went that stood there before. The pin has a new text since, and that one is
+        deleted before the next look."""
+        self.save({"a.tex": A[:3], "b.tex": [*B, *A[3:]]})
+        self.assert_at("b.tex", 9)
+        self.save({"a.tex": [*A[:3], "The boiler was left as it had been found that day."]})
+        pin = records(ps.APP.snapshot_pins())[0]
+        place = {"file": str(self.root / "a.tex"), "lo": 4, "hi": 4}
+        edit_pin(pin["id"], {"base_rev": pin["rev"], "loc": place}, LOCAL_ACTOR)
+        self.save({"a.tex": A[:3]})
+        add_pin({"file": str(self.root / "b.tex"), "lo": 1, "hi": 1, "note": "n"}, LOCAL_ACTOR)
+        pin = next(row for row in records(ps.APP.snapshot_pins()) if row["id"] == pin["id"])
+        self.assertEqual((pin["name"], pin["lo"], pin.get("stale")), ("a.tex", 4, True), pin)
 
     def test_without_a_build_the_pin_is_lost_as_before(self):
         """Nothing tells whether the text stood once in the document."""

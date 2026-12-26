@@ -132,8 +132,9 @@ def pins_left(pins_jsonl: str) -> tuple[LeftPin, ...]:
         if not (isinstance(key, str) and isinstance(file, str) and isinstance(rel, str)):
             continue
         below = Path(rel)
-        if Path(file).is_absolute() and below.parts and ".." not in below.parts and Path(file).match(rel):
-            root = Path(*Path(file).parts[: -len(below.parts)])
+        at, size = Path(file), len(below.parts)
+        if at.is_absolute() and size and ".." not in below.parts and at.parts[-size:] == below.parts:
+            root = Path(*at.parts[:-size])
             found.append(LeftPin(DocKey(key), root, below, head if isinstance(head, str) else ""))
     return tuple(found)
 

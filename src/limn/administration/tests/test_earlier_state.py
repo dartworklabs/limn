@@ -14,6 +14,8 @@ from limn.administration.doctor_values import Candidate
 from limn.administration.earlier_state_service import earlier_lines, earlier_states
 from limn.runtime.startup import state_dir
 
+from helpers_office import docx
+
 SAID = "The pump was opened and cleaned before the winter."
 MAIN = "\\documentclass{article}\n\\begin{document}\n%s\n\\end{document}\n" % SAID
 
@@ -34,11 +36,11 @@ def usual(manuscript: Path) -> Path:
     return state_dir(None, manuscript, manuscript.parent / "data")
 
 
-def leave(manuscript: Path, head: str = SAID) -> Path:
-    """Leave a pin on the third line of main.tex, as a server of the folder does."""
+def leave(manuscript: Path, head: str = SAID, name: str = "main.tex") -> Path:
+    """Leave a pin on the third line of a file, as a server of the folder does."""
     state = usual(manuscript)
     state.mkdir(parents=True, exist_ok=True)
-    row = {"id": 1, "file": str(manuscript / "main.tex"), "file_rel": "main.tex", "lo": 3, "hi": 3}
+    row = {"id": 1, "file": str(manuscript / name), "file_rel": name, "lo": 3, "hi": 3}
     (state / "pins.jsonl").write_text(json.dumps({**row, "anchor": {"head": head, "tail": head}}) + "\n")
     return state
 
@@ -95,6 +97,26 @@ def test_damaged_and_foreign_folders_are_passed_over(paper: Path) -> None:
         if text is not None:
             (serve / name / "pins.jsonl").write_text(text)
     assert [state.folder for state in earlier_states(new, paper.parent / "data")] == [usual(paper)]
+
+
+def test_a_word_document_and_a_folder_with_brackets_are_known_again(paper: Path) -> None:
+    """The text of a .docx is in its paragraphs, and [1] in a path is no pattern."""
+    for name, data in {"paper.docx": docx("A title.", "", SAID), "draft[1]/main.tex": MAIN.encode()}.items():
+        state = leave(paper, name=name)
+        new = paper.rename(paper.with_name("new"))
+        (new / name).parent.mkdir(exist_ok=True)
+        (new / name).write_bytes(data)
+        (new / "main.tex").unlink(missing_ok=True)
+        assert [found.folder for found in earlier_states(new, paper.parent / "data")] == [state], name
+        new.rename(paper)
+
+
+def test_a_file_behind_a_link_out_of_the_folder_is_not_read(paper: Path) -> None:
+    """Limn reads nothing outside the manuscript folder."""
+    new = paper.rename(paper.with_name("new"))
+    (new / "main.tex").rename(paper.parent / "elsewhere.tex")
+    (new / "main.tex").symlink_to(paper.parent / "elsewhere.tex")
+    assert lines(new) == ""
 
 
 def test_doctor_puts_the_old_folder_into_its_command(paper: Path) -> None:
