@@ -311,8 +311,8 @@ class Reopen(unittest.TestCase):
             }
         )
         event = decide_reopen(pin, ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",))
-        self.assertEqual(event, PinReopened(ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",)))
-        r = evolve_reopen(pin, event).record
+        self.assertEqual(event, PinReopened(pin, ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",)))
+        r = evolve_reopen(event).record
         for key in ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at"):
             self.assertNotIn(key, r)
         self.assertEqual((r["done"], r["reopened_at"], r["reopened_by"]["login"]), (False, AT, "alice@example.com"))
@@ -320,11 +320,10 @@ class Reopen(unittest.TestCase):
         self.assertEqual(r["rev"], 3)
 
     def test_reopening_an_open_pin_leaves_it_as_it_is(self):
-        """An open pin has nothing to reopen: it comes back as AlreadyOpen, and no reopening can be applied to it."""
+        """An open pin has nothing to reopen: it comes back as AlreadyOpen, also when a reply asks to reopen it."""
         pin = OpenPin.from_record(open_record())
         self.assertEqual(decide_reopen(pin, ALICE_PERSON, AT, "why", ()), AlreadyOpen(pin))
-        with self.assertRaises(ValueError):
-            evolve_reopen(pin, PinReopened(ALICE_PERSON, AT, "why", ()))
+        self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "why", (), True, 5), Replied(ALICE_PERSON, AT, "why", ()))
 
 
 class Reply(unittest.TestCase):
@@ -353,7 +352,7 @@ class Reply(unittest.TestCase):
         pin = ReviewPin.from_record(review_record())
         self.assertEqual(
             decide_reply(pin, ALICE_PERSON, AT, "redo", ("b",), True, 0),
-            PinReopened(ALICE_PERSON, AT, "redo", ("b",)),
+            PinReopened(pin, ALICE_PERSON, AT, "redo", ("b",)),
         )
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 0), ThreadFull(0))
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 5), Replied(ALICE_PERSON, AT, "hi", ()))

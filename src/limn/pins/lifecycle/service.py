@@ -158,12 +158,15 @@ class PinLifecycle:
                 return conflict, False
             ment = resolve_mentions(reason or "", ctx.known_people(pins), hints, exclude=actor.get("login"))
             event = decide_reopen(pin, typed_actor(actor), ctx.now(), reason, tuple(ment))
-            if isinstance(event, AlreadyOpen):
-                return event.pin, False
-            opened = _reopened(ctx, pin, event)
-            pins[i] = opened
-            _reopen_notices(ctx, opened.record, actor, ment, opened.record["thread"][-1], evs)
-            return opened, True
+            match event:
+                case AlreadyOpen():
+                    return event.pin, False
+                case PinReopened():
+                    opened = _reopened(ctx, event)
+                    pins[i] = opened
+                    msg = _last_entry(opened)
+                    _reopen_notices(ctx, opened.record, actor, ment, msg, evs)
+                    return opened, True
 
         with ctx.store.lock:
             out = ctx.store.transact(fn)[1]
@@ -253,10 +256,10 @@ class PinLifecycle:
                 case ThreadFull():
                     return event, False
                 case PinReopened():
-                    replied = _reopened(ctx, pin, event)
+                    replied = _reopened(ctx, event)
                     pins[i] = replied
                     r = replied.record
-                    msg = r["thread"][-1]
+                    msg = _last_entry(replied)
                     _reopen_notices(ctx, r, actor, ment, msg, evs)
                     # Everyone else tagged on the pin earlier would have heard of a plain reply (replied) - reopening must
                     # not silence them.
@@ -273,7 +276,7 @@ class PinLifecycle:
                     replied = _with_reply(pin, event, pages)
                     pins[i] = replied
                     r = replied.record
-                    msg = r["thread"][-1]
+                    msg = _last_entry(replied)
                     # Every @-tag in this reply is a mention, even for someone tagged earlier on the pin - otherwise a
                     # second "@Bob ..." reaches nobody (observed). Everyone else involved gets replied - never both.
                     evs.append(ctx.make_event("mention", r, actor, ment, msg=msg))
@@ -290,12 +293,15 @@ class PinLifecycle:
         return out
 
 
-def _reopened(ctx: PinContext, pin: Pin, event: PinReopened) -> OpenPin:
-    """evolve_reopen() on the closed pin that event was decided for - without page fields on a document without pages
-    (limn.pins.pages.keep_pages); the caller puts it in pin's place and queues its notices (_reopen_notices)."""
-    if isinstance(pin, OpenPin):
-        raise AssertionError("a reopening was decided for a pin that is open")
-    return keep_pages(evolve_reopen(pin, event), ctx.has_pages(pin.record))
+def _last_entry(pin: Pin) -> Row:
+    """The entry just added to a pin's thread, which its notices name."""
+    return list(pin.core.thread or [])[-1].record
+
+
+def _reopened(ctx: PinContext, event: PinReopened) -> OpenPin:
+    """evolve_reopen() without page fields on a document without pages (limn.pins.pages.keep_pages); the caller puts
+    the pin in its place and queues its notices (_reopen_notices)."""
+    return keep_pages(evolve_reopen(event), ctx.has_pages(event.pin.record))
 
 
 def _reopen_notices(

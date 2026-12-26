@@ -66,7 +66,7 @@ def test_operation_sequences_preserve_identity_and_serializable_state(operations
                 assert event == AlreadyOpen(pin)
             else:
                 assert isinstance(event, PinReopened)
-                pin = evolve_reopen(pin, event)
+                pin = evolve_reopen(event)
                 state = "open"
         elif operation == "confirm":
             outcome = confirm(pin, person, at)

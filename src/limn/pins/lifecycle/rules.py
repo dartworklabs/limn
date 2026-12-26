@@ -227,8 +227,9 @@ def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
 
 @dataclass(frozen=True)
 class PinReopened:
-    """The fact that a closed pin was reopened: by whom, when, why, and whom the reason tags."""
+    """The fact that a closed pin was reopened: which one, by whom, when, why, and whom the reason tags."""
 
+    pin: ReviewPin | DonePin
     by: Actor
     at: str
     reason: str | None
@@ -251,14 +252,13 @@ def decide_reopen(
         case OpenPin():
             return AlreadyOpen(pin)
         case ReviewPin() | DonePin():
-            return PinReopened(by, at, reason, mentions)
+            return PinReopened(pin, by, at, reason, mentions)
 
 
-def evolve_reopen(pin: ReviewPin | DonePin, event: PinReopened) -> OpenPin:
-    """Apply a reopen to a closed pin; an open one is a caller defect. done false, who and when, the last close and its
-    review/confirmation forgotten, an ev=reopen thread entry carrying the reason and its mentions, and rev bumped."""
-    if isinstance(pin, OpenPin):
-        raise ValueError("a reopen event can only be applied to a closed pin")
+def evolve_reopen(event: PinReopened) -> OpenPin:
+    """Reopen the closed pin of the event: done false, who and when, the last close and its review/confirmation
+    forgotten, an ev=reopen thread entry carrying the reason and its mentions, and rev bumped."""
+    pin = event.pin
     record = dict(pin.record)
     record["done"] = False
     record["reopened_at"] = event.at
@@ -320,8 +320,11 @@ def decide_reply(
     A reopening reply is not counted against the limit - it is recorded as a state-transition entry, like a close. An
     open pin takes every reply as a plain one: reopens_on_reply() never says otherwise.
     """
-    if reopens and not isinstance(pin, OpenPin):
-        return PinReopened(by, at, text, mentions)
+    match pin:
+        case ReviewPin() | DonePin() if reopens:
+            return PinReopened(pin, by, at, text, mentions)
+        case OpenPin() | ReviewPin() | DonePin():
+            pass
     if len(replies(pin.core.thread)) >= limit:
         return ThreadFull(limit)
     return Replied(by, at, text, mentions)
