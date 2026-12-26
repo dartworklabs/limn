@@ -649,3 +649,19 @@ def test_a_clause_is_not_told_a_note_that_other_words_of_the_page_are():
     for claims, line in (({}, 1), ({note: 1}, 2)):
         came = Laying(order, words).lines(claims)
         assert [at.at for at in came] == [((1, line),)] * 2
+
+
+def test_a_note_that_other_words_of_the_page_are_does_not_hide_a_clause_with_its_letters():
+    """A heading of two lines has the letters of a note whose words stand elsewhere on the page. A clause of these letters
+    is told the heading's lines, however the page parts it, as if there were no note."""
+    lines = ["\\section{東京大学", "研究機関}", "本文です\\footnote{東京大学研究機関}。", "\\externalmacro"]
+    order = reading_order({1: "/copy/main.tex"}, {"/copy/main.tex": lines}.get)
+    (note,) = {home for home in order.atoms.homes if home}
+    window = Window(order.first(1, 4), order.last(1, 4))
+    for printed in (["東京大学研究機関"], ["東京", "大学研究機関"], ["東京大学", "研究機関"]):
+        words = [
+            PlacedWord(at, text, unit=1, row=1, baseline=12.0, order=(1, float(at)), window=window, line=1)
+            for at, text in enumerate(printed)
+        ]
+        told_lines = {line for came in Laying(order, words).lines({note: 1}) for _, line in came.at}
+        assert told_lines == {1, 2}, printed

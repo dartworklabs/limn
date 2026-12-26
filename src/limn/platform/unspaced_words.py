@@ -7,7 +7,7 @@ compared is the letters alone (docs/adr/0107-lines-by-reading-order.md).
 """
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -113,20 +113,31 @@ def cuts(found: Iterable[Piece], atoms: Atoms) -> set[int]:
     }
 
 
+def _is_any(_atom: int) -> bool:
+    """That any atom may hold the letters (reworded)."""
+    return True
+
+
 def reworded(
-    runs: Sequence[str], atoms: Atoms, among: range, *, least: int = WITHIN_MIN
+    runs: Sequence[str],
+    atoms: Atoms,
+    among: range,
+    *,
+    least: int = WITHIN_MIN,
+    is_open: Callable[[int], bool] = _is_any,
 ) -> list[tuple[str, tuple[int, ...]]]:
     """The letters of runs, printed one after the other, as words of the source where the atoms `among` hold them: each
     word with the numbers of the runs it has letters of. A clause that the page gives in parts is one word then, and a run
     that the source writes in two is two. Runs of a script with spaces are what they were. least: of how many letters a
-    word is that begins or ends within a run."""
+    word is that begins or ends within a run. is_open: whether the runs may be of an atom; one they are not of says nothing
+    of how the source writes them."""
     out: list[tuple[str, tuple[int, ...]]] = []
     start = 0
     for end in range(1, len(runs) + 1):
         if end < len(runs) and may_adjoin(runs[end - 1], runs[end]):
             continue
         if any(map(is_unspaced, runs[start:end])):
-            out += _as_words(runs[start:end], start, atoms, among, least)
+            out += _as_words(runs[start:end], start, atoms, among, least, is_open)
         else:
             out += ((run, (number,)) for number, run in enumerate(runs[start:end], start))
         start = end
@@ -134,13 +145,14 @@ def reworded(
 
 
 def _as_words(
-    runs: Sequence[str], first: int, atoms: Atoms, among: range, least: int
+    runs: Sequence[str], first: int, atoms: Atoms, among: range, least: int, is_open: Callable[[int], bool]
 ) -> Iterator[tuple[str, tuple[int, ...]]]:
     """The words of one text (reworded), of which the source holds as many letters as it can, in as few words. first: the
-    number of the first of its runs. least: as for reworded."""
+    number of the first of its runs. least, is_open: as for reworded."""
     text = "".join(runs)
     pairs = {text[at : at + 2] for at in range(len(text) - 1)}
-    held = {atoms.texts[atom] for atom in atoms.holding(filter(is_unspaced, pairs), among)}
+    holding = atoms.holding(filter(is_unspaced, pairs), among)
+    held = {atoms.texts[atom] for atom in holding if is_open(atom)}
     begins = [0]
     for run in runs:
         begins.append(begins[-1] + len(run))

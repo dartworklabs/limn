@@ -1262,7 +1262,7 @@ class Laying:
         """The clauses of the source, each on one line of it, whose letters are those of the runs printed: words of a
         script without spaces (reworded), and none that is a short part of the runs it is in."""
         atoms = self._order.atoms
-        wording = reworded(printed, atoms, among)
+        wording = reworded(printed, atoms, among, is_open=self._is_open)
         pairs = [
             [(atom, weight_alone(text)) for atom in atoms.where.get(text, ()) if atom in among and self._is_open(atom)]
             for text, _ in wording
