@@ -24,9 +24,9 @@ def get(path: str, query: Query, doc: Doc, text: Callable[[object], str]) -> Rep
         if found is not None:
             return Reply(200, found.data, "image/png", found.cache, found.etag)
     if path == "/pdf":
-        pdf = http.pdf(doc, query, text)
         disposition = attachment_disposition(doc.name) if build_input.parse_download(query) else None
-        return Reply(200, pdf.data, "application/pdf", pdf.cache, pdf.etag, disposition)
+        pdf = http.pdf(doc, query, text)
+        return Reply(200, pdf.data, "application/pdf", pdf.cache, pdf.etag, disposition, file=pdf.file)
     return None
 
 

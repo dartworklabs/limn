@@ -37,13 +37,14 @@ from limn.web.app import Document, Json, Principal, WebApplication
 from limn.web.compression import accepts_gzip, gzip_body
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
 from limn.web.pace import Pace
-from limn.web.reply import Reply, etag_matches, json_reply as _json_reply
+from limn.web.reply import FileBody, Reply, etag_matches, json_reply as _json_reply
 from limn.web.routes import GetRequest, GetRoute, OtherPostRequest, PathPolicy, PinActionRequest, PostDocRequest
 
 READ_SLOTS = threading.BoundedSemaphore(4)
 # The most GET answers held in memory at once in the process: bodies made (or being computed) and not yet sent.
 # An answer's whole body is in memory from the route's return until the last byte leaves (a listing of 1,000 pins is
-# about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as
+# about 3 MB, /viewer.js about 2 MB; only a PDF stays in its file, reply.FileBody), and a client may take its bytes as
+# slowly as
 # Handler.slowest_rate allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would
 # follow the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times
 # the computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
@@ -227,6 +228,7 @@ class Handler(BaseHTTPRequestHandler):
         disposition: str | None = None,
         csp: str | None = None,
         compress: bool = False,
+        file: FileBody | None = None,
         reason: str | None = None,
     ) -> None:
         """Send one complete response: status, Content-Type/Length, Cache-Control (no-store unless given; page images
@@ -236,8 +238,8 @@ class Handler(BaseHTTPRequestHandler):
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
         Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. With
         compress, a client that takes gzip gets the body packed (limn.web.compression) under Content-Encoding, and
-        every form of the answer says Vary: Accept-Encoding. The body, as packed, goes out SEND_BYTES at a time. A
-        client that does not take one within `timeout`, or not all of them within `timeout` and the time slowest_rate
+        every form of the answer says Vary: Accept-Encoding. The body, as packed, goes out SEND_BYTES at a time, and a
+        file given in its place is read so too. A client that does not take one within `timeout`, or not all of them within `timeout` and the time slowest_rate
         gives the body's size, is cut off (TimeoutError)."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
@@ -256,13 +258,14 @@ class Handler(BaseHTTPRequestHandler):
         packed = compress and accepts_gzip(self.headers.get_all("Accept-Encoding") or ())
         if packed:
             body = gzip_body(body)
+        size = len(body) if file is None else len(file)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         if packed:
             self.send_header("Content-Encoding", "gzip")
         if compress:
             self.send_header("Vary", "Accept-Encoding")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(size))
         if cache is None or code >= 400:
             cache = "private, max-age=600" if ctype == "image/png" and code < 400 else "no-store"
         self.send_header("Cache-Control", cache)
@@ -277,11 +280,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Limn-Reason", reason)
         if self.close_connection:
             self.send_header("Connection", "close")
-        self._pace.begin(len(body))
+        self._pace.begin(size)
         self.end_headers()
-        for start in range(0, len(body), SEND_BYTES):
+        pieces = (
+            (memoryview(body)[start : start + SEND_BYTES] for start in range(0, size, SEND_BYTES))
+            if file is None
+            else file.pieces(SEND_BYTES)
+        )
+        for piece in pieces:
             with self._pace.step():
-                self.wfile.write(memoryview(body)[start : start + SEND_BYTES])
+                self.wfile.write(piece)
 
     def end_headers(self) -> None:
         """Close the header block of every response - _send's and the base class's own error pages (a malformed
@@ -616,6 +624,8 @@ class Handler(BaseHTTPRequestHandler):
                 reply = self._first_answer(bundle.get, request)
             if reply is None:
                 raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
+            if reply.file is not None:
+                held.callback(reply.file.close)
             self._send(*reply)
 
     def _request_doc(self, choice: parse.DocChoice) -> Document:
