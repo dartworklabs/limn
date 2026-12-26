@@ -760,9 +760,9 @@ class UnusableStateFolder(unittest.TestCase):
         advice = "its file system has no file locks (%s); give a --state-dir on a local disk"
         for number in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS):
             words = os.strerror(number)
-            with self.subTest(errno=errno.errorcode[number]):
-                with mock.patch.object(files.fcntl, "flock", side_effect=OSError(number, words)):
-                    self.assertEqual(ps.hold_state(state), StartupRefused(plain + advice % words))
+            refused = mock.patch.object(files.fcntl, "flock", side_effect=OSError(number, words))
+            with self.subTest(errno=errno.errorcode[number]), refused:
+                self.assertEqual(ps.hold_state(state), StartupRefused(plain + advice % words))
         with mock.patch.object(files.fcntl, "flock", side_effect=OSError(errno.EIO, "Input/output error")):
             self.assertEqual(ps.hold_state(state), StartupRefused(plain + "Input/output error"))
 

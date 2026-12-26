@@ -52,15 +52,15 @@ def serve_interrupted_work(directory, scenario, gate_address):
     real_render = engine.draw_pages
     real_stop = RuntimeResources.stop
 
-    def pin_write(path, text):
+    def pin_write(path, text, **how):
         """Hold immediately before or after the actual JSONL replacement, leaving Markdown outside the barrier."""
         if path == directory / "state" / "pins.jsonl":
             if scenario == "pin-after":
-                real_atomic_write(path, text)
+                real_atomic_write(path, text, **how)
             observation("work-held", replacement=text)
             hold_work.wait()
         else:
-            real_atomic_write(path, text)
+            real_atomic_write(path, text, **how)
 
     def build_runner(command, cwd, timeout, **how):
         """Hold the actual compile workflow on a supervisor-owned subprocess before TeX or render execution."""
