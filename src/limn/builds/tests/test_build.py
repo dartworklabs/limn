@@ -846,6 +846,7 @@ class Outcomes(unittest.TestCase):
         res = self.compile("hang", timeout=HANG_TIMEOUT)
         self.assertLess(time.monotonic() - started, GENEROUS_TIMEOUT, "the timeout did not kill the process group")
         self.assertLess(GENEROUS_TIMEOUT, HANG_STAND_IN_ENDS)
+        self.assertIn("--build-timeout", build_failure_log(res), "nothing says how to give a long manuscript its time")
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual((res.kind, res.detail), ("timeout", ""))
         self.assertIn("[시간 초과 %d초" % HANG_TIMEOUT, res.output)

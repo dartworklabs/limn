@@ -156,7 +156,7 @@ def rebuild_started_answer(result: BuildStarted | BuildBusy | ViewOnlyNoRebuild)
 
 BUILD_FAILURES: dict[BuildFailureKind, str] = {
     "copy": "원고 사본을 만들지 못했습니다: {detail}",
-    "timeout": "시간 초과로 멈췄습니다.",
+    "timeout": "시간 한도를 넘겨 멈췄습니다. 원고가 커서 오래 걸린다면 서버를 시작할 때 --build-timeout(초)을 늘리세요.",
     "no_pdf": "새 PDF 가 나오지 않았습니다.",
     "no_synctex": "synctex.gz 가 없습니다 — latexmk 가 -synctex=1 을 받았는지 확인하세요.",
     "render": "쪽 이미지를 그리지 못했습니다(pdftoppm): {detail}",

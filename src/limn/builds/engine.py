@@ -246,7 +246,12 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
                     raise
                 return gone
         return []
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except subprocess.TimeoutExpired as e:
+        raise ManuscriptCopyError(
+            "%d초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요."
+            % COPY_TIMEOUT_S
+        ) from e
+    except OSError as e:
         raise ManuscriptCopyError(str(e)) from e
 
 
@@ -1632,7 +1637,7 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     viewer's pdf.js shows. None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
     left = deadline - time.monotonic()
     if left <= 0:
-        return "page %d: no time left" % page
+        return _out_of_time(page)
     try:
         part = ["-cropbox"] if cropped else []
         r = run_tool(
@@ -1641,10 +1646,18 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropp
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:
-        return "page %d: pdftoppm timed out" % page
+        return _out_of_time(page)
     if r.returncode != 0:
         return "page %d: pdftoppm exit %d: %s" % (page, r.returncode, _last_line(r.stderr))
     return _keep_page(r.stdout, page, dpi, dest)
+
+
+def _out_of_time(page: int) -> str:
+    """What is said when the render's time ended at page: the limit, and what shortens the drawing."""
+    return "%d쪽에서 쪽 그림의 시간 한도(%d초)가 끝났습니다. 서버를 시작할 때 --dpi 를 낮추면 빨리 그립니다." % (
+        page,
+        RENDER_TIMEOUT_S,
+    )
 
 
 def _keep_page(image: bytes | memoryview, page: int, dpi: int, dest: Path) -> str | None:

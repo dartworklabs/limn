@@ -427,7 +427,10 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 )
             )
         case TooManyDocs(count=count):
-            return "--doc allows at most %d documents (got %d)" % (DOCS_MAX, count)
+            return "--doc allows at most %d documents (got %d); serve the others from another instance" % (
+                DOCS_MAX,
+                count,
+            )
         case DocKeyRepeated(key=key):
             return "--doc key is given twice: %s" % key
 

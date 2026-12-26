@@ -316,6 +316,14 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertEqual((out.kind, out.detail), ("render", "pdfinfo timed out"))
         self.assertLess(time.monotonic() - start, 4)
 
+    def test_a_render_past_its_time_says_the_limit_and_what_to_do(self):
+        """Pages that take longer than the budget end the render with its seconds and the switch that shortens it."""
+        with mock.patch.object(build_engine, "RENDER_TIMEOUT_S", 1):
+            out = self.render(LIMN_TEST_PAGES="2", LIMN_TEST_SLEEP="5")
+        self.assertIsInstance(out, PagesNotRendered)
+        self.assertIn("시간 한도(1초)", out.detail)
+        self.assertIn("--dpi", out.detail)
+
     def test_one_failed_page_fails_the_render_and_leaves_no_page_folder(self):
         """Page 2 of 5 failing is PagesNotRendered render naming that page and pdftoppm's message; no pages-* folder
         and no half-made folder stays behind, and the pointer is untouched."""

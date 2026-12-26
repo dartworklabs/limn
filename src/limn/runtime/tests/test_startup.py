@@ -1334,7 +1334,8 @@ class DocArgs(unittest.TestCase):
         self.assertEqual(startup_documents.make_docs(too_many, self.ms, self.paths), TooManyDocs(DOCS_MAX + 1))
         self.assertEqual(
             startup_documents.doc_refusal_message(TooManyDocs(DOCS_MAX + 1)),
-            "--doc allows at most %d documents (got %d)" % (DOCS_MAX, DOCS_MAX + 1),
+            "--doc allows at most %d documents (got %d); serve the others from another instance"
+            % (DOCS_MAX, DOCS_MAX + 1),
         )
 
 
