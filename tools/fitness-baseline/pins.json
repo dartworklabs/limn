@@ -39,7 +39,7 @@
   },
   "pins/editing/rules.py": {
     "role-imports": 7,
-    "isinstance": 50,
+    "isinstance": 47,
     "primitive": 76
   },
   "pins/editing/service.py": {
