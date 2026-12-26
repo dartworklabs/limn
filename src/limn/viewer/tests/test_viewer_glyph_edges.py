@@ -80,6 +80,8 @@ def glyphs():
                 "PASSAGE_LIMIT",
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",

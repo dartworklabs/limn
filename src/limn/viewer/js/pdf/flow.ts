@@ -338,6 +338,9 @@ function searchNumbers(rows: SearchRowItem[][]): Set<SearchRowItem> {
 // on either side - CJK, the break is a space or nothing, as such text breaks inside a word; else - SPACE, a word space
 // that a query must type, as TeX never breaks a Latin word without a hyphen.
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
+// The letters of a writing that has no space between its words, and those that it sets a space of its own beside.
+const SEARCH_UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC]/u;
+const SEARCH_LATIN = /[\p{Script=Latin}\p{N}]/u;
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 // How near a column's edge a line ends or starts to count as reaching it, in PDF points.
 const SEARCH_EDGE_POINTS = 3;
@@ -737,18 +740,22 @@ function searchCharacter(character: string): string {
 // The folded query as a pattern over a page's flow (searchFlow): every character is itself (searchCharacter); a space is a space, a SPACE
 // break or a CJK one; between two characters there may be a CJK break, a HYPH break (with the line's hyphen before it,
 // or after the hyphen when the query types it) or a DASH break. A SPACE break is crossed only by a typed space and a
-// HARD one never. null for an empty query. Pure.
+// HARD one never. Beside a Latin letter or a digit a Chinese or Japanese one may have a space or none, typed or printed:
+// TeX sets a narrow one there that no one writes. null for an empty query. Pure.
 function searchPattern(query: string): RegExp | null {
   const characters = [...query];
   if (!characters.length) return null;
+  const meets = (one = '', other = '') =>
+    (SEARCH_UNSPACED.test(one) && SEARCH_LATIN.test(other)) || (SEARCH_LATIN.test(one) && SEARCH_UNSPACED.test(other));
   let source = '';
   characters.forEach((character, index) => {
+    const next = characters[index + 1];
     if (character === ' ') {
-      source += '[ \\n\\u0002]';
+      source += meets(characters[index - 1], next) ? '[ \\n\\u0002]?' : '[ \\n\\u0002]';
       return;
     }
     source += searchCharacter(character);
-    if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
+    if (next && next !== ' ') source += `(?:${meets(character, next) ? ' |' : ''}\\u0002|-?\\u0003|\\u0004)?`;
   });
   return new RegExp(source, 'gu');
 }

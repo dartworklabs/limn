@@ -10156,6 +10156,8 @@ function searchNumbers(rows) {
   return numbers;
 }
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
+const SEARCH_UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC]/u;
+const SEARCH_LATIN = /[\p{Script=Latin}\p{N}]/u;
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const SEARCH_EDGE_POINTS = 3;
 const SEARCH_PITCH = Object.freeze({ JOIN: 1.5, MOST: 3, SAME: 0.02, WIDTH: 10 });
@@ -10467,14 +10469,17 @@ function searchCharacter(character) {
 function searchPattern(query) {
   const characters = [...query];
   if (!characters.length) return null;
+  const meets = (one = '', other = '') =>
+    (SEARCH_UNSPACED.test(one) && SEARCH_LATIN.test(other)) || (SEARCH_LATIN.test(one) && SEARCH_UNSPACED.test(other));
   let source = '';
   characters.forEach((character, index) => {
+    const next = characters[index + 1];
     if (character === ' ') {
-      source += '[ \\n\\u0002]';
+      source += meets(characters[index - 1], next) ? '[ \\n\\u0002]?' : '[ \\n\\u0002]';
       return;
     }
     source += searchCharacter(character);
-    if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
+    if (next && next !== ' ') source += `(?:${meets(character, next) ? ' |' : ''}\\u0002|-?\\u0003|\\u0004)?`;
   });
   return new RegExp(source, 'gu');
 }

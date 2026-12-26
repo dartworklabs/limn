@@ -520,6 +520,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
@@ -587,6 +589,16 @@ class SearchLogic(unittest.TestCase):
                 self.assertEqual(marked, [item["str"] for item in items if item["str"].isdigit()])
         hangul = numbered(["관측소의 조류 기록은 바뀌", "고 수위가 달라진다 그리고", "끝난다"], 126, 484, right_end=116)
         self.assertEqual(self.read(hangul, ["바뀌고"])[1], [[["바뀌", "고"]]])
+
+    def test_a_chinese_or_japanese_letter_meets_a_latin_one_with_a_space_or_none(self):
+        """TeX sets a narrow space of its own between a Chinese or Japanese letter and a Latin one or a digit, and a PDF
+        gives it as a space where it is wide enough. No one types it, and some do: each way finds both. Between two Latin
+        words, two Chinese ones and beside Hangul, whose words have spaces, a space is what it was."""
+        items = [line_item("第 3 章 Python の型と numpyの配列 を読む", 72, 484, 700)]
+        items += [line_item("표 3 의 값 the pier", 72, 484, 600)]
+        queries = ["第3章python", "第 3 章 Python の", "型とnumpyの配", "型と numpy の配", "配列を", "表 3", "표3의", "thepier"]
+        found = [len(hits) for hits in self.read(items, queries)[1]]
+        self.assertEqual(found, [1, 1, 1, 1, 0, 0, 0, 0])
 
     def test_a_number_in_the_margin_is_still_found_at_its_line(self):
         """Someone who looks for a line's number finds it, and the hits step down the page: the number stands between the
@@ -664,6 +676,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
@@ -1232,6 +1246,8 @@ class SearchLogic(unittest.TestCase):
             consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_PITCH",
@@ -1486,6 +1502,8 @@ def corpus_answers(test, case):
             "fns": consts(
                 "SEARCH_BREAK",
                 "SEARCH_CJK",
+                "SEARCH_LATIN",
+                "SEARCH_UNSPACED",
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
