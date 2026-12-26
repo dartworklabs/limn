@@ -309,7 +309,7 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     for j, e in enumerate(raw_elements):
         el = _element(e, "%s.elements[%d]" % (where, j), ids)
         if isinstance(el, MapRejected):
-            return _naming(el, e)
+            return el
         elements.append(el)
     ordered = _rooted(elements, figure, where)
     if isinstance(ordered, MapRejected):
@@ -320,21 +320,13 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     return MapPage(number, figure, title, ordered, v.get("verdict") is not False)
 
 
-def _naming(rejected: MapRejected, element: object) -> MapRejected:
-    """rejected with the id of the element that broke the rule after its detail, when that element has a usable one: a
-    map is generated, so its author knows the id and not the index."""
-    el_id = _name(element.get("id")) if isinstance(element, dict) else None
-    if el_id is None:
-        return rejected
-    return MapRejected(rejected.reason, "%s (element %r)" % (rejected.detail, el_id[:DETAIL_TEXT_MAX]))
-
-
 def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
     """One element, or the first rule it breaks: an object (bad_shape); id a non-empty string of at most MAP_MAX_TEXT
     characters (bad_shape) not used earlier in the map (duplicate_id); parent absent, null or a non-empty string
     (bad_shape); frac (_frac: bad_frac); src and impl (_source: bad_shape, path_outside for a path that is not
     canonical); part and label absent or strings of at most MAP_MAX_TEXT characters (bad_shape). The id is added to
-    ids."""
+    ids. Once the id is read, a rejection ends with it: a map is generated, so its author knows the id and not the
+    index."""
     if not isinstance(v, dict):
         return MapRejected("bad_shape", "%s is not an object" % where)
     el_id = _name(v.get("id"))
@@ -342,29 +334,34 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
         return MapRejected(
             "bad_shape", "%s.id must be a non-empty string of at most %d characters" % (where, MAP_MAX_TEXT)
         )
+
+    def named(broken: MapRejected) -> MapRejected:
+        """The rejection with this element's id after its detail."""
+        return MapRejected(broken.reason, "%s (element %r)" % (broken.detail, el_id[:DETAIL_TEXT_MAX]))
+
     if el_id in ids:
-        return MapRejected("duplicate_id", "%s.id is used earlier in the map" % where)
+        return named(MapRejected("duplicate_id", "%s.id is used earlier in the map" % where))
     ids.add(el_id)
     parent: str | None = None
     if v.get("parent") is not None:
         parent = _text(v.get("parent"))
         if not parent:
-            return MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where)
+            return named(MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where))
     frac = _frac(v.get("frac"), where + ".frac")
     if isinstance(frac, MapRejected):
-        return frac
+        return named(frac)
     src = _source(v.get("src"), where + ".src")
     if isinstance(src, MapRejected):
-        return src
+        return named(src)
     impl = _source(v.get("impl"), where + ".impl")
     if isinstance(impl, MapRejected):
-        return impl
+        return named(impl)
     part = _opt_text(v.get("part"), where + ".part")
     if isinstance(part, MapRejected):
-        return part
+        return named(part)
     label = _opt_text(v.get("label"), where + ".label")
     if isinstance(label, MapRejected):
-        return label
+        return named(label)
     return MapElement(el_id, parent, frac, src, impl, part, label)
 
 

@@ -364,7 +364,10 @@ class LeftBehind(unittest.TestCase):
     def ended(pid: int) -> bool:
         """Whether pid ends within five seconds; a zombie that waits for its new parent counts as ended."""
         for _ in range(50):
-            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+            asked = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+            )  # ps fails when there is no such process
+            state = asked.stdout
             if not state.strip() or state.strip().startswith("Z"):
                 return True
             time.sleep(0.1)
