@@ -1030,10 +1030,21 @@ def texts_of(reads: warm.Reads) -> list[str]:
     return sorted(rel for rel in reads.inside if rel.lower().endswith(tex_names.TEXT_SUFFIXES))
 
 
+def _copy_texts(D: BuildDoc, reads: warm.Reads) -> Iterator[tex_names.Names | None]:
+    """What the texts of D's build copy that a build read ask for, read as _copy_digest reads them."""
+    return (text_names(D.build / rel) for rel in texts_of(reads) if _links_as_the_manuscript(D, rel))
+
+
 def _sought_in_copy(D: BuildDoc, reads: warm.Reads) -> Mapping[str, frozenset[str]] | None:
-    """sought_files by the texts of D's build copy, read as _copy_digest reads them."""
-    texts = (text_names(D.build / rel) for rel in texts_of(reads) if _links_as_the_manuscript(D, rel))
-    return sought_files(D, reads, texts)
+    """sought_files by the texts of D's build copy."""
+    return sought_files(D, reads, _copy_texts(D, reads))
+
+
+def _prints_its_own_name(D: BuildDoc, reads: warm.Reads | None) -> bool:
+    """Do the texts that the build of `reads` read, as the copy holds them now, print a picture named as D's PDF?"""
+    pictures = {tex_names.Asked("picture", name) for name in (D.main.stem, D.pdf_name)}
+    texts = _copy_texts(D, reads) if reads is not None else ()
+    return any(names is not None and not pictures.isdisjoint(names.asked) for names in texts)
 
 
 def _there_in_copy(
@@ -1646,7 +1657,8 @@ def _compile(
     # this run: latexmk would find its targets up to date and keep the old PDF.
     # Only a copy that kept byproducts holds any: without them (the manuscript ships a file of a byproduct's name, a
     # main.bbl or main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's.
-    if not force and keep and warm.goes_cold(stored, cold_now):
+    # The same when the text prints a picture of the PDF's name: TeX would find the last build's PDF before it.
+    if not force and keep and (warm.goes_cold(stored, cold_now) or _prints_its_own_name(D, stored_reads)):
         clear_byproducts(D)
 
     names = [D.main.stem + suffix for suffix in (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")]

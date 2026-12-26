@@ -136,6 +136,22 @@ class StandIn(Built):
         self.assertIs(self.outdated(), True)
         self.assertIsInstance(self.rebuild(), BuildOk)
 
+    def test_the_last_pdf_is_not_left_where_a_picture_of_its_name_is_looked_for(self):
+        """TeX looks beside the main file before it looks in the folders of \\graphicspath. The PDF a warm build copy
+        keeps there would be printed in the place of figs/main.png. Any other manuscript keeps it, and builds warm."""
+        os.environ["LIMN_TEST_READS"] = "figs/main.png a.tex"
+        self.write("figs/main.png", "png")
+        for picture, kept in (("main", False), ("other", True)):
+            with self.subTest(picture=picture):
+                self.write("main.tex", "\\graphicspath{{figs/}}\\includegraphics{%s}\n" % picture)
+                self.write("a.tex", "AAA\n")
+                self.rebuild()
+                self.write("a.tex", "BBB\n")
+                seen = self.top / "seen"
+                with mock.patch.dict(os.environ, {"LIMN_TEST_DURING": "ls > '%s'" % seen}):
+                    self.assertIsInstance(self.rebuild(), BuildOk)
+                self.assertEqual("main.pdf" in seen.read_text().split(), kept)
+
     def test_a_file_no_build_read_makes_nothing_new(self):
         """A new note and an edited one leave the PDF up to date, and a rebuild answers so without running latexmk,
         also when a build of the folder's other document made none of it."""
