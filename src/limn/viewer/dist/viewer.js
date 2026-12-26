@@ -2988,7 +2988,7 @@ async function requestApi(
   } catch (error) {
     clearTimeout(timer);
     if (options.signal && options.signal.aborted) throw error;
-    if ((controller && controller.signal.aborted) || !(error instanceof SyntaxError))
+    if ((controller && controller.signal.aborted) || !(error instanceof Error && error.name === 'SyntaxError'))
       return apiUnanswered(endpoint, url, options, error);
   }
   clearTimeout(timer);

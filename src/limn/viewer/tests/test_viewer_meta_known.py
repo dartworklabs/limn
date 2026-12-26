@@ -6,8 +6,9 @@ that needs the document, where they used to throw a TypeError, and leave the pag
 - ``EarlyReaders`` runs knownMeta and those readers under node, pulled from the served page, with META null and set.
 - ``SlowFirstMeta`` drives the real viewer while its first /api/meta is held: the controls a person can reach then
   throw nothing, and once the answer arrives the page is what a page whose answer came at once shows.
-- ``LostFirstMeta`` answers it with nothing, or with an error: the page asks again by itself, and at once when the
-  reader or the network says so, and does not ask again what the server refused.
+- ``LostFirstMeta`` answers it with nothing: the page asks again by itself, and at once when the reader or the network
+  says so.
+- ``RefusedFirstMeta`` answers it with an error, in WebKit: the page does not ask again what the server refused.
 
 Run: LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q src/limn/viewer/tests/test_viewer_meta_known.py
 """
@@ -364,9 +365,8 @@ class SlowFirstMeta(FirstMetaPages):
         self.check_frame(PHONE)
 
 
-class LostFirstMeta(FirstMetaPages):
-    """The first /api/meta gets no answer - the server restarts, the connection is too slow or gone. The page stayed as
-    it was, 'PDF 목차를 읽는 중입니다' and all, until it was reloaded: nothing asked again and nothing offered to."""
+class LostMetaPages(FirstMetaPages):
+    """Viewers whose first /api/meta read a test deals with itself."""
 
     LOSE = None
 
@@ -391,6 +391,11 @@ class LostFirstMeta(FirstMetaPages):
             clock_still(page)
         self.assertIsNone(page.evaluate("META"))
         return page
+
+
+class LostFirstMeta(LostMetaPages):
+    """The first /api/meta gets no answer - the server restarts, the connection is too slow or gone. The page stayed as
+    it was, 'PDF 목차를 읽는 중입니다' and all, until it was reloaded: nothing asked again and nothing offered to."""
 
     def test_a_first_meta_without_an_answer_is_asked_for_again_by_itself(self):
         """The server answers from the second read on. Nothing pressed: the page ends as one whose first read was
@@ -453,9 +458,17 @@ class LostFirstMeta(FirstMetaPages):
         settle(page)
         self.assertEqual(page.evaluate(titles), [])
 
+
+class RefusedFirstMeta(LostMetaPages):
+    """The first /api/meta is refused with a page of a proxy's own. In WebKit: its error for a body that is not JSON is a
+    DOMException, which the other engines' SyntaxError is not."""
+
+    BROWSER_ENGINE = "webkit"
+
     def test_a_refusal_is_final_and_a_gateway_without_its_server_is_not(self):
         """A 403 is the server's answer: asked once, however long the page stays. A 502 is a proxy's word that the
-        server behind it is away, as while it restarts: asked again."""
+        server behind it is away, as while it restarts: asked again. Neither body is JSON, as a proxy's own page is not:
+        in Safari the refusal was taken for a server out of reach, and asked for every five seconds."""
         for status, again in ((403, False), (502, True)):
             with self.subTest(status):
                 page = self.lost_page(lambda route, status=status: route.fulfill(status=status, body="no"), clock=True)
