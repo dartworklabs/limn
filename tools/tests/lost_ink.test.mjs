@@ -1,7 +1,7 @@
 // When the server's picture of a page stands in for its canvas (src/limn/viewer/js/pdf/rules-lost-ink.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CELLS_ACROSS, isFlat, lacksInk } from '../../src/limn/viewer/js/pdf/rules-lost-ink.ts';
+import { CELLS_ACROSS, isEmpty, isFlat, lacksInk } from '../../src/limn/viewer/js/pdf/rules-lost-ink.ts';
 const ROWS = 64,
   WHITE = [255, 255, 255],
   BLACK = [0, 0, 0],
@@ -52,4 +52,10 @@ test('a canvas is bare in any one colour, and not with one other cell', () => {
   assert.equal(isFlat(paper), true);
   assert.equal(isFlat(page(() => BLACK)), true);
   assert.equal(isFlat(page((x, y) => (x === 47 && y === 63 ? BLACK : null))), false);
+});
+
+test('only a bitmap with nothing in it reads as empty', () => {
+  assert.equal(isEmpty(page(() => BLACK)), true);
+  assert.equal(isEmpty(paper), false);
+  assert.equal(isEmpty(page((x, y) => (x === 7 && y === 7 ? WORDS : BLACK))), false);
 });

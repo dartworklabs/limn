@@ -20,6 +20,12 @@ function isFlat(cells: ArrayLike<number>) {
   return true;
 }
 
+/** Whether these are the cells of a bitmap with nothing in it, which a canvas shows black all over. No page is: poppler
+ * draws on white paper, and a scan of a black sheet has no two cells quite alike. Pure. */
+function isEmpty(cells: ArrayLike<number>) {
+  return cells[0] + cells[1] + cells[2] === 0 && isFlat(cells);
+}
+
 /** Whether the canvas lacks what the picture of the same page shows: bare paper on the canvas where the picture is dark,
  * or over a good part of its ink. Differences of colour or of sharpness are no loss. The two grids are of one size. Pure. */
 function lacksInk(drawn: ArrayLike<number>, picture: ArrayLike<number>) {
@@ -35,4 +41,4 @@ function lacksInk(drawn: ArrayLike<number>, picture: ArrayLike<number>) {
   }
   return lost >= Math.max(LOST_CELLS, inked * LOST_SHARE);
 }
-export { CELLS_ACROSS, isFlat, lacksInk };
+export { CELLS_ACROSS, isEmpty, isFlat, lacksInk };
