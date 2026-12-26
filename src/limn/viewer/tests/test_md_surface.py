@@ -314,6 +314,52 @@ def worker_node(body: str, *fns: str):
     return json.loads(run_node(js))
 
 
+# A tag with attributes that a pattern can split in more than one way: U+00A0 is white space to JavaScript's \s and a
+# character of an unquoted value to HTML. Each attribute doubled the ways markdown-it 15.0.3 tried before it gave the
+# tag up (24 of them, 150 characters: a second), so the viewer's time limit showed the source lines, not the document.
+HOSTILE_TAGS = {
+    "a value after a no-break space": "<a" + " a=\u00a0x" * 24 + '"',
+    "the same in a paragraph": "text <a" + " a=\u00a0x" * 24 + '"',
+}
+# What CommonMark 0.31 says of texts markdown-it 15.0.3 read otherwise: source -> [type, map] of its block tokens.
+COMMONMARK = {
+    "a line under a link definition goes on the paragraph": ("[a]: /x\n    text", [["paragraph_open", [1, 2]]]),
+    "and in a block quote": ("> [a]: /x\ntext", [["blockquote_open", [0, 2]], ["paragraph_open", [1, 2]]]),
+}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class BundledParser(unittest.TestCase):
+    """The vendored markdown-it itself: the time a hostile tag takes, and the lines and comments CommonMark names."""
+
+    def test_a_tag_that_splits_many_ways_is_given_up_at_once(self):
+        """Each hostile tag costs at most what as many plain attributes cost, by the CPU time of one node process."""
+        plain = '<a a="x"' + ' a="x"' * 200 + ">"
+        took = worker_node(
+            CPU_MS
+            + "out={}; md.parse(%s,{}); let t=cpuMs(); for(let i=0;i<50;i++) md.parse(%s,{}); out.plain=cpuMs()-t;"
+            "for(const [name,s] of Object.entries(%s)){t=cpuMs(); md.parse(s,{}); out[name]=cpuMs()-t;}"
+            % (json.dumps(plain), json.dumps(plain), json.dumps(HOSTILE_TAGS))
+        )
+        for name in HOSTILE_TAGS:
+            with self.subTest(name=name):
+                self.assertLess(took[name], took["plain"] + AS_FAST_SLACK_MS)
+
+    def test_blocks_after_a_link_definition_keep_the_lines_commonmark_gives_them(self):
+        """A definition does not end the paragraph it opens: the next line is that paragraph's, and its block says so."""
+        got = worker_node(
+            "out={}; for(const [name,s] of Object.entries(%s)) out[name]=md.parse(s,{})"
+            ".filter(t=>t.map&&t.type!=='inline').map(t=>[t.type,t.map]);"
+            % json.dumps({name: source for name, (source, _want) in COMMONMARK.items()})
+        )
+        self.assertEqual(got, {name: want for name, (_source, want) in COMMONMARK.items()})
+
+    def test_a_comment_is_found_after_an_unclosed_section(self):
+        """An unclosed CDATA section before it does not make a whole comment into text a reader sees."""
+        got = worker_node("out=md.parse('a <![CDATA[ b <!-- hidden --> c',{})[1].children.map(t=>[t.type,t.content]);")
+        self.assertEqual(got, [["text", "a <![CDATA[ b "], ["html_inline", "<!-- hidden -->"], ["text", " c"]])
+
+
 # YAML front matter (md-parse.mjs mdFrontMatter, ADR-0032): source -> the front_matter token's map [first, end) and
 # closing marker, or None when the document has none and the other rules read its first lines as before; then the first
 # token after it, which keeps its own source lines.

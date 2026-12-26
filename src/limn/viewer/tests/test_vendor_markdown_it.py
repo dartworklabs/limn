@@ -3,9 +3,9 @@
 GET /vendor/markdown-it/<file>.mjs serves the ESM browser build as PDF.js's files are served (VendorPdfjs in
 src/limn/runtime/tests/test_server.py): JavaScript, a day's cache, nothing but a leaf .mjs, Host and Origin checked like any
 GET. GET /md-parse.mjs serves the parse worker, its import's version filled in. The bundle inlines other packages, so the
-inventory in vendor/markdown-it/README.md is checked against the file itself: every `//#region` the bundle names and
-every code marker the inventory gives has a row, and each row's licence file is there, unmodified as its size and sha256
-say, and named in THIRD_PARTY_NOTICES.md.
+inventory in vendor/markdown-it/README.md is checked against the file itself: every region the bundle names (a comment
+line with a file's path) and every code marker the inventory gives has a row, and each row's licence file is there,
+unmodified as its size and sha256 say, and named in THIRD_PARTY_NOTICES.md.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_vendor_markdown_it.py
 """
@@ -44,10 +44,10 @@ def inventory(readme: str) -> list[dict[str, str]]:
 
 
 def bundle_regions(bundle: str) -> set[str]:
-    """The packages the bundle's region markers name: node_modules/<package> and \\0<package>[@version] (one folder deep),
+    """The packages the bundle's path comments name: node_modules/<package> and \\0<package>[@version] (one folder deep),
     the markdown-it's own src/ left out."""
     found = set()
-    for m in re.finditer(r"^//#region (\S+)", bundle, re.M):
+    for m in re.finditer(r"^// (\S+)$", bundle, re.M):
         where = m.group(1)
         if where.startswith("node_modules/"):
             found.add("/".join(where.split("/")[:2]))
@@ -111,7 +111,7 @@ class VendorMarkdownIt(Base):
         self.assertEqual(h["content-type"], "text/javascript; charset=utf-8")
         self.assertEqual(h["cache-control"], "no-cache")
         js = body.decode()
-        self.assertEqual(js, WORKER.read_text(encoding="utf-8").replace("__MARKDOWN_IT_VERSION__", "15.0.3"))
+        self.assertEqual(js, WORKER.read_text(encoding="utf-8").replace("__MARKDOWN_IT_VERSION__", "15.2.1"))
         self.assertEqual(
             re.findall(r"^import .* from '([^']+)';$", js, re.M),
             ["/vendor/markdown-it/markdown-it.esm.min.mjs?v=%s" % assemble.MARKDOWN_IT_VERSION],
@@ -178,7 +178,7 @@ class MarkdownItInventory(unittest.TestCase):
         rows = inventory(README.read_text(encoding="utf-8"))
         self.assertEqual(
             bundle_regions(bundle),
-            {"node_modules/entities", "node_modules/mdurl", "\\0rolldown", "\\0@oxc-project+runtime@0.154.0"},
+            {"node_modules/entities", "node_modules/mdurl", "\\0rolldown", "\\0@oxc-project+runtime@0.161.0"},
         )
         self.assertEqual(missing_rows(bundle, rows), [])
 

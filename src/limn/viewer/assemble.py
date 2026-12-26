@@ -152,7 +152,7 @@ PDFJS_VERSION = "6.3.289"
 
 # markdown-it parses a Markdown document in the parse worker (vendor/markdown-it/README.md). The version is the ?v= the
 # worker imports it with, which busts the browser cache.
-MARKDOWN_IT_VERSION = "15.0.3"
+MARKDOWN_IT_VERSION = "15.2.1"
 
 # KaTeX draws a Markdown document's math in the page (vendor/katex/README.md, ADR-0036 D1). The version is the ?v= of
 # the module the page imports, of the stylesheet it links and of every font that stylesheet names, so a cached copy never
