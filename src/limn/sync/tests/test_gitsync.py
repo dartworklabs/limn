@@ -154,6 +154,35 @@ class RealRepository(unittest.TestCase):
                 self.assertIsInstance(state, PullSkipped if dirty else Pulled)
                 self.assertEqual(loose > 600, dirty)
 
+    def test_the_log_says_in_gits_words_why_main_is_not_pulled(self):
+        """A round that is refused writes git's own words to stderr once, not on every round, and again only when the
+        reason is another; the account in a remote's URL stays out of them."""
+        d = self._clone("logged")
+        watch, err = SyncWatch(), io.StringIO()
+
+        def round_() -> str:
+            """What one round of the watch writes."""
+            err.seek(0)
+            err.truncate()
+            with contextlib.redirect_stderr(err):
+                watch.once([], True, lambda: pull(d, True, gitrun.git), PullShare(), lambda D: None, str, lambda D: "")
+            return err.getvalue()
+
+        self.assertEqual(round_(), "")
+        config = d / ".git" / "config"
+        good = config.read_text(encoding="utf-8")
+        config.write_text(good + "[broken\n", encoding="utf-8")
+        said = round_()
+        self.assertTrue(said.startswith("main sync: not_git: fatal: bad config line"), said)
+        self.assertEqual(said.count("\n"), 1)
+        self.assertEqual(round_(), "")
+        config.write_text(good, encoding="utf-8")
+        self.assertEqual(round_(), "")
+        self._run(["git", "remote", "set-url", "origin", "nosuch://alice:s3cret@example.com/x"], d)
+        said = round_()
+        self.assertTrue(said.startswith("main sync: fetch_failed: "), said)
+        self.assertNotIn("s3cret", said)
+
     def test_not_git_outside_a_repository(self):
         """A plain folder is skipped with no heads; its record is the contract's not_git object."""
         plain = self.root / "plain"

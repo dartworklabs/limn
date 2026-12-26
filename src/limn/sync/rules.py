@@ -11,8 +11,9 @@ documents it rebuilds and when an "updating" status settles are decided here too
 threads are limn.sync.run's.
 """
 
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
 Json: TypeAlias = dict[str, Any]
@@ -46,19 +47,21 @@ class UpToDate:
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
     remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a
-    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable)."""
+    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason
     head: str | None
+    said: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
 class PullFailed:
     """A git call the pull depends on failed or ran out of time (fetch, status, a fast-forward the history allowed or
-    could not be checked: merge_timeout, locked, merge_failed); nothing was merged."""
+    could not be checked: merge_timeout, locked, merge_failed); nothing was merged. said is what git said about it (git_words), for the server's log alone."""
 
     reason: FailReason
     head: str | None
+    said: str = field(default="", compare=False)
 
 
 PullRefusal: TypeAlias = PullSkipped | PullFailed
@@ -95,12 +98,22 @@ def head_of(rc: int | None, out: str) -> str | None:
     return head if rc == 0 and head else None
 
 
-def fetch_failure(rc: int | None, head: str | None) -> PullFailed | None:
+def fetch_failure(rc: int | None, head: str | None, err: str = "") -> PullFailed | None:
     """None when `git fetch` succeeded; otherwise the failure - fetch_timeout when git did not finish or could not start
-    (rc None), fetch_failed when it exited with an error."""
+    (rc None), fetch_failed when it exited with an error, which err tells."""
     if rc == 0:
         return None
-    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head)
+    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head, git_words(err))
+
+
+GIT_WORDS_MAX = 500
+
+
+def git_words(err: str) -> str:
+    """git's stderr as one line for the server's log, at most GIT_WORDS_MAX characters: a remote writes into it too, so
+    what is not printable becomes a space, and the account a URL may carry is left out."""
+    lines = (" ".join("".join(c if c.isprintable() else " " for c in line).split()) for line in err.splitlines())
+    return re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX]
 
 
 # What tracks_main reads about branch main: `*` when it is checked out, its upstream's remote (`.` for a local branch) and

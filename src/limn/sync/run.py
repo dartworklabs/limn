@@ -39,6 +39,7 @@ from limn.sync.rules import (
     deferred,
     disabled,
     fetch_failure,
+    git_words,
     head_of,
     initial_status,
     is_dirty,
@@ -158,20 +159,20 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
     nothing from a request reaches them."""
-    rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
+    rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
-        return PullSkipped("not_git", None)
+        return PullSkipped("not_git", None, git_words(err))
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
     drop_given_up_packs(git, root)
-    rc, _, _ = git(["-C", root, *NO_TIDYING, "fetch", "--quiet", "--no-recurse-submodules"], root)
-    failed = fetch_failure(rc, head)
+    rc, _, err = git(["-C", root, *NO_TIDYING, "fetch", "--quiet", "--no-recurse-submodules"], root)
+    failed = fetch_failure(rc, head, err)
     if failed is not None:
         return failed
-    rc, _, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
+    rc, _, err = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
     if rc != 0:
-        return PullSkipped("no_upstream", head)
+        return PullSkipped("no_upstream", head, git_words(err))
     if main_only:
         rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
         if not tracks_main(rc, tracking):
@@ -179,9 +180,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     if fetched_no_upstream(git, root):
         return PullSkipped("no_upstream", head)
     status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
-    rc, porcelain, _ = git(["-C", root, *status], root)
+    rc, porcelain, err = git(["-C", root, *status], root)
     if rc != 0:
-        return PullFailed("status_failed", head)
+        return PullFailed("status_failed", head, git_words(err))
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
     _, out, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
@@ -192,9 +193,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
     merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
-    rc, _, _ = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
+    rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
-        refusal = refused_merge(git, root, rc, head)
+        refusal = refused_merge(git, root, rc, head, git_words(err))
         if before is not None:
             undo_merge(git, root, before)
         return refusal
@@ -261,7 +262,7 @@ def ref_locked(git: Git, root: str, branch: str) -> bool:
     return rc != 0 or (ours == "0" and theirs != "0")
 
 
-def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
+def refused_merge(git: Git, root: str, rc: int | None, head: str | None, said: str) -> PullRefusal:
     """Why the fast-forward of the repository at root merged nothing (rc: the merge's status, None when it ran out of
     time or could not start). A merge that ran out of time is error:merge_timeout and asks git nothing more. After one
     that finished, `git merge-base --is-ancestor HEAD @{u}` says whether the histories parted: exit 1 (HEAD is not an
@@ -269,17 +270,17 @@ def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> Pull
     it: error:locked when git's index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's
     own lock is the one seen - a git killed while writing, another git at work), otherwise error:merge_failed (an
     untracked or ignored file it would overwrite, no permission). An ancestry check that fails or cannot run is merge_failed too:
-    divergence is said only when git said it."""
+    divergence is said only when git said it. said is what the merge wrote (git_words)."""
     if rc is None:
-        return PullFailed("merge_timeout", head)
+        return PullFailed("merge_timeout", head, said)
     ancestor, _, _ = git(["-C", root, "merge-base", "--is-ancestor", "HEAD", "@{u}"], root)
     if ancestor == 1:
-        return PullSkipped("diverged", head)
+        return PullSkipped("diverged", head, said)
     if ancestor == 0:
         at, out, _ = git(["-C", root, "rev-parse", "--git-path", "index.lock"], root)
         if at == 0 and out.strip() and (Path(root) / out.strip()).exists():
-            return PullFailed("locked", head)
-    return PullFailed("merge_failed", head)
+            return PullFailed("locked", head, said)
+    return PullFailed("merge_failed", head, said)
 
 
 @final
@@ -468,6 +469,7 @@ class SyncWatch:
         """Before the first round: "checking"."""
         self.lock = threading.Lock()
         self.record: Json = initial_status()
+        self._logged: str | None = None  # the reason the log told last (_log)
 
     def status(
         self,
@@ -493,6 +495,15 @@ class SyncWatch:
             if self.record.get("state") == "updating" and self.record.get("head_after") == head:
                 self.record.update(done)
             return dict(self.record)
+
+    def _log(self, outcome: PullOutcome) -> None:
+        """Say on stderr why main cannot be pulled, in git's words, when the reason is another than the last round's.
+        The page has only the reason: many causes share one, and what mends each stands in what git said."""
+        refused = isinstance(outcome, PullSkipped | PullFailed)
+        reason = outcome.reason if refused else None
+        if refused and reason != self._logged:
+            print("main sync: %s%s" % (reason, ": " + outcome.said if outcome.said else ""), file=sys.stderr)
+        self._logged = reason
 
     def once(
         self,
@@ -563,6 +574,8 @@ class SyncWatch:
             for lock in reversed(held):
                 lock.release()
 
+        if deadline is None:  # a close's refusal may be its budget's
+            self._log(outcome)
         out = after_pull(outcome, stamp())
         with self.lock:
             self.record.clear()
