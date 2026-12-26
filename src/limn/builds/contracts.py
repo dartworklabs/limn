@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from limn.builds.values import Json
-from limn.platform.text import BibliographyText, PageNumber, SourceLine, SyncTeXInputName
+from limn.platform.text import BibliographyText, FreeText, PageNumber, SourceLine, SyncTeXInputName
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
@@ -208,6 +208,15 @@ EntryMarkComputation: TypeAlias = Callable[[References, Path, Sequence[tuple[flo
 
 
 @dataclass(frozen=True)
+class BuiltVersion:
+    """One version of a manuscript file, as a build whose pages are kept read it: its lines, and the newest mtime of the
+    manuscript when that build started, None when unknown. For a document of one file that is the file's own mtime."""
+
+    lines: tuple[FreeText, ...]
+    src_mtime: float | None
+
+
+@dataclass(frozen=True)
 class DocumentBuildQueries:
     """Only the build queries used by document polling and outline reads."""
 
@@ -235,7 +244,8 @@ class RevisionBuildQueries:
 @dataclass(frozen=True)
 class PinBuildQueries:
     """Completed publication, source-equivalence and element answers for pin placement. page_root answers whether an
-    element id is the root (the figure) of a page on a named build's map."""
+    element id is the root (the figure) of a page on a named build's map, built_versions what the kept builds of a
+    document read of a file (its checkout path), the build on screen first."""
 
     publication: Callable[[Doc, str, Path], Publication]
     position: Callable[[Doc], PositionHistory]
@@ -244,3 +254,4 @@ class PinBuildQueries:
     elements: Callable[[Doc], ElementFollower | None]
     document_facts: Callable[[Doc, Path, Path, int], DocumentFacts]
     page_root: Callable[[Doc, str, int, str], bool]
+    built_versions: Callable[[Doc, Path], tuple[BuiltVersion, ...]]

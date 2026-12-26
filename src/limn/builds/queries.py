@@ -12,6 +12,7 @@ from typing import Any
 from limn.builds import artifacts, built_source, source_parse, typst_parse
 from limn.builds.contracts import (
     BuildHeading,
+    BuiltVersion,
     DocumentBuild,
     DocumentBuildQueries,
     ElementFact,
@@ -386,6 +387,18 @@ class BuildQueries:
         found = fmap.page(page) if isinstance(fmap, FigureMap) else None
         return found is not None and found.root().id == element
 
+    def built_versions(self, doc: Doc, file: Path) -> tuple[BuiltVersion, ...]:
+        """The manuscript file `file` (its checkout path) as the build on screen read it, then as the one before it did:
+        of each whose source record (built_source) holds the file, its lines and when the manuscript was last saved
+        then. Empty for a document without builds. Reads the two records, and nothing of the manuscript."""
+        found: list[BuiltVersion] = []
+        for pages in (artifacts.cur_pages(doc), artifacts.previous_pages(doc)):
+            sources = None if pages is None else built_source.PublicationSources(doc.src, pages, self.source_records)
+            lines = None if sources is None else sources.lines(file)
+            if pages is not None and lines is not None:
+                found.append(BuiltVersion(lines, artifacts.build_ref_mtime(doc, pages.name)))
+        return tuple(found)
+
     def boxes(self, doc: Doc, dpi: int) -> MarkBoxes | None:
         """Where a line range of document doc prints on the build it has on screen, or None when nothing could print.
 
@@ -586,6 +599,7 @@ class BuildQueries:
             self.elements,
             self.document_facts,
             self.page_root,
+            self.built_versions,
         )
 
     def document_facts(self, doc: Doc, root: Path, state: Path, dpi: int) -> DocumentFacts:

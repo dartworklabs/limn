@@ -11,7 +11,7 @@ The re-sync's also holds the version each lost pin stood on last, for as long as
 text that comes back - an edit undone, a branch checked out again - is told from lines like it by the diff from there.
 
 Nothing is written to disk: a restarted server starts without copies, takes the versions its pins were synced against
-from git where a commit tells them (limn.pins.location.synced_service), finds the other pins by their anchors once, and
+from a build or from git where one tells them (limn.pins.location.synced_service), finds the other pins by their anchors once, and
 refuses a save counted in a version it never answered.
 """
 
