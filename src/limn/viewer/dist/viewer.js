@@ -19805,9 +19805,23 @@ function quotedPassage(leaves, quote, pick) {
 
 
 let HEADING_JUMP = null;
+let LINE_COLUMN = null,
+  LINE_ELEMENTS = null;
+const LINE_CHANGES = new MutationObserver(() => {
+  LINE_ELEMENTS = null;
+});
 function lineElements() {
-  const column = $('#md');
-  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  const column = findMaybe(document, '#md', HTMLElement);
+  if (LINE_CHANGES.takeRecords().length || column !== LINE_COLUMN) LINE_ELEMENTS = null;
+  if (LINE_ELEMENTS) return LINE_ELEMENTS;
+  if (column !== LINE_COLUMN) {
+    LINE_CHANGES.disconnect();
+    LINE_COLUMN = column;
+    if (column)
+      LINE_CHANGES.observe(column, { childList: true, subtree: true, attributeFilter: ['data-line', 'data-lo'] });
+  }
+  LINE_ELEMENTS = column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  return LINE_ELEMENTS;
 }
 function scrollingBlock(element) {
   const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
@@ -19981,7 +19995,8 @@ function isColumnShown() {
   return $('#left').getClientRects().length > 0;
 }
 function isChosenSeen() {
-  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
+  const column = findMaybe(document, '#md', HTMLElement),
+    chosen = chosenPassage() || column?.getElementsByClassName('md-sel')[0];
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();
@@ -21577,9 +21592,9 @@ function drawPinMarks() {
   const open = [],
     review = [];
   const rows = new Map(),
-    top = column.getBoundingClientRect().top;
+    top = pins.length ? column.getBoundingClientRect().top : 0;
   const index = sourceIndex(MARKDOWN_VIEW.lines),
-    leavesOf = lineLeafFinder();
+    leavesOf = pins.length ? lineLeafFinder() : () => [];
   const placed = pins.flatMap((pin) => {
     const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
     const range = found && !found.context ? found : pinState(pin) !== PIN_STATE.REVIEW && !pin.stale ? pin : null;

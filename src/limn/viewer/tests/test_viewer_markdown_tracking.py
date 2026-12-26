@@ -89,6 +89,48 @@ class MarkdownTracking(MarkdownBase):
         self.assertEqual(page.locator("#md .md-badge").count(), 0)
 
 
+# How often the column is looked through as a whole while it scrolls forty frames, and the lines the reading spot names.
+SCROLLED = """async () => {
+  const column = document.querySelector('#md'), pane = document.querySelector('#left'), seen = new Set(); let looks = 0;
+  for (const [owner, name] of [[Element.prototype, 'querySelectorAll'], [Document.prototype, 'querySelectorAll'],
+                               [Document.prototype, 'querySelector']]) {
+    const own = owner[name];
+    owner[name] = function (selector) {
+      if ((this === column || this === document) && /data-l|md-sel/.test(selector)) looks++;
+      return own.call(this, selector);
+    };
+  }
+  for (let i = 1; i <= 40; i++) {
+    pane.scrollTop = i * 60;
+    await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+    seen.add(MARKDOWN_VIEW.spot.line);
+  }
+  return [looks, seen.size];
+}"""
+
+
+class LongDocument(MarkdownBase):
+    """A document of tens of thousands of elements is not looked through at each frame of a scroll: 14 ms of every frame
+    on a desktop, four times that on a phone."""
+
+    def test_a_scroll_reads_the_lines_of_the_document_once(self):
+        """Forty frames follow the reading line down the document and look for its lines once at most."""
+        self.write("\n\n".join("Paragraph %d of a long text." % i for i in range(300)))
+        looks, lines = self.open_md().evaluate(SCROLLED)
+        self.assertGreater(lines, 20)
+        self.assertLessEqual(looks, 1)
+
+    def test_a_line_that_is_added_taken_away_or_renumbered_is_seen_at_once(self):
+        """The kept lines are those of the document as it stands, also for the code that has just changed it."""
+        self.write("One.\n\nTwo.")
+        lines = self.open_md().evaluate("""() => {
+          const column = document.querySelector('#md'), out = [];
+          const now = () => out.push(lineElements().filter(e => e.dataset.line).map(e => e.dataset.line).join(' '));
+          now(); const added = document.createElement('p'); added.dataset.line = '7'; column.append(added); now();
+          added.dataset.line = '8'; now(); column.removeChild(added); now(); return out; }""")
+        self.assertEqual(lines, ["1 3", "1 3 7", "1 3 8", "1 3"])
+
+
 class TextTracking(TextBase):
     """Source code and prose use the same current-line lookup."""
 
