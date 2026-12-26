@@ -12142,7 +12142,7 @@ async function mentionAt(doc, number, x, y) {
 
 const MEASURED = new WeakMap();
 
-function measuredPage$1(doc, number) {
+function printedPage(doc, number) {
   const known = MEASURED.get(doc);
   if (known?.number === number) return known.page;
   const library = VECTOR_PDF.lib;
@@ -12172,7 +12172,7 @@ function flowUnder(page, [left, top, width, height]) {
 }
 
 async function labelsUnder(doc, number, kind, box) {
-  const page = await measuredPage$1(doc, number);
+  const page = await printedPage(doc, number);
   const under = flowUnder(page, box);
   if (!under) return null;
   const { from, to } = under;

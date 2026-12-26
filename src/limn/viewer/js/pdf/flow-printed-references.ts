@@ -248,7 +248,7 @@ async function mentionAt(doc: PdfDocument, number: number, x: number, y: number)
 const MEASURED = new WeakMap<PdfDocument, { number: number; page: Promise<SearchPage> }>();
 
 /** A page's text with its letters where they are drawn, or where a generic font would set them if that cannot be read. */
-function measuredPage(doc: PdfDocument, number: number): Promise<SearchPage> {
+function printedPage(doc: PdfDocument, number: number): Promise<SearchPage> {
   const known = MEASURED.get(doc);
   if (known?.number === number) return known.page;
   const library = VECTOR_PDF.lib;
@@ -282,7 +282,7 @@ function flowUnder(page: SearchPage, [left, top, width, height]: readonly number
 /** The labels that the words under a link name, or null where they name no object of its kind. The link may cover the
  * number alone, whose word stands before it, or is not printed at all: (6). `box` is in page fractions. */
 async function labelsUnder(doc: PdfDocument, number: number, kind: ObjectKind, box: readonly number[]) {
-  const page = await measuredPage(doc, number);
+  const page = await printedPage(doc, number);
   const under = flowUnder(page, box);
   if (!under) return null;
   const { from, to } = under;

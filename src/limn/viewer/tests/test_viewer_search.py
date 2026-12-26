@@ -410,9 +410,9 @@ class SearchLogic(unittest.TestCase):
         items += [item("Growth", 0, 115, 560, 30), item("time", -90, 300, 500, 20)]
         items += [item(letter, 30 * at, 100 + 9 * at, 400, 5) for at, letter in enumerate("arc")]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.ang])));"
                 % json.dumps(items)
