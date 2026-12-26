@@ -13,9 +13,9 @@ import base64
 import struct
 import zlib
 
-from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, long_pages, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import PDF_READY, SearchBase, build_dir, long_pages, put_build, search_pdf
 
-from helpers_browser import booted
+from helpers_browser import booted, settle
 
 # Where the PDFs of this file put their picture: points from the page's lower left corner, on US Letter.
 PLACE = "q 400 0 0 400 106 196 cm %s Q"
@@ -104,6 +104,50 @@ class BlankPage(SearchBase):
             return reader.evaluate(MIDDLE, base64.b64encode(shot).decode())
         finally:
             reader.close()
+
+    def reload_holding(self, page, resource, answer):
+        """Load the viewer again with every request for resource given to answer, up to the end of its boot."""
+        page.route(resource, answer)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(booted(0), timeout=20000)
+
+
+class UndecodablePicture(BlankPage):
+    """PDF.js leaves out a picture it has no decoder for, calls the page drawn and says nothing to the viewer."""
+
+    def test_the_servers_picture_of_the_page_stays(self):
+        """The reader sees the picture on arrival, and again after the page was scrolled out of reach and back."""
+        page = self.view()
+        self.assertLess(self.shade(page), 20)
+        page.evaluate("$('#left').scrollTop = document.getElementById('p14').offsetTop")
+        page.wait_for_function("!VECTOR_PDF.near.has(1)")
+        page.evaluate("$('#left').scrollTop = 0")
+        page.wait_for_function("VECTOR_PDF.near.has(1)")
+        settle(page)
+        page.wait_for_function(PDF_READY)
+        self.assertLess(self.shade(page), 20)
+
+    def test_a_picture_that_comes_after_the_drawing_takes_its_place(self):
+        """The page is drawn before the server's picture has arrived; the picture stands as soon as it is there."""
+        page = self.view()
+        held = []
+        self.reload_holding(page, "**/pages/*/page-1.png*", lambda route: held.append(route))
+        page.wait_for_function(DRAWN)
+        self.forward(held.pop())
+        page.wait_for_function("!(%s)" % DRAWN)
+        self.assertLess(self.shade(page), 20)
+
+    def test_the_links_of_such_a_page_work(self):
+        """The page is up as a picture, and its links are laid over it as over a drawn one."""
+        page = self.view()
+        self.assertLess(self.shade(page), 20)
+        page.locator("#p1 .pdf-ref").first.click()
+        page.locator(".ref-preview canvas").wait_for()
+
+    def test_the_other_pages_are_drawn(self):
+        """A page that shows all of its picture's ink keeps its canvas, which is sharper."""
+        page = self.view()
+        self.assertEqual(page.evaluate("document.querySelector('#p2').className"), "pg drawn")
 
 
 class FirstPhotoWebKit(BlankPage):

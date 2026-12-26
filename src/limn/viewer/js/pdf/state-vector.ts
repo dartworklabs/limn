@@ -4,7 +4,8 @@ const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_DETAIL_MARGIN = 0.25;
 // What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
 // and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
-// pixel ratio it was drawn at, and whether the page must be drawn again.
+// pixel ratio it was drawn at, whether the page must be drawn again, and whether the server's picture stands for it
+// (showPicture).
 interface PageDrawState {
   page: PdfPage | null;
   base: HTMLCanvasElement | null;
@@ -15,6 +16,7 @@ interface PageDrawState {
   dtCw: number;
   dtK: number;
   stale: boolean;
+  picture: boolean;
 }
 // The vector view's state (VECTOR_PDF): the PDF.js library once imported, the document on screen and its build, the
 // generation each open and each failure bumps (a draw of an older one is dropped), why vector drawing gave up, the observer of the pages near the view and those pages,

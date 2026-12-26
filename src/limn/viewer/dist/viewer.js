@@ -13552,13 +13552,16 @@ function dragPage(number) {
   return read;
 }
 const waitingDrafts = new WeakMap();
+function isPageUp(host) {
+  return host.classList.contains('drawn') || host.classList.contains('pictured');
+}
 function restoreDrag(host, selection, downhill, after) {
   const resume = () => {
     void prepareDrag(selection, downhill, true).then(() => {
       if (dragChoice(selection)) after();
     });
   };
-  if (host.classList.contains('drawn')) resume();
+  if (isPageUp(host)) resume();
   else {
     waitingDrafts.set(host, resume);
     host.dataset.quotePending = '1';
@@ -13696,7 +13699,7 @@ function measuredPage(number) {
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
   if (page) return page;
   const host = document.getElementById('p' + number);
-  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  if (host && isPageUp(host)) readMarkedPage(number);
   else if (host) host.dataset.quotePending = '1';
   return null;
 }
@@ -14550,7 +14553,7 @@ function drawnParts({ width, height, cell, dark }) {
   );
 }
 
-function cellsOf({ width, height, cell }, area) {
+function cellsOf$1({ width, height, cell }, area) {
   const within = (value, most) => Math.min(most, Math.max(0, value));
   return {
     left: within(Math.floor(area.left / cell), width),
@@ -14561,7 +14564,7 @@ function cellsOf({ width, height, cell }, area) {
 }
 
 function inkWithin(grid, area) {
-  const cells = cellsOf(grid, area);
+  const cells = cellsOf$1(grid, area);
   const found = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   for (let y = cells.top; y < cells.bottom; y++) {
     for (let x = cells.left; x < cells.right; x++) {
@@ -14583,7 +14586,7 @@ function inkWithin(grid, area) {
 }
 
 function inkBands(grid, area) {
-  const cells = cellsOf(grid, area);
+  const cells = cellsOf$1(grid, area);
   const bands = [];
   let start = -1;
   for (let y = cells.top; y <= cells.bottom; y++) {
@@ -14602,7 +14605,7 @@ function inkBands(grid, area) {
 function withoutInk(grid, areas) {
   const dark = grid.dark.slice();
   for (const area of areas) {
-    const { left, right, top, bottom } = cellsOf(grid, area);
+    const { left, right, top, bottom } = cellsOf$1(grid, area);
     for (let y = top; y < bottom; y++) dark.fill(0, y * grid.width + left, y * grid.width + right);
   }
   return { ...grid, dark };
@@ -16176,6 +16179,81 @@ function releaseAllReferences() {
   for (const host of [...layers.keys()]) releaseReferences(host);
 }
 
+const CELLS_ACROSS = 48;
+const PAPER = 250,
+  INK = 12;
+const DEEP_INK = 128;
+const LOST_SHARE = 0.25,
+  LOST_CELLS = 24;
+
+function isFlat(cells) {
+  for (let i = 4; i < cells.length; i++) if (cells[i] !== cells[i % 4]) return false;
+  return true;
+}
+
+function lacksInk(drawn, picture) {
+  let inked = 0,
+    lost = 0;
+  for (let i = 0; i < picture.length; i += 4) {
+    const ink = 255 - Math.min(picture[i], picture[i + 1], picture[i + 2]);
+    if (ink <= INK) continue;
+    inked++;
+    if (Math.min(drawn[i], drawn[i + 1], drawn[i + 2]) < PAPER) continue;
+    if (ink >= DEEP_INK) return true;
+    lost++;
+  }
+  return lost >= Math.max(LOST_CELLS, inked * LOST_SHARE);
+}
+
+const READ_ACROSS = CELLS_ACROSS * 32;
+
+function readWidth(width) {
+  let across = CELLS_ACROSS;
+  while (across * 2 <= Math.min(width, READ_ACROSS)) across *= 2;
+  return across;
+}
+function cellsOf(source, rows) {
+  let from = source;
+  for (let across = readWidth(source.width); ; across /= 2) {
+    const canvas = document.createElement('canvas');
+    canvas.width = across;
+    canvas.height = (rows * across) / CELLS_ACROSS;
+    const context = canvas.getContext('2d', { alpha: false, willReadFrequently: across === CELLS_ACROSS });
+    if (!context) return null;
+    context.drawImage(from, 0, 0, canvas.width, canvas.height);
+    if (from instanceof HTMLCanvasElement && from !== source) from.width = from.height = 0;
+    if (across === CELLS_ACROSS) return context.getImageData(0, 0, canvas.width, canvas.height).data;
+    from = canvas;
+  }
+}
+function rowsOf(height, width) {
+  return Math.max(1, Math.round((CELLS_ACROSS * height) / width));
+}
+function isBare(canvas) {
+  const drawn = canvas.width ? cellsOf(canvas, rowsOf(canvas.height, canvas.width)) : null;
+  return !!drawn && isFlat(drawn);
+}
+async function lacksPicture(canvas, picture) {
+  try {
+    const rows = rowsOf(canvas.height, canvas.width),
+      drawn = cellsOf(canvas, rows),
+      width = readWidth(picture.naturalWidth),
+      bitmap = await createImageBitmap(picture, {
+        resizeWidth: width,
+        resizeHeight: (rows * width) / CELLS_ACROSS,
+        resizeQuality: 'high',
+      }),
+      shown = cellsOf(bitmap, rows);
+    bitmap.close();
+    return !!drawn && !!shown && lacksInk(drawn, shown);
+  } catch (error) {
+    return false;
+  }
+}
+function isPictureThere(picture) {
+  return picture.complete && picture.naturalWidth > 0;
+}
+
 function closeVectorDocument(doc) {
   if (!doc) return;
   try {
@@ -16208,7 +16286,18 @@ function failVector(message, cause) {
 function pageDrawState(pageNumber) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = {
+      page: null,
+      base: null,
+      bw: 0,
+      bh: 0,
+      dt: null,
+      reg: null,
+      dtCw: 0,
+      dtK: 0,
+      stale: false,
+      picture: false,
+    };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -16229,7 +16318,7 @@ function releasePageCanvases(pageNumber) {
   if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
-  if (pageElement) pageElement.classList.remove('drawn');
+  if (pageElement) pageElement.classList.remove('drawn', 'pictured');
 }
 function releaseAllVectorPages() {
   dismissReference();
@@ -16313,6 +16402,83 @@ function pageBackingTarget(pageElement) {
     cssHeight = pageElement.clientHeight;
   return cssWidth && cssHeight ? canvasBackingTarget(cssWidth, cssHeight, backingScale(), VECTOR_PIXEL_CAP) : null;
 }
+const LACKING = new WeakMap();
+function lackingPages(doc) {
+  let pages = LACKING.get(doc);
+  if (!pages) LACKING.set(doc, (pages = new Map()));
+  return pages;
+}
+function pagePicture(pageElement) {
+  return findMaybe(pageElement, ':scope>img', HTMLImageElement);
+}
+function pageIsUp(pageElement, doc, page) {
+  void readReferences(pageElement, doc, page, page.getViewport({ scale: 1 }));
+  if (!pageElement.dataset.quotePending) return;
+  delete pageElement.dataset.quotePending;
+  readMarkedPage(Number(pageElement.dataset.page));
+}
+function showPicture(pageElement, doc, page) {
+  const pageState = pageDrawState(Number(pageElement.dataset.page));
+  dropCanvas(pageState.base);
+  dropCanvas(pageState.dt);
+  Object.assign(pageState, { base: null, dt: null, reg: null, stale: false, picture: true });
+  pageElement.classList.remove('drawn');
+  pageElement.classList.add('pictured');
+  pageIsUp(pageElement, doc, page);
+}
+async function compareCanvas(
+  pageNumber,
+  canvas,
+  picture,
+  doc,
+) {
+  const isLacking = await lacksPicture(canvas, picture);
+  lackingPages(doc).set(pageNumber, isLacking);
+  return isLacking;
+}
+function withPicture(
+  pageElement,
+  pageNumber,
+  doc,
+  work,
+) {
+  const picture = pagePicture(pageElement);
+  if (!picture) return;
+  if (isPictureThere(picture)) work(picture);
+  else
+    picture.addEventListener(
+      'load',
+      () => {
+        if (VECTOR_PDF.doc === doc && VECTOR_PDF.st.has(pageNumber) && pageElement.isConnected) work(picture);
+      },
+      { once: true },
+    );
+}
+async function isPictureBetter(pageElement, canvas, doc) {
+  if (!isBare(canvas)) return false;
+  const pageNumber = Number(pageElement.dataset.page),
+    known = lackingPages(doc).get(pageNumber),
+    picture = pagePicture(pageElement);
+  if (known !== undefined || !picture) return !!known;
+  if (isPictureThere(picture)) return compareCanvas(pageNumber, canvas, picture, doc);
+  withPicture(pageElement, pageNumber, doc, () => {
+    pageDrawState(pageNumber).picture = false;
+    scheduleVectorDraw(0);
+  });
+  return true;
+}
+function compareShown(pageElement, doc, page) {
+  const pageNumber = Number(pageElement.dataset.page);
+  if (lackingPages(doc).has(pageNumber)) return;
+  withPicture(pageElement, pageNumber, doc, (picture) => {
+    const pageState = VECTOR_PDF.st.get(pageNumber);
+    if (!pageState?.base) return;
+    void compareCanvas(pageNumber, pageState.base, picture, doc).then((isLacking) => {
+      if (isLacking && VECTOR_PDF.doc === doc && VECTOR_PDF.st.get(pageNumber) === pageState)
+        showPicture(pageElement, doc, page);
+    });
+  });
+}
 function visiblePagePortion(pageElement, margin) {
   const pdfArea = $('#left'),
     areaRect = pdfArea.getBoundingClientRect(),
@@ -16368,7 +16534,7 @@ function nextDrawJob() {
   for (const candidate of list) {
     const pageState = pageDrawState(candidate.n),
       target = pageBackingTarget(candidate.pg);
-    if (!target) continue;
+    if (!target || pageState.picture) continue;
     if (!pageState.base || pageState.stale || pageState.bw !== target.bw || pageState.bh !== target.bh)
       return { n: candidate.n, kind: 'base' };
     if (target.capped && candidate.vis) {
@@ -16421,6 +16587,10 @@ async function runDrawJob(job) {
   const target = pageBackingTarget(pageElement);
   if (!target) return;
   pageDrawState(pageNumber).page = page;
+  if (lackingPages(doc).get(pageNumber)) {
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -16469,6 +16639,7 @@ async function runDrawJob(job) {
     return;
   }
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.task === task) setVectorCurrent(null);
+  const isPicture = job.kind === 'base' && (await isPictureBetter(pageElement, canvas, doc));
   const targetAfter =
     gen === VECTOR_PDF.gen && VECTOR_PDF.near.has(pageNumber) && document.contains(pageElement)
       ? pageBackingTarget(pageElement)
@@ -16485,6 +16656,11 @@ async function runDrawJob(job) {
     h: canvas.height,
   });
   if (VECTOR_PDF.stats.length > 200) VECTOR_PDF.stats.splice(0, VECTOR_PDF.stats.length - 200);
+  if (isPicture) {
+    dropCanvas(canvas);
+    showPicture(pageElement, doc, page);
+    return;
+  }
   const pageState = pageDrawState(pageNumber);
   if (job.kind === 'base') {
     dropCanvas(pageState.base);
@@ -16494,12 +16670,10 @@ async function runDrawJob(job) {
     pageState.stale = false;
     canvas.className = 'vb';
     pageElement.prepend(canvas);
+    pageElement.classList.remove('pictured');
     pageElement.classList.add('drawn');
-    void readReferences(pageElement, doc, page, unitViewport);
-    if (pageElement.dataset.quotePending) {
-      delete pageElement.dataset.quotePending;
-      readMarkedPage(pageNumber);
-    }
+    pageIsUp(pageElement, doc, page);
+    compareShown(pageElement, doc, page);
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     const drawnRegion = region;
