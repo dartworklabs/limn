@@ -32,6 +32,8 @@ JPEG = (
     "383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffc0000b080010001001011100ffc400150001010000000000"
     "0000000000000000000006ffc40014100100000000000000000000000000000000ffda0008010100003f009301ffd9"
 )
+# A black square drawn as a path, which nothing can fail to decode.
+SQUARE = PLACE % "0 g 0 0 1 1 re f"
 
 
 def photo_pdf() -> bytes:
@@ -79,7 +81,11 @@ MIDDLE = """async source => {const image = new Image(); image.src = 'data:image/
   context.drawImage(image, -4.5 * w, -4.5 * h);
   const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
   return data.filter((_, i) => i % 4 === 0).reduce((sum, v) => sum + v, 0) / (canvas.width * canvas.height);}"""
+# The browser takes the pixels of page 1's canvas away, as one short of memory does: the canvas is emptied, then told.
+LOSE = """() => {const canvas = document.querySelector('#p1 > canvas.vb'); canvas.width = canvas.width;
+  canvas.dispatchEvent(new Event('contextlost'));}"""
 DRAWN = "document.querySelector('#p1').classList.contains('drawn')"
+CHIP = "!document.querySelector('#vec-chip').hidden"
 
 
 class BlankPage(SearchBase):
@@ -148,6 +154,39 @@ class UndecodablePicture(BlankPage):
         """A page that shows all of its picture's ink keeps its canvas, which is sharper."""
         page = self.view()
         self.assertEqual(page.evaluate("document.querySelector('#p2').className"), "pg drawn")
+
+
+class LostCanvas(BlankPage):
+    """A browser empties canvases when it runs short of memory or its graphics process ends."""
+
+    DRAWING = SQUARE
+
+    def test_a_page_whose_canvas_was_emptied_is_drawn_again(self):
+        """The server's picture shows at once, and a new canvas with the page on it follows."""
+        page = self.view()
+        self.assertTrue(page.evaluate("() => {(%s)(); return !(%s);}" % (LOSE, DRAWN)))
+        page.wait_for_function(DRAWN)
+        self.assertLess(self.shade(page), 20)
+
+    def test_a_browser_that_keeps_emptying_canvases_is_left_with_the_pictures(self):
+        """Drawing the same page over and over would never end: after the fourth loss the pictures stand, and the
+        notice of a view without vectors says so."""
+        page = self.view()
+        for _ in range(4):
+            page.wait_for_function(DRAWN)
+            page.evaluate(LOSE)
+        page.wait_for_function(CHIP)
+        self.assertEqual(page.locator(".pg > canvas").count(), 0)
+        self.assertLess(self.shade(page), 20)
+
+    def test_a_browser_that_gives_no_canvas_is_left_with_the_pictures(self):
+        """Out of memory for canvases, getContext answers null: the pictures stand, with the same notice."""
+        page = self.view()
+        page.evaluate("""() => {const get = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (...of) {return this.width > 600 ? null : get.apply(this, of);};
+          zoom(1);}""")
+        page.wait_for_function(CHIP)
+        self.assertLess(self.shade(page), 20)
 
 
 class FirstPhotoWebKit(BlankPage):

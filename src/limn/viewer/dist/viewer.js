@@ -16433,6 +16433,7 @@ async function compareCanvas(
   doc,
 ) {
   const isLacking = await lacksPicture(canvas, picture);
+  if (canvas.dataset.lost) return false;
   lackingPages(doc).set(pageNumber, isLacking);
   return isLacking;
 }
@@ -16477,6 +16478,30 @@ function compareShown(pageElement, doc, page) {
       if (isLacking && VECTOR_PDF.doc === doc && VECTOR_PDF.st.get(pageNumber) === pageState)
         showPicture(pageElement, doc, page);
     });
+  });
+}
+const LOSSES = { gen: 0, count: 0, at: 0 };
+const LOSSES_MAX = 4;
+const LOSS_REST = 300;
+function countLoss() {
+  const now = performance.now();
+  if (LOSSES.gen !== VECTOR_PDF.gen) Object.assign(LOSSES, { gen: VECTOR_PDF.gen, count: 0, at: -Infinity });
+  if (now - LOSSES.at > LOSS_REST / 2) LOSSES.count++;
+  LOSSES.at = now;
+  return LOSSES.count >= LOSSES_MAX;
+}
+function watchCanvas(canvas, pageNumber) {
+  canvas.addEventListener('contextlost', () => {
+    canvas.dataset.lost = '1';
+    const isTooOften = countLoss(),
+      pageState = VECTOR_PDF.st.get(pageNumber);
+    if (isTooOften) {
+      failVector('쪽을 그리지 못했습니다');
+      return;
+    }
+    if (!pageState || (pageState.base !== canvas && pageState.dt !== canvas)) return;
+    releasePageCanvases(pageNumber);
+    scheduleVectorDraw(LOSS_REST);
   });
 }
 function visiblePagePortion(pageElement, margin) {
@@ -16622,7 +16647,11 @@ async function runDrawJob(job) {
   }
   const canvasContext = canvas.getContext('2d', { alpha: false }),
     startedAt = performance.now();
-  if (!canvasContext) throw new Error('the page canvas has no 2D context');
+  if (!canvasContext) {
+    failVector('쪽을 그리지 못했습니다', new Error('the page canvas has no 2D context'));
+    return;
+  }
+  watchCanvas(canvas, pageNumber);
   const task = page.render({
     canvasContext: canvasContext,
     viewport: page.getViewport({ scale }),
@@ -16640,6 +16669,10 @@ async function runDrawJob(job) {
   }
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.task === task) setVectorCurrent(null);
   const isPicture = job.kind === 'base' && (await isPictureBetter(pageElement, canvas, doc));
+  if (canvas.dataset.lost) {
+    dropCanvas(canvas);
+    return;
+  }
   const targetAfter =
     gen === VECTOR_PDF.gen && VECTOR_PDF.near.has(pageNumber) && document.contains(pageElement)
       ? pageBackingTarget(pageElement)

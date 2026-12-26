@@ -229,6 +229,7 @@ async function compareCanvas(
   doc: PdfDocument,
 ) {
   const isLacking = await lacksPicture(canvas, picture);
+  if (canvas.dataset.lost) return false; // the browser emptied meanwhile what PDF.js had drawn (watchCanvas)
   lackingPages(doc).set(pageNumber, isLacking);
   return isLacking;
 }
@@ -278,6 +279,34 @@ function compareShown(pageElement: HTMLElement, doc: PdfDocument, page: PdfPage)
       if (isLacking && VECTOR_PDF.doc === doc && VECTOR_PDF.st.get(pageNumber) === pageState)
         showPicture(pageElement, doc, page);
     });
+  });
+}
+// How often the browser emptied canvases of the open document, and when last: those of one moment went together.
+const LOSSES = { gen: 0, count: 0, at: 0 };
+const LOSSES_MAX = 4; // times until vector drawing gives up
+const LOSS_REST = 300; // ms before a page whose canvas was lost is drawn again
+function countLoss() {
+  const now = performance.now();
+  if (LOSSES.gen !== VECTOR_PDF.gen) Object.assign(LOSSES, { gen: VECTOR_PDF.gen, count: 0, at: -Infinity });
+  if (now - LOSSES.at > LOSS_REST / 2) LOSSES.count++;
+  LOSSES.at = now;
+  return LOSSES.count >= LOSSES_MAX;
+}
+// A browser short of memory, or one whose graphics process ended, takes a canvas's pixels away and leaves it blank over
+// the page's picture: the canvas goes, so that the picture shows, and the page is drawn again. One lost while it is drawn
+// on is marked for runDrawJob (data-lost).
+function watchCanvas(canvas: HTMLCanvasElement, pageNumber: number) {
+  canvas.addEventListener('contextlost', () => {
+    canvas.dataset.lost = '1';
+    const isTooOften = countLoss(),
+      pageState = VECTOR_PDF.st.get(pageNumber);
+    if (isTooOften) {
+      failVector('쪽을 그리지 못했습니다');
+      return;
+    }
+    if (!pageState || (pageState.base !== canvas && pageState.dt !== canvas)) return;
+    releasePageCanvases(pageNumber);
+    scheduleVectorDraw(LOSS_REST);
   });
 }
 // The portion of a page visible on screen (page CSS px). margin is extra room relative to the viewport size (the
@@ -434,8 +463,12 @@ async function runDrawJob(job: { n: number; kind: string }) {
   }
   const canvasContext = canvas.getContext('2d', { alpha: false }),
     startedAt = performance.now();
-  // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way, outside the try.
-  if (!canvasContext) throw new Error('the page canvas has no 2D context');
+  // A browser out of memory for canvases gives none.
+  if (!canvasContext) {
+    failVector('쪽을 그리지 못했습니다', new Error('the page canvas has no 2D context'));
+    return;
+  }
+  watchCanvas(canvas, pageNumber);
   const task = page.render({
     canvasContext: canvasContext,
     viewport: page.getViewport({ scale }),
@@ -453,6 +486,10 @@ async function runDrawJob(job: { n: number; kind: string }) {
   }
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.task === task) setVectorCurrent(null);
   const isPicture = job.kind === 'base' && (await isPictureBetter(pageElement, canvas, doc));
+  if (canvas.dataset.lost) {
+    dropCanvas(canvas);
+    return;
+  }
   const targetAfter =
     gen === VECTOR_PDF.gen && VECTOR_PDF.near.has(pageNumber) && document.contains(pageElement)
       ? pageBackingTarget(pageElement)
