@@ -367,59 +367,44 @@ def edit_pin(
             return found, False
         i, pin = found
         # ADR-0006: an edit records where the file is now
-        where = None if region else ctx.locate(file_after(pin.record, request))
-        asked, counted, changed = _edit_on_lines_now(ctx, request, where)
-        reads = asked.sets_lines() or asked.sets_suggestion()  # one read serves both checks
-        if counted is not None:
-            source = counted.lines
-        else:
-            source = tex_lines(where.source) if where is not None and reads else None
-        count = len(source) if source is not None and asked.sets_lines() else None
-        facts = (
-            SuggestFacts(suggestions, None if source is None else tuple(source)) if asked.sets_suggestion() else None
-        )
+        read = _read_for_edit(ctx, request, None if region else ctx.locate(file_after(pin.record, request)))
         event = decide_edit(
             pin,
-            asked,
+            read.asked,
             typed_actor(actor),
             ctx.now(),
             clock,
-            count,
+            read.line_count(),
             NOTE_MAX,
-            facts,
+            read.suggest_facts(suggestions),
             pages=pages,
-            source_changed=changed,
+            source_changed=read.changed,
         )
         if not isinstance(event, PinEdited):
             return event, False
-        span = event.span()
-        anchoring = None
-        if span is not None and where is not None:
-            lines, mtime = where.source.snapshot_checked() if counted is None else (counted.lines, counted.mtime)
-            anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
-            ctx.synced.put(str(where.path), mtime, lines)
+        anchoring = _anchored(ctx, event, read)
         tags = (
             None
             if event.note is None
             else ctx.note_tags(event.note, pin.core.note or "", pins, request.hints, actor, pid)
         )
-        assigns = request.assignee not in (None, ASSIGNEE_AGENT) and pin.core.assignee != request.assignee
+        person = None if pin.core.assignee == request.assignee else _assigned_person(request.assignee)
         edited = _with_edit(
             pin,
             event,
-            located(where),
+            located(read.where),
             anchoring,
             None if tags is None else tags.mentions,
-            ctx.person_name(request.assignee, pins) if assigns and request.assignee is not None else None,
+            None if person is None else ctx.person_name(person, pins),
         )
         pins[i] = edited
         if tags is not None:
             evs.append(ctx.make_event("mention", edited, actor, tags.notify, text=edited.core.note))
-        if assigns:
-            evs.append(ctx.make_event("assigned", edited, actor, [request.assignee], text=edited.core.note))
-        if counted is None:
+        if person is not None:
+            evs.append(ctx.make_event("assigned", edited, actor, [person], text=edited.core.note))
+        if read.counted is None:
             return edited, True
-        return _saved(edited, counted.place, counted.mtime), True
+        return _saved(edited, read.counted.place, read.counted.mtime), True
 
     with ctx.store.lock:
         out = ctx.store.transact(fn)[1]
@@ -456,6 +441,51 @@ def _edit_on_lines_now(
                     return replace(request, place=now), _CountedRead(lines, mtime, now), None
         case RegionPlace() | UnreadLoc() | None:
             return request, None, None
+
+
+@dataclass(frozen=True)
+class _EditRead:
+    """What one edit is decided and written on, read under the pin lock: the request with its re-placement on the lines
+    of now (asked), where the pin's file will be, the read its counted lines were found in, SourceChanged when they
+    could not be, and the file's lines when the decision needs them (None: not read, or no file)."""
+
+    asked: EditRequest
+    where: PinLocation | None
+    counted: _CountedRead | None
+    changed: SourceChanged | None
+    lines: Sequence[str] | None
+
+    def line_count(self) -> int | None:
+        """How many lines the file has, for an edit that sets lo or hi."""
+        return len(self.lines) if self.lines is not None and self.asked.sets_lines() else None
+
+    def suggest_facts(self, taken: bool) -> SuggestFacts | None:
+        """What an edit that sets a suggested edit is judged by; taken: the pin's document takes such edits."""
+        if not self.asked.sets_suggestion():
+            return None
+        return SuggestFacts(taken, None if self.lines is None else tuple(self.lines))
+
+
+def _read_for_edit(ctx: PinContext, request: EditRequest, where: PinLocation | None) -> _EditRead:
+    """Read the file at where as far as the edit needs it: once, for its counted lines or else for the line count and
+    the suggestion's base."""
+    asked, counted, changed = _edit_on_lines_now(ctx, request, where)
+    if counted is not None:
+        return _EditRead(asked, where, counted, changed, counted.lines)
+    reads = where is not None and (asked.sets_lines() or asked.sets_suggestion())
+    return _EditRead(asked, where, None, changed, tex_lines(where.source) if where is not None and reads else None)
+
+
+def _anchored(ctx: PinContext, event: PinEdited, read: _EditRead) -> Anchoring | None:
+    """The new anchor of an accepted edit that changed the pin's lines, kept with the version it was taken on for the
+    next re-sync; None for another edit and for a pin without a file. A failed checked read propagates."""
+    span, where = event.span(), read.where
+    if span is None or where is None:
+        return None
+    lines, mtime = where.source.snapshot_checked() if read.counted is None else (read.counted.lines, read.counted.mtime)
+    anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
+    ctx.synced.put(str(where.path), mtime, lines)
+    return anchoring
 
 
 def _with_edit(
