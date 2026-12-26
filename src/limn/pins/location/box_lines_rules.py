@@ -14,12 +14,11 @@ from typing import Literal, NewType, TypeAlias
 
 from limn.platform.page_nodes import OnPage, WordLines
 from limn.platform.tex_order import ReadingOrder
+from limn.platform.tex_words import is_bare
 from limn.platform.text import SourceLine
 
 _NUMBER = re.compile(r"[\W\d_]+")
 _ROMAN = re.compile(r"\W*(?=\w)c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})\W*")  # as pages are numbered: no "civil"
-# A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
-_BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
 
 # The number SyncTeX gave an input as TeX opened it (PageRecord.names).
 InputNumber = NewType("InputNumber", int)
@@ -146,18 +145,17 @@ class _Piece:
 def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     """The lines of the words the box holds. words: all of the page's."""
     held = _of_a_list([word for word in words if word.side == "held"])
-    told = _one_sentence([word for word in held if word.at], order)
+    own = [word for word in held if word.at]
+    told = _one_sentence(own, order)
     if (read := _of_another_file(held)) is not None:
         return read
     if not told:
         return OfNoLine() if held and all(word.came is not None and word.number for word in held) else NotTold()
-    letters: dict[InputNumber, float] = {}
-    for word in told:
-        for number in {number for number, _ in word.at}:
-            letters[number] = letters.get(number, 0.0) + word.letters
-    here = max(letters, key=lambda number: letters[number])
-    if letters[here] < sum(word.letters for word in held if word.came is None):
+    here, letters = _most_of(told)
+    if letters < sum(word.letters for word in held if word.came is None):
         return NotTold()
+    # The answer is on this input: a word of it is told by its own line, also where the line that reads it told the two.
+    told = [word if word.at[0][0] == here else outer for word, outer in zip(own, told, strict=True)]
     mine = [(word, lines) for word in told if (lines := [line for number, line in word.at if number == here])]
     whole = sum(word.letters for word in told)
     shares = tuple(Share(tuple(lines), word.letters / whole) for word, lines in mine)
@@ -177,6 +175,15 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     also = others[0].lo if others else _left(asked, best)
     called = all(word.came is not None and word.came.how != "written" for word, _ in mine)
     return (CalledOn if called else OnLines)(here, best.lo, best.hi, also, shares, is_part)
+
+
+def _most_of(told: Sequence[TracedWord]) -> tuple[InputNumber, float]:
+    """The input that the most letters of the words, one at least, may have come from, and how many those are."""
+    letters: dict[InputNumber, float] = {}
+    for word in told:
+        for number in {number for number, _ in word.at}:
+            letters[number] = letters.get(number, 0.0) + word.letters
+    return max(letters.items(), key=lambda each: each[1])
 
 
 def _lines_in(here: InputNumber, word: TracedWord, order: ReadingOrder) -> list[SourceLine]:
@@ -216,9 +223,8 @@ def _left(asked: Sequence[tuple[TracedWord, Sequence[SourceLine]]], best: _Piece
 
 
 def _is_next(above: SourceLine, below: SourceLine, source: Sequence[str]) -> bool:
-    """Whether two lines of source are one, or no line between them prints anything (_BARE)."""
-    lines = source[above : below - 1]
-    return above <= below and all(_BARE.fullmatch(line) for line in lines)
+    """Whether two lines of source are one, or no line between them prints anything (is_bare)."""
+    return above <= below and all(map(is_bare, source[above : below - 1]))
 
 
 def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:

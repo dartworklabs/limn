@@ -6,6 +6,7 @@ text at all (line_anchors.anchor_stands) - the gate a stored pin's mark passes b
 Run: uv run pytest -q src/limn/pins/location/tests/test_mapping.py
 """
 
+import time
 from dataclasses import replace
 
 from limn.pins.location.drag_edges import said_once, whole_blocks
@@ -144,6 +145,16 @@ def test_merge_boxes_joins_by_the_ranges_blank_and_grows_by_the_pages():
 def test_merge_boxes_joins_a_loosely_spaced_paragraph_into_one_piece():
     rows = [(1, 72.0, 100.0 + 21.52 * i, 228.6, 8.86) for i in range(10)]
     assert len(merge_boxes(rows, 6.33, PAGE_W, PAGE_H, 8)) == 1
+
+
+def test_merge_boxes_takes_a_box_that_is_answered_many_times_for_one():
+    """`synctex view` answers a display's last line with the box of each of its rows once for each node in it: thousands of
+    boxes for a page of formulas, which a join of every two of them turned into seconds."""
+    rows = [(1, 72.0, 100.0 + 12.0 * i, 228.6, 8.86) for i in range(40)]
+    began = time.process_time()
+    merged = merge_boxes(rows * 150, 1.55, PAGE_W, PAGE_H, 8)
+    assert time.process_time() - began < 1.0
+    assert merged == merge_boxes(rows, 1.55, PAGE_W, PAGE_H, 8)
 
 
 def test_merge_boxes_joins_one_column_and_keeps_two():

@@ -483,6 +483,9 @@ class Laying:
         ] = {}  # by row, the lists of the page that a text with a word laid in it may be of
         self._is_legible: bool = True  # whether the page gives the words as the source has them (_weigh)
         self._in_pieces: bool = False  # and whether most of them are a letter or two
+        self._is_scattered: bool = (
+            False  # whether they stand on the page in another order than TeX read them (_is_drawn)
+        )
 
     def _settle(self, claims: Mapping[int, int]) -> None:
         """Tell the runs by what each text may be."""
@@ -1019,6 +1022,7 @@ class Laying:
                 for first, last in loose:
                     self._lay_apart(first, self._everywhere(first, last, among), laid, apart, once=True)
                     self._lay_clauses(first, last, among, laid, apart)
+        self._is_scattered = self._is_drawn(laid, apart)
         self._lengthen(laid, apart)
         self._weigh(laid)
         atoms = self._order.atoms
@@ -1030,23 +1034,61 @@ class Laying:
                     self._inside(self._words[number], None, None)
                 )
                 yield WordLines(self._order.named(sorted(at)), "between")
+            elif self._is_scattered:
+                at, is_sure = self._drawn_at(self._words[number], held)
+                yield WordLines(self._order.named(sorted(at)), "written" if is_sure else "between")
             elif held:
                 at = self._named(held)
                 lent = all(atoms.lent[atom] for atom in held)
                 unsure = len(at) > 1 and not all(map(self._holds, held))  # as likely a command's as a text's
                 yield WordLines(at, "between" if unsure else "called" if lent else "written")
             elif self._unwritten[number]:
-                # by the command that may print it, or where the source holds it out of its turn
-                written = self._order.atoms.written
-                at = {written[atom] for atom in self._unwritten[number]}
-                taken = {atom for runs in laid for run in runs for atom in run} if self._is_referred(number) else ()
-                at.update(self._out_of_turn(self._words[number], taken))
-                if not self._is_legible:  # a letter of a word the source holds, as likely as what the command prints
-                    at.update(self._inside(self._words[number], before, after))
+                at = self._by_a_command(number, laid, before, after)
                 yield WordLines(self._order.named(sorted(at)), "between")
             else:
                 # Between the words around it that the source holds in its order.
                 yield WordLines(self._order.named(self._inside(self._words[number], before, after)), "between")
+
+    def _by_a_command(
+        self, number: int, laid: Sequence[Sequence[Sequence[int]]], before: int | None, after: int | None
+    ) -> set[int]:
+        """The places a word that no text of the source is laid on may have come from: the commands that may print it, or
+        where the source holds it out of its turn. before, after: the atoms that the words around it were laid on."""
+        written = self._order.atoms.written
+        at = {written[atom] for atom in self._unwritten[number]}
+        taken = {atom for runs in laid for run in runs for atom in run} if self._is_referred(number) else ()
+        at.update(self._out_of_turn(self._words[number], taken))
+        if not self._is_legible:  # a letter of a word the source holds, as likely as what the command prints
+            at.update(self._inside(self._words[number], before, after))
+        return at
+
+    def _is_drawn(self, laid: Sequence[Sequence[Sequence[int]]], apart: Sequence[int]) -> bool:
+        """Whether the unit is of the labels of a picture, of which no word says what stands before or behind another: words
+        of which only the box around them is known (their unit is below 0), and nothing says that the source holds them in
+        the order of the page. That is said by those that say something on their own, where each that the source holds is
+        laid in that order: a coloured box that was moved the same way holds a text. Where there are none of these, it is
+        said by half of the rest."""
+        if self._words[0].unit >= WHOLE_PAGE or self._words[0].furniture:
+            return False
+        held = [
+            (weight_of(run) > LONE_WEIGHT_MAX, bool(atoms) and not apart[number])
+            for number, (word, runs) in enumerate(zip(self._words, laid, strict=True))
+            for run, atoms in zip_longest(runs_in(word.text), runs, fillvalue="")
+            if atoms or self._whole(run, self._atoms)
+        ]
+        telling = [in_order for is_telling, in_order in held if is_telling]
+        return not all(telling) if telling else 2 * sum(in_order for _, in_order in held) < len(held)
+
+    def _drawn_at(self, word: PlacedWord, held: Iterable[int]) -> tuple[set[int], bool]:
+        """The places a label of a picture may have come from, and whether that is one for sure: those where the source
+        holds it whole, or else the atoms it was laid on (held). What says nothing on its own, a digit or a letter, may be
+        any command's too."""
+        written = self._order.atoms.written
+        whole = [{written[atom] for atom, _ in self._whole(run, self._atoms)} for run in runs_in(word.text)]
+        at = set[int]().union(*whole[:1]).intersection(*whole[1:]) or {written[atom] for atom in held}
+        if at and sum(map(weight_of, runs_in(word.text))) > LONE_WEIGHT_MAX:
+            return at, len(at) == 1
+        return at.union(self._inside(word, None, None)), False
 
     def _weigh(self, laid: Sequence[Sequence[Sequence[int]]]) -> None:
         """Tell whether the page gives the unit's words as the source has them: it holds half of a text's weight. It does

@@ -47,6 +47,14 @@ def test_a_page_of_earlier_text_leaves_at_the_line_being_read(tmp_path):
     assert shipped(tmp_path, HEAD + pages) == (PageShipped(1, MAIN, 40, False), PageShipped(2, MAIN, 71, False))
 
 
+def test_the_lines_that_a_record_of_any_kind_names_are_told_by_input(tmp_path):
+    """A box, a kern, a formula's edge or a glue: `synctex view` answers for those lines alone with what they print."""
+    path = tmp_path / "main.synctex.gz"
+    body = "(1,30:1,2:8,1,0\nk1,28:1,2:3\n$1,29:2,2\n)\n(2,7:1,3:8,1,0\ng2,9:1,3\n)\n"
+    path.write_bytes(gzip.compress((HEAD + sheet(1, body)).encode()))
+    assert read_pages(path).lines == {MAIN: (28, 29, 30, 40), "/copy/./part.tex": (7, 9)}
+
+
 def test_a_record_of_the_page_inside_an_earlier_line_is_not_its_text(tmp_path):
     """LuaTeX tags a kern inside the printed lines with the page's own line; the boxes stay the earlier lines'."""
     assert shipped(tmp_path, HEAD + sheet(1, "(1,30:1,2:8,1,0\nk@:1,2:3\n$@:2,2\n)\n")) == (

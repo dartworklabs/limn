@@ -66,6 +66,9 @@ def printed(code: str, preamble: str = "") -> str:
         ("\\item[Heat] loss", "? heat loss"),
         ("a \\footnote{air}mass", "a ? air mass"),
         ("\\unknowncommand", "?"),
+        ("\\draw[thick] (0,0) -- (4,1);", "0 0 4 1"),  # the numbers may be a label too
+        ("\\node at (0,1) {Heat};", "at 0 1 heat"),
+        ("\\begin{column}{5cm} loss \\end{column}", "5cm loss"),
     ],
 )
 def test_a_line_may_print_what_it_says(code: str, words: str) -> None:

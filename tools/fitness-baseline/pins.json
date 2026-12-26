@@ -99,7 +99,7 @@
     "branches": 20
   },
   "pins/location/box_lines_rules.py": {
-    "branches": 12
+    "branches": 11
   },
   "pins/location/drag_edges.py": {
     "role-unknown": 1,
@@ -175,7 +175,7 @@
   },
   "pins/location/source.py": {
     "role-unknown": 1,
-    "branches": 42
+    "branches": 39
   },
   "pins/location/synctex_lines.py": {
     "role-unknown": 1

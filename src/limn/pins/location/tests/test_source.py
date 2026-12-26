@@ -988,7 +988,8 @@ def test_a_line_keeps_the_pages_that_may_hold_its_text(monkeypatch, tmp_path):
     """A page that left later in the file, one that left in another file, and one that holds a box made at the very line
     it left at: the line may print there, so nothing is taken from its answer."""
     viewing(monkeypatch, {2: [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)], 3: [(2, 56.69, 116.0, 481.89, 11.5)]})
-    assert pages_of(left_at(tmp_path, 4), 2, 3) == [1, 2]
+    printed = "(1,2:1,3:8,1,0\n)\n(1,3:1,4:8,1,0\n)\n"  # the record of the lines that the tool has boxes of
+    assert pages_of(left_at(tmp_path, 4, body=printed), 2, 3) == [1, 2]
     assert pages_of(left_at(tmp_path, 1), 2, 3, tex="/copy/part.tex") == [1, 2]
     assert pages_of(left_at(tmp_path, 2, body="(1,2:1,3:8,1,0\n)\n"), 2, 3) == [1, 2]
 

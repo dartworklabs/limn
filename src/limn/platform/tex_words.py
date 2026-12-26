@@ -1,6 +1,7 @@
 """What the commands and the environments of LaTeX print, by name: which of their arguments are text, and which print
 something that no line of a manuscript holds."""
 
+import re
 from collections.abc import Mapping
 
 
@@ -105,6 +106,7 @@ SILENT = _names(
     singlespacing doublespacing onehalfspacing sloppy fussy boldmath unboldmath allowbreak break penalty hskip
     vskip kern mkern mskip url path nolinkurl verb lstinline texorpdfstring makeatletter makeatother
     ignorespacesafterend endinput else or fi normalcolor FloatBarrier allowdisplaybreaks
+    draw fill filldraw shade shadedraw clip useasboundingbox node coordinate
     """
 )
 # Commands whose argument is printed after a number, a mark or a word that TeX puts there.
@@ -166,7 +168,7 @@ SILENT_ENVIRONMENTS = _names(
     document figure table center flushleft flushright minipage tabular tabularx longtable array itemize
     enumerate description quote quotation adjustbox subfigure subtable wrapfigure wraptable multicols landscape
     small footnotesize scriptsize spacing threeparttable split aligned gathered cases math displaymath matrix
-    pmatrix bmatrix vmatrix frame tikzpicture titlepage
+    pmatrix bmatrix vmatrix frame columns column tikzpicture scope titlepage
     """
 )
 # Environments whose text is printed away from the text they stand in.
@@ -195,3 +197,12 @@ LITERAL = _names(
     """
 )
 UNPRINTED = _names("comment filecontents luacode asy asydef pycode pythontexcode sagesilent verbatimSilent excludecode")
+
+# A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
+_BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
+
+
+def is_bare(line: str) -> bool:
+    """Whether a source line sets nothing itself: it is blank, a comment, or one end of an environment or of a display. TeX
+    names such a line for all it had read whole by then, each row of an align."""
+    return _BARE.fullmatch(line) is not None

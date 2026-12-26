@@ -584,3 +584,37 @@ def test_a_word_between_rows_read_in_the_other_order_is_told_every_line_it_may_b
     """The row above was read after the row below, so no line lies between them: the word is not left without one."""
     came = told(["walls of", "balance", "heat balance"], "heat balance", "", "walls of")
     assert came[2] == ("balance", "between 1")
+
+
+PICTURE = (
+    "\\node (a) at (0,0) {Read input};",
+    "\\node (b) at (4,0) {Clean rows};",
+    "\\draw (a) -- node[above] {raw} (b);",
+)
+
+
+def test_the_labels_of_a_picture_are_told_the_lines_that_hold_them_and_not_those_between_their_neighbours():
+    """What stands beside a label on the page does not tell when TeX read it. The unit of words of which only the box
+    around them is known is below 0."""
+    came = dict(told(["read raw clean", "input rows"], *PICTURE, unit=-1))
+    assert came == {
+        "read": "written 1",
+        "raw": "written 3",
+        "clean": "written 2",
+        "input": "written 1",
+        "rows": "written 2",
+    }
+
+
+def test_a_text_that_was_moved_as_one_is_told_by_its_order():
+    """A coloured box holds a paragraph, whose words stand in the order that TeX read them in: a word it repeats is told
+    by those beside it."""
+    came = told(["wall paper heat", "wall water"], "wall paper", "heat", "wall water", unit=-1)
+    assert [how for _, how in came] == ["written 1", "written 1", "written 2", "written 3", "written 3"]
+
+
+def test_labels_that_say_nothing_on_their_own_may_be_of_every_line_of_the_picture():
+    """Nothing tells whether the letters of a circuit stand in the order of the source."""
+    circuit = ("\\draw (0,0) to[l=$V_0$] (0,3)", "to[l=$R_1$] (3,3)", "to[l=$C_2$] (3,0)", "-- (0,0);")
+    came = told(["R 1", "V 0 C 2"], *circuit, unit=-1)
+    assert [how for _, how in came] == ["between 1 2 3 4"] * 6
