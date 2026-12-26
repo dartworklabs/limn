@@ -345,6 +345,12 @@ jobs:
           version: "0.12.23"
       - name: Install as a uv tool from the checkout
         run: uv tool install .
+      # The trial `limn update` makes of a release before it installs it, so that no release can stop the servers it replaces.
+      - name: Serve an empty manuscript with the version of the checkout
+        run: |
+          "$(uv tool dir)/dartwork-limn/bin/python" -I -c 'import sys
+          from limn.administration.update_trial_service import main
+          sys.exit(main(sys.argv[1:]))' "$(command -v uv)" "$PWD"
       - name: Smoke-test the installed command
         run: |
           limn version
