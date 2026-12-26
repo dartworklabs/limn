@@ -195,3 +195,16 @@ def test_a_file_with_a_number_that_no_page_has_tells_nothing(tmp_path, unit, lin
     path = tmp_path / "main.synctex.gz"
     path.write_bytes(gzip.compress((head + sheet(1, lines_at((20, 7, 2), (32, 7, 2)), line=line)).encode()))
     assert read_pages(path) == PagesRecord()
+
+
+def test_an_input_is_told_with_the_page_that_left_before_it_was_opened(tmp_path):
+    """Each time TeX opened it; and a build that read the class beamer is a deck."""
+    path = tmp_path / "main.synctex.gz"
+    line = "(1,30:1,2:8,1,0\n)\n"
+    again = "Input:3:/copy/./part.tex\n"
+    path.write_bytes(gzip.compress((HEAD + sheet(1, line) + sheet(2, line) + again + sheet(3, line)).encode()))
+    record = read_pages(path)
+    assert record.opened == ((MAIN, 0), ("/copy/./part.tex", 0), ("/copy/./part.tex", 2))
+    assert not record.is_deck
+    path.write_bytes(gzip.compress((HEAD + "Input:4:/tex/beamer/beamer.cls\n").encode()))
+    assert read_pages(path).is_deck

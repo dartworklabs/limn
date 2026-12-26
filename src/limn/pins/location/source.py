@@ -470,7 +470,7 @@ def _read_pages(key: FileVersion) -> PagesRecord:
     return read_pages(key[0])
 
 
-def _pages_record(pdf: Path) -> PagesRecord:
+def pages_record(pdf: Path) -> PagesRecord:
     """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
     key = file_version(pdf.with_suffix(".synctex.gz"))
     return PagesRecord() if key is None else _read_pages(key)
@@ -666,7 +666,7 @@ def boxes_for_range(
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
-    record = _pages_record(pdf)
+    record = pages_record(pdf)
     left = _pages_left(record, (tex, *names))
 
     def gone(page: int, line: int) -> bool:

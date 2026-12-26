@@ -85,8 +85,11 @@ class PinLocationService:
                     publication.pdf,
                     on_screen.pages,
                     publication.input_names(rng.file),
-                    geometry_cache=ctx.geometry,
                     line_boxes=publication.line_boxes if doc.has_line_map else None,
+                    built_lines=publication.built_lines,
+                    geometry_cache=ctx.geometry,
+                    page_words=ctx.words,
+                    traced_pages=ctx.traced,
                 ).pieces
         return source_range.snippet_api(
             rng,

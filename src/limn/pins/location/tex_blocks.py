@@ -517,3 +517,22 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
     # "para" was added above; a later rung with the same range keeps it in its merged list, so find_level() finds it.
     assert default is not None
     return levels, default, kind
+
+
+_FRAME_RE = re.compile(r"\\begin\s*\{frame\}")
+_FRAME_LABEL_RE = re.compile(r"\blabel\s*=\s*\{?([^],}]+)")
+_AGAIN_RE = re.compile(r"\\againframe[^{%]*\{([^}]+)\}")
+
+
+def again_lines(lines: Sequence[str], lo: int) -> frozenset[int]:
+    """The lines (1-based) that print the beamer frame around line lo once more: every \\againframe of the label that
+    stands on the line of its \\begin{frame}."""
+    for line in range(min(lo, len(lines)), 0, -1):
+        begun = _FRAME_RE.search(lines[line - 1])
+        if begun is not None:
+            label = _FRAME_LABEL_RE.search(lines[line - 1], begun.end())
+            if label is None:
+                break
+            calls = ((n, _AGAIN_RE.search(text)) for n, text in enumerate(lines, 1))
+            return frozenset(n for n, call in calls if call is not None and call[1].strip() == label[1].strip())
+    return frozenset()

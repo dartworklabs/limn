@@ -185,7 +185,8 @@ MarkBoxes: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 # The forward SyncTeX pass itself, which the pin consumer owns and the composition root injects
 # (limn.pins.location.resolve.range_boxes): the document, a manuscript file, that file as the build read it (None when
 # the build kept no record), the file as it is today, that build's PDF and every page of it as (width, height) in
-# points -> the askers for the ranges of that file. Binding it once per file is what keeps the build facts read once.
+# points, the names that build knows the file by, the document's line map if it has one, and any file of the document as
+# the build read it -> the askers for the ranges of that file. Binding it once per file is what keeps the build facts read once.
 MarkComputation: TypeAlias = Callable[
     [
         Doc,
@@ -196,6 +197,7 @@ MarkComputation: TypeAlias = Callable[
         Sequence[tuple[float, float]],
         Sequence[str],
         LineBoxes | None,
+        Callable[[Path], Sequence[str] | None],
     ],
     MarkBinding,
 ]

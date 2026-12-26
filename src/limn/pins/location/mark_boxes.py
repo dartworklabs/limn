@@ -187,8 +187,13 @@ def merge_boxes(
     for i, row in enumerate(rows):
         root = find(i)
         groups[root] = _union(groups[root], row) if root in groups else row
-    blocks = list(groups.values())
-    margin = pad if grow is None else grow
+    grown = grown_boxes(list(groups.values()), pad if grow is None else grow, page_w, page_h, precision)
+    return [] if len(grown) > limit else grown
+
+
+def grown_boxes(blocks: Sequence[Box], margin: float, page_w: float, page_h: float, precision: int = 2) -> list[Box]:
+    """blocks, each grown by margin on every side and cut to its page of page_w x page_h, rounded to precision decimals and
+    sorted by (page, y, x)."""
     grown: list[Box] = []
     for page, x, y, w, h in blocks:
         x0, y0 = max(0.0, x - margin), max(0.0, y - margin)
@@ -196,8 +201,6 @@ def merge_boxes(
         grown.append(
             (page, round(x0, precision), round(y0, precision), round(x1 - x0, precision), round(y1 - y0, precision))
         )
-    if len(grown) > limit:
-        return []
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 

@@ -102,13 +102,21 @@ class PagesRecord:
     by page number the blank between its printed lines in PDF points, the middle one of the page (`line_gaps`; 0 where
     the lines overlap, and no entry for a page without two lines one under the other), and the horizontal boxes that are
     recorded at their right edge, each as (its lower edge, its right edge, its width) in PDF points from the page's top
-    left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so."""
+    left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so.
+    `opened`: every input in the order TeX opened them, each time it did, with the number of the page that had left last
+    before that (0 for none)."""
 
     shipped: tuple[PageShipped, ...] = ()
     line_gaps: Mapping[int, float] = field(default_factory=dict[int, float])
     from_right: Mapping[int, tuple[tuple[float, float, float], ...]] = field(
         default_factory=dict[int, tuple[tuple[float, float, float], ...]]
     )
+    opened: tuple[tuple[SyncTeXInputName, int], ...] = ()
+
+    @property
+    def is_deck(self) -> bool:
+        """Whether the build set a deck of slides: it read the class beamer."""
+        return any(name.rsplit("/", 1)[-1] == "beamer.cls" for name, _ in self.opened)
 
 
 @dataclass(slots=True)
@@ -244,6 +252,7 @@ def read_pages(path: Path) -> PagesRecord:
     file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
     SyncTeX file (whole_lines). Only one page's boxes are held at a time."""
     names: dict[bytes, bytes] = {}
+    opened: list[tuple[SyncTeXInputName, int]] = []
     scale = {b"Unit": 1, b"Magnification": _MAGNIFICATION_ONE}
     blanks: dict[int, float] = {}
     gaps: list[int] = []
@@ -284,6 +293,7 @@ def read_pages(path: Path) -> PagesRecord:
                             box.close_into(open_boxes[-1])
                 elif found["tag"]:
                     names[found["tag"]] = found["name"]
+                    opened.append((SyncTeXInputName(os.fsdecode(found["name"])), left[-1][0] if left else 0))
                 elif found["scale"]:
                     scale[found["scale"]] = int(found["by"])
                 else:
@@ -316,4 +326,4 @@ def read_pages(path: Path) -> PagesRecord:
         number: tuple((low * to_points, at * to_points, wide * to_points) for low, at, wide in places)
         for number, places in rights.items()
     }
-    return PagesRecord(tuple(pages), blanks, from_right)
+    return PagesRecord(tuple(pages), blanks, from_right, tuple(opened))
