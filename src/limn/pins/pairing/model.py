@@ -8,7 +8,7 @@ the same thing (docs/superpowers/specs/2026-12-18-translation-pair-documents-des
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal, NewType, TypeAlias
 
@@ -22,6 +22,7 @@ BlockIndex = NewType("BlockIndex", int)  # position in a document's block sequen
 HeadingLevel = NewType("HeadingLevel", int)  # 0 part, 1 chapter, 2 section ... 5 paragraph, 6 subparagraph
 EnvName = NewType("EnvName", str)
 Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
+Wording = NewType("Wording", str)  # what a run of lines says, however it is broken into lines (wording_rules)
 CommitId = NewType("CommitId", str)  # full object name
 Count = NewType("Count", int)
 BundlePlace = NewType("BundlePlace", int)  # position in an alignment's bundles
@@ -43,6 +44,7 @@ NoPlace = Literal[
 LinkError = Literal[
     "damaged", "unreadable"
 ]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
+BlobId = NewType("BlobId", str)  # full object name of one version of a file
 Rank = NewType("Rank", int)  # a commit's place in HEAD's history, newest first: 0 is HEAD itself
 LagWhy = Literal["changed", "untranslated", "source_removed", "unsure"]  # why a row is in the lag list (spec §6)
 LagState = Literal["ready", "pending", "off", "unavailable"]  # what a pair's lag list is now (spec §6)
@@ -489,16 +491,28 @@ class Changed:
 
 
 @dataclass(frozen=True)
+class FileVersions:
+    """A file one commit has otherwise than another: its version in each, None in the one without the file."""
+
+    file: FileRel
+    old: BlobId | None
+    new: BlobId | None
+
+
+@dataclass(frozen=True)
 class LagFacts:
     """What git says for one lag computation: the base of every line of each translation file (blame), each commit's
     place in HEAD's history (rank), how the source files differ from each base commit asked (since_base) and from HEAD
-    (uncommitted_source), and the commits' names and times (commits)."""
+    (uncommitted_source), and the commits' names and times (commits). kept is the source blocks that say word for word what
+    a block said at a base already, by that base: moved, put in another file or in one of another name, they are new lines
+    to git and no change."""
 
     blame: Mapping[FileRel, tuple[Base, ...]]
     rank: Mapping[CommitId, Rank]
     since_base: Mapping[CommitId, Changed]
     uncommitted_source: Changed
     commits: Mapping[CommitId, Since]
+    kept: Mapping[Base, frozenset[BlockIndex]] = field(default_factory=dict[Base, frozenset[BlockIndex]])
 
 
 @dataclass(frozen=True)

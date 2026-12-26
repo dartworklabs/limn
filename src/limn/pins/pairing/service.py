@@ -27,6 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
@@ -86,7 +87,7 @@ from limn.pins.pairing.model import (
     TooLarge,
     Where,
 )
-from limn.pins.pairing.reading_service import LatexParser, Reached, ReadDoc, Unreadable, read_document
+from limn.pins.pairing.reading_service import LatexParser, Reached, ReadDoc, Unreadable, file_blocks, read_document
 from limn.pins.store import PinsMdNotWritten, PinStore
 from limn.platform.diagnostics import diagnostics
 from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
@@ -683,7 +684,9 @@ class PairService:
             case Repository():
                 source, translation = now.source.lines, now.translation.lines
                 git_lines = {**now.source.git_lines, **now.translation.git_lines}
-                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget, git_lines)
+                floats = self._floats()
+                split = partial(file_blocks, floats=floats, parser=self._parser)
+                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget, split, git_lines)
         with self._guard:
             self._lags[key] = _LagKept(entry, top, head, refs, outcome)
             self._lag_wanted.discard(key)

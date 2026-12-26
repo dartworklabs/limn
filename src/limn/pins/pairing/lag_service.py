@@ -11,6 +11,9 @@ What HEAD's commits say - the history order, a base's diff to HEAD - is kept for
 so editing the working tree costs one diff of the source; the base diffs a new HEAD needs run DIFF_WORKERS at a time.
 When rows are listed, the translation blocks they are measured from are looked at once more for lines removed since:
 blame names no commit for those (_removals_seen), and the rows are decided again from the commits that removed them.
+A commit that changes no word - lines wrapped anew, a paragraph moved, a file split - moves no paragraph's base and
+lists none (kept_wording_service): the bases are taken from before it, and a row whose source paragraphs all stood in
+the base word for word is left out.
 One Budget bounds all of it. More than BASES_MAX base commits, or any git failure, gives no rows at all - never a list
 that saw only part of the history. Only that second look may stop short: what it could not find leaves a row listed.
 """
@@ -20,13 +23,22 @@ from __future__ import annotations
 import threading
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from limn.pins.pairing import git_queries
 from limn.pins.pairing.git_queries import BASES_MAX, Budget, Repository
+from limn.pins.pairing.kept_wording_service import (
+    LOOK_SECONDS,
+    KeptVersions,
+    SplitFile,
+    Versions,
+    kept_since,
+    worded_since,
+)
 from limn.pins.pairing.lag_rules import (
     bases_wanted,
+    changed_sources,
     compose,
     in_own_lines,
     lag_rows,
@@ -67,12 +79,13 @@ EDITS_MAX = 256
 
 @dataclass
 class _AtHead:
-    """What one repository's committed history said at one HEAD: its order, and the source files' diff from each base
-    commit asked to HEAD, by the files diffed."""
+    """What one repository's committed history said at one HEAD: its order, the source files' diff from each base commit
+    asked to HEAD, by the files diffed, and the old versions read to compare what they say."""
 
     head: CommitId | None
     rank: Mapping[CommitId, Rank] | None = None
     diffs: dict[tuple[tuple[FileRel, ...], CommitId], Changed] = field(default_factory=dict)
+    versions: KeptVersions = field(default_factory=KeptVersions)
 
 
 class KeptHistory:
@@ -106,6 +119,11 @@ class KeptHistory:
                 with self._guard:
                     self._at(repo).rank = got
                 return got
+
+    def versions(self, repo: Repository) -> KeptVersions:
+        """What was read of repo's old versions at its HEAD."""
+        with self._guard:
+            return self._at(repo).versions
 
     def committed(
         self, repo: Repository, bases: Sequence[CommitId], files: Sequence[FileRel], budget: Budget
@@ -146,10 +164,11 @@ def compute_lag(
     root: Path,
     history: KeptHistory,
     budget: Budget,
+    split: SplitFile,
     git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
 ) -> LagComputed:
     """The lag list of an alignment whose documents read the files source and translation (each file's lines, as the
-    alignment read them), in the manuscript tree root (module docstring). git_lines is both documents' ReadDoc.git_lines;
+    alignment read them), in the manuscript tree root (module docstring). split gives an old version's blocks. git_lines is both documents' ReadDoc.git_lines;
     None when git counts the lines of every file alike."""
     repo = git_queries.repository(root, budget)
     match repo:
@@ -157,7 +176,7 @@ def compute_lag(
             return LagComputed(None, error)
         case Repository():
             pass
-    outcome = rows_in(repo, alignment, source, translation, history, budget, git_lines)
+    outcome = rows_in(repo, alignment, source, translation, history, budget, split, git_lines)
     return LagComputed(repo, outcome)
 
 
@@ -168,6 +187,7 @@ def rows_in(
     translation: Mapping[FileRel, Sequence[SourceLine]],
     history: KeptHistory,
     budget: Budget,
+    split: SplitFile,
     git_lines: Mapping[FileRel, Sequence[LineNo]] | None = None,
 ) -> tuple[LagRow, ...] | LagError:
     """compute_lag's work once the repository is known (repo, read by git_queries.repository)."""
@@ -205,6 +225,11 @@ def rows_in(
             return error
         case Mapping():
             pass
+    versions = Versions(repo, split, history.versions(repo), budget.share(LOOK_SECONDS))
+    own_s = [file for file in files_s if file not in translation]
+    worded = worded_since(versions, alignment.translation, blame, rank, own_s)
+    if worded:
+        blame = dict(rebased(blame, worded))
     facts = _facts(repo, alignment, blame, rank, files_s, known, history, budget, counted)
     match facts:
         case str() as error:
@@ -219,7 +244,10 @@ def rows_in(
                 pass
             case LagFacts():
                 facts = again
-    return lag_rows(alignment, facts)
+    versions = Versions(repo, split, history.versions(repo), budget.share(LOOK_SECONDS))
+    edited = {hunk.file for hunk in facts.uncommitted_source.hunks}
+    kept = kept_since(versions, alignment.source, files_s, sorted(edited), changed_sources(alignment, facts))
+    return lag_rows(alignment, replace(facts, kept=kept))
 
 
 def _facts(

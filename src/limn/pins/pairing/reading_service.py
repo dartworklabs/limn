@@ -180,21 +180,10 @@ class _Reader:
 
     def split(self, rel: FileRel, raw: Sequence[str]) -> TooLarge | Unreadable | None:
         """Split one file's lines into blocks, following the inputs of its body where they stand."""
-        parser = self.parser
-        code = [""] * len(raw)
-        for index, candidate, _original in parser.candidate_lines(raw):
-            code[index] = candidate
-        found = parser.env_spans(code)
-        spans = [EnvSpan(LineNo(lo), LineNo(hi), EnvName(name)) for lo, hi, name in found]
-        edges = parser.document_body(code, found) or (1, len(raw))
-        body = BodyRange(LineNo(edges[0]), LineNo(edges[1]))
-        by_line = parser.input_names_by_line(raw, [(body.lo, body.hi)])
-        reads = list(by_line.items())
-        facts = [self.fact(line, code[n - 1], n in by_line) for n, line in enumerate(raw, 1)]
-        own = blocks_of(rel, [SourceLine(line) for line in code], facts, spans, body, self.floats)
+        own, by_line = _file_blocks(rel, raw, self.floats, self.parser)
         owned = {n for b in own if b.kind == "env" for n in range(b.lo, b.hi + 1)}
         at = 0
-        for n, names in reads:
+        for n, names in by_line.items():
             if n in owned:
                 continue
             while at < len(own) and own[at].lo <= n:
@@ -205,20 +194,6 @@ class _Reader:
                 return failed
         self.blocks.extend(own[at:])
         return None
-
-    def fact(self, line: str, code: str, reads: bool) -> LineFact:
-        """What one line is: blank (or a line that only reads files), a comment (or a line TeX skips), a heading, an
-        item line, or text."""
-        if not line.strip() or (reads and not INPUT_COMMAND_RE.sub("", code).strip()):
-            return LineFact("blank")
-        if self.parser.is_comment(line) or not code.strip():
-            return LineFact("comment")
-        level = self.parser.heading_level(code)
-        if level is not None:
-            return LineFact("heading", HeadingLevel(level))
-        if self.parser.is_item(code):
-            return LineFact("item")
-        return LineFact("text")
 
     def follow(self, names: Sequence[tuple[str, ...]]) -> TooLarge | Unreadable | None:
         """Read the files one input line names: for each, the first name TeX tries that is a file in the tree. Names
@@ -240,6 +215,44 @@ class _Reader:
                     case BadPath() | OutsideTree():
                         break
         return None
+
+
+def _fact(line: str, code: str, reads: bool, parser: LatexParser) -> LineFact:
+    """What one line is: blank (or a line that only reads files), a comment (or a line TeX skips), a heading, an item
+    line, or text."""
+    if not line.strip() or (reads and not INPUT_COMMAND_RE.sub("", code).strip()):
+        return LineFact("blank")
+    if parser.is_comment(line) or not code.strip():
+        return LineFact("comment")
+    level = parser.heading_level(code)
+    if level is not None:
+        return LineFact("heading", HeadingLevel(level))
+    if parser.is_item(code):
+        return LineFact("item")
+    return LineFact("text")
+
+
+def _file_blocks(
+    rel: FileRel, raw: Sequence[str], floats: frozenset[EnvName], parser: LatexParser
+) -> tuple[tuple[Block, ...], Mapping[int, Sequence[tuple[str, ...]]]]:
+    """The blocks of one file's lines, and the names its body's lines read files by, by line."""
+    code = [""] * len(raw)
+    for index, candidate, _original in parser.candidate_lines(raw):
+        code[index] = candidate
+    found = parser.env_spans(code)
+    spans = [EnvSpan(LineNo(lo), LineNo(hi), EnvName(name)) for lo, hi, name in found]
+    edges = parser.document_body(code, found) or (1, len(raw))
+    body = BodyRange(LineNo(edges[0]), LineNo(edges[1]))
+    by_line = parser.input_names_by_line(raw, [(body.lo, body.hi)])
+    facts = [_fact(line, code[n - 1], n in by_line, parser) for n, line in enumerate(raw, 1)]
+    return blocks_of(rel, [SourceLine(line) for line in code], facts, spans, body, floats), by_line
+
+
+def file_blocks(
+    rel: FileRel, lines: Sequence[SourceLine], floats: frozenset[EnvName], parser: LatexParser
+) -> tuple[Block, ...]:
+    """The blocks of the lines of one file alone, whatever files it reads: an old version of a file, say."""
+    return _file_blocks(rel, lines, floats, parser)[0]
 
 
 def read_document(
