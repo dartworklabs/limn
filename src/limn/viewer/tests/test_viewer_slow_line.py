@@ -262,6 +262,25 @@ class PollingPace(unittest.TestCase):
         self.assertEqual(self.polls_in_a_minute(8000, fails=1), 6)
 
 
+class ListReadAgain(SearchBase):
+    """A read of the pins that the line lost, while nothing on the server has changed since the list on screen."""
+
+    FAILED = "document.body.innerText.includes('핀 읽기 실패')"
+
+    def test_a_list_that_failed_is_read_again_once_the_server_answers(self):
+        """The failure is said, and the next poll that is answered reads the list again and takes the words away. They
+        used to stand, with the server long back, until the reader pressed [다시 시도]."""
+        page = self.open(0)
+        page.route("**/api/pins?all=1*", lambda route: route.abort())
+        page.evaluate("() => { loadPins(); }")
+        page.wait_for_function(self.FAILED)
+        page.unroute("**/api/pins?all=1*")
+        read = page.evaluate("PINS_APPLIED_SEQ")
+        page.evaluate("pollLight()")
+        self.assertGreater(page.evaluate("PINS_APPLIED_SEQ"), read)
+        self.assertFalse(page.evaluate(self.FAILED))
+
+
 class PageByPage(SearchBase):
     """Fourteen pages on a phone whose line brings one file at a time: what is asked for, and in which order
     (pdf/flow-pictures.ts)."""

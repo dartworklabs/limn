@@ -366,7 +366,7 @@ class PinListLoading(unittest.TestCase):
         )
         self.assertEqual(
             json.loads(run_node(js)),
-            {"open": [1], "rev": "old", "src": "old-src", "drawn": [[1]]},
+            {"open": [1], "rev": None, "src": "old-src", "drawn": [[1]]},
         )
 
     def test_failed_trash_read_preserves_snapshot_and_retries_revision(self):
@@ -420,7 +420,7 @@ class PinListLoading(unittest.TestCase):
         self.assertEqual(
             json.loads(run_node(js)),
             {
-                "first": {"open": [1], "dropped": [9], "rev": "old", "src": "old-src", "drawn": []},
+                "first": {"open": [1], "dropped": [9], "rev": None, "src": "old-src", "drawn": []},
                 "after": {"open": [2], "dropped": [10], "rev": "new", "src": "new-src", "drawn": [[2]]},
                 "pinReads": 2,
                 "trashReads": 2,

@@ -34977,6 +34977,7 @@ async function loadPins() {
     const listed = rows.filter((pin) => !DELETING.has(pin.id));
     lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();

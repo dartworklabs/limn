@@ -72,6 +72,7 @@ import {
 import { drawDocTabs, multiDoc } from '../documents/view-tabs.ts';
 import { setViewMode } from '../revisions/flow.ts';
 import { docTitle, switchDoc, viaDoc } from '../documents/flow-switch.ts';
+import { setLastPinsRevision } from '../documents/flow-polling.ts';
 import { noteNewPins } from '../documents/flow-updates.ts';
 import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
@@ -244,7 +245,8 @@ function afterPins(read: () => void) {
 }
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
-// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
+// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도], which goes by itself once
+// the light poll has read the list.
 /** Prepare both lists before advancing the sequence. A lost body leaves the last applied pair intact. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
@@ -279,6 +281,8 @@ async function loadPins() {
     const listed = rows.filter((pin) => !DELETING.has(pin.id));
     lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    // the newest read is lost: the next light poll that is answered reads the list again, though its revision stands
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();
