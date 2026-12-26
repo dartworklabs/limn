@@ -22,7 +22,6 @@ from limn.paragraph_edit.edit_values import (
     ReadsOtherwise,
     Refusal,
 )
-from limn.platform.files import settle_folder
 from limn.platform.lock_files import lock_names
 
 NAME_BYTES = 150  # of the document's name in that of a copy; a file name holds 255
@@ -94,7 +93,6 @@ def change_file(path: Path, edit: Edit) -> Outcome:
                 return ChangedMeanwhile()
             others = _other_names(document)
             os.replace(fresh, document)
-            settle_folder(document.parent)
         return Changed(number, copy, others)
 
 
@@ -122,8 +120,7 @@ def _alone(folder: Path) -> Generator[None]:
 
 
 def _keep(folder: Path, name: str, raw: bytes) -> Path:
-    """Keep raw as the newest copy and drop the oldest ones. A copy that cannot be written whole does not stay, and one
-    that is given back outlives a loss of power: the document is replaced next."""
+    """Keep raw as the newest copy and drop the oldest ones. A copy that cannot be written whole does not stay."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = os.path.splitext(name)
     short = os.fsencode(stem)[:NAME_BYTES].decode("utf-8", "ignore")
@@ -133,11 +130,9 @@ def _keep(folder: Path, name: str, raw: bytes) -> Path:
             os.fchmod(out.fileno(), 0o600)
             out.write(raw)
             out.flush()
-            os.fsync(out.fileno())
         except BaseException:
             copy.unlink(missing_ok=True)
             raise
-    settle_folder(folder)
     copies = sorted(kept for kept in folder.iterdir() if kept.name != "lock")
     for old in copies[:-KEPT]:
         old.unlink(missing_ok=True)
@@ -146,13 +141,8 @@ def _keep(folder: Path, name: str, raw: bytes) -> Path:
 
 @contextlib.contextmanager
 def _beside(document: Path, data: bytes) -> Generator[Path]:
-    """A file with data next to the document, open to the same people, gone afterwards unless it was moved. The one a
-    killed change of this document left is removed first: the caller holds the lock of its changes (_alone)."""
-    mark = ".limn-%s-" % copies_folder(document).name
-    for left in document.parent.iterdir():
-        if left.name.startswith(mark):
-            left.unlink(missing_ok=True)
-    handle, name = tempfile.mkstemp(dir=document.parent, prefix=mark, suffix=document.suffix)
+    """A file with data next to the document, open to the same people, gone afterwards unless it was moved."""
+    handle, name = tempfile.mkstemp(dir=document.parent, prefix=".limn-", suffix=document.suffix)
     fresh = Path(name)
     try:
         with os.fdopen(handle, "wb") as out:

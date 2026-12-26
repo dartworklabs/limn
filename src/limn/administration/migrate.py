@@ -24,7 +24,6 @@ import os
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -32,7 +31,6 @@ from datetime import date
 from pathlib import Path
 
 from limn.administration.instance_config_store import config_text, config_value
-from limn.platform.files import atomic_write, settle_folder, settle_tree
 
 OLD = "pin-viewer"
 NEW = "limn"
@@ -193,12 +191,16 @@ def _args(argv: Sequence[str] | None) -> MigrateOptions:
 
 def _write_config(dst: Path, text: str) -> None:
     """Make text the whole content of the config dst, a link followed to its target and the permissions kept. It is written
-    beside the file and moved into its place, so a stop leaves the old config or the new one, also a loss of power
-    (atomic_write). A link into a folder that is not there is replaced."""
+    beside the file and moved into its place, so a stop leaves the old config or the new one. A link into a folder that is
+    not there is replaced."""
     file = Path(os.path.realpath(dst))
     if not file.parent.is_dir():
         file = dst
-    atomic_write(file, text, mode=stat.S_IMODE(file.stat().st_mode) if file.exists() else None)
+    tmp = file.with_name(file.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if file.exists():
+        shutil.copymode(file, tmp)
+    os.replace(tmp, file)
 
 
 def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool) -> bool:
@@ -230,7 +232,6 @@ def _copy_state(source: Path, target: Path) -> None:
         shutil.rmtree(copy)
     try:
         shutil.copytree(source, copy, symlinks=True)
-        settle_tree(copy)  # the old folder is deleted next: the copy must not be in the memory of the machine alone
         os.rename(copy, target)
     except OSError:
         shutil.rmtree(copy, ignore_errors=True)
@@ -254,9 +255,6 @@ def _move_state(source: Path, target: Path, dst: Path) -> int:
     except OSError as error:
         print("  state dir   %s — not moved: %s" % (source, error))
         return 1
-    # The folder first, then the config that names it: a server started on a name that is not there makes an empty one.
-    settle_folder(target.parent)
-    settle_folder(source.parent)
     _write_config(dst, set_state(config_text(dst), str(target)))
     print(MOVED % ("", source, target))
     if copied:
