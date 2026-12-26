@@ -158,11 +158,11 @@ class PrintedReferences(PrintedPages):
     def test_a_link_of_the_pdf_keeps_its_place(self):
         """Where the PDF has a link over the words, only that one is there, and the order of reading holds over both
         kinds, also on one line."""
-        for rect, at in (("160 696 206 712", 0), ("404 696 447 712", 1)):
+        for rect, at, words in (("160 696 206 712", 0, "Figure 1"), ("404 696 447 712", 1, "Table 1")):
             with self.subTest(rect):
                 page = self.open(links={1: [(rect, 2, 72, 700)]})
                 names = ["그림 1 미리보기", "표 1 미리보기", "식 (1) 미리보기", "그림 1 미리보기"]
-                names[at] = "참조 미리보기"
+                names[at] = words + " 참조 미리보기"  # the PDF's own link, named by what it stands on
                 self.assertEqual(page.locator("#p1 .pdf-ref").evaluate_all(NAMES), names)
 
     def test_a_link_to_a_float_opens_the_object_its_words_name(self):

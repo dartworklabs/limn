@@ -12,6 +12,7 @@ import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { viewportPoint } from './rules-geometry.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
+import { setPageHeadings } from './view-page-text.ts';
 import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
 // Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top);
@@ -54,6 +55,7 @@ function applyPdfOutline(entries: OutlineEntry[], cut: number, docName: string |
   OUTLINE_SELECTED = -1;
   OUTLINE_ACTIVE_PAGE = 0;
   OUTLINE_PINNED = null;
+  setPageHeadings(entries);
   renderOutline();
   updateSectionStrip();
 }
@@ -73,6 +75,7 @@ function outlineForget() {
   OUTLINE_MARKED = -1;
   OUTLINE_SNAP = true;
   OUTLINE_AIM = null;
+  setPageHeadings([]);
   // The sheet's outline rows are the old document's.
   $('#ns-outline').hidden = true;
 }

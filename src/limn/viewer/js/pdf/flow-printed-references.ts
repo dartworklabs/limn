@@ -243,5 +243,5 @@ function watchReaderActivity() {
     window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
 }
 
-export { indexReferences, mentionAt, pageRows, printedElsewhere, printedLinks, watchReaderActivity };
+export { indexReferences, mentionAt, pageRows, printedElsewhere, printedLinks, restOn, watchReaderActivity };
 export type { PrintedTarget };

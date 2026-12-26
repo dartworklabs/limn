@@ -70,6 +70,7 @@
  "미리보기 최대화": "Maximize preview",
  "이전 크기로 복원": "Restore previous size",
  "참조 미리보기": "Reference preview",
+ "{words} 참조 미리보기": "Reference preview: {words}",
  "참고문헌 [{number}]": "Reference [{number}]",
  "문헌 {key}": "Reference {key}",
  "그림 {number}": "Figure {number}",

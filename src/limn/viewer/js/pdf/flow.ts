@@ -4,7 +4,7 @@
 // page only once a query asks for it, after any page that pane is drawing, and kept for as long as that document object
 // is open. A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
+// laid over the glyphs; the words a screen reader reads are a block off screen (pdf/view-page-text.ts). Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
 // - The side field and its PDF belong to a single side visit (split/flow-search.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.

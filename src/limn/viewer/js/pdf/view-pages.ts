@@ -113,9 +113,13 @@ function buildDoc() {
     pageBox.dataset.ptw = String(widths[index]);
     pageBox.style.width = pageWidth(widths[index], PAGE_SCALE) + 'px';
     pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
+    // The page's own name holds for all that stands on it, also once the canvas has taken the image's place.
+    const name = translateTemplate('{page}쪽', { page: index + 1 });
+    pageBox.setAttribute('role', 'group');
+    pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no">${index + 1}</span><img loading="lazy" draggable="false" alt="${translateTemplate('{page}쪽', { page: index + 1 })}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';

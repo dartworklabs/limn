@@ -7,7 +7,9 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_screen_reader.py
 import json
 import unittest
 
-from helpers_browser import BrowserBase
+from limn.viewer.tests.test_viewer_search import SearchBase, build_dir, put_build, search_pdf
+
+from helpers_browser import BrowserBase, settle, until
 
 WIDE = {"viewport": {"width": 1440, "height": 900}}
 
@@ -91,6 +93,107 @@ class RebuildByKeyboard(ScreenReaderBase):
                 page.wait_for_function("HEARD.length>0")
                 page.evaluate("pollBuild().then(()=>pollBuild())")
                 self.assertEqual(self.heard(page).count(words), 1)
+
+
+# A page with a heading, a paragraph of two lines with a word broken at the line's end, a table row, a contents line, and four links.
+WORDS = [
+    (72, 740, [("F1", "2 Methods")]),
+    (72, 700, [("F1", "The load follows from the steps of Figure 1 and from the work of Kim [4] on occu-")]),
+    (72, 686, [("F1", "pancy.")]),
+    (72, 640, [("F1", "Room")]),
+    (300, 640, [("F1", "3.5")]),
+    (72, 600, [("F1", "Sensors . . . . . . . . 4")]),
+]
+LINKS = {
+    1: [
+        ("254 696 301 712", 2, 72, 700),
+        ("437 696 446 712", 2, 72, 500),
+        ("442 696 443 712", 2, 72, 450),
+        ("72 500 120 520", 2, 72, 400),
+    ]
+}
+
+
+class PageForAListener(SearchBase):
+    """A page of the PDF as a screen reader finds it. A drawn page is a canvas, which holds no words."""
+
+    def pages(self, lang="ko"):
+        """The viewer on pages of text, once the words of the first are there."""
+        pdf = search_pdf([WORDS, WORDS[1:], WORDS[1:]], outline=[("Methods", 1)], links=LINKS)
+        self.pages_dir = put_build(self.doc, build_dir(self.doc).name, pdf, 3)
+        page = self.view(lang=lang)
+        until(page, "() => !!document.querySelector('#p1 .pg-text [role=heading]')")
+        settle(page)
+        return page
+
+    def read(self, page):
+        """The first page's paragraphs in the browser's accessibility tree: role, heading level and words."""
+        session = page.context.new_cdp_session(page)
+        nodes = {node["nodeId"]: node for node in session.send("Accessibility.getFullAXTree")["nodes"]}
+        first = next(node for node in nodes.values() if node.get("name", {}).get("value") == "1쪽")
+
+        def under(node):
+            """`node` and all that is under it, in reading order."""
+            yield node
+            for child in node.get("childIds", ()):
+                yield from under(nodes[child])
+
+        return [
+            (
+                node["role"]["value"],
+                next((kept["value"]["value"] for kept in node.get("properties", ()) if kept["name"] == "level"), None),
+                "".join(
+                    part["name"]["value"] for part in under(node) if part.get("role", {}).get("value") == "StaticText"
+                ),
+            )
+            for node in under(first)
+            if node.get("role", {}).get("value") in ("heading", "paragraph")
+        ]
+
+    def test_a_drawn_page_is_read_as_paragraphs_with_its_headings(self):
+        """The words come in reading order: the outline's section as a heading of its level, a broken paragraph and a
+        broken word whole, a table's row together, no dots before a contents page's number. They take no room, are none of the browser's find's,
+        and stay once the canvas goes."""
+        page = self.pages()
+        words = [
+            ("heading", 2, "2 Methods"),
+            (
+                "paragraph",
+                None,
+                "The load follows from the steps of Figure 1 and from the work of Kim [4] on occupancy.",
+            ),
+            ("paragraph", None, "Room 3.5"),
+            ("paragraph", None, "Sensors 4"),
+        ]
+        self.assertEqual(self.read(page), words)
+        box = page.locator("#p1 .pg-text").bounding_box()
+        self.assertLessEqual(box["width"] * box["height"], 1)
+        self.assertFalse(page.evaluate("window.find('occupancy')"), "the browser's find took words nobody sees")
+        page.evaluate("releaseAllVectorPages()")
+        self.assertEqual(self.read(page), words)
+
+    def test_a_drawn_page_keeps_its_name(self):
+        """The page is a group named by its number, for the image that had the name is hidden under the canvas."""
+        for lang, name in (("ko", "1쪽"), ("en", "p. 1")):
+            with self.subTest(lang=lang):
+                page = self.pages(lang)
+                self.assertTrue(page.evaluate("document.querySelector('#p1').classList.contains('drawn')"))
+                self.assertEqual(page.get_by_role("group", name=name, exact=True).get_attribute("id"), "p1")
+
+    def test_a_link_of_the_pdf_is_named_by_the_words_under_it(self):
+        """Each of a page's links says what it stands on, in the screen's language; one narrower than
+        a letter says the word there, and one on no words keeps the general name."""
+        for lang, names in (
+            ("ko", ["Figure 1 참조 미리보기", "4 참조 미리보기", "4 참조 미리보기", "참조 미리보기"]),
+            (
+                "en",
+                ["Reference preview: Figure 1", "Reference preview: 4", "Reference preview: 4", "Reference preview"],
+            ),
+        ):
+            with self.subTest(lang=lang):
+                page = self.pages(lang)
+                links = page.locator("#p1 .pdf-ref")
+                self.assertEqual(links.evaluate_all("all=>all.map(link=>link.getAttribute('aria-label'))"), names)
 
 
 if __name__ == "__main__":

@@ -9734,724 +9734,6 @@ function popoverFreeArea() {
   return area;
 }
 
-const OUTLINE_PICK_GAP = 8;
-function spotTop(pageBox, frac, gap) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    y = rect.top + frac * rect.height,
-    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
-  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
-  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
-}
-function arrivePage(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber);
-  if (!pageBox) return;
-  const to = figureTop(pageNumber),
-    pdfArea = $('#left');
-  const pageTop = () => {
-    const currentBox = document.getElementById('p' + pageNumber);
-    return currentBox ? scrollTopFor(currentBox) : null;
-  };
-  if (to === null) {
-    glideInto(pageBox);
-    arrivalWatch(pageTop);
-    return;
-  }
-  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
-  if (top) glideInto(pageBox);
-  else glideTo(to);
-  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
-}
-const FIGURE_ROOM_POINTS = 24;
-function jumpOnItsWay() {
-  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
-}
-function figureTop(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber),
-    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
-  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
-  const height = pageBox.getBoundingClientRect().height,
-    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
-  return spotTop(
-    pageBox,
-    pageFacts.figure_top,
-    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
-  );
-}
-function clampPage(entry, pageCount) {
-  const text = String(entry == null ? '' : entry).trim();
-  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
-  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
-}
-
-const OUTLINE_MAX_ENTRIES = 2000,
-  OUTLINE_MAX_DEPTH = 4;
-let OUTLINE_DOC = null,
-  OUTLINE_BUILD = '';
-function applyPdfOutline(entries, cut, docName, build) {
-  OUTLINE_ENTRIES = entries;
-  OUTLINE_CUT = cut;
-  OUTLINE_DOC = docName;
-  OUTLINE_BUILD = build;
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  renderOutline();
-  updateSectionStrip();
-}
-function outlineForget() {
-  if (OUTLINE_DOC === DOC) return;
-  OUTLINE_ENTRIES = [];
-  OUTLINE_CUT = 0;
-  OUTLINE_DOC = DOC;
-  OUTLINE_BUILD = '';
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  OUTLINE_MARKED = -1;
-  OUTLINE_SNAP = true;
-  OUTLINE_AIM = null;
-  $('#ns-outline').hidden = true;
-}
-function outlineOnScreen() {
-  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
-}
-function outlineUnread() {
-  if (!META || isMarkdownDoc()) return;
-  const missing = noPdfYet();
-  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
-  const box = $('#outline-items');
-  box.className = 'outline-empty';
-  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
-}
-function outlineTitleKey(text) {
-  return String(text || '')
-    .normalize('NFKC')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-function outlineTitleNumbered(title, label) {
-  const own = outlineTitleKey(label.title),
-    bare = (word) => word.replace(/[.:)]+$/, ''),
-    number = bare(outlineTitleKey(label.number));
-  if (!number || title === own) return false;
-  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
-  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
-}
-function mergeOutlineLabels(entries, labels) {
-  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
-  const keys = labels.map((label) => outlineTitleKey(label.title));
-  const depthGuard = labels.some((label, i) => label.level === 'section' && top.has(keys[i]));
-  const anchored = new Map();
-  labels.forEach((label, i) => {
-    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(i));
-  });
-  let cursor = 0;
-  return entries.map((entry) => {
-    const title = outlineTitleKey(entry.title),
-      there = (entry.anchor && anchored.get(entry.anchor)) || [];
-    let found = there.find((i) => keys[i] === title) ?? there[0] ?? -1;
-    if (found >= 0) {
-      there.splice(there.indexOf(found), 1);
-      cursor = Math.max(cursor, found + 1);
-    } else if (title)
-      for (let i = cursor; i < labels.length; i++) {
-        const label = labels[i];
-        if (keys[i] !== title) continue;
-        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
-        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        found = i;
-        cursor = i + 1;
-        break;
-      }
-    const matched = found >= 0 ? labels[found] : null,
-      page = matched ? String(matched.page || '') : '';
-    return Object.assign({}, entry, {
-      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
-      pageLabel: /[\\{}]/.test(page) ? '' : page,
-    });
-  });
-}
-let OUTLINE_ENTRIES = [],
-  OUTLINE_CUT = 0,
-  OUTLINE_SELECTED = -1,
-  OUTLINE_ACTIVE_PAGE = 0;
-function renderOutline() {
-  outlineList($('#outline-items'), $('#outline-search').value);
-  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
-  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
-}
-let OUTLINE_FOLDED = { for: null, texts: [] };
-function outlineFound(entries, query) {
-  if (!query) return entries.map((entry, index) => index);
-  if (OUTLINE_FOLDED.for !== entries)
-    OUTLINE_FOLDED = {
-      for: entries,
-      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
-    };
-  const rows = [];
-  OUTLINE_FOLDED.texts.forEach((text, index) => {
-    if (text.includes(query)) rows.push(index);
-  });
-  return rows;
-}
-function outlineList(box, filterText) {
-  const query = searchFold(filterText || '').t.trim();
-  if (!OUTLINE_ENTRIES.length) {
-    box.className = 'outline-empty';
-    const note = outlineCutNote(false);
-    if (note) setHtml(box, note);
-    else
-      box.textContent = isMarkdownDoc()
-        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
-        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
-    return;
-  }
-  const rows = outlineFound(OUTLINE_ENTRIES, query);
-  const note = outlineCutNote(!!query);
-  if (!rows.length) {
-    box.className = 'outline-empty';
-    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
-    else box.textContent = '찾은 장·절이 없습니다.';
-    return;
-  }
-  box.className = '';
-  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
-  setHtml(
-    box,
-    html`${rows.map((index) => {
-      const entry = OUTLINE_ENTRIES[index],
-        on = index === OUTLINE_SELECTED;
-      const page = entry.pageLabel || String(entry.page),
-        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
-      const isMarkdown = isMarkdownDoc(),
-        line = isMarkdown
-          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
-          : null;
-      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
-    })}${note}`,
-  );
-}
-function outlineGroupName(entry) {
-  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
-}
-let OUTLINE_GROUPED = { for: null, set: new Set() };
-function outlineGrouped(entries) {
-  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const under = new Map(),
-    several = new Set(),
-    set = new Set();
-  entries.forEach((entry) => {
-    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
-      up = typeof entry.up === 'number' ? entry.up : -1;
-    if (!under.has(key)) under.set(key, up);
-    else if (under.get(key) !== up) several.add(key);
-  });
-  entries.forEach((entry, index) => {
-    if (
-      typeof entry.up === 'number' &&
-      entry.up >= 0 &&
-      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
-    )
-      set.add(index);
-  });
-  OUTLINE_GROUPED = { for: entries, set };
-  return set;
-}
-function outlineCutNote(filtered) {
-  if (!OUTLINE_CUT) return '';
-  const values = {
-    n: OUTLINE_CUT.toLocaleString('en-US'),
-    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
-    depth: OUTLINE_MAX_DEPTH + 1,
-  };
-  return html`<p class="ol-more" role="note">${
-    filtered
-      ? translateTemplate(
-          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
-          values,
-        )
-      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
-  }</p>`;
-}
-function markOutline() {
-  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
-    for (const button of box.querySelectorAll('.ol-active')) {
-      button.classList.remove('ol-active');
-      button.setAttribute('aria-current', 'false');
-    }
-    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
-    if (on) {
-      on.classList.add('ol-active');
-      on.setAttribute('aria-current', 'location');
-    }
-  }
-  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
-    OUTLINE_MARKED = OUTLINE_SELECTED;
-    outlineFollow();
-  }
-}
-const OUTLINE_FOLLOW_HOLD_MS = 3000;
-const OUTLINE_FOLLOW_MARGIN = 48;
-const OUTLINE_FOLLOW_ROWS_UP = 2;
-const OUTLINE_FOLLOW_FLIGHT_MS = 600;
-let OUTLINE_MARKED = -1,
-  OUTLINE_SNAP = true,
-  OUTLINE_FOLLOW_DUE = false,
-  OUTLINE_FOLLOW_TIMER = 0,
-  OUTLINE_OVER = false,
-  OUTLINE_HANDLED = -Infinity,
-  OUTLINE_SHOWN = false,
-  OUTLINE_AIM = null;
-function outlineRevealTop(
-  scrollTop,
-  viewHeight,
-  contentHeight,
-  top,
-  bottom,
-  margin,
-  head,
-  cover = 0,
-  near = top,
-  group = top,
-) {
-  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
-    edge = scrollTop + cover;
-  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
-  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
-  const up = top < edge + room || bottom - top > viewHeight - cover,
-    want = up
-      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
-      : bottom - viewHeight + room;
-  const to = Math.round(
-    Math.max(
-      0,
-      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
-    ),
-  );
-  return to === Math.round(scrollTop) ? null : to;
-}
-function outlineFiltered() {
-  return !!$('#outline-search').value.trim();
-}
-function outlineHeld() {
-  const focused = document.activeElement;
-  const onRow = !!focused && !!focused.closest('#outline-items');
-  return (
-    outlineFiltered() ||
-    OUTLINE_OVER ||
-    $('#outline-grip').classList.contains('on') ||
-    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
-    (onRow && document.documentElement.dataset.input === 'key')
-  );
-}
-function outlineFollow(open) {
-  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
-  if (open ? outlineFiltered() : outlineHeld()) {
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-    return;
-  }
-  const list = $('#outline-items'),
-    row = list.querySelector('.ol-active');
-  if (!row) return;
-  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
-  OUTLINE_FOLLOW_DUE = false;
-  OUTLINE_SNAP = false;
-  const box = $('#outline'),
-    panelRect = box.getBoundingClientRect(),
-    rowRect = row.getBoundingClientRect(),
-    now = performance.now(),
-    scrollTop = box.scrollTop;
-  const from = panelRect.top + box.clientTop - scrollTop,
-    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
-  const over = (start) => {
-    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
-      start = start.previousElementSibling;
-    return start.getBoundingClientRect().top - from;
-  };
-  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
-    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
-  const foot = outlineFoot(panelRect),
-    viewHeight = box.clientHeight,
-    to = outlineRevealTop(
-      at,
-      viewHeight - foot,
-      box.scrollHeight - foot,
-      rowRect.top - from,
-      rowRect.bottom - from,
-      OUTLINE_FOLLOW_MARGIN,
-      list.getBoundingClientRect().top - from,
-      $('#outline-find').offsetHeight,
-      over(row),
-      sectionHead ? over(sectionHead) : undefined,
-    );
-  if (to === null) return;
-  const land = jump || Math.abs(to - scrollTop) > viewHeight;
-  OUTLINE_AIM = land ? null : { top: to, at: now };
-  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
-}
-function outlineFoot(panelRect) {
-  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  const rect = $('#right').getBoundingClientRect();
-  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
-    return 0;
-  return Math.max(0, panelRect.bottom - rect.top);
-}
-function outlineFollowLater() {
-  clearTimeout(OUTLINE_FOLLOW_TIMER);
-  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
-  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
-}
-function outlineCatchUp() {
-  if (OUTLINE_FOLLOW_DUE) outlineFollow();
-}
-function destinationTop(destination) {
-  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  return typeof top === 'number' ? top : null;
-}
-function destinationFraction(destination, view) {
-  const top = destinationTop(destination);
-  if (top === null || !view) return 0;
-  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
-  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
-}
-function destinationLeft(destination) {
-  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
-  return typeof left === 'number' ? left : null;
-}
-function outlineIndexAt(entries, page, frac) {
-  const at = (entry) => entry.frac || 0,
-    deep = (entry) => entry.depth || 0,
-    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
-  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
-    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
-    sameLeftEdge = (first, second) => {
-      const firstEdge = leftEdge(first),
-        secondEdge = leftEdge(second);
-      return firstEdge === null || secondEdge === null
-        ? firstEdge === secondEdge
-        : Math.abs(firstEdge - secondEdge) <= 1e-3;
-    };
-  let top = 0;
-  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
-  if (!top) {
-    let first = -1;
-    entries.forEach((entry, index) => {
-      if (first < 0 || entry.page < entries[first].page) first = index;
-    });
-    return first;
-  }
-  const spotWinner = new Map();
-  entries.forEach((entry, index) => {
-    if (entry.page !== top || !above(entry)) return;
-    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
-      winner = spotWinner.get(key);
-    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
-  });
-  const winners = [...spotWinner.values()].sort((first, second) => second - first);
-  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
-    byLeftEdge = winners
-      .filter((index) => Number.isFinite(leftEdge(entries[index])))
-      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
-  const near = (list, key, value, tolerance) => {
-    const lower = (target) => {
-      let low = 0,
-        high = list.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (key(entries[list[middle]]) < target) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
-  };
-  const beats = (other, index) =>
-    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
-  const outranked = (index) => {
-    const entry = entries[index];
-    let list = byAt,
-      [low, high] = near(byAt, at, at(entry), 1e-6);
-    if (Number.isFinite(leftEdge(entry))) {
-      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
-      if (edgeHigh - edgeLow < high - low) {
-        list = byLeftEdge;
-        low = edgeLow;
-        high = edgeHigh;
-      }
-    }
-    for (let position = low; position < high; position++) {
-      const other = list[position];
-      if (
-        other !== index &&
-        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
-        sameLeftEdge(entry, entries[other]) &&
-        beats(other, index)
-      )
-        return true;
-    }
-    return false;
-  };
-  for (const i of winners) if (!outranked(i)) return i;
-  return -1;
-}
-let OUTLINE_PINNED = null,
-  OUTLINE_PICK_WAIT = 0;
-const OUTLINE_PICK_SETTLE_MS = 250;
-function pickOutline(index) {
-  if (isMarkdownDoc()) {
-    pageMarkdown().goToHeading(index);
-    return;
-  }
-  const entry = OUTLINE_ENTRIES[index];
-  if (!entry) return;
-  OUTLINE_SELECTED = index;
-  OUTLINE_ACTIVE_PAGE = entry.page;
-  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
-  outlinePickWait();
-  markOutline();
-  updateSectionStrip();
-  pageChanges().setMode('manuscript');
-  const top = outlinePickTop(entry);
-  if (top === null) {
-    arrivePage(entry.page);
-    return;
-  }
-  glideTo(top);
-  arrivalWatch(() => outlinePickTop(entry));
-}
-function outlinePickTop(entry) {
-  const pageBox = document.getElementById('p' + entry.page),
-    docEntry = docInfo(DOC);
-  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
-  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
-}
-function outlinePickWait() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
-    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
-}
-function outlinePickRest() {
-  const pin = OUTLINE_PINNED;
-  if (!pin || pin.reached) return;
-  if (jumpOnItsWay()) {
-    outlinePickWait();
-    return;
-  }
-  updateSectionStrip();
-  if (!pin.reached) dropOutlinePick();
-}
-function dropOutlinePick() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
-  OUTLINE_PINNED = null;
-  updateSectionStrip();
-}
-function updateSectionStrip() {
-  if (isMarkdownDoc()) {
-    pageMarkdown().updateStrip();
-    return;
-  }
-  const spot = readingSpot(),
-    page = spot ? spot.page : 1,
-    frac = spot ? spot.frac : 0;
-  const pin = OUTLINE_PINNED;
-  if (pin && pin.page === page) {
-    pin.reached = true;
-    clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
-  const selected =
-    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
-  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
-    OUTLINE_ACTIVE_PAGE = page;
-    OUTLINE_SELECTED = selected;
-    markOutline();
-  }
-  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
-  $('#section-current').textContent = entry
-    ? (entry.number ? entry.number + '  ' : '') + entry.title
-    : translate('원고');
-  const pageCount = META && META.pages ? META.pages.length : 0,
-    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
-  $('#section-page-t').textContent = pageText;
-  $('#nav-page-text').textContent = pageText;
-  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
-  $('#section-page').setAttribute('aria-label', name);
-  $('#nav-page').setAttribute('aria-label', name);
-  drawPos();
-}
-function updateSectionStripSoon() {
-  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
-}
-function outlineRows(box) {
-  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
-}
-function outlineFilter(field, box, status) {
-  const input = field,
-    keyed = () => {
-      document.documentElement.dataset.input = 'key';
-    },
-    mine = (event) =>
-      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
-  field.addEventListener('input', () => {
-    outlineList(box, input.value);
-    outlineSay(box, input.value, status);
-  });
-  field.addEventListener('keydown', (event) => {
-    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
-    if (event.key === 'Enter' && !input.value.trim()) return;
-    const first = outlineRows(box)[0];
-    if (!first) return;
-    event.preventDefault();
-    keyed();
-    first.focus();
-    if (event.key === 'Enter') first.click();
-  });
-  box.addEventListener('keydown', (event) => {
-    const target = eventElement(event),
-      row = target ? target.closest('button[data-act="outline-page"]') : null;
-    if (!(row instanceof HTMLElement) || !mine(event)) return;
-    const rows = outlineRows(box),
-      at = rows.indexOf(row);
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      keyed();
-      field.focus();
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      keyed();
-      if (rows[at + 1]) rows[at + 1].focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      keyed();
-      if (at > 0) rows[at - 1].focus();
-      else field.focus();
-    }
-  });
-}
-function outlineSay(box, filterText, status) {
-  const count = outlineRows(box).length,
-    words = !String(filterText || '').trim()
-      ? ''
-      : count
-        ? translateTemplate('결과 {n}개', { n: count })
-        : translate('찾은 장·절이 없습니다.');
-  if (status.textContent !== words) status.textContent = words;
-}
-outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
-outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
-$('#ns-outline-search').addEventListener('input', () => {
-  refitFilteredSheet();
-});
-(function () {
-  const box = $('#outline'),
-    grip = $('#outline-grip'),
-    handled = () => {
-      OUTLINE_HANDLED = performance.now();
-      OUTLINE_AIM = null;
-    };
-  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
-    box.addEventListener(eventType, handled, { passive: true });
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
-    },
-    { passive: true },
-  );
-  box.addEventListener(
-    'scrollend',
-    () => {
-      OUTLINE_AIM = null;
-    },
-    { passive: true },
-  );
-  box.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
-  });
-  box.addEventListener('pointerleave', (event) => {
-    if (event.pointerType !== 'touch') {
-      OUTLINE_OVER = false;
-      outlineCatchUp();
-    }
-  });
-  box.addEventListener('focusout', () => {
-    setTimeout(outlineCatchUp, 0);
-  });
-  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
-    grip.addEventListener(eventType, () => {
-      handled();
-      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
-    });
-  document.addEventListener(
-    'pointerdown',
-    () => {
-      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
-    },
-    true,
-  );
-  $('#outline-search').addEventListener('input', () => {
-    handled();
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-  });
-  if (window.ResizeObserver)
-    new ResizeObserver(([event]) => {
-      const shown = event.contentRect.height > 0;
-      if (!shown) {
-        OUTLINE_OVER = false;
-        OUTLINE_AIM = null;
-      }
-      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
-      OUTLINE_SHOWN = shown;
-    }).observe(box);
-  if (window.ResizeObserver) {
-    const find = $('#outline-find');
-    new ResizeObserver(() => {
-      box.style.scrollPaddingTop = find.offsetHeight + 'px';
-    }).observe(find);
-  }
-})();
-$('#left').addEventListener(
-  'scroll',
-  () => {
-    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    updateSectionStripSoon();
-  },
-  { passive: true },
-);
-for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
-  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
-window.addEventListener('keydown', (event) => {
-  const focused = document.activeElement;
-  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
-    dropOutlinePick();
-});
-function setOutlineBuild(value) {
-  OUTLINE_BUILD = value;
-  return value;
-}
-function setOutlineCut(value) {
-  OUTLINE_CUT = value;
-  return value;
-}
-function setOutlineDoc(value) {
-  OUTLINE_DOC = value;
-  return value;
-}
-function setOutlineEntries(value) {
-  OUTLINE_ENTRIES = value;
-  return value;
-}
-function setOutlineSelected(value) {
-  OUTLINE_SELECTED = value;
-  return value;
-}
-
 
 function searchLines(items) {
   const rows = [];
@@ -11808,6 +11090,1484 @@ function watchSearchDismissal() {
 }
 
 
+
+const SPACE = '[ \\n\\u0002]';
+const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
+const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
+const KIND_WORDS =
+  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
+const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
+const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
+const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
+const COUNTED = new RegExp(
+  '(?:' +
+    SPACE +
+    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
+    COUNTED_END,
+  'uy',
+);
+const AMOUNT = new RegExp(
+  SPACE +
+    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
+    SPACE +
+    '(?:times|percent|people)(?![a-z])',
+  'uy',
+);
+const LIST_COUNTED = new RegExp(
+  SPACE +
+    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
+  'uy',
+);
+const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
+const PARTICLE =
+  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
+const LIST_END = new RegExp(
+  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
+  'uy',
+);
+const PLURAL_JOIN = new RegExp(
+  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
+  'uy',
+);
+const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
+const KOREAN_JOIN = new RegExp(
+  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
+  'uy',
+);
+const ELSEWHERE_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
+    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
+    SPACE +
+    '?$',
+  'u',
+);
+const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
+const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
+const CONTEXT = 80;
+const ELSEWHERE_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    '(?:\\[|(?:the' +
+    SPACE +
+    '|our' +
+    SPACE +
+    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
+  'uy',
+);
+const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
+const AUTHORS_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    AUTHOR +
+    '(?:(?:,|,?' +
+    SPACE +
+    '(?:and|&))?' +
+    SPACE +
+    AUTHOR +
+    '){0,4}(?:,?' +
+    SPACE +
+    'et al|,?' +
+    SPACE +
+    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
+  'uy',
+);
+
+function matchAt(pattern, text, place) {
+  pattern.lastIndex = place;
+  return pattern.exec(text);
+}
+
+function labelOf(number) {
+  return number.replace(/ /g, '');
+}
+
+function isCapital(printed, place) {
+  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
+}
+
+function mentionsIn(text, printed = text) {
+  const found = [];
+  WORD.lastIndex = 0;
+  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
+    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
+    const after = WORD.lastIndex;
+    const first = matchAt(FIRST, text, after);
+    if (!first?.groups) continue;
+    const { open, number, roman } = first.groups;
+    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
+    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
+    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
+    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
+    const korean = /\p{Script=Hangul}/u.test(word[0]);
+    const plural = !korean && /s\.?$/.test(word[0]);
+    if (!korean && ARTICLE_BEFORE.test(before)) continue;
+    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
+    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
+      continue;
+    const named = [];
+    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
+    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
+      const start = FIRST.lastIndex - number.length;
+      const end = start + range[1].length;
+      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      const last = end + range[2].length;
+      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+    } else {
+      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+    }
+    let place = read.to;
+    while (plural || korean || (kind === 'equation' && open)) {
+      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
+      if (!join) break;
+      const start = place + join[0].length;
+      const next = matchAt(NEXT, text, start);
+      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
+      const digits = next.groups.number || next.groups.roman;
+      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
+      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
+      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
+      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
+      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      place = more.to;
+    }
+    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
+    WORD.lastIndex = place;
+  }
+  return found;
+}
+
+function readNumber(text, end, length, open, korean) {
+  const label = labelOf(text.slice(end - length, end));
+  let to = end;
+  const after = matchAt(PART, text, to);
+  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
+  const letter = part?.groups?.letter ?? part?.groups?.inside;
+  if (part && !(open && part.groups?.inside)) to += part[0].length;
+  if (open) {
+    if (text[to] !== ')') return null;
+    to += 1;
+  }
+  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
+  if (korean && !open && matchAt(COUNTED, text, to)) return null;
+  const labels = letter && to > end ? [label + letter, label] : [label];
+  return { to, number: end - length, labels };
+}
+
+
+
+const OPENING = '<[(【〈《「『{';
+const CLOSING = '>])】〉》」』}';
+const START = new RegExp(
+  '^ ?(?<open>[' + OPENING + ']) ?|^ ?',
+  'u',
+);
+const NAMED = new RegExp(
+  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
+  'uy',
+);
+const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
+const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
+const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
+const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
+const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
+const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
+const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+
+function endOf(text) {
+  return text.trimEnd().slice(-40);
+}
+
+function onOneLine(one, other) {
+  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
+}
+
+function quantile(values, share) {
+  const sorted = [...values].sort((one, other) => one - other);
+  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
+}
+
+function pageColumns(rows, pageWidth) {
+  const wide = rows.filter(
+    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
+  );
+  if (wide.length < 2) return [];
+  const middle = pageWidth / 2;
+  const before = wide.filter((row) => row.right <= middle + 6),
+    after = wide.filter((row) => row.left >= middle - 6);
+  const most = Math.max(before.length, after.length);
+  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
+    const left =
+      before.length >= 4
+        ? {
+            left: quantile(
+              before.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              before.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const right =
+      after.length >= 4
+        ? {
+            left: quantile(
+              after.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              after.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
+    if (left) return [left, right ?? mirror(left)];
+    if (right) return [mirror(right), right];
+  }
+  return [
+    {
+      left: quantile(
+        wide.map((row) => row.left),
+        0.1,
+      ),
+      right: quantile(
+        wide.map((row) => row.right),
+        0.9,
+      ),
+    },
+  ];
+}
+
+function columnOf(columns, left, right) {
+  if (!columns.length) return null;
+  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
+  if (columns.length === 1) return all;
+  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
+  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+function rowAbove(rows, row) {
+  let above = null;
+  for (const other of rows) {
+    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    const drop = row.base - other.base;
+    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
+  }
+  return above;
+}
+
+function linePitch(rows) {
+  const drops = rows.flatMap((row) => {
+    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
+    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
+  });
+  return drops.length ? quantile(drops, 0.5) : 2.6;
+}
+
+function goesOn(rows, index, pitch) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
+  if (row.base - above.base > 1.4 * pitch * row.size) return false;
+  let edge = row.right;
+  for (const other of rows) {
+    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
+      edge = Math.max(edge, other.right);
+  }
+  const inset = row.left - above.left;
+  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
+}
+
+function isListed(rows, index, starts) {
+  const row = rows[index];
+  if (LEADERS.test(endOf(row.text))) return true;
+  const numbered = (line) =>
+    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
+    LEADERS.test(endOf(line.text));
+  if (!numbered(row)) return false;
+  return [...starts].some((other) => {
+    const line = rows[other];
+    const distance = Math.abs(line.base - row.base);
+    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
+  });
+}
+
+function captionAt(rows, index) {
+  const { text, printed } = rows[index];
+  const start = START.exec(text);
+  const open = start?.groups?.open;
+  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
+  if (!found?.groups || found.groups.equation) return null;
+  const { figure, number, part, roman } = found.groups;
+  const end = NAMED.lastIndex;
+  const digits = number ? number + (part || '') : roman;
+  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
+  const target = {
+    row: index,
+    kind: figure ? ('figure') : ('table'),
+    label: labelOf(digits),
+    printed: labelOf(printed.slice(end - digits.length, end)),
+    end,
+  };
+  let rest = text.slice(end);
+  if (/^[-.]?\d/.test(rest)) return null;
+  let sure = false,
+    form = (open ?? '') + printed.slice(found.index, end - digits.length);
+  if (open) {
+    const close = CLOSING[OPENING.indexOf(open)];
+    const closed = /^ ?(.)/u.exec(rest);
+    if (closed?.[1] !== close) return null;
+    rest = rest.slice(closed[0].length);
+    if (SAYS_AFTER_BRACKET.test(rest)) return null;
+    sure = open !== '(';
+  } else {
+    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
+    if (mark) {
+      rest = rest.slice(mark[0].length);
+      form += mark[0];
+      sure = mark[0] !== '.';
+    } else {
+      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
+      const title = printed.slice(end).trimStart();
+      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
+    }
+  }
+  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
+  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+    return null;
+  return { ...target, sure, form: form.replace(/ /g, '') };
+}
+
+function titled(rows, index) {
+  const row = rows[index];
+  const beside = rows.filter(
+    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+  );
+  const next = beside.filter((other) => other.left >= row.right);
+  if (!beside.length) return true;
+  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+function equationAt(rows, index, columns) {
+  const row = rows[index];
+  if (row.turn !== 0) return null;
+  const text = row.text.trim();
+  const alone = EQUATION_NUMBER.exec(text);
+  const found = alone ?? EQUATION_END.exec(endOf(text));
+  const column = columnOf(columns, row.right - row.size, row.right);
+  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
+  if (alone) {
+    const line = rows.filter(
+      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
+    );
+    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
+      return null;
+    const near = rows.some(
+      (other) =>
+        other !== row &&
+        other.turn === row.turn &&
+        other.right <= row.left - 2 * row.size &&
+        other.left >= column.left - 6 &&
+        Math.abs(other.base - row.base) <= 1.5 * row.size,
+    );
+    if (!near) return null;
+  }
+  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
+  const end = start + found.groups.label.length;
+  const printed = labelOf(row.printed.slice(start, end));
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
+}
+
+function targetsOn(rows, pageWidth) {
+  const columns = pageColumns(rows, pageWidth);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const starts = new Set(captions.map((target) => target.row));
+  const pitch = captions.length ? linePitch(rows) : 0;
+  const kept = captions.filter(
+    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch),
+  );
+  const alike = (target) => kept.filter((other) => other.form === target.form).length;
+  const own = kept.filter((target) =>
+    kept.every(
+      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target),
+    ),
+  );
+  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
+  return [...own, ...equations].sort((one, other) => one.row - other.row);
+}
+
+function likeliest(targets, uses) {
+  if (targets.length === 1) return targets[0];
+  const count = (target) => uses.get(target.kind + target.form) ?? 0;
+  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
+  const usual = targets.filter((target) => count(target) === most),
+    sure = targets.filter((target) => target.sure);
+  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
+  return fitting.length === 1 ? fitting[0] : null;
+}
+
+function nameTargets(targets) {
+  const uses = new Map(),
+    groups = new Map();
+  for (const target of targets) {
+    const form = target.kind + target.form,
+      name = target.kind + ' ' + target.label;
+    uses.set(form, (uses.get(form) ?? 0) + 1);
+    const group = groups.get(name);
+    if (group) group.push(target);
+    else groups.set(name, [target]);
+  }
+  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
+}
+
+function chooseTarget(
+  named,
+  kind,
+  labels,
+) {
+  for (const label of labels) {
+    const target = named.get(kind + ' ' + label);
+    if (target !== undefined) return target;
+  }
+  return null;
+}
+
+
+
+const REFERENCE_LIMIT = Object.freeze({
+  PAGES: 1000,
+  LETTERS: 4_000_000,
+  READING: 60_000,
+});
+const REST = 250,
+  RECHECK = 120;
+const INDEXES = new WeakMap();
+let touched = 0;
+
+function pageRows(page) {
+  const rows = [],
+    lines = [],
+    places = [];
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
+  page.lines.forEach((line, index) => {
+    const { box } = line;
+    if (!box || !(box.x1 > box.x0)) return;
+    const angle = (box.ang * Math.PI) / 180;
+    const shown = (along, up) => {
+      const x = along * Math.cos(angle) - up * Math.sin(angle),
+        y = along * Math.sin(angle) + up * Math.cos(angle);
+      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
+    };
+    const [startX, startY] = shown(box.x0, box.y),
+      [endX, endY] = shown(box.x1, box.y);
+    const length = Math.hypot(endX - startX, endY - startY),
+      size = (box.size * length) / (box.x1 - box.x0);
+    const runX = (endX - startX) / length,
+      runY = (endY - startY) / length;
+    const [topX, topY] = shown(box.x1, box.y + box.size);
+    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    rows.push({
+      text: line.t,
+      printed: line.at
+        .slice(0, line.t.length)
+        .map((place) => letters[place] ?? ' ')
+        .join(''),
+      left: startX * runX + startY * runY,
+      right: endX * runX + endY * runY,
+      base: startY * runX - startX * runY,
+      size,
+      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
+    });
+    lines.push(index);
+    places.push({
+      left: Math.min(startX, endX, topX),
+      right: Math.max(startX, endX, topX),
+      top: Math.min(startY, endY, topY),
+      bottom: Math.max(startY, endY, topY),
+    });
+  });
+  return { rows, lines, places };
+}
+
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const printed = page.flow.t.split('');
+  rows.forEach((row, index) => {
+    const { at, cut, n: length } = page.flow.rows[lines[index]];
+    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+  });
+  let line = 0;
+  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
+    const { at, cut, n: length } = page.flow.rows[line];
+    const from = Math.max(mention.from, at) - at + cut,
+      to = Math.min(mention.to, at + length) - at + cut;
+    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+    const box = searchPieceBox(page, [line, from, to]);
+    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
+  });
+  const shown = places.map(({ left, right, top, bottom }) => [
+    left / page.w,
+    top / page.h,
+    (right - left) / page.w,
+    (bottom - top) / page.h,
+  ]);
+  return { mentions, targets, lines: mentions.length ? shown : [] };
+}
+
+async function restOn(doc) {
+  for (;;) {
+    if (doc !== VECTOR_PDF.doc) return false;
+    if (isResting(doc)) {
+      await new Promise((resolve) =>
+        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
+      );
+      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
+    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
+  }
+}
+function isResting(doc) {
+  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
+}
+
+async function readPrinted(doc, number) {
+  const known = searchPages(doc)[number - 1];
+  let text = known;
+  if (!text) {
+    text = await readTextPage(doc, number, true).catch(() => null);
+    releasePageData(await doc.getPage(number));
+  }
+  return {
+    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
+    letters: text?.flow.t.length ?? 0,
+  };
+}
+
+async function indexReferences(doc) {
+  let index = INDEXES.get(doc);
+  if (!index) {
+    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
+    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
+    INDEXES.set(doc, index);
+  }
+  if (index.reading || index.over || index.links) return false;
+  index.reading = true;
+  try {
+    while (index.pages.length < doc.numPages) {
+      if (!(await restOn(doc))) return false;
+      const started = performance.now();
+      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
+      index.pages.push(found);
+      index.letters += letters;
+      index.spent += performance.now() - started;
+      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
+        index.over = true;
+        index.pages = [];
+        return false;
+      }
+    }
+    const named = nameTargets(index.pages.flatMap((page) => page.targets));
+    index.named = named;
+    index.links = index.pages.map(({ mentions, lines }) => ({
+      lines,
+      links: mentions.flatMap(({ kind, labels, box }) => {
+        const target = chooseTarget(named, kind, labels);
+        return target ? [{ box, target }] : [];
+      }),
+    }));
+  } catch {
+    return false;
+  } finally {
+    index.reading = false;
+  }
+  return doc === VECTOR_PDF.doc;
+}
+
+function printedLinks(doc, number) {
+  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
+}
+
+function printedElsewhere(doc, kind, labels, number) {
+  const index = INDEXES.get(doc);
+  if (!index?.links) return null;
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  if (alike.some(({ label }) => labels.includes(label))) return null;
+  const target = chooseTarget(index.named, kind, labels);
+  return target && (target.sure || alike.length) ? target : null;
+}
+
+async function mentionAt(doc, number, x, y) {
+  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
+  return (
+    page.mentions.find(
+      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
+    ) ?? null
+  );
+}
+
+function watchReaderActivity() {
+  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
+    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
+}
+
+
+let headings = [];
+
+function lineLetters(page, index) {
+  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
+}
+
+function pageParagraphs(page) {
+  const paragraphs = [];
+  let above = null;
+  for (const index of page.flow.order) {
+    const { box, margin } = page.lines[index],
+      words = lineLetters(page, index)
+        .replace(/(?:\s?\.){4,}/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (margin || !words) continue;
+    const mark = page.flow.t.charAt(page.flow.rows[index].at - 1),
+      before = paragraphs[paragraphs.length - 1],
+      isSameRow = !!above && !!box && above.ang === box.ang && Math.abs(above.y - box.y) < 1;
+    above = box;
+    if (before === undefined || (mark === SEARCH_BREAK.HARD && !isSameRow)) paragraphs.push(words);
+    else if (mark === SEARCH_BREAK.HYPH) paragraphs[paragraphs.length - 1] = before.slice(0, -1) + words;
+    else paragraphs[paragraphs.length - 1] = before + (mark === SEARCH_BREAK.DASH ? '' : ' ') + words;
+  }
+  return paragraphs;
+}
+
+function headingLevel(paragraph, onPage) {
+  const squash = (text) => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase(),
+    text = squash(paragraph);
+  const heading = onPage.find(({ title }) => {
+    const name = squash(title);
+    if (!name || !text.endsWith(name)) return false;
+    const number = text.slice(0, text.length - name.length);
+    return !number || /^(?:제|부록|appendix|chapter|section)?(?:[\d.]+|[a-z][\d.]*)[):장절]?$/.test(number);
+  });
+  return heading ? Math.min(6, heading.depth + 2) : 0;
+}
+
+function markHeadings(text) {
+  const onPage = headings.filter(({ page }) => page === Number(text.dataset.of));
+  for (const paragraph of text.children) {
+    const level = onPage.length ? headingLevel(paragraph.getAttribute('data-words') || '', onPage) : 0;
+    if (level) {
+      paragraph.setAttribute('role', 'heading');
+      paragraph.setAttribute('aria-level', String(level));
+    } else {
+      paragraph.removeAttribute('role');
+      paragraph.removeAttribute('aria-level');
+    }
+  }
+}
+
+function setPageHeadings(entries) {
+  headings = entries;
+  findAll(document, '#doc .pg-text', HTMLElement).forEach(markHeadings);
+}
+
+function showPageText(host, page) {
+  const text = document.createElement('div');
+  text.className = 'pg-text sr-only';
+  text.dataset.of = host.dataset.page;
+  for (const words of pageParagraphs(page)) {
+    const paragraph = document.createElement('p');
+    paragraph.dataset.words = words;
+    text.append(paragraph);
+  }
+  markHeadings(text);
+  const picture = host.querySelector(':scope>img');
+  if (picture) picture.after(text);
+  else host.append(text);
+}
+
+function wordsIn(page, areas) {
+  const boxes = page.lines.map((line, index) => searchPieceBox(page, [index, 0, line.t.length])),
+    middles = new Map();
+  const middlesOf = (index) => {
+    let known = middles.get(index);
+    if (!known) {
+      known = Array.from({ length: page.lines[index].t.length }, (_, at) => {
+        const [left, , width] = searchPieceBox(page, [index, at, at + 1]);
+        return left + width / 2;
+      });
+      middles.set(index, known);
+    }
+    return known;
+  };
+  return areas.map(([left, top, width, height]) => {
+    const found = page.flow.order.flatMap((index) => {
+      const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
+        middle = lineTop + lineHeight / 2;
+      if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
+      const letters = lineLetters(page, index),
+        { at } = page.lines[index],
+        centres = middlesOf(index),
+        inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
+      if (inside.trim()) return [inside];
+      const off = (x) => Math.abs(x - left - width / 2),
+        nearest = at[centres.reduce((best, x, place) => (off(x) < off(centres[best]) ? place : best), 0)];
+      return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+    });
+    return found
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,.;:()[\]]+/, '')
+      .replace(/[\s,.;:()[\]]+$/, '')
+      .slice(0, 80);
+  });
+}
+
+async function readPageWords(host, doc) {
+  const number = Number(host.dataset.page),
+    gone = () => doc !== VECTOR_PDF.doc || !host.isConnected || !VECTOR_PDF.near.has(number);
+  if (!(await restOn(doc)) || gone()) return null;
+  let page = searchPages(doc)[number - 1];
+  if (!page) {
+    page = await readTextPage(doc, number, true).catch(() => null);
+    if (gone()) {
+      await doc.getPage(number).then(releasePageData, () => {});
+      return null;
+    }
+  }
+  if (page && !host.querySelector(':scope>.pg-text')) showPageText(host, page);
+  return page;
+}
+
+const OUTLINE_PICK_GAP = 8;
+function spotTop(pageBox, frac, gap) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    y = rect.top + frac * rect.height,
+    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
+  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
+  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
+}
+function arrivePage(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber);
+  if (!pageBox) return;
+  const to = figureTop(pageNumber),
+    pdfArea = $('#left');
+  const pageTop = () => {
+    const currentBox = document.getElementById('p' + pageNumber);
+    return currentBox ? scrollTopFor(currentBox) : null;
+  };
+  if (to === null) {
+    glideInto(pageBox);
+    arrivalWatch(pageTop);
+    return;
+  }
+  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
+  if (top) glideInto(pageBox);
+  else glideTo(to);
+  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
+}
+const FIGURE_ROOM_POINTS = 24;
+function jumpOnItsWay() {
+  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
+}
+function figureTop(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber),
+    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
+  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
+  const height = pageBox.getBoundingClientRect().height,
+    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
+  return spotTop(
+    pageBox,
+    pageFacts.figure_top,
+    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
+  );
+}
+function clampPage(entry, pageCount) {
+  const text = String(entry == null ? '' : entry).trim();
+  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
+  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
+}
+
+const OUTLINE_MAX_ENTRIES = 2000,
+  OUTLINE_MAX_DEPTH = 4;
+let OUTLINE_DOC = null,
+  OUTLINE_BUILD = '';
+function applyPdfOutline(entries, cut, docName, build) {
+  OUTLINE_ENTRIES = entries;
+  OUTLINE_CUT = cut;
+  OUTLINE_DOC = docName;
+  OUTLINE_BUILD = build;
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  setPageHeadings(entries);
+  renderOutline();
+  updateSectionStrip();
+}
+function outlineForget() {
+  if (OUTLINE_DOC === DOC) return;
+  OUTLINE_ENTRIES = [];
+  OUTLINE_CUT = 0;
+  OUTLINE_DOC = DOC;
+  OUTLINE_BUILD = '';
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  OUTLINE_MARKED = -1;
+  OUTLINE_SNAP = true;
+  OUTLINE_AIM = null;
+  setPageHeadings([]);
+  $('#ns-outline').hidden = true;
+}
+function outlineOnScreen() {
+  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
+}
+function outlineTitleKey(text) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+function outlineTitleNumbered(title, label) {
+  const own = outlineTitleKey(label.title),
+    bare = (word) => word.replace(/[.:)]+$/, ''),
+    number = bare(outlineTitleKey(label.number));
+  if (!number || title === own) return false;
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
+  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+}
+function mergeOutlineLabels(entries, labels) {
+  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
+  const keys = labels.map((label) => outlineTitleKey(label.title));
+  const depthGuard = labels.some((label, i) => label.level === 'section' && top.has(keys[i]));
+  const anchored = new Map();
+  labels.forEach((label, i) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(i));
+  });
+  let cursor = 0;
+  return entries.map((entry) => {
+    const title = outlineTitleKey(entry.title),
+      there = (entry.anchor && anchored.get(entry.anchor)) || [];
+    let found = there.find((i) => keys[i] === title) ?? there[0] ?? -1;
+    if (found >= 0) {
+      there.splice(there.indexOf(found), 1);
+      cursor = Math.max(cursor, found + 1);
+    } else if (title)
+      for (let i = cursor; i < labels.length; i++) {
+        const label = labels[i];
+        if (keys[i] !== title) continue;
+        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
+        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
+        found = i;
+        cursor = i + 1;
+        break;
+      }
+    const matched = found >= 0 ? labels[found] : null,
+      page = matched ? String(matched.page || '') : '';
+    return Object.assign({}, entry, {
+      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
+      pageLabel: /[\\{}]/.test(page) ? '' : page,
+    });
+  });
+}
+let OUTLINE_ENTRIES = [],
+  OUTLINE_CUT = 0,
+  OUTLINE_SELECTED = -1,
+  OUTLINE_ACTIVE_PAGE = 0;
+function renderOutline() {
+  outlineList($('#outline-items'), $('#outline-search').value);
+  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
+  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
+}
+let OUTLINE_FOLDED = { for: null, texts: [] };
+function outlineFound(entries, query) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
+function outlineList(box, filterText) {
+  const query = searchFold(filterText || '').t.trim();
+  if (!OUTLINE_ENTRIES.length) {
+    box.className = 'outline-empty';
+    const note = outlineCutNote(false);
+    if (note) setHtml(box, note);
+    else
+      box.textContent = isMarkdownDoc()
+        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
+        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
+    return;
+  }
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
+  const note = outlineCutNote(!!query);
+  if (!rows.length) {
+    box.className = 'outline-empty';
+    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
+    else box.textContent = '찾은 장·절이 없습니다.';
+    return;
+  }
+  box.className = '';
+  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
+  setHtml(
+    box,
+    html`${rows.map((index) => {
+      const entry = OUTLINE_ENTRIES[index],
+        on = index === OUTLINE_SELECTED;
+      const page = entry.pageLabel || String(entry.page),
+        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
+      const isMarkdown = isMarkdownDoc(),
+        line = isMarkdown
+          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
+          : null;
+      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
+    })}${note}`,
+  );
+}
+function outlineGroupName(entry) {
+  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
+}
+let OUTLINE_GROUPED = { for: null, set: new Set() };
+function outlineGrouped(entries) {
+  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
+  const under = new Map(),
+    several = new Set(),
+    set = new Set();
+  entries.forEach((entry) => {
+    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
+      up = typeof entry.up === 'number' ? entry.up : -1;
+    if (!under.has(key)) under.set(key, up);
+    else if (under.get(key) !== up) several.add(key);
+  });
+  entries.forEach((entry, index) => {
+    if (
+      typeof entry.up === 'number' &&
+      entry.up >= 0 &&
+      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
+    )
+      set.add(index);
+  });
+  OUTLINE_GROUPED = { for: entries, set };
+  return set;
+}
+function outlineCutNote(filtered) {
+  if (!OUTLINE_CUT) return '';
+  const values = {
+    n: OUTLINE_CUT.toLocaleString('en-US'),
+    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
+    depth: OUTLINE_MAX_DEPTH + 1,
+  };
+  return html`<p class="ol-more" role="note">${
+    filtered
+      ? translateTemplate(
+          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
+          values,
+        )
+      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
+  }</p>`;
+}
+function markOutline() {
+  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
+    for (const button of box.querySelectorAll('.ol-active')) {
+      button.classList.remove('ol-active');
+      button.setAttribute('aria-current', 'false');
+    }
+    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
+    if (on) {
+      on.classList.add('ol-active');
+      on.setAttribute('aria-current', 'location');
+    }
+  }
+  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
+    OUTLINE_MARKED = OUTLINE_SELECTED;
+    outlineFollow();
+  }
+}
+const OUTLINE_FOLLOW_HOLD_MS = 3000;
+const OUTLINE_FOLLOW_MARGIN = 48;
+const OUTLINE_FOLLOW_ROWS_UP = 2;
+const OUTLINE_FOLLOW_FLIGHT_MS = 600;
+let OUTLINE_MARKED = -1,
+  OUTLINE_SNAP = true,
+  OUTLINE_FOLLOW_DUE = false,
+  OUTLINE_FOLLOW_TIMER = 0,
+  OUTLINE_OVER = false,
+  OUTLINE_HANDLED = -Infinity,
+  OUTLINE_SHOWN = false,
+  OUTLINE_AIM = null;
+function outlineRevealTop(
+  scrollTop,
+  viewHeight,
+  contentHeight,
+  top,
+  bottom,
+  margin,
+  head,
+  cover = 0,
+  near = top,
+  group = top,
+) {
+  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
+    edge = scrollTop + cover;
+  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
+  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
+  const up = top < edge + room || bottom - top > viewHeight - cover,
+    want = up
+      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
+      : bottom - viewHeight + room;
+  const to = Math.round(
+    Math.max(
+      0,
+      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
+    ),
+  );
+  return to === Math.round(scrollTop) ? null : to;
+}
+function outlineFiltered() {
+  return !!$('#outline-search').value.trim();
+}
+function outlineHeld() {
+  const focused = document.activeElement;
+  const onRow = !!focused && !!focused.closest('#outline-items');
+  return (
+    outlineFiltered() ||
+    OUTLINE_OVER ||
+    $('#outline-grip').classList.contains('on') ||
+    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
+    (onRow && document.documentElement.dataset.input === 'key')
+  );
+}
+function outlineFollow(open) {
+  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
+  if (open ? outlineFiltered() : outlineHeld()) {
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+    return;
+  }
+  const list = $('#outline-items'),
+    row = list.querySelector('.ol-active');
+  if (!row) return;
+  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
+  OUTLINE_FOLLOW_DUE = false;
+  OUTLINE_SNAP = false;
+  const box = $('#outline'),
+    panelRect = box.getBoundingClientRect(),
+    rowRect = row.getBoundingClientRect(),
+    now = performance.now(),
+    scrollTop = box.scrollTop;
+  const from = panelRect.top + box.clientTop - scrollTop,
+    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
+  const over = (start) => {
+    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
+      start = start.previousElementSibling;
+    return start.getBoundingClientRect().top - from;
+  };
+  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
+    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
+  const foot = outlineFoot(panelRect),
+    viewHeight = box.clientHeight,
+    to = outlineRevealTop(
+      at,
+      viewHeight - foot,
+      box.scrollHeight - foot,
+      rowRect.top - from,
+      rowRect.bottom - from,
+      OUTLINE_FOLLOW_MARGIN,
+      list.getBoundingClientRect().top - from,
+      $('#outline-find').offsetHeight,
+      over(row),
+      sectionHead ? over(sectionHead) : undefined,
+    );
+  if (to === null) return;
+  const land = jump || Math.abs(to - scrollTop) > viewHeight;
+  OUTLINE_AIM = land ? null : { top: to, at: now };
+  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
+}
+function outlineFoot(panelRect) {
+  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
+}
+function outlineFollowLater() {
+  clearTimeout(OUTLINE_FOLLOW_TIMER);
+  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
+  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
+}
+function outlineCatchUp() {
+  if (OUTLINE_FOLLOW_DUE) outlineFollow();
+}
+function destinationTop(destination) {
+  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
+  return typeof top === 'number' ? top : null;
+}
+function destinationFraction(destination, view) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
+}
+function destinationLeft(destination) {
+  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
+  return typeof left === 'number' ? left : null;
+}
+function outlineIndexAt(entries, page, frac) {
+  const at = (entry) => entry.frac || 0,
+    deep = (entry) => entry.depth || 0,
+    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
+  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
+    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
+    sameLeftEdge = (first, second) => {
+      const firstEdge = leftEdge(first),
+        secondEdge = leftEdge(second);
+      return firstEdge === null || secondEdge === null
+        ? firstEdge === secondEdge
+        : Math.abs(firstEdge - secondEdge) <= 1e-3;
+    };
+  let top = 0;
+  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
+  if (!top) {
+    let first = -1;
+    entries.forEach((entry, index) => {
+      if (first < 0 || entry.page < entries[first].page) first = index;
+    });
+    return first;
+  }
+  const spotWinner = new Map();
+  entries.forEach((entry, index) => {
+    if (entry.page !== top || !above(entry)) return;
+    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
+      winner = spotWinner.get(key);
+    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
+  });
+  const winners = [...spotWinner.values()].sort((first, second) => second - first);
+  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
+    byLeftEdge = winners
+      .filter((index) => Number.isFinite(leftEdge(entries[index])))
+      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
+  const near = (list, key, value, tolerance) => {
+    const lower = (target) => {
+      let low = 0,
+        high = list.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (key(entries[list[middle]]) < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
+  };
+  const beats = (other, index) =>
+    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
+  const outranked = (index) => {
+    const entry = entries[index];
+    let list = byAt,
+      [low, high] = near(byAt, at, at(entry), 1e-6);
+    if (Number.isFinite(leftEdge(entry))) {
+      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
+      if (edgeHigh - edgeLow < high - low) {
+        list = byLeftEdge;
+        low = edgeLow;
+        high = edgeHigh;
+      }
+    }
+    for (let position = low; position < high; position++) {
+      const other = list[position];
+      if (
+        other !== index &&
+        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
+        sameLeftEdge(entry, entries[other]) &&
+        beats(other, index)
+      )
+        return true;
+    }
+    return false;
+  };
+  for (const i of winners) if (!outranked(i)) return i;
+  return -1;
+}
+let OUTLINE_PINNED = null,
+  OUTLINE_PICK_WAIT = 0;
+const OUTLINE_PICK_SETTLE_MS = 250;
+function pickOutline(index) {
+  if (isMarkdownDoc()) {
+    pageMarkdown().goToHeading(index);
+    return;
+  }
+  const entry = OUTLINE_ENTRIES[index];
+  if (!entry) return;
+  OUTLINE_SELECTED = index;
+  OUTLINE_ACTIVE_PAGE = entry.page;
+  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
+  outlinePickWait();
+  markOutline();
+  updateSectionStrip();
+  pageChanges().setMode('manuscript');
+  const top = outlinePickTop(entry);
+  if (top === null) {
+    arrivePage(entry.page);
+    return;
+  }
+  glideTo(top);
+  arrivalWatch(() => outlinePickTop(entry));
+}
+function outlinePickTop(entry) {
+  const pageBox = document.getElementById('p' + entry.page),
+    docEntry = docInfo(DOC);
+  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
+  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
+}
+function outlinePickWait() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
+    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
+}
+function outlinePickRest() {
+  const pin = OUTLINE_PINNED;
+  if (!pin || pin.reached) return;
+  if (jumpOnItsWay()) {
+    outlinePickWait();
+    return;
+  }
+  updateSectionStrip();
+  if (!pin.reached) dropOutlinePick();
+}
+function dropOutlinePick() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
+  OUTLINE_PINNED = null;
+  updateSectionStrip();
+}
+function updateSectionStrip() {
+  if (isMarkdownDoc()) {
+    pageMarkdown().updateStrip();
+    return;
+  }
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
+  const pin = OUTLINE_PINNED;
+  if (pin && pin.page === page) {
+    pin.reached = true;
+    clearTimeout(OUTLINE_PICK_WAIT);
+  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
+  const selected =
+    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
+  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
+    OUTLINE_ACTIVE_PAGE = page;
+    OUTLINE_SELECTED = selected;
+    markOutline();
+  }
+  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
+  $('#section-current').textContent = entry
+    ? (entry.number ? entry.number + '  ' : '') + entry.title
+    : translate('원고');
+  const pageCount = META && META.pages ? META.pages.length : 0,
+    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
+  $('#section-page-t').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
+  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
+  $('#section-page').setAttribute('aria-label', name);
+  $('#nav-page').setAttribute('aria-label', name);
+  drawPos();
+}
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+}
+function outlineRows(box) {
+  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
+}
+function outlineFilter(field, box, status) {
+  const input = field,
+    keyed = () => {
+      document.documentElement.dataset.input = 'key';
+    },
+    mine = (event) =>
+      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
+  field.addEventListener('input', () => {
+    outlineList(box, input.value);
+    outlineSay(box, input.value, status);
+  });
+  field.addEventListener('keydown', (event) => {
+    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
+    if (event.key === 'Enter' && !input.value.trim()) return;
+    const first = outlineRows(box)[0];
+    if (!first) return;
+    event.preventDefault();
+    keyed();
+    first.focus();
+    if (event.key === 'Enter') first.click();
+  });
+  box.addEventListener('keydown', (event) => {
+    const target = eventElement(event),
+      row = target ? target.closest('button[data-act="outline-page"]') : null;
+    if (!(row instanceof HTMLElement) || !mine(event)) return;
+    const rows = outlineRows(box),
+      at = rows.indexOf(row);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      keyed();
+      field.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      keyed();
+      if (rows[at + 1]) rows[at + 1].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      keyed();
+      if (at > 0) rows[at - 1].focus();
+      else field.focus();
+    }
+  });
+}
+function outlineSay(box, filterText, status) {
+  const count = outlineRows(box).length,
+    words = !String(filterText || '').trim()
+      ? ''
+      : count
+        ? translateTemplate('결과 {n}개', { n: count })
+        : translate('찾은 장·절이 없습니다.');
+  if (status.textContent !== words) status.textContent = words;
+}
+outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
+outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
+$('#ns-outline-search').addEventListener('input', () => {
+  refitFilteredSheet();
+});
+(function () {
+  const box = $('#outline'),
+    grip = $('#outline-grip'),
+    handled = () => {
+      OUTLINE_HANDLED = performance.now();
+      OUTLINE_AIM = null;
+    };
+  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
+    box.addEventListener(eventType, handled, { passive: true });
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
+    },
+    { passive: true },
+  );
+  box.addEventListener(
+    'scrollend',
+    () => {
+      OUTLINE_AIM = null;
+    },
+    { passive: true },
+  );
+  box.addEventListener('pointerenter', (event) => {
+    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
+  });
+  box.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'touch') {
+      OUTLINE_OVER = false;
+      outlineCatchUp();
+    }
+  });
+  box.addEventListener('focusout', () => {
+    setTimeout(outlineCatchUp, 0);
+  });
+  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
+    grip.addEventListener(eventType, () => {
+      handled();
+      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
+    });
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
+    },
+    true,
+  );
+  $('#outline-search').addEventListener('input', () => {
+    handled();
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+  });
+  if (window.ResizeObserver)
+    new ResizeObserver(([event]) => {
+      const shown = event.contentRect.height > 0;
+      if (!shown) {
+        OUTLINE_OVER = false;
+        OUTLINE_AIM = null;
+      }
+      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
+      OUTLINE_SHOWN = shown;
+    }).observe(box);
+  if (window.ResizeObserver) {
+    const find = $('#outline-find');
+    new ResizeObserver(() => {
+      box.style.scrollPaddingTop = find.offsetHeight + 'px';
+    }).observe(find);
+  }
+})();
+$('#left').addEventListener(
+  'scroll',
+  () => {
+    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
+    updateSectionStripSoon();
+  },
+  { passive: true },
+);
+for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
+  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
+window.addEventListener('keydown', (event) => {
+  const focused = document.activeElement;
+  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
+    dropOutlinePick();
+});
+function setOutlineBuild(value) {
+  OUTLINE_BUILD = value;
+  return value;
+}
+function setOutlineCut(value) {
+  OUTLINE_CUT = value;
+  return value;
+}
+function setOutlineDoc(value) {
+  OUTLINE_DOC = value;
+  return value;
+}
+function setOutlineEntries(value) {
+  OUTLINE_ENTRIES = value;
+  return value;
+}
+function setOutlineSelected(value) {
+  OUTLINE_SELECTED = value;
+  return value;
+}
+
+
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const SAME_SPOT = 0.05;
 const SAME_END = 0.05;
@@ -12922,637 +13682,6 @@ function citationLines(lines, point, name) {
     if (!dated && !heading) return null;
   }
   return result;
-}
-
-
-
-const SPACE = '[ \\n\\u0002]';
-const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
-const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
-const KIND_WORDS =
-  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
-const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
-const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
-const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
-const COUNTED = new RegExp(
-  '(?:' +
-    SPACE +
-    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
-    COUNTED_END,
-  'uy',
-);
-const AMOUNT = new RegExp(
-  SPACE +
-    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
-    SPACE +
-    '(?:times|percent|people)(?![a-z])',
-  'uy',
-);
-const LIST_COUNTED = new RegExp(
-  SPACE +
-    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
-  'uy',
-);
-const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
-const PARTICLE =
-  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
-const LIST_END = new RegExp(
-  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
-  'uy',
-);
-const PLURAL_JOIN = new RegExp(
-  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
-  'uy',
-);
-const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
-const KOREAN_JOIN = new RegExp(
-  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
-  'uy',
-);
-const ELSEWHERE_BEFORE = new RegExp(
-  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
-    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
-    SPACE +
-    '?$',
-  'u',
-);
-const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
-const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
-const CONTEXT = 80;
-const ELSEWHERE_AFTER = new RegExp(
-  SPACE +
-    '(?:of|in|from)' +
-    SPACE +
-    '(?:\\[|(?:the' +
-    SPACE +
-    '|our' +
-    SPACE +
-    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
-  'uy',
-);
-const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
-const AUTHORS_AFTER = new RegExp(
-  SPACE +
-    '(?:of|in|from)' +
-    SPACE +
-    AUTHOR +
-    '(?:(?:,|,?' +
-    SPACE +
-    '(?:and|&))?' +
-    SPACE +
-    AUTHOR +
-    '){0,4}(?:,?' +
-    SPACE +
-    'et al|,?' +
-    SPACE +
-    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
-  'uy',
-);
-
-function matchAt(pattern, text, place) {
-  pattern.lastIndex = place;
-  return pattern.exec(text);
-}
-
-function labelOf(number) {
-  return number.replace(/ /g, '');
-}
-
-function isCapital(printed, place) {
-  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
-}
-
-function mentionsIn(text, printed = text) {
-  const found = [];
-  WORD.lastIndex = 0;
-  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
-    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
-    const after = WORD.lastIndex;
-    const first = matchAt(FIRST, text, after);
-    if (!first?.groups) continue;
-    const { open, number, roman } = first.groups;
-    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
-    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
-    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
-    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
-    const korean = /\p{Script=Hangul}/u.test(word[0]);
-    const plural = !korean && /s\.?$/.test(word[0]);
-    if (!korean && ARTICLE_BEFORE.test(before)) continue;
-    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
-    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
-      continue;
-    const named = [];
-    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
-    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
-      const start = FIRST.lastIndex - number.length;
-      const end = start + range[1].length;
-      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
-      const last = end + range[2].length;
-      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
-    } else {
-      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
-    }
-    let place = read.to;
-    while (plural || korean || (kind === 'equation' && open)) {
-      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
-      if (!join) break;
-      const start = place + join[0].length;
-      const next = matchAt(NEXT, text, start);
-      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
-      const digits = next.groups.number || next.groups.roman;
-      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
-      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
-      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
-      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
-      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
-      place = more.to;
-    }
-    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
-    WORD.lastIndex = place;
-  }
-  return found;
-}
-
-function readNumber(text, end, length, open, korean) {
-  const label = labelOf(text.slice(end - length, end));
-  let to = end;
-  const after = matchAt(PART, text, to);
-  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
-  const letter = part?.groups?.letter ?? part?.groups?.inside;
-  if (part && !(open && part.groups?.inside)) to += part[0].length;
-  if (open) {
-    if (text[to] !== ')') return null;
-    to += 1;
-  }
-  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
-  if (korean && !open && matchAt(COUNTED, text, to)) return null;
-  const labels = letter && to > end ? [label + letter, label] : [label];
-  return { to, number: end - length, labels };
-}
-
-
-
-const OPENING = '<[(【〈《「『{';
-const CLOSING = '>])】〉》」』}';
-const START = new RegExp(
-  '^ ?(?<open>[' + OPENING + ']) ?|^ ?',
-  'u',
-);
-const NAMED = new RegExp(
-  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
-  'uy',
-);
-const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
-const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
-const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
-const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
-const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
-const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
-const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
-const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
-
-function endOf(text) {
-  return text.trimEnd().slice(-40);
-}
-
-function onOneLine(one, other) {
-  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
-}
-
-function quantile(values, share) {
-  const sorted = [...values].sort((one, other) => one - other);
-  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
-}
-
-function pageColumns(rows, pageWidth) {
-  const wide = rows.filter(
-    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
-  );
-  if (wide.length < 2) return [];
-  const middle = pageWidth / 2;
-  const before = wide.filter((row) => row.right <= middle + 6),
-    after = wide.filter((row) => row.left >= middle - 6);
-  const most = Math.max(before.length, after.length);
-  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
-    const left =
-      before.length >= 4
-        ? {
-            left: quantile(
-              before.map((row) => row.left),
-              0.1,
-            ),
-            right: quantile(
-              before.map((row) => row.right),
-              0.9,
-            ),
-          }
-        : null;
-    const right =
-      after.length >= 4
-        ? {
-            left: quantile(
-              after.map((row) => row.left),
-              0.1,
-            ),
-            right: quantile(
-              after.map((row) => row.right),
-              0.9,
-            ),
-          }
-        : null;
-    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
-  }
-  return [
-    {
-      left: quantile(
-        wide.map((row) => row.left),
-        0.1,
-      ),
-      right: quantile(
-        wide.map((row) => row.right),
-        0.9,
-      ),
-    },
-  ];
-}
-
-function columnOf(columns, left, right) {
-  if (!columns.length) return null;
-  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
-  if (columns.length === 1) return all;
-  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
-  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
-}
-
-function rowAbove(rows, row) {
-  let above = null;
-  for (const other of rows) {
-    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
-    const drop = row.base - other.base;
-    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
-  }
-  return above;
-}
-
-function linePitch(rows) {
-  const drops = rows.flatMap((row) => {
-    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
-    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
-  });
-  return drops.length ? quantile(drops, 0.5) : 2.6;
-}
-
-function goesOn(rows, index, pitch) {
-  const row = rows[index];
-  const above = rowAbove(rows, row);
-  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
-  if (row.base - above.base > 1.4 * pitch * row.size) return false;
-  let edge = row.right;
-  for (const other of rows) {
-    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
-    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
-      edge = Math.max(edge, other.right);
-  }
-  const inset = row.left - above.left;
-  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
-}
-
-function isListed(rows, index, starts) {
-  const row = rows[index];
-  if (LEADERS.test(endOf(row.text))) return true;
-  const numbered = (line) =>
-    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
-    LEADERS.test(endOf(line.text));
-  if (!numbered(row)) return false;
-  return [...starts].some((other) => {
-    const line = rows[other];
-    const distance = Math.abs(line.base - row.base);
-    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
-  });
-}
-
-function captionAt(rows, index) {
-  const { text, printed } = rows[index];
-  const start = START.exec(text);
-  const open = start?.groups?.open;
-  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
-  if (!found?.groups || found.groups.equation) return null;
-  const { figure, number, part, roman } = found.groups;
-  const end = NAMED.lastIndex;
-  const digits = number ? number + (part || '') : roman;
-  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
-  const target = {
-    row: index,
-    kind: figure ? ('figure') : ('table'),
-    label: labelOf(digits),
-    printed: labelOf(printed.slice(end - digits.length, end)),
-    end,
-  };
-  let rest = text.slice(end);
-  if (/^[-.]?\d/.test(rest)) return null;
-  let sure = false,
-    form = (open ?? '') + printed.slice(found.index, end - digits.length);
-  if (open) {
-    const close = CLOSING[OPENING.indexOf(open)];
-    const closed = /^ ?(.)/u.exec(rest);
-    if (closed?.[1] !== close) return null;
-    rest = rest.slice(closed[0].length);
-    if (SAYS_AFTER_BRACKET.test(rest)) return null;
-    sure = open !== '(';
-  } else {
-    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
-    if (mark) {
-      rest = rest.slice(mark[0].length);
-      form += mark[0];
-      sure = mark[0] !== '.';
-    } else {
-      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
-      const title = printed.slice(end).trimStart();
-      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
-    }
-  }
-  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
-  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
-    return null;
-  return { ...target, sure, form: form.replace(/ /g, '') };
-}
-
-function titled(rows, index) {
-  const row = rows[index];
-  const beside = rows.filter(
-    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
-  );
-  const next = beside.filter((other) => other.left >= row.right);
-  if (!beside.length) return true;
-  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
-}
-
-function equationAt(rows, index, columns) {
-  const row = rows[index];
-  if (row.turn !== 0) return null;
-  const text = row.text.trim();
-  const alone = EQUATION_NUMBER.exec(text);
-  const found = alone ?? EQUATION_END.exec(endOf(text));
-  const column = columnOf(columns, row.right - row.size, row.right);
-  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
-  if (alone) {
-    const line = rows.filter(
-      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
-    );
-    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
-      return null;
-    const near = rows.some(
-      (other) =>
-        other !== row &&
-        other.turn === row.turn &&
-        other.right <= row.left - 2 * row.size &&
-        other.left >= column.left - 6 &&
-        Math.abs(other.base - row.base) <= 1.5 * row.size,
-    );
-    if (!near) return null;
-  }
-  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
-  const end = start + found.groups.label.length;
-  const printed = labelOf(row.printed.slice(start, end));
-  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
-}
-
-function targetsOn(rows, pageWidth) {
-  const columns = pageColumns(rows, pageWidth);
-  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
-  const starts = new Set(captions.map((target) => target.row));
-  const pitch = captions.length ? linePitch(rows) : 0;
-  const kept = captions.filter(
-    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch),
-  );
-  const alike = (target) => kept.filter((other) => other.form === target.form).length;
-  const own = kept.filter((target) =>
-    kept.every(
-      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target),
-    ),
-  );
-  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
-}
-
-function likeliest(targets, uses) {
-  if (targets.length === 1) return targets[0];
-  const count = (target) => uses.get(target.kind + target.form) ?? 0;
-  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
-  const usual = targets.filter((target) => count(target) === most),
-    sure = targets.filter((target) => target.sure);
-  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
-  return fitting.length === 1 ? fitting[0] : null;
-}
-
-function nameTargets(targets) {
-  const uses = new Map(),
-    groups = new Map();
-  for (const target of targets) {
-    const form = target.kind + target.form,
-      name = target.kind + ' ' + target.label;
-    uses.set(form, (uses.get(form) ?? 0) + 1);
-    const group = groups.get(name);
-    if (group) group.push(target);
-    else groups.set(name, [target]);
-  }
-  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
-}
-
-function chooseTarget(
-  named,
-  kind,
-  labels,
-) {
-  for (const label of labels) {
-    const target = named.get(kind + ' ' + label);
-    if (target !== undefined) return target;
-  }
-  return null;
-}
-
-
-
-const REFERENCE_LIMIT = Object.freeze({
-  PAGES: 1000,
-  LETTERS: 4_000_000,
-  READING: 60_000,
-});
-const REST = 250,
-  RECHECK = 120;
-const INDEXES = new WeakMap();
-let touched = 0;
-
-function pageRows(page) {
-  const rows = [],
-    lines = [],
-    places = [];
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
-    const angle = (box.ang * Math.PI) / 180;
-    const shown = (along, up) => {
-      const x = along * Math.cos(angle) - up * Math.sin(angle),
-        y = along * Math.sin(angle) + up * Math.cos(angle);
-      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
-    };
-    const [startX, startY] = shown(box.x0, box.y),
-      [endX, endY] = shown(box.x1, box.y);
-    const length = Math.hypot(endX - startX, endY - startY),
-      size = (box.size * length) / (box.x1 - box.x0);
-    const runX = (endX - startX) / length,
-      runY = (endY - startY) / length;
-    const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
-    rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
-      left: startX * runX + startY * runY,
-      right: endX * runX + endY * runY,
-      base: startY * runX - startX * runY,
-      size,
-      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
-    });
-    lines.push(index);
-    places.push({
-      left: Math.min(startX, endX, topX),
-      right: Math.max(startX, endX, topX),
-      top: Math.min(startY, endY, topY),
-      bottom: Math.max(startY, endY, topY),
-    });
-  });
-  return { rows, lines, places };
-}
-
-function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
-  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
-  const printed = page.flow.t.split('');
-  rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
-  });
-  let line = 0;
-  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
-    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
-    const { at, cut, n: length } = page.flow.rows[line];
-    const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
-    const box = searchPieceBox(page, [line, from, to]);
-    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
-  });
-  const shown = places.map(({ left, right, top, bottom }) => [
-    left / page.w,
-    top / page.h,
-    (right - left) / page.w,
-    (bottom - top) / page.h,
-  ]);
-  return { mentions, targets, lines: mentions.length ? shown : [] };
-}
-
-async function restOn(doc) {
-  for (;;) {
-    if (doc !== VECTOR_PDF.doc) return false;
-    if (isResting(doc)) {
-      await new Promise((resolve) =>
-        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
-      );
-      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
-    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
-  }
-}
-function isResting(doc) {
-  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
-}
-
-async function readPrinted(doc, number) {
-  const known = searchPages(doc)[number - 1];
-  let text = known;
-  if (!text) {
-    text = await readTextPage(doc, number, true).catch(() => null);
-    releasePageData(await doc.getPage(number));
-  }
-  return {
-    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
-    letters: text?.flow.t.length ?? 0,
-  };
-}
-
-async function indexReferences(doc) {
-  let index = INDEXES.get(doc);
-  if (!index) {
-    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
-    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
-    INDEXES.set(doc, index);
-  }
-  if (index.reading || index.over || index.links) return false;
-  index.reading = true;
-  try {
-    while (index.pages.length < doc.numPages) {
-      if (!(await restOn(doc))) return false;
-      const started = performance.now();
-      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
-      index.pages.push(found);
-      index.letters += letters;
-      index.spent += performance.now() - started;
-      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
-        index.over = true;
-        index.pages = [];
-        return false;
-      }
-    }
-    const named = nameTargets(index.pages.flatMap((page) => page.targets));
-    index.named = named;
-    index.links = index.pages.map(({ mentions, lines }) => ({
-      lines,
-      links: mentions.flatMap(({ kind, labels, box }) => {
-        const target = chooseTarget(named, kind, labels);
-        return target ? [{ box, target }] : [];
-      }),
-    }));
-  } catch {
-    return false;
-  } finally {
-    index.reading = false;
-  }
-  return doc === VECTOR_PDF.doc;
-}
-
-function printedLinks(doc, number) {
-  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
-}
-
-function printedElsewhere(doc, kind, labels, number) {
-  const index = INDEXES.get(doc);
-  if (!index?.links) return null;
-  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
-  if (alike.some(({ label }) => labels.includes(label))) return null;
-  const target = chooseTarget(index.named, kind, labels);
-  return target && (target.sure || alike.length) ? target : null;
-}
-
-async function mentionAt(doc, number, x, y) {
-  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
-  return (
-    page.mentions.find(
-      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
-    ) ?? null
-  );
-}
-
-function watchReaderActivity() {
-  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
-    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
 }
 
 
@@ -15558,19 +15687,30 @@ function linkArea(view, data) {
 
 const layers = new Map();
 
+function buttonPlace(button) {
+  return button instanceof HTMLElement
+    ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
+        (part) => parseFloat(part) / 100,
+      )
+    : [0, 0, 0, 0];
+}
+
+async function describePage(host, { layer, doc }) {
+  const own = [...layer.children],
+    page = await readPageWords(host, doc);
+  if (!page || !layer.isConnected) return;
+  wordsIn(page, own.map(buttonPlace)).forEach((words, at) => {
+    if (words) own[at].setAttribute('aria-label', translateTemplate('{words} 참조 미리보기', { words }));
+  });
+}
+
 function addPrintedReferences(host, { layer, doc, taken }) {
   if (!taken || layer.dataset.printed) return;
   const { links, lines } = printedLinks(doc, Number(host.dataset.page));
   if (!links.length) return;
   layer.dataset.printed = '1';
   const own = [...layer.children];
-  const places = own.map((button) =>
-    button instanceof HTMLElement
-      ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
-          (part) => parseFloat(part) / 100,
-        )
-      : [0, 0, 0, 0],
-  );
+  const places = own.map(buttonPlace);
   for (const { box, target } of links) {
     if (isTaken(box, taken)) continue;
     const name = translateTemplate('{name} 미리보기', { name: objectName(target) });
@@ -15598,6 +15738,7 @@ async function readReferences(host, doc, page, view) {
       return area ? [area] : [];
     });
     if (layer.childElementCount) markHitSides();
+    void describePage(host, entry);
     addPrintedReferences(host, entry);
   } catch {
     layer.remove();
@@ -16059,9 +16200,12 @@ function buildDoc() {
     pageBox.dataset.ptw = String(widths[index]);
     pageBox.style.width = pageWidth(widths[index], PAGE_SCALE) + 'px';
     pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
+    const name = translateTemplate('{page}쪽', { page: index + 1 });
+    pageBox.setAttribute('role', 'group');
+    pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no">${index + 1}</span><img loading="lazy" draggable="false" alt="${translateTemplate('{page}쪽', { page: index + 1 })}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
