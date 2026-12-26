@@ -390,7 +390,9 @@ class CompileTimeout(unittest.TestCase):
             "except KeyboardInterrupt:\n    print('stood at line 11')\n"
         )
         for limit in longer_limits(1):
-            rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), limit)
+            # Its answer is waited for as long as a machine that stands still needs; the answer ends the wait.
+            with mock.patch("limn.platform.process.INTERRUPT_S", 30):
+                rc, out, timed_out = run_logged([sys.executable, "-c", code], Path.cwd(), limit)
             self.assertEqual((rc, timed_out), (None, True))
             if out.startswith("started\n"):
                 break
