@@ -3,6 +3,7 @@ reused document key."""
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -207,8 +208,9 @@ class StartupPublication(Base):
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_recipe_from_before_the_binding_is_matched_whole_or_not_at_all(self):
-        """A document unchanged over an upgrade keeps its pages, and from that restart on whatever the tools become.
-        With a tool changed by then, nothing in the old recipe says whether the path is the same: withheld."""
+        """A document unchanged over an upgrade keeps its pages while it is built anew, and from that restart on
+        whatever the tools become. With a tool changed by then, nothing in the old recipe says whether the path is the
+        same: withheld."""
         tools, _home = self.own_tools()
         result = self.start("First")
         self.assertIsInstance(result, BuildOk)
@@ -217,15 +219,16 @@ class StartupPublication(Base):
             with self.subTest(form=form):
                 self.write_latexmk(tools)
                 self.rewrite_cold(result.build, form)
-                self.assertIsInstance(self.start("First"), BuildSkipped)
-                self.write_latexmk(tools, "another release")
                 with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                    self.assertIsInstance(self.start("First"), BuildBusy)
+                    self.assertEqual(self.shown(), before)
+                    self.write_latexmk(tools, "another release")
                     self.start("First")
                 self.assertEqual(self.shown(), before)
         self.write_latexmk(tools)
         self.rewrite_cold(result.build, "mixed")
         (self.src / "First" / "main.tex").write_text("\\end\n")
-        self.assertIsInstance(self.start("First"), BuildSkipped)
+        self.assertIsInstance(self.start("First"), BuildFailed)
         self.assertEqual(self.shown(), before)
         (self.src / "Other" / "main.tex").write_text("\\end\n")
         self.assertIsInstance(self.start("Other"), BuildFailed)
@@ -237,19 +240,20 @@ class StartupPublication(Base):
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_pages_of_an_older_recipe_are_shown_and_built_once_with_the_switches_of_now(self):
-        """A document unchanged since an older Limn keeps its pages on screen while the start builds it anew, since
-        latexmk runs with other switches now; the start after that has nothing to build."""
+        """A document unchanged since an older Limn keeps its pages on screen while the start builds it anew, with
+        --no-build too, since latexmk runs with other switches now; the start after that has nothing to build."""
         result = self.start("First")
         self.assertIsInstance(result, BuildOk)
-        for form in ("pathless", "mixed"):
-            with self.subTest(form=form):
+        for form, no_build in itertools.product(("pathless", "mixed"), (False, True)):
+            with self.subTest(form=form, no_build=no_build):
                 before = self.shown()
                 self.rewrite_cold(build.published_pages(ps.APP.docs[0]).name, form)
                 with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
-                    self.assertIsInstance(self.start("First", no_build=False), BuildBusy)
+                    self.assertIsInstance(self.start("First", no_build=no_build), BuildBusy)
                 self.assertEqual(self.shown(), before)
-                self.assertIsInstance(self.start("First", no_build=False), BuildOk)
-                self.assertIsInstance(self.start("First", no_build=False), BuildUnchanged)
+                self.assertIsInstance(self.start("First", no_build=no_build), BuildOk)
+                nothing_to_build = BuildSkipped if no_build else BuildUnchanged
+                self.assertIsInstance(self.start("First", no_build=no_build), nothing_to_build)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_recipe_that_cannot_be_rewritten_leaves_the_pages_on_screen(self):
@@ -261,7 +265,8 @@ class StartupPublication(Base):
         path = ps.APP.docs[0].dir / result.build / "recipe.json"
         path.write_text(json.dumps(json.loads(path.read_text()) | {"note": "\ud800"}))
         old = path.read_bytes()
-        self.assertIsInstance(self.start("First"), BuildSkipped)
+        with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+            self.start("First")
         self.assertEqual(self.shown(), before)
         self.assertEqual(path.read_bytes(), old)
 

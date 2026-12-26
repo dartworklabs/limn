@@ -1457,6 +1457,10 @@ class OutdatedPages:
     whose watch starts from what it finds. Startup shows them and builds, with --no-build too. An edited LaTeX text
     alone is not this: --no-build leaves it to the person, who sees that the manuscript is newer."""
 
+    restated: str | None = None
+    """The digest to record for these pages, as RegisteredPages.restated: an older Limn recorded them, which ran
+    latexmk with other switches (EARLIER_SWITCHES)."""
+
 
 @dataclass(frozen=True)
 class UnattributedPages:
@@ -1506,21 +1510,30 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     if cold == now.bound:
         return RegisteredPages()
     if cold == now.mixed:
-        return RegisteredPages(now.earlier)
+        return OutdatedPages(now.earlier)
     if source_parse.names_registration(cold, registered):
         return OutdatedPages()
     if cold == now.pathless and warm.keeps_pages(history, pages.name, build.doc_fingerprint(doc, state)):
-        return RegisteredPages(now.earlier)
+        return OutdatedPages(now.earlier)
     return UnattributedPages()
 
 
+def must_build(shown: StartupPages) -> bool:
+    """Whether startup builds these pages anew with --no-build too, although it shows them (OutdatedPages)."""
+    match shown:
+        case OutdatedPages():
+            return True
+        case RegisteredPages() | UnattributedPages():
+            return False
+
+
 def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
-    """Record the digest check_startup_publication proved for the pages on screen (RegisteredPages.restated) where a
+    """Record the digest check_startup_publication proved for the pages on screen (`restated` of its answer) where a
     build of doc records its own: the LaTeX recipe's cold digest in the page folder, any other document's src_hash in
     the history. Call it once seed_builds has put the build in the history, which may have been lost. A failed write
     only warns; the pages are shown either way."""
     match shown:
-        case RegisteredPages(restated=str() as digest):
+        case RegisteredPages(restated=str() as digest) | OutdatedPages(restated=str() as digest):
             pages = build.published_pages(doc)
         case RegisteredPages() | OutdatedPages() | UnattributedPages():
             return

@@ -279,8 +279,9 @@ class BuildRequests:
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
         """Check the publication before restoring history and starting a needed build, waiting only when requested.
         A manuscript, PDF or figure cannot inherit a different registration's pages under the same key. Its own pages
-        stay on screen while it builds and when that build fails. A LaTeX document whose rc files or tools changed, or a
-        Typst one whose text did, is built with no_build too (engine.OutdatedPages).
+        stay on screen while it builds and when that build fails. A LaTeX document whose rc files or tools changed, or
+        that an older Limn built with other switches, or a Typst one whose text did, is built with no_build too
+        (engine.OutdatedPages).
         So is any document whose cropped pages an older Limn drew whole (engine.shows_whole_papers): what was recorded
         of them is forgotten, and this start's build, import or command draws them once more.
         A document with an element map first has what a build command's run cut short by the server stopping left rejected
@@ -318,7 +319,7 @@ class BuildRequests:
         if doc.has_element_map:
             ready = self.watch_read(doc, first=True)
             return BuildSkipped() if ready is None else self.import_figure(doc, ready, wait)
-        if not run.needs_build(doc, no_build and not redraw and shown != engine.OutdatedPages(), self.settings().dpi):
+        if not run.needs_build(doc, no_build and not redraw and not engine.must_build(shown), self.settings().dpi):
             return BuildSkipped()
         return self.build_all(doc) if wait else self.build_async(doc)
 
