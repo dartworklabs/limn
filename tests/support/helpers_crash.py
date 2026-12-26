@@ -11,6 +11,8 @@ process leaves. A name of a temporary file is left out: nothing reads one (limn.
 import errno
 import itertools
 import os
+import sys
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
@@ -18,6 +20,9 @@ from pathlib import Path
 from unittest import mock
 
 from limn.platform.files import UNFINISHED_FILE_RE, WORKING_FOLDER_RE
+
+if sys.platform == "darwin":
+    import fcntl
 
 Tree = dict[str, bytes]  # the files of a folder by their path in it
 
@@ -42,6 +47,14 @@ def lay_out(tree: Tree, root: Path) -> None:
 def _temporary(name: Path) -> bool:
     """Whether name is one that only a running write uses."""
     return any(UNFINISHED_FILE_RE.fullmatch(part) or WORKING_FOLDER_RE.fullmatch(part) for part in name.parts)
+
+
+def _path_of(descriptor: int) -> Path:
+    """The real path of the open file or folder: Linux has it in /proc, macOS answers F_GETPATH."""
+    if sys.platform == "darwin":
+        answer = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+        return Path(unicodedata.normalize("NFC", os.fsdecode(answer.split(b"\0", 1)[0])))
+    return Path(os.readlink("/proc/self/fd/%d" % descriptor))
 
 
 @dataclass(frozen=True)
@@ -86,8 +99,14 @@ class Disk:
 
     def _name(self, path: object) -> str | None:
         """path below root, or None for a path elsewhere."""
-        full = Path(os.path.abspath(os.fsdecode(path)))  # type: ignore[arg-type]
-        return str(full.relative_to(self.root)) if full.is_relative_to(self.root) else None
+        given = Path(os.path.abspath(os.fsdecode(path)))  # type: ignore[arg-type]
+        return self._below(given.parent.resolve() / given.name)
+
+    def _below(self, path: Path) -> str | None:
+        """The name below root of a path whose folder is spelled without links, as macOS spells none of its temporary
+        ones; None for a path elsewhere."""
+        root = self.root.resolve()
+        return str(path.relative_to(root)) if path.is_relative_to(root) else None
 
     def _call(self, kind: str) -> None:
         """Count one watched call of this kind; the one to fail raises."""
@@ -98,13 +117,13 @@ class Disk:
 
     def _flush(self, descriptor: int) -> None:
         """Stand in for os.fsync: the content of a file lasts now, or the names in a folder do."""
-        path = Path(os.readlink("/proc/self/fd/%d" % descriptor))
-        name = self._name(path)
+        path = _path_of(descriptor)
+        name = self._below(path)
         if name is None:
             return
         if path.is_dir():
             self._call("folder")
-            mine = [c for c in self.waiting if (self.root / c.name).parent == path]
+            mine = [c for c in self.waiting if Path(c.name).parent == Path(name)]
             for change in mine:
                 change.apply(self.lasting)
             self.waiting = [c for c in self.waiting if c not in mine]
@@ -227,7 +246,7 @@ class Flushes:
 
     def _flush(self, descriptor: int) -> None:
         """Stand in for os.fsync."""
-        path = Path(os.readlink("/proc/self/fd/%d" % descriptor))
+        path = _path_of(descriptor)
         self.seen[os.fstat(descriptor).st_ino] = self._look(path)
 
     @contextmanager
