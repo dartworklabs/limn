@@ -2,14 +2,13 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from limn.documents import reads
 from limn.documents.needs import BuildFacts, PinCounts
 from limn.documents.verdicts import VerdictFiles, verdict_fields, verdict_keys
 from limn.runtime.documents import Doc
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 @dataclass(frozen=True)
@@ -20,15 +19,15 @@ class DocumentViews:
 
     settings: Callable[[], reads.MetaSettings]
     docs: Sequence[Doc]
-    sync_status: Callable[[], Mapping[str, Any]]
+    sync_status: Callable[[], Mapping[str, object]]
     pins: PinCounts
-    events_since: Callable[[Json, int | None], Json]
+    events_since: Callable[[dict[str, str], int | None], Json]
     now: Callable[[], float]
     builds: BuildFacts
     verdicts: VerdictFiles
     pair_of: reads.PairOf = reads.no_pair
 
-    def meta(self, doc: Doc, actor: Json, light: bool = False) -> Json:
+    def meta(self, doc: Doc, actor: dict[str, str], light: bool = False) -> Json:
         """The document's current viewer state; a full read also resynchronizes pin counts and ends with the
         document's verdict words (verdict_fields). The light poll carries neither, nor do the `docs` copies of
         either body: a viewer reads the words when it opens or switches a document."""
@@ -48,7 +47,7 @@ class DocumentViews:
             out.update(verdict_fields(doc, self.verdicts.read(doc)))
         return out
 
-    def docs_payload(self) -> Json:
+    def docs_payload(self) -> reads.DocsAnswer:
         """The current document list and open-pin counts from a read without resynchronization; each entry ends with
         its verdict words (verdict_fields) after n_open."""
         counts, other = self.pins.counts_by_document({doc.key for doc in self.docs})

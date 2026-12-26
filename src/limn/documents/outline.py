@@ -12,7 +12,6 @@ shift every later number onto the wrong entry by index.
 
 import re
 import unicodedata
-from typing import Any
 
 TOC_LEVELS = ("part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph")
 LABELS_MAX = 2000  # rows kept from one .aux: as many as the viewer lists of a PDF's outline (OUTLINE_MAX_ENTRIES)
@@ -194,7 +193,7 @@ def _number_and_title(entry: str) -> tuple[str, str] | None:
     return "", entry
 
 
-def toc_labels(source: str) -> list[dict[str, Any]]:
+def toc_labels(source: str) -> list[dict[str, str]]:
     """The outline rows of an .aux text, in file order, at most LABELS_MAX: each ``\\@writefile{toc}{\\contentsline
     {level}{[\\numberline {number}]title}{page}{anchor}}`` of a sectioning level (TOC_LEVELS) becomes
     {number, title, page, level, anchor}; the forms other classes write the number in are read too (_number_and_title), and the ``\\select@language{...}``
@@ -202,7 +201,7 @@ def toc_labels(source: str) -> list[dict[str, Any]]:
     Other levels (figures, custom lists) and malformed lines are skipped; a row
     whose number, title or page tex_plain cannot convert becomes a placeholder with empty number and title and the raw
     page (cut to PAGE_MAX), so later rows keep their positions."""
-    labels: list[dict[str, Any]] = []
+    labels: list[dict[str, str]] = []
     for match in re.finditer(r"\\@writefile\s*\{toc\}", source):
         outer = tex_group(source, match.end())
         if not outer:

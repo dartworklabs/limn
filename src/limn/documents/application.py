@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from limn.documents import reads
 from limn.documents.assets import ASSET_POLICY, ASSET_RESOURCE_POLICY, AssetTags
@@ -10,9 +9,10 @@ from limn.documents.needs import BuildFacts, PinCounts
 from limn.documents.service import DocumentViews
 from limn.documents.verdicts import VerdictFiles
 from limn.runtime.documents import Doc
+from limn.security.access import Actor
 from limn.web.routes import PathPolicy, RouteBundle
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 @dataclass(frozen=True)
@@ -34,9 +34,9 @@ def assemble_documents(
     *,
     settings: Callable[[], reads.MetaSettings],
     docs: Sequence[Doc],
-    sync_status: Callable[[], Mapping[str, Any]],
+    sync_status: Callable[[], Mapping[str, object]],
     pins: PinCounts,
-    events_since: Callable[[Json, int | None], Json],
+    events_since: Callable[[Actor, int | None], Json],
     now: Callable[[], float],
     builds: BuildFacts,
     pair_of: reads.PairOf = reads.no_pair,
