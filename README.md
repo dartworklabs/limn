@@ -336,7 +336,7 @@ mkdir -p "$base" &&
 
 **Without `--allow`, everyone on your tailnet who can reach this computer can collaborate.**
 `--allow` admits only the listed logins. `--members-only` admits the people `limn member list` shows:
-those you added with `limn member add`, and anyone who opened the review while it had neither option.
+those you added with `limn member add`, and anyone who left a pin or a reply while it had neither option.
 With both options, a person on either list can join. Each person has a role:
 
 | Role | What they can do |
