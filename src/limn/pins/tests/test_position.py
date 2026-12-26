@@ -24,6 +24,7 @@ from limn.pins.location import (
     anchor_search,
     estimation,
     followed_lines,
+    hangul_spacing,
     likeness,
     line_diff,
     overlaps,
@@ -37,7 +38,17 @@ from limn.pins.model import LineSpan, OpenPin, parse_pin
 
 from helpers_cpu import within_cpu
 
-PURE_MODULES = (estimation, overlaps, likeness, line_diff, rewordings, followed_lines, anchor_search, anchor_resync)
+PURE_MODULES = (
+    estimation,
+    overlaps,
+    likeness,
+    hangul_spacing,
+    line_diff,
+    rewordings,
+    followed_lines,
+    anchor_search,
+    anchor_resync,
+)
 PURE_IMPORTS = {
     "__future__",
     "bisect",

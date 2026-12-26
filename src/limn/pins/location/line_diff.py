@@ -8,6 +8,7 @@ from functools import cached_property
 from itertools import accumulate
 from typing import final, overload
 
+from limn.pins.location.hangul_spacing import spaced_as
 from limn.pins.location.likeness import Likeness, starts_comment
 from limn.pins.location.rows_rules import SameRows, same_rows
 from limn.pins.location.synctex_lines import STRETCH_CELLS, pair_stretches, paired_lines
@@ -66,7 +67,7 @@ class Passage:
 
 @dataclass(frozen=True)
 class LineDiff:
-    """A file's previous lines (prev) diffed to its lines now: each previous line's 0-based pair in now, or None
+    """A file's previous lines (prev) diffed to its lines now (now, a corrected Korean spacing undone: line_diff): each previous line's 0-based pair in now, or None
     (line_pairs), and which lines occur once - among the previous lines (once) and among those of now (alone)."""
 
     prev: Sequence[str]
@@ -295,8 +296,14 @@ class LineDiff:
 
 
 def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
-    """The line diff a pin follows from prev to now (LineDiff)."""
-    return LineDiff(prev, now, line_pairs(prev, now), _once(prev), _once(now))
+    """The line diff a pin follows from prev to now (LineDiff). The lines that changed are read with their Korean spaces where
+    prev has them (spaced_as), and paired once more when that changes one."""
+    pairs = line_pairs(prev, now)
+    gone = {i for i, pair in enumerate(pairs) if pair is None}
+    read = spaced_as(prev, now, gone, set(range(len(now))) - set(pairs)) if gone else now
+    if read is not now:
+        pairs = line_pairs(prev, read)
+    return LineDiff(prev, read, pairs, _once(prev), _once(read))
 
 
 def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
